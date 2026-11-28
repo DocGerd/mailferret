@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from mailferret.limits import CEILINGS, merge, violation
+from mailferret.limits import CEILINGS, FLOORS, floor_violation, merge, violation
 from mailferret.limits import Limits as EffectiveLimits
 
 ACCOUNT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
@@ -42,7 +42,7 @@ class _Strict(BaseModel):
 
 
 class Limits(_Strict):
-    """Optional overrides; a value may only lower the ceiling."""
+    """Optional overrides: lower a ceiling, or raise the floor ``auth_pause_seconds``."""
 
     max_message_bytes: int | None = None
     max_part_bytes: int | None = None
@@ -80,12 +80,18 @@ class Limits(_Strict):
     credential_status_bytes: int | None = None
     max_header_values: int | None = None
     max_header_addresses: int | None = None
+    auth_pause_seconds: int | None = None
 
     @model_validator(mode="after")
     def _only_lower(self) -> Self:
         for key in CEILINGS:
             value = getattr(self, key)
             problem = None if value is None else violation(key, value)
+            if problem:
+                raise ValueError(problem)
+        for key in FLOORS:
+            value = getattr(self, key)
+            problem = None if value is None else floor_violation(key, value)
             if problem:
                 raise ValueError(problem)
         return self

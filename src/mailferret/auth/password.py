@@ -15,7 +15,12 @@ from typing import Final
 
 from mailferret.auth.errors import AuthFailed, LoginPaused
 from mailferret.auth.markers import AuthMarkers
-from mailferret.credentials import CredentialBackend, CredentialRejected, EntryKey
+from mailferret.credentials import (
+    CredentialBackend,
+    CredentialError,
+    CredentialRejected,
+    EntryKey,
+)
 from mailferret.imap.capabilities import Capabilities
 from mailferret.imap.errors import LoginInputRefused, LoginRejected, SessionError
 from mailferret.imap.session import ReadOnlySession
@@ -38,10 +43,9 @@ def _uses_login(login: str, secret: str) -> bool:
     return login.isascii() and secret.isascii() and _atom(login) and _quotable(secret)
 
 
-def _note(code: str, account: EntryKey, mechanism: str | None = None) -> None:
-    fields = {} if mechanism is None else {"mechanism": mechanism}
+def _note(code: str, account: EntryKey) -> None:
     try:
-        event(_LOG, logging.WARNING, code, account=account.account_id, **fields)
+        event(_LOG, logging.WARNING, code, account=account.account_id)
     except (ValueError, TypeError):
         _LOG.warning(code)
 
@@ -67,7 +71,13 @@ class PasswordAuth:
             raise AuthFailed("no_mechanism", account.account_id)
         if not caps.auth_plain and not (login.isascii() and _atom(login)):
             raise AuthFailed("needs_plain", account.account_id)
-        self._send(session, account, backend, caps)
+        self._markers.begin_attempt(account)
+        try:
+            self._send(session, account, backend, caps)
+        except BaseException as exc:
+            self._settle(session, account, exc)
+            raise
+        self._markers.end_attempt(account)
         session.refresh_capabilities()
 
     def _send(
@@ -100,17 +110,22 @@ class PasswordAuth:
             except SessionError as exc:
                 failure = exc.with_traceback(None)
         del value
-        if failure is not None:
-            self._fail(session, account, failure, "plain" if plain else "password")
-
-    def _fail(
-        self, session: ReadOnlySession, account: EntryKey, failure: SessionError, mechanism: str
-    ) -> None:
         if isinstance(failure, LoginRejected):
-            self._markers.record_rejected(account)
-            _note("auth_rejected", account, mechanism)
             raise AuthFailed("rejected", account.account_id)
-        if session.login_sent and not isinstance(failure, LoginInputRefused):
-            self._markers.record_indeterminate(account)
-            _note("auth_indeterminate", account, mechanism)
-        raise failure
+        if failure is not None:
+            raise failure
+
+    def _settle(self, session: ReadOnlySession, account: EntryKey, exc: BaseException) -> None:
+        """Turn the attempt record into what the outcome calls for; unknown outcomes keep it."""
+        if isinstance(exc, AuthFailed) and exc.reason == "rejected":
+            if self._markers.record_rejected(account):
+                self._markers.end_attempt(account)
+            _note("auth_rejected", account)
+        elif isinstance(exc, SessionError) and session.login_sent:
+            if not isinstance(exc, LoginInputRefused):
+                self._markers.record_indeterminate(account)
+                _note("auth_indeterminate", account)
+                return
+            self._markers.end_attempt(account)
+        elif isinstance(exc, SessionError | AuthFailed | CredentialError):
+            self._markers.end_attempt(account)
