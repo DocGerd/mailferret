@@ -13,6 +13,7 @@ import base64
 import binascii
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -20,18 +21,30 @@ from mailferret.limits import MAX_CURSOR_CHARS
 from mailferret.query.errors import QueryError
 from mailferret.query.windows import MAX_UID
 
-_VERSION: Final = 1
+_VERSION: Final = 2
+SEEN_MAX: Final = 2**32 - 1
 
 
 @dataclass(frozen=True, slots=True)
 class Cursor:
-    """Resume at candidate ``pos`` of window ``lo:hi``; ``last`` is the UID just before it."""
+    """Resume at candidate ``pos`` of window ``lo:hi``; ``last`` is the UID just before it.
+
+    ``seen`` is ``digest`` of the candidates before ``pos`` when the window's order comes from the
+    server (SORT) and so may differ between calls; 0 when the order is by UID.
+    """
 
     uidnext: int
     lo: int
     hi: int
     pos: int
     last: int
+    seen: int = 0
+
+
+def digest(uids: Sequence[int]) -> int:
+    """An order-free 32-bit digest of a set of UIDs."""
+    text = ",".join(map(str, sorted(uids))).encode("ascii")
+    return int.from_bytes(hashlib.sha256(text).digest()[:4], "big")
 
 
 def binding(*parts: object) -> str:
@@ -42,7 +55,16 @@ def binding(*parts: object) -> str:
 
 def encode(cursor: Cursor, bound: str) -> str:
     body = json.dumps(
-        [_VERSION, bound, cursor.uidnext, cursor.lo, cursor.hi, cursor.pos, cursor.last],
+        [
+            _VERSION,
+            bound,
+            cursor.uidnext,
+            cursor.lo,
+            cursor.hi,
+            cursor.pos,
+            cursor.last,
+            cursor.seen,
+        ],
         separators=(",", ":"),
     )
     return base64.urlsafe_b64encode(body.encode("ascii")).decode("ascii").rstrip("=")
@@ -75,15 +97,18 @@ def unpack(text: str, span: int) -> Unpacked:
         items = json.loads(raw)
     except (binascii.Error, ValueError):
         raise _invalid() from None
-    if not isinstance(items, list) or len(items) != 7 or items[0] != _VERSION:
+    if not isinstance(items, list) or len(items) != 8 or items[0] != _VERSION:
         raise _invalid()
     if type(items[1]) is not str:
         raise _invalid()
     uidnext = _uid(items[2], 2)
     lo, hi, pos, last = _uid(items[3], 1), _uid(items[4], 1), _uid(items[5]), _uid(items[6])
+    seen = items[7]
+    if type(seen) is not int or not 0 <= seen <= SEEN_MAX:
+        raise _invalid()
     if not (lo <= hi < uidnext) or hi - lo + 1 > span or pos > hi - lo + 1 or last > hi:
         raise _invalid()
-    return Unpacked(items[1], Cursor(uidnext, lo, hi, pos, last))
+    return Unpacked(items[1], Cursor(uidnext, lo, hi, pos, last, seen))
 
 
 def claim(unpacked: Unpacked, bound: str) -> Cursor:
