@@ -1350,6 +1350,10 @@ ADVERSARIAL_CSS: dict[str, tuple[Callable[[int], str], int]] = {
     "url_quotes": (lambda n: 'background:url(a"b);' * n, 60_000),
     "url_escaped_names": (lambda n: "\\75rl(" * n, 150_000),
     "important_runs": (lambda n: "color:red " + "! " * n + "important", 400_000),
+    "unclosed_double_quote": (lambda n: 'content:"' + "a" * n, 1_000_000),
+    "unclosed_single_quote": (lambda n: "content:'" + "a" * n, 1_000_000),
+    "ident_runs": (lambda n: "a" * n + ":b", 1_000_000),
+    "escaped_ident_runs": (lambda n: "\\61" * n + ":b", 150_000),
 }
 
 

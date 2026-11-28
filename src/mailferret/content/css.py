@@ -40,10 +40,14 @@ _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
 # (CSS Syntax 4.3.6). Without this a quote inside it would hide the declarations that follow.
 _URL: Final = (
     r"(?:[uU]|\\0{0,4}[57]5[ \t\n]?)(?:[rR]|\\0{0,4}[57]2[ \t\n]?)"
-    r"(?:[lL]|\\0{0,4}[46][cC][ \t\n]?)\((?![ \t\r\n\f]*[\"'])(?:[^)\\]|\\.)*\)?"
+    r"(?:[lL]|\\0{0,4}[46][cC][ \t\n]?)\((?![ \t\r\n\f]*[\"'])[^)\\]*+(?:\\.[^)\\]*+)*+\)?"
 )
-_SKIPPED: Final = _URL + r"""|\\.|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?"""
-_IDENT_RUN: Final = re.compile(r"(?:[\w-]|\\(?:[0-9a-fA-F]{1,6}[ \t\n]?|.))+", re.DOTALL)
+# Loops are possessive and unrolled: ``(?:a|b)*`` keeps a backtrack frame per character, so a
+# long token would cost about a hundred bytes of regex stack per input character.
+_SKIPPED: Final = (
+    _URL + r"""|\\.|"[^"\\\n]*+(?:\\.[^"\\\n]*+)*+"?|'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+'?"""
+)
+_IDENT_RUN: Final = re.compile(r"(?:[\w-]++|\\(?:[0-9a-fA-F]{1,6}[ \t\n]?|.))++", re.DOTALL)
 _URL_BODY: Final = re.compile(r"url\((?![ \t\r\n\f]*[\"'])([^)]*)\)?")
 _COMMENT_SCAN: Final = re.compile(_SKIPPED + r"|/\*", re.DOTALL)
 _STRUCTURE: Final = re.compile(_SKIPPED + r"|[(){};]", re.DOTALL)
