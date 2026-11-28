@@ -93,11 +93,12 @@ class PostFilter:
     def evaluate(
         self, session: ReadOnlySession, uids: list[int], deadline: Deadline | None
     ) -> tuple[list[Verdict], list[Note]]:
-        """One verdict per uid, in order; ``uids`` is at most ``chunk`` long."""
+        """One verdict per uid, in order; ``uids`` is at most ``chunk`` long. Never a "no" for a
+        candidate that was not looked at."""
         notes: list[Note] = []
         if self.chunk == 0:
             notes.append(Note("limit_exceeded", "L-26"))
-            return [Verdict(u, False) for u in uids], notes
+            return [Verdict(u, False, evaluated=False) for u in uids], notes
         got = fetch_batched(session, uids, self._items, self._literal, self._limits, deadline)
         skipped = set(got.skipped)
         verdicts: list[Verdict] = []

@@ -12,13 +12,15 @@ from mailferret.imap import LiteralItem, max_messages
 from mailferret.imap.caps import unclamped_total
 from mailferret.limits import FETCH_LINE_ALLOWANCE_BYTES, KIB, MIB, Limits
 from mailferret.query import (
+    QueryError,
     SearchFilters,
     SearchRequest,
     batch_size,
+    build_criteria,
     fetch_batched,
     search,
 )
-from mailferret.query.postfilter import header_item, parse_header_block
+from mailferret.query.postfilter import PostFilter, header_item, parse_header_block
 from tests.support.imap_fake import Command, FakeImapServer, Part
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import ATTACHED, FakeMailbox, Msg
@@ -200,14 +202,63 @@ def test_batches_never_exceed_the_total_or_the_line_total(
     assert n == 0 or batch_size(limits, item) == min(limits.fetch_batch_size, n)
 
 
-def test_a_message_that_cannot_fit_a_batch_is_noted_not_fetched(
+def _refused(
+    server: FakeImapServer, opener: Opener, limits: Limits, filters: SearchFilters
+) -> None:
+    session = opener(server, limits)
+    with pytest.raises(QueryError) as err:
+        search(session, ACCOUNT, SearchRequest("INBOX", filters), RULES, limits)
+    assert (err.value.code, err.value.limit) == ("limit_exceeded", "L-26")
+    assert not [c for c in server.commands if c.verb in ("LIST", "EXAMINE", "UID")]
+
+
+def test_a_header_post_filter_that_cannot_fit_a_batch_is_refused_before_any_command(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """L-26: an unevaluated scan is an error, never an empty page that reads as "no match"."""
+    limits = Limits(max_command_response_bytes=2 * MIB + 1, max_line_bytes=MIB)
+    assert batch_size(limits, None) >= 1
+    assert batch_size(limits, LiteralItem.HEADER) == 0
+    _alias_box(server)
+    _refused(server, opener, limits, SearchFilters(alias="shop@alias.test"))
+
+
+def test_a_summary_that_cannot_fit_a_batch_is_refused_before_any_command(
     server: FakeImapServer, opener: Opener
 ) -> None:
     limits = Limits(max_command_response_bytes=MIB + 1, max_line_bytes=MIB)
-    assert batch_size(limits, LiteralItem.HEADER) == 0
-    box = _alias_box(server)
+    assert batch_size(limits, None) == 0
+    _alias_box(server)
+    _refused(server, opener, limits, SearchFilters())
+
+
+def test_a_chunk_that_cannot_be_fetched_is_unevaluated_not_a_miss() -> None:
+    limits = Limits(max_command_response_bytes=MIB + 1, max_line_bytes=MIB)
+    post = PostFilter(
+        build_criteria(SearchFilters(alias="shop@alias.test"), RULES, limits), RULES, limits
+    )
+    verdicts, notes = post.evaluate(None, [1, 2, 3], None)  # type: ignore[arg-type]
+    assert [(v.uid, v.evaluated) for v in verdicts] == [(1, False), (2, False), (3, False)]
+    assert [(n.kind, n.limit) for n in notes] == [("limit_exceeded", "L-26")]
+
+
+def test_headers_beyond_the_value_and_address_caps_make_the_scan_truncated(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """L-30/L-31: an alias hidden past a cap is "could not tell", never "no match"."""
+    limits = Limits(max_header_values=2, max_header_addresses=3)
+    filler = b"To: a@elsewhere.test\r\n"
+    headers = {
+        1: filler * 2 + b"To: shop@alias.test\r\n",
+        2: b"To: a@elsewhere.test, b@elsewhere.test, c@elsewhere.test, shop@alias.test\r\n",
+        3: b"To: shop@alias.test\r\n",
+    }
+    FakeMailbox({u: Msg(u, h) for u, h in headers.items()}).install(server)
     request = SearchRequest("INBOX", SearchFilters(alias="shop@alias.test"))
     page = search(opener(server, limits), ACCOUNT, request, RULES, limits)
-    assert page.hits == ()
-    assert any(n.kind == "limit_exceeded" and n.limit == "L-26" for n in page.notes)
-    assert not any("HEADER.FIELDS" in line for line in box.fetch_lines)
+    assert [h.uid for h in page.hits] == [3]
+    assert page.truncated
+    assert sorted((n.kind, n.uid) for n in page.notes) == [
+        ("headers_truncated", 1),
+        ("headers_truncated", 2),
+    ]
