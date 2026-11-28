@@ -16,7 +16,7 @@ body:
     id: repro
     attributes:
       label: Steps to reproduce
-      description: Include the command or tool call and the redacted output of `mailferret doctor`.
+      description: Include the command or tool call and the redacted output.
     validations:
       required: true
   - type: input
