@@ -28,6 +28,13 @@ FETCH_LINE_ALLOWANCE_BYTES: Final = 96 * KIB
 # Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.
 MARKER_MAX_BYTES: Final = 4 * KIB
 
+# Characters accepted in a paging cursor from a caller (T-14); longer is refused unread.
+# Not a [limits] key.
+MAX_CURSOR_CHARS: Final = 256
+
+# The most a scan stops short of the L-13 deadline, in seconds. Not a [limits] key.
+DEADLINE_MARGIN_MAX_SECONDS: Final = 5.0
+
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
 FLOORS: Final[Mapping[str, int]] = MappingProxyType({"auth_pause_seconds": 300})

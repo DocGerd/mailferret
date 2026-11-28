@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Final
 
-from mailferret.limits import Limits
-
-_MAX_MARGIN_SECONDS: Final = 5.0
+from mailferret.limits import DEADLINE_MARGIN_MAX_SECONDS, Limits
 
 
 class Deadline:
@@ -22,7 +19,7 @@ class Deadline:
     ) -> None:
         self._clock = clock
         self._end = clock() + seconds
-        self._margin = min(_MAX_MARGIN_SECONDS, seconds / 4) if margin is None else margin
+        self._margin = min(DEADLINE_MARGIN_MAX_SECONDS, seconds / 4) if margin is None else margin
 
     @classmethod
     def from_limits(cls, limits: Limits, clock: Callable[[], float] = time.monotonic) -> Deadline:

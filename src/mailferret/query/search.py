@@ -211,20 +211,21 @@ def search(
 ) -> SearchPage:
     """One page of ``request`` in its folder; read-only (EXAMINE, SEARCH/SORT, FETCH PEEK).
 
-    ``account`` only binds the cursor. Input bounds (`L-15`, `L-23`, `L-24`, the cursor) are
-    checked before the first command.
+    ``account`` only binds the cursor. Input bounds (`L-15`, `L-23`, `L-24`, the cursor's
+    size and shape) are checked before the first command; its binding, once the folder is open.
     """
     limits = limits or Limits()
     deadline = deadline or Deadline.from_limits(limits)
     page_size = _page_size(request, limits)
     built = build_criteria(request.filters, rules, limits)
+    post = PostFilter(built, rules, limits)
     span = window_span(limits)
     order = Order(request.sort, request.reverse)
+    unpacked = cursors.unpack(request.cursor, span) if request.cursor is not None else None
     folder = resolve_folder(session, request.folder, limits)
     info = open_folder(session, folder, limits)
     bound = cursors.binding(account, info.name, info.uidvalidity, order, request.filters)
-    start = cursors.decode(request.cursor, bound, span) if request.cursor is not None else None
-    post = PostFilter(built, rules, limits)
+    start = cursors.claim(unpacked, bound) if unpacked is not None else None
     scan = _Scan(session, info, built, post, order, page_size, limits, deadline)
     if not session.capabilities.sort and not order.is_default:
         scan.notes.append(Note("sort_unavailable"))
