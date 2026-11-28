@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import tracemalloc
+
 import pytest
 
 from mailferret.content.css import (
@@ -501,3 +503,26 @@ def test_selectors_are_stored_only_in_one_of_the_supported_forms() -> None:
         ignored = parse_stylesheet(f"{selector}{{font-size:0}}")
         for tag, classes, ident in (("b", ["a", "b", "x"], "x"), ("div", ["x"], None)):
             assert ignored.style_for(tag, classes, ident).tiny is None, selector
+
+
+LONG_TOKENS = {
+    "url_opens": "background:" + "url(" * 50_000,
+    "url_escapes": "background:url(" + (BACKSLASH + "a") * 50_000,
+    "double_quote": 'content:"' + "a" * 200_000,
+    "single_quote": "content:'" + "a" * 200_000,
+    "ident": "a" * 200_000 + ":b",
+    "escaped_ident": (BACKSLASH + "61") * 50_000 + ":b",
+}
+
+
+@pytest.mark.parametrize("name", sorted(LONG_TOKENS))
+def test_a_long_token_needs_no_regex_stack(name: str) -> None:
+    css = f".a{{{LONG_TOKENS[name]}}}"
+    tracemalloc.start()
+    try:
+        parse_stylesheet(css)
+        parse_declarations(LONG_TOKENS[name])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * len(css), (len(css), peak)
