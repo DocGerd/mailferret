@@ -21,7 +21,7 @@ from mailferret.query import cursor as cursors
 from mailferret.query.criteria import BuiltCriteria, SearchFilters, build_criteria
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
-from mailferret.query.fetch import fetch_batched
+from mailferret.query.fetch import batch_size, fetch_batched
 from mailferret.query.folders import OpenFolder, open_folder, resolve_folder
 from mailferret.query.postfilter import PostFilter, Verdict
 from mailferret.query.scan import Order, SortKey, window_uids
@@ -211,7 +211,7 @@ def search(
 ) -> SearchPage:
     """One page of ``request`` in its folder; read-only (EXAMINE, SEARCH/SORT, FETCH PEEK).
 
-    ``account`` only binds the cursor. Input bounds (`L-15`, `L-23`, `L-24`, the cursor's
+    ``account`` only binds the cursor. Input bounds (`L-15`, `L-23`, `L-24`, `L-26`, the cursor's
     size and shape) are checked before the first command; its binding, once the folder is open.
     """
     limits = limits or Limits()
@@ -219,6 +219,8 @@ def search(
     page_size = _page_size(request, limits)
     built = build_criteria(request.filters, rules, limits)
     post = PostFilter(built, rules, limits)
+    if batch_size(limits, None) == 0 or (post.active and post.chunk == 0):
+        raise QueryError("limit_exceeded", "L-26")
     span = window_span(limits)
     order = Order(request.sort, request.reverse)
     unpacked = cursors.unpack(request.cursor, span) if request.cursor is not None else None
