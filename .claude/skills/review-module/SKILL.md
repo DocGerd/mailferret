@@ -11,6 +11,7 @@ Review gate for: $ARGUMENTS
    - `mf-reviewer`
    - `mf-security-reviewer`
 3. Each agent posts its own review on that head SHA, one inline thread per finding, and returns the review URL, its findings and its verdict. Do not post for them.
-4. Report a table: `severity | source | path:line | finding`, plus both verdicts and review URLs.
+4. Run this skill inside the PR's shepherd agent, not the main session. The shepherd sends fixes to an implementer, re-verifies with the same reviewers, and merges once the gate passes.
+5. Hand back at most 5 lines: both verdicts, review URLs, open threads, or a decision the user must make.
 
 The gate passes only when every thread is fixed or explicitly answered and resolved, and both verdicts are approve on the latest commit. Fixes go to a fresh `mf-implementer`; re-run this skill after them.
