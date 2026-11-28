@@ -139,6 +139,23 @@ def test_an_oddly_named_attempt_file_counts_as_a_rejection(tmp_path: Path) -> No
     assert AuthMarkers(data).blocked(key_for()) == "rejected"
 
 
+@pytest.mark.parametrize(
+    "middle", ["0001", "01", "+1", " 1", "1 ", "٢", "1000000000000", "1" + "0" * 20]
+)
+def test_a_non_canonical_generation_name_blocks_and_no_second_claim_wins(
+    tmp_path: Path, middle: str
+) -> None:
+    data = tmp_path / "data"
+    AuthMarkers(data).begin_attempt(key_for())
+    canonical = attempt_path(data, key_for(), 1)
+    odd = canonical.with_name(canonical.name.replace(".1.", f".{middle}."))
+    odd.write_bytes(_stamp(at=1.0))
+    other = AuthMarkers(data)
+    assert other.blocked(key_for()) == "rejected"
+    with pytest.raises(AuthFailed):
+        other.begin_attempt(key_for())
+
+
 def test_a_rejection_that_cannot_be_written_still_blocks_this_process(tmp_path: Path) -> None:
     blocker = tmp_path / "data"
     blocker.write_bytes(b"a file where the directory should be")
