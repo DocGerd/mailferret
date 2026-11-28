@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 from mailferret.aliases import AliasRules
 from mailferret.limits import MAX_CURSOR_CHARS, Limits
 from mailferret.query import QueryError, SearchFilters, SearchRequest, search
-from mailferret.query.cursor import Cursor, binding, decode, encode
+from mailferret.query.cursor import Cursor, binding, decode, encode, unpack
 from mailferret.query.windows import MAX_UID
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
@@ -186,3 +186,38 @@ def test_a_cursor_does_not_survive_a_uidvalidity_change(
         search(session, "work", SearchRequest("INBOX", page_size=5, cursor=page.next_cursor), RULES)
     assert err.value.code == "invalid_input"
     assert not [c for c in server.commands[before:] if c.sub in ("SEARCH", "SORT", "FETCH")]
+
+
+def _padded(size: int) -> str:
+    """A well-formed cursor whose JSON is padded with whitespace to ``size`` bytes."""
+    body = encode(GOOD, BOUND)
+    raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+    return base64.urlsafe_b64encode(raw + b" " * (size - len(raw))).decode().rstrip("=")
+
+
+AT_CAP = MAX_CURSOR_CHARS * 3 // 4
+OVER_CAP = AT_CAP + 1
+
+
+def test_the_cursor_cap_is_what_refuses_a_well_formed_cursor() -> None:
+    """T-14: a cursor valid in every other way is refused only for its length."""
+    assert len(_padded(AT_CAP)) == MAX_CURSOR_CHARS
+    assert len(_padded(OVER_CAP)) > MAX_CURSOR_CHARS
+    assert decode(_padded(AT_CAP), BOUND, SPAN) == GOOD
+    with pytest.raises(QueryError) as err:
+        decode(_padded(OVER_CAP), BOUND, SPAN)
+    assert err.value.code == "invalid_input"
+    with pytest.raises(QueryError):
+        unpack(_padded(OVER_CAP), SPAN)
+
+
+def test_a_padded_cursor_over_the_cap_costs_no_command(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    FakeMailbox({u: Msg(u) for u in range(1, 40)}).install(server)
+    session = opener(server)
+    before = len(server.commands)
+    with pytest.raises(QueryError) as err:
+        search(session, "work", SearchRequest("INBOX", cursor=_padded(OVER_CAP)), RULES)
+    assert err.value.code == "invalid_input"
+    assert len(server.commands) == before
