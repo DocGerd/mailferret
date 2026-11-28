@@ -14,7 +14,7 @@ import logging
 from typing import Final
 
 from mailferret.auth.errors import AuthFailed, LoginPaused
-from mailferret.auth.markers import AuthMarkers
+from mailferret.auth.markers import Attempt, AuthMarkers
 from mailferret.credentials import (
     CredentialBackend,
     CredentialError,
@@ -71,13 +71,13 @@ class PasswordAuth:
             raise AuthFailed("no_mechanism", account.account_id)
         if not caps.auth_plain and not (login.isascii() and _atom(login)):
             raise AuthFailed("needs_plain", account.account_id)
-        self._markers.begin_attempt(account)
+        attempt = self._markers.begin_attempt(account)
         try:
             self._send(session, account, backend, caps)
         except BaseException as exc:
-            self._settle(session, account, exc)
+            self._settle(session, attempt, exc)
             raise
-        self._markers.end_attempt(account)
+        self._markers.end_attempt(attempt)
         session.refresh_capabilities()
 
     def _send(
@@ -115,17 +115,18 @@ class PasswordAuth:
         if failure is not None:
             raise failure
 
-    def _settle(self, session: ReadOnlySession, account: EntryKey, exc: BaseException) -> None:
-        """Turn the attempt record into what the outcome calls for; unknown outcomes keep it."""
+    def _settle(self, session: ReadOnlySession, attempt: Attempt, exc: BaseException) -> None:
+        """Turn the claimed attempt into what the outcome calls for; unknown outcomes keep it."""
+        account = attempt.key
         if isinstance(exc, AuthFailed) and exc.reason == "rejected":
             if self._markers.record_rejected(account):
-                self._markers.end_attempt(account)
+                self._markers.end_attempt(attempt)
             _note("auth_rejected", account)
         elif isinstance(exc, SessionError) and session.login_sent:
-            if not isinstance(exc, LoginInputRefused):
-                self._markers.record_indeterminate(account)
+            if isinstance(exc, LoginInputRefused):
+                self._markers.end_attempt(attempt)
+            else:
+                self._markers.restamp(attempt)
                 _note("auth_indeterminate", account)
-                return
-            self._markers.end_attempt(account)
         elif isinstance(exc, SessionError | AuthFailed | CredentialError):
-            self._markers.end_attempt(account)
+            self._markers.end_attempt(attempt)
