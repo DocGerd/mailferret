@@ -203,7 +203,9 @@ class ReadOnlySession:
         aborted = isinstance(exc, imaplib.IMAP4.abort | IMAPClientAbortError)
         # Only a failure after the tagged completion was read leaves nothing of the response
         # unread; before it, the rest of the response would be taken for the next command's.
+        # imapclient's parser recurses on nested lists: a deep BODYSTRUCTURE raises RecursionError
+        # after the whole response was read, which leaves the session as it was.
         kept = (not sent and not aborted) or (
-            isinstance(exc, ProtocolError) and completion is not None
+            isinstance(exc, ProtocolError | RecursionError) and completion is not None
         )
         return ServerError(session_usable=kept)
