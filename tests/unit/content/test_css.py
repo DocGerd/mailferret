@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from mailferret.content.css import (
@@ -15,6 +13,7 @@ from mailferret.content.css import (
     preprocess,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
+from tests.unit.content.timing import assert_scales_linearly
 
 CR, LF, FF, NUL, REPLACEMENT = chr(13), chr(10), chr(12), chr(0), chr(0xFFFD)
 BACKSLASH = chr(92)
@@ -93,17 +92,20 @@ def test_cr_separated_inline_display_none() -> None:
 
 
 def test_preprocessing_and_name_scan_are_linear() -> None:
-    cases = [
-        (BACKSLASH + "75" + CR) * 200_000,
-        "a" * 1_000_000,
-        BACKSLASH + "75" * 400_000,
-        (BACKSLASH + "75rl(") * 150_000,
+    builders = [
+        lambda n: (BACKSLASH + "75" + CR) * n,
+        lambda n: "a" * (5 * n),
+        lambda n: BACKSLASH + "75" * (2 * n),
+        lambda n: (BACKSLASH + "75rl(") * (3 * n // 4),
     ]
-    started = time.monotonic()
-    for css in cases:
-        parse_declarations(css)
-        parse_stylesheet(f"x{{{css}}}")
-    assert time.monotonic() - started < 3.0
+
+    def scan(n: int) -> None:
+        for build in builders:
+            css = build(n)
+            parse_declarations(css)
+            parse_stylesheet(f"x{{{css}}}")
+
+    assert_scales_linearly(scan, 50_000, 200_000)
 
 
 def _tiny(css: str) -> Flag | None:
@@ -234,12 +236,14 @@ def test_constant_math_functions(css: str, expected: Flag) -> None:
 
 
 def test_nested_math_is_bounded_and_fails_closed() -> None:
-    started = time.monotonic()
-    deep = "font-size:" + "calc(" * 200_000 + "12px" + ")" * 200_000
-    assert _tiny(deep) is Flag.ON
-    flat = "font-size:calc(" + "1px + " * 200_000 + "1px)"
-    assert _tiny(flat) is Flag.INHERIT
-    assert time.monotonic() - started < 3.0
+    assert _tiny("font-size:" + "calc(" * 200_000 + "12px" + ")" * 200_000) is Flag.ON
+    assert _tiny("font-size:calc(" + "1px + " * 200_000 + "1px)") is Flag.INHERIT
+
+    def evaluate_math(n: int) -> None:
+        _tiny("font-size:" + "calc(" * n + "12px" + ")" * n)
+        _tiny("font-size:calc(" + "1px + " * n + "1px)")
+
+    assert_scales_linearly(evaluate_math, 50_000, 200_000)
 
 
 def test_opacity_and_offsets_accept_exponents_and_math() -> None:
@@ -475,11 +479,12 @@ def test_specificity_importance_and_style_elements() -> None:
 
 
 def test_a_key_with_many_rules_stays_cheap_and_keeps_the_last_effect() -> None:
-    started = time.monotonic()
-    sheet = parse_stylesheet(".g{font-size:14px}" + ".f{color:red}" * 50_000 + ".f{font-size:0}")
-    for _ in range(20_000):
-        assert sheet.style_for("b", ["g", "f"], None).tiny is Flag.ON
-    assert time.monotonic() - started < 3.0
+    def work(n: int) -> None:
+        sheet = parse_stylesheet(".g{font-size:14px}" + ".f{color:red}" * n + ".f{font-size:0}")
+        for _ in range(n // 2):
+            assert sheet.style_for("b", ["g", "f"], None).tiny is Flag.ON
+
+    assert_scales_linearly(work, 12_500, 50_000)
 
 
 def test_selectors_are_stored_only_in_one_of_the_supported_forms() -> None:
