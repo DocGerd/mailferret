@@ -45,10 +45,10 @@ class AuthFailed(AuthError):
 
 
 class LoginPaused(AuthError):
-    """An earlier login got no answer: no new one is sent until the time box ends (T-16)."""
+    """A login is in flight or got no answer: no new one is sent until the time box ends (T-16)."""
 
     code = "server_error"
-    message = "an earlier login attempt got no answer; no new login is sent for a while"
+    message = "a login attempt is in progress or got no answer; no new login is sent for a while"
 
 
 class AttemptNotRecorded(AuthError):

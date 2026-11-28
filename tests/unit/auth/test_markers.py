@@ -208,6 +208,9 @@ def test_the_pause_can_be_raised_but_never_lowered(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
     AuthMarkers(data, clock).begin_attempt(key_for())
+    clock.now += 5
+    assert AuthMarkers(data, clock, pause_seconds=1).blocked(key_for()) == "indeterminate"
+    assert AuthMarkers(data, clock, pause_seconds=0).blocked(key_for()) == "indeterminate"
     clock.now += PAUSE_SECONDS
     assert AuthMarkers(data, clock, pause_seconds=1).blocked(key_for()) is None
     assert AuthMarkers(data, clock, pause_seconds=PAUSE_SECONDS + 60).blocked(key_for())
@@ -381,3 +384,55 @@ def test_an_old_owner_never_ends_or_restamps_a_newer_attempt(tmp_path: Path) -> 
     assert markers.blocked(key_for()) == "indeterminate"
     markers.end_attempt(new)
     assert markers.blocked(key_for()) is None
+
+
+def test_a_rejection_that_cannot_be_written_is_adopted_from_the_own_attempt_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk takes no new file, but a rename needs no space."""
+    clock = Clock()
+    data = tmp_path / "data"
+    markers = AuthMarkers(data, clock)
+    attempt = markers.begin_attempt(key_for())
+    real = AuthMarkers._publish
+
+    def full(self: AuthMarkers, path: Path, payload: bytes) -> bool:
+        return False if path.name.startswith("auth-failed-") else real(self, path, payload)
+
+    monkeypatch.setattr(AuthMarkers, "_publish", full)
+    assert markers.record_rejected(key_for(), attempt) is True
+    monkeypatch.undo()
+    assert rejection_path(data, key_for()).exists()
+    assert not attempt_path(data, key_for(), 1).exists()
+    markers.end_attempt(attempt)
+    clock.now += 100 * PAUSE_SECONDS
+    assert AuthMarkers(data, clock).blocked(key_for()) == "rejected"
+    with pytest.raises(AuthFailed):
+        AuthMarkers(data, clock).begin_attempt(key_for())
+
+
+def test_a_foreign_attempt_file_is_never_adopted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    old = AuthMarkers(data, clock).begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
+    new = AuthMarkers(data, clock).begin_attempt(key_for())
+    forged = type(old)(old.key, new.generation, old.nonce)
+    monkeypatch.setattr(AuthMarkers, "_publish", lambda *args: False)
+    markers = AuthMarkers(data, clock)
+    assert markers.record_rejected(key_for(), forged) is False
+    assert attempt_path(data, key_for(), new.generation).exists()
+    assert not rejection_path(data, key_for()).exists()
+
+
+def test_a_rejection_that_cannot_be_written_or_adopted_stays_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markers = AuthMarkers(tmp_path / "data")
+    attempt = markers.begin_attempt(key_for())
+    monkeypatch.setattr(AuthMarkers, "_publish", lambda *args: False)
+    monkeypatch.setattr(os, "replace", lambda *args: (_ for _ in ()).throw(OSError("full")))
+    assert markers.record_rejected(key_for(), attempt) is False
+    assert markers.blocked(key_for()) == "rejected"
