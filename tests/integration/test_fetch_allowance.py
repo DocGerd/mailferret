@@ -52,7 +52,7 @@ def _named_parts(count: int, name_chars: int) -> bytes:
 def _envelope_literals() -> bytes:
     to = ", ".join(f'"Näme {i} ü" <u{i}@example.com>' for i in range(60))
     return (
-        "From: Jörg Müller <j@example.com>\r\n"
+        "From: Ünï Çödé <j@example.com>\r\n"
         f"To: {to}\r\n"
         "Subject: Grüße\r\n aus München\r\n\r\nbody\r\n"
     ).encode()

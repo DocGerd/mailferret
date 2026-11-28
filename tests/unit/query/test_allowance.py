@@ -12,7 +12,7 @@ from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
 
 RECIPIENTS = 100
-NAME = "Jörg Müller".encode()
+NAME = "Ünï Çödé".encode()
 EXAMINED = "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK done\r\n"
 
 
