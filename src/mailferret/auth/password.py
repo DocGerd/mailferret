@@ -119,7 +119,7 @@ class PasswordAuth:
         """Turn the claimed attempt into what the outcome calls for; unknown outcomes keep it."""
         account = attempt.key
         if isinstance(exc, AuthFailed) and exc.reason == "rejected":
-            if self._markers.record_rejected(account):
+            if self._markers.record_rejected(account, attempt):
                 self._markers.end_attempt(attempt)
             _note("auth_rejected", account)
         elif isinstance(exc, SessionError) and session.login_sent:

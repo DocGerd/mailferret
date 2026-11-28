@@ -127,14 +127,31 @@ class AuthMarkers:
         """No tagged answer: the pause runs from now."""
         self._finish(attempt, ended=False)
 
-    def record_rejected(self, key: EntryKey) -> bool:
-        """Persist a rejection; ``False``: only this process knows, the claim stays."""
+    def record_rejected(self, key: EntryKey, attempt: Attempt | None = None) -> bool:
+        """Persist a rejection; ``False``: only this process knows, the claim stays.
+
+        When the new file cannot be written (a full disk), the owner's own attempt file is
+        renamed onto the rejection path instead: a rename needs no free space.
+        """
         payload = self._payload(key, "", ended=False)
         if self._publish(rejection_path(self._dir, key), payload):
+            return True
+        if attempt is not None and self._adopt(attempt):
             return True
         with self._lock:
             self._unwritten.add(key.username)
         return False
+
+    def _adopt(self, attempt: Attempt) -> bool:
+        path = attempt_path(self._dir, attempt.key, attempt.generation)
+        body = self._read(path, attempt.key)
+        if not isinstance(body, dict) or body.get("nonce") != attempt.nonce:
+            return False
+        try:
+            os.replace(path, rejection_path(self._dir, attempt.key))
+        except OSError:
+            return False
+        return True
 
     def clear(self, key: EntryKey) -> None:
         """For `auth set`, `setup` and `auth retry`; raises ``OSError`` if a file stays."""

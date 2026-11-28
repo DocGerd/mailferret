@@ -235,21 +235,45 @@ def test_an_unwritable_data_directory_sends_no_login_from_any_process(make_rig: 
     assert rig.backend.gets == 0
 
 
-def test_a_rejection_that_cannot_be_persisted_is_still_one_login_across_processes(
+def test_a_rejection_that_cannot_be_written_is_still_permanent_across_processes(
     make_rig: Maker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The attempt record, written before the line left, holds the other processes back."""
+    """The attempt file is renamed onto the rejection path when no new file can be written."""
     rig = make_rig()
     rig.server.on("LOGIN", ["{tag} NO rejected\r\n"])
     real = AuthMarkers._publish
 
-    def refuse_rejections(self: AuthMarkers, path: Path, payload: bytes) -> bool:
+    def full(self: AuthMarkers, path: Path, payload: bytes) -> bool:
         return False if path.name.startswith("auth-failed-") else real(self, path, payload)
 
-    monkeypatch.setattr(AuthMarkers, "_publish", refuse_rejections)
+    monkeypatch.setattr(AuthMarkers, "_publish", full)
     with pytest.raises(AuthFailed) as first:
         rig.pool().call(lambda s: s.noop())
     assert first.value.reason == "rejected"
+    monkeypatch.undo()
+    for _ in range(3):
+        with pytest.raises(AuthFailed) as again:
+            rig.pool().call(lambda s: s.noop())
+        assert again.value.reason == "blocked"
+    assert (rig.server.connections, logins(rig.server)) == (1, 1)
+    assert len(_marker_files(rig)) == 1
+
+
+def test_a_rejection_that_cannot_be_persisted_at_all_is_one_login_for_the_window(
+    make_rig: Maker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither a new file nor the rename works: the claim still holds the others back."""
+    rig = make_rig()
+    rig.server.on("LOGIN", ["{tag} NO rejected\r\n"])
+    real = AuthMarkers._publish
+
+    def full(self: AuthMarkers, path: Path, payload: bytes) -> bool:
+        return False if path.name.startswith("auth-failed-") else real(self, path, payload)
+
+    monkeypatch.setattr(AuthMarkers, "_publish", full)
+    monkeypatch.setattr(AuthMarkers, "_adopt", lambda *args: False)
+    with pytest.raises(AuthFailed):
+        rig.pool().call(lambda s: s.noop())
     for _ in range(3):
         with pytest.raises(LoginPaused):
             rig.pool().call(lambda s: s.noop())
