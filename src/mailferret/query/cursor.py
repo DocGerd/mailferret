@@ -1,9 +1,10 @@
 """The paging cursor: the current window and the position in it (A§2.6, T-14).
 
 A cursor comes back from the model, so it is untrusted: it is size-capped before decoding, every
-field is range-checked, and it is bound to the account, folder, UIDVALIDITY and search it was
-made for. The binding is a plain digest, not a MAC: it catches a cursor used for another search
-or account, and a forged one can only move within its own mailbox's UID range.
+field is range-checked (``unpack``, before any command), and it is bound to the account, folder,
+UIDVALIDITY and search it was made for (``claim``, once the folder is open). The binding is a
+plain digest, not a MAC: it catches a cursor used for another search or account, and a forged one
+can only move within its own mailbox's UID range.
 """
 
 from __future__ import annotations
@@ -15,10 +16,10 @@ import json
 from dataclasses import dataclass
 from typing import Final
 
+from mailferret.limits import MAX_CURSOR_CHARS
 from mailferret.query.errors import QueryError
 from mailferret.query.windows import MAX_UID
 
-MAX_CURSOR_CHARS: Final = 256
 _VERSION: Final = 1
 
 
@@ -57,8 +58,16 @@ def _uid(value: object, low: int = 0) -> int:
     return value
 
 
-def decode(text: str, bound: str, span: int) -> Cursor:
-    """The cursor ``text``, or ``QueryError`` if it is malformed, foreign or out of range."""
+@dataclass(frozen=True, slots=True)
+class Unpacked:
+    """A cursor that is well formed but not yet known to belong to this search."""
+
+    bound: str
+    cursor: Cursor
+
+
+def unpack(text: str, span: int) -> Unpacked:
+    """The shape of ``text`` (size, encoding, field ranges), checked without any server state."""
     if not text or len(text) > MAX_CURSOR_CHARS or not text.isascii():
         raise _invalid()
     try:
@@ -68,10 +77,22 @@ def decode(text: str, bound: str, span: int) -> Cursor:
         raise _invalid() from None
     if not isinstance(items, list) or len(items) != 7 or items[0] != _VERSION:
         raise _invalid()
-    if items[1] != bound:
+    if type(items[1]) is not str:
         raise _invalid()
     uidnext = _uid(items[2], 2)
     lo, hi, pos, last = _uid(items[3], 1), _uid(items[4], 1), _uid(items[5]), _uid(items[6])
     if not (lo <= hi < uidnext) or hi - lo + 1 > span or pos > hi - lo + 1 or last > hi:
         raise _invalid()
-    return Cursor(uidnext, lo, hi, pos, last)
+    return Unpacked(items[1], Cursor(uidnext, lo, hi, pos, last))
+
+
+def claim(unpacked: Unpacked, bound: str) -> Cursor:
+    """The cursor, if it was made for the search ``bound`` describes."""
+    if unpacked.bound != bound:
+        raise _invalid()
+    return unpacked.cursor
+
+
+def decode(text: str, bound: str, span: int) -> Cursor:
+    """The cursor ``text``, or ``QueryError`` if it is malformed, foreign or out of range."""
+    return claim(unpack(text, span), bound)

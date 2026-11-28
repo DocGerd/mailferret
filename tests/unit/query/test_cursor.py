@@ -11,9 +11,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from mailferret.aliases import AliasRules
-from mailferret.limits import Limits
+from mailferret.limits import MAX_CURSOR_CHARS, Limits
 from mailferret.query import QueryError, SearchFilters, SearchRequest, search
-from mailferret.query.cursor import MAX_CURSOR_CHARS, Cursor, binding, decode, encode
+from mailferret.query.cursor import Cursor, binding, decode, encode
 from mailferret.query.windows import MAX_UID
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
@@ -151,3 +151,38 @@ def test_a_cursor_over_a_narrower_window_than_the_limits_allow_is_refused(
             RULES,
             narrow,
         )
+
+
+def test_a_malformed_cursor_costs_no_command(server: FakeImapServer, opener: Opener) -> None:
+    """T-14: the cursor's size and shape are checked before LIST and EXAMINE."""
+    FakeMailbox({u: Msg(u) for u in range(1, 40)}).install(server)
+    session = opener(server)
+    forged = [
+        "a" * (MAX_CURSOR_CHARS + 1),
+        "!!!",
+        _forge([1, BOUND, 500, 100, 199, 7, 200]),
+        _forge([1, 7, 500, 100, 199, 7, 150]),
+    ]
+    for text in forged:
+        before = len(server.commands)
+        with pytest.raises(QueryError) as err:
+            search(session, "work", SearchRequest("INBOX", cursor=text), RULES)
+        assert err.value.code == "invalid_input"
+        assert len(server.commands) == before
+
+
+def test_a_cursor_does_not_survive_a_uidvalidity_change(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """T-14: UIDs of another UIDVALIDITY epoch name other messages."""
+    box = FakeMailbox({u: Msg(u) for u in range(1, 40)})
+    box.install(server)
+    session = opener(server)
+    page = search(session, "work", SearchRequest("INBOX", page_size=5), RULES)
+    assert page.next_cursor is not None
+    box.uidvalidity += 1
+    before = len(server.commands)
+    with pytest.raises(QueryError) as err:
+        search(session, "work", SearchRequest("INBOX", page_size=5, cursor=page.next_cursor), RULES)
+    assert err.value.code == "invalid_input"
+    assert not [c for c in server.commands[before:] if c.sub in ("SEARCH", "SORT", "FETCH")]
