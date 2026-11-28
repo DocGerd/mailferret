@@ -21,8 +21,8 @@ LINE_OVERHEAD_BYTES: Final = 424
 LIST_LINE_ALLOWANCE_BYTES: Final = 512
 
 # Line bytes (with their overhead) one fetched message is allowed in a FETCH response (L-32).
-# Measured in tests/integration/test_fetch_allowance.py: the corpus, a 256-part BODYSTRUCTURE and
-# an ENVELOPE with literals. Not a [limits] key.
+# Measured in tests/integration/test_fetch_allowance.py (the corpus, a 256-part BODYSTRUCTURE)
+# and tests/unit/query/test_allowance.py (an ENVELOPE of literals). Not a [limits] key.
 FETCH_LINE_ALLOWANCE_BYTES: Final = 96 * KIB
 
 # Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.

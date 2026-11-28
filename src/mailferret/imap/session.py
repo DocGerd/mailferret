@@ -135,7 +135,18 @@ class ReadOnlySession:
 
     def sort(self, sort_criteria: list[str], criteria: list[Any], charset: str = "UTF-8") -> Any:
         self._criteria(criteria)
-        return self._run(None, lambda c: c.sort(sort_criteria, criteria, charset))
+        return self._run(None, lambda c: self._sorted(c, sort_criteria, criteria, charset))
+
+    def _sorted(
+        self, client: Any, sort_criteria: list[str], criteria: list[Any], charset: str
+    ) -> Any:
+        try:
+            return client.sort(sort_criteria, criteria, charset)
+        except AttributeError:
+            # A server that answers OK without a SORT line (no match): imapclient splits None.
+            if self._imap.last_completion == "OK":
+                return []
+            raise
 
     def thread(self, algorithm: str, criteria: list[Any], charset: str = "UTF-8") -> Any:
         self._criteria(criteria)

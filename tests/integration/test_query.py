@@ -69,8 +69,9 @@ def seeded(greenmail: Greenmail) -> Greenmail:
         alice.create(FOLDER)
         for n in range(1, COUNT + 1):
             assert alice.append(FOLDER, "", None, _mail(n))[0] == "OK"  # type: ignore[arg-type]
+        bob.create(FOLDER)
         for message in committed()[:2]:
-            assert bob.append("INBOX", "", None, message.raw)[0] == "OK"  # type: ignore[arg-type]
+            assert bob.append(FOLDER, "", None, message.raw)[0] == "OK"  # type: ignore[arg-type]
     finally:
         alice.logout()
         bob.logout()
@@ -218,18 +219,18 @@ def test_no_search_sets_a_flag(seeded: Greenmail, alice: ReadOnlySession) -> Non
 def test_two_accounts_do_not_share_results_or_cursors(
     alice: ReadOnlySession, bob: ReadOnlySession
 ) -> None:
-    """T-14: a cursor made for one account is refused for the other, whatever the folder."""
-    mine = search(alice, ALICE, SearchRequest("INBOX", page_size=2), RULES)
+    """T-14: a cursor made for one account is refused for the other, same folder name or not."""
+    mine = search(alice, ALICE, SearchRequest(FOLDER, page_size=2), RULES)
     assert mine.next_cursor is not None
-    theirs = search(bob, BOB, SearchRequest("INBOX", page_size=2), RULES)
-    assert {h.uid for h in theirs.hits} <= {1, 2}
-    assert [f.name for f in list_folders(bob).folders] == ["INBOX"]
-    with pytest.raises(QueryError) as err:
-        search(bob, BOB, SearchRequest("INBOX", page_size=2, cursor=mine.next_cursor), RULES)
-    assert err.value.code == "invalid_input"
-    with pytest.raises(QueryError) as err:
-        search(bob, BOB, SearchRequest(FOLDER), RULES)
-    assert err.value.code == "not_found"
+    theirs = search(bob, BOB, SearchRequest(FOLDER, page_size=2), RULES)
+    assert sorted(h.uid for h in theirs.hits) == [1, 2] and theirs.next_cursor is None
+    assert [f.name for f in list_folders(bob).folders] == ["INBOX", FOLDER]
+    for folder in (FOLDER, "INBOX"):
+        request = SearchRequest(folder, page_size=2, cursor=mine.next_cursor)
+        with pytest.raises(QueryError) as err:
+            search(bob, BOB, request, RULES)
+        assert err.value.code == "invalid_input"
+    assert search(bob, BOB, SearchRequest("INBOX"), RULES).hits == ()
 
 
 def test_a_searching_session_survives_a_hostile_looking_folder_name(
