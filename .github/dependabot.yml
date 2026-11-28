@@ -4,11 +4,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      uv-minor-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
   - package-ecosystem: docker-compose
     directory: /tests/integration
     schedule:
       interval: weekly
+    groups:
+      compose-minor-patch:
+        update-types: [minor, patch]
