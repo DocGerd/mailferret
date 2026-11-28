@@ -28,7 +28,6 @@ from mailferret.query.scan import Order, SortKey, window_uids
 from mailferret.query.windows import window_below, window_span
 
 SUMMARY_ITEMS: Final = ["FLAGS", "INTERNALDATE", "RFC822.SIZE", "ENVELOPE"]
-_INCOMPLETE: Final = frozenset({"unreadable", "unusable_structure", "headers_truncated"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +155,7 @@ class _Scan:
                 batch = uids[index : index + max(1, min(self.post.chunk, room))]
                 verdicts, notes = self.post.evaluate(self.session, batch, self.deadline)
                 self.notes.extend(notes)
-                self.truncated = self.truncated or any(n.kind in _INCOMPLETE for n in notes)
+                self.truncated = self.truncated or bool(notes)
             else:
                 take = min(self.page_size - len(self.results), room)
                 verdicts = [Verdict(u, True) for u in uids[index : index + take]]

@@ -93,8 +93,11 @@ class PostFilter:
     def evaluate(
         self, session: ReadOnlySession, uids: list[int], deadline: Deadline | None
     ) -> tuple[list[Verdict], list[Note]]:
-        """One verdict per uid, in order; ``uids`` is at most ``chunk`` long. Never a "no" for a
-        candidate that was not looked at."""
+        """One verdict per uid, in order; ``uids`` is at most ``chunk`` long.
+
+        Never a "no" for a candidate that was not looked at. Every note is a cut or an unreadable
+        candidate: a caller treats any note as an incomplete scan.
+        """
         notes: list[Note] = []
         if self.chunk == 0:
             notes.append(Note("limit_exceeded", "L-26"))
@@ -130,10 +133,10 @@ class PostFilter:
             notes.append(Note("unreadable", uid=uid))
             return False
         resolution = resolve_alias(parse_header_block(block), self._rules, self._limits)
-        if resolution.alias is not None:
-            return matches(pattern, resolution.alias.address)
         if resolution.truncated:
             notes.append(Note("headers_truncated", uid=uid))
+        if resolution.alias is not None:
+            return matches(pattern, resolution.alias.address)
         return False
 
     def _has_attachment(self, uid: int, fields: dict[bytes, Any], notes: list[Note]) -> bool:
@@ -144,13 +147,18 @@ class PostFilter:
             return False
         if any(part.is_attachment for part in tree.parts):
             return True
-        if any(n.kind == "limit_exceeded" for n in tree.notes):
-            notes.append(Note("limit_exceeded", uid=uid, limit=_structure_limit(tree.notes)))
+        notes.extend(_cut_notes(uid, tree.notes))
         return False
 
 
-def _structure_limit(notes: Any) -> str | None:
-    for note in notes:
+def _cut_notes(uid: int, tree_notes: Any) -> list[Note]:
+    """What kept a structure walk from being complete: a limit, or a part that was dropped."""
+    out: list[Note] = []
+    for note in tree_notes:
         if note.kind == "limit_exceeded":
-            return str(note.limit) if note.limit else None
-    return None
+            found = Note("limit_exceeded", str(note.limit) if note.limit else None, uid)
+        else:
+            found = Note("unusable_structure", uid=uid)
+        if found not in out:
+            out.append(found)
+    return out
