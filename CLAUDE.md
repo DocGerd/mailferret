@@ -36,6 +36,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Dependencies: only the vetted table in `docs/research/library-survey.md`, including every transitive package that lands in `uv.lock` (runtime vs dev-only row). Runtime licenses permissive (MIT/BSD/Apache/PSF); dev-only tools may be MPL-2.0/LGPL (Hypothesis) if healthy. A new dependency needs vetting first.
 - Parallel tasks that each add dependencies conflict on `pyproject.toml`/`uv.lock`: merge one, then rebuild the other as a fresh PR (new branch from main, cherry-pick, `uv lock`) and have the same reviewers confirm it with `git range-diff`.
 - A PR whose CI failed because of a bug since fixed on main needs that same fresh branch; re-running CI reuses the old merge ref.
+- A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
 - Tests never touch a real mailbox. Integration tests use GreenMail; `/smoke-test` (manual, the user's own account) never runs in CI.
 
@@ -57,7 +58,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
   - `mf-docs-writer`: prose
 - Briefs give scope, a path allowlist, a definition of done, and ask for a concise summary.
 - Agents report in at most 5 lines (verdict, SHA/URL, blockers); details go in the PR body or thread replies.
-- One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session never relays review rounds.
+- One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session never relays review rounds. Shepherds run reviewers and fixers in the foreground; a subagent can't wait on its own background children and hands back early.
 - The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
