@@ -21,8 +21,9 @@ LINE_OVERHEAD_BYTES: Final = 424
 LIST_LINE_ALLOWANCE_BYTES: Final = 512
 
 # Line bytes (with their overhead) one fetched message is allowed in a FETCH response (L-32).
-# Proposed; to be re-measured on real mail in D5. Not a [limits] key.
-FETCH_LINE_ALLOWANCE_BYTES: Final = 32 * KIB
+# Measured in tests/integration/test_fetch_allowance.py: the corpus, a 256-part BODYSTRUCTURE and
+# an ENVELOPE with literals. Not a [limits] key.
+FETCH_LINE_ALLOWANCE_BYTES: Final = 96 * KIB
 
 # Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.
 MARKER_MAX_BYTES: Final = 4 * KIB
