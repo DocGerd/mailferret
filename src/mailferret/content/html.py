@@ -434,6 +434,15 @@ def _collect_sheet(root: Any) -> Sheet:
     return sheet
 
 
+def _is_depth_limit(entry: Any) -> bool:
+    """Whether a libxml2 error is the nesting limit.
+
+    Releases before 2.12 (the Windows wheels) report it as an internal error, so the message is
+    checked too.
+    """
+    return entry.type_name == "ERR_RESOURCE_LIMIT" or "excessive depth" in entry.message.lower()
+
+
 def _parse(source: str) -> tuple[Any, bool]:
     """Parse to a tree; the flag is set when libxml2 stopped at its nesting limit."""
     parser = etree.HTMLParser(
@@ -446,7 +455,7 @@ def _parse(source: str) -> tuple[Any, bool]:
         collect_ids=False,
     )
     root = etree.fromstring(source.encode("utf-8", errors="replace"), parser)
-    limited = any(entry.type_name == "ERR_RESOURCE_LIMIT" for entry in parser.error_log)
+    limited = any(_is_depth_limit(entry) for entry in parser.error_log)
     return root, limited
 
 

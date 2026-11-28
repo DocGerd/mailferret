@@ -5,6 +5,7 @@ import re
 import socket
 import time
 import unicodedata
+from collections.abc import Callable
 from email import message_from_bytes
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from mailferret.content.html import (
 from mailferret.content.invisible import strip_format, strip_invisible
 from mailferret.limits import Limits
 from tests.fixtures import corpus
+from tests.unit.content.timing import assert_scales_linearly
 
 FIXTURES = {f.name: f for f in corpus.committed()}
 CANARY = corpus.CANARY
@@ -1330,38 +1332,38 @@ def test_each_control_is_replaced(char: str) -> None:
     assert char not in strip_body_text(f"x{char}y").text
 
 
-ADVERSARIAL_CSS = {
-    "unclosed_comments": "/*a" * 400_000,
-    "unclosed_comment_tail": "a:b;" * 100_000 + "/*a" * 200_000,
-    "star_runs": "/*" + "*" * 1_000_000,
-    "digits": "font-size:" + "1" * 1_000_000,
-    "dots": "font-size:" + "1." * 400_000 + "x",
-    "paren_runs": "color:rgb(" + "(" * 1_000_000,
-    "close_parens": "background:" + ") " * 400_000,
-    "spaces_in_parens": "background:#fff " + "( " * 300_000 + "red",
-    "rgb_digits": "color:rgb(" + "1," * 300_000 + ")",
-    "escapes": "color:" + "\\" * 500_000,
-    "semicolons": ";" * 1_000_000,
-    "colons": ":" * 1_000_000,
-    "url_opens": "background:" + "url(" * 300_000,
-    "url_quotes": 'background:url(a"b);' * 60_000,
-    "url_escaped_names": "\\75rl(" * 150_000,
-    "important_runs": "color:red " + "! " * 400_000 + "important",
+# name: (builder of the css for a size n, the full size); the test also runs a quarter of it
+ADVERSARIAL_CSS: dict[str, tuple[Callable[[int], str], int]] = {
+    "unclosed_comments": (lambda n: "/*a" * n, 400_000),
+    "unclosed_comment_tail": (lambda n: "a:b;" * (n // 2) + "/*a" * n, 200_000),
+    "star_runs": (lambda n: "/*" + "*" * n, 1_000_000),
+    "digits": (lambda n: "font-size:" + "1" * n, 1_000_000),
+    "dots": (lambda n: "font-size:" + "1." * n + "x", 400_000),
+    "paren_runs": (lambda n: "color:rgb(" + "(" * n, 1_000_000),
+    "close_parens": (lambda n: "background:" + ") " * n, 400_000),
+    "spaces_in_parens": (lambda n: "background:#fff " + "( " * n + "red", 300_000),
+    "rgb_digits": (lambda n: "color:rgb(" + "1," * n + ")", 300_000),
+    "escapes": (lambda n: "color:" + "\\" * n, 500_000),
+    "semicolons": (lambda n: ";" * n, 1_000_000),
+    "colons": (lambda n: ":" * n, 1_000_000),
+    "url_opens": (lambda n: "background:" + "url(" * n, 300_000),
+    "url_quotes": (lambda n: 'background:url(a"b);' * n, 60_000),
+    "url_escaped_names": (lambda n: "\\75rl(" * n, 150_000),
+    "important_runs": (lambda n: "color:red " + "! " * n + "important", 400_000),
 }
 
 
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL_CSS))
 def test_adversarial_css_is_linear(name: str) -> None:
-    css = ADVERSARIAL_CSS[name]
-    documents = (
-        f'<span style="{css}">{CANARY}</span>',
-        f"<style>.a{{{css}}}</style><p class=a>{CANARY}</p>",
-        f"<style>{css}</style>{CANARY}",
-    )
-    started = time.monotonic()
-    for document in documents:
-        html_to_text(document)
-    assert time.monotonic() - started < 1.0
+    build, full = ADVERSARIAL_CSS[name]
+
+    def convert(n: int) -> None:
+        css = build(n)
+        html_to_text(f'<span style="{css}">{CANARY}</span>')
+        html_to_text(f"<style>.a{{{css}}}</style><p class=a>{CANARY}</p>")
+        html_to_text(f"<style>{css}</style>{CANARY}")
+
+    assert_scales_linearly(convert, full // 4, full)
 
 
 def test_unclosed_comment_fails_closed() -> None:
@@ -1440,3 +1442,17 @@ def test_variation_selectors_are_stripped() -> None:
     assert strip_invisible(f"{heart}{vs16} ok") == (f"{heart}{vs16} ok", False)
     assert strip_invisible(f" {vs16}x")[0] == " x"
     assert strip_format(f"a{hidden}b") == (f"a{hidden}b", False)
+
+
+def test_nesting_limit_is_recognised_from_older_libxml2_error_types() -> None:
+    from types import SimpleNamespace
+
+    def entry(type_name: str, message: str) -> SimpleNamespace:
+        return SimpleNamespace(type_name=type_name, message=message)
+
+    depth = "Excessive depth in document: 256 use XML_PARSE_HUGE option"
+    assert html_module._is_depth_limit(entry("ERR_RESOURCE_LIMIT", depth))
+    assert html_module._is_depth_limit(entry("ERR_INTERNAL_ERROR", depth))  # libxml2 before 2.12
+    assert html_module._is_depth_limit(entry("ERR_RESOURCE_LIMIT", "something else"))
+    assert not html_module._is_depth_limit(entry("ERR_INTERNAL_ERROR", "Memory allocation failed"))
+    assert not html_module._is_depth_limit(entry("ERR_TAG_NAME_MISMATCH", "Opening and ending"))
