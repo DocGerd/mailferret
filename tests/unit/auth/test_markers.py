@@ -1,4 +1,4 @@
-"""T-16: the persistent and time-boxed markers (file format, expiry, fail-closed reads)."""
+"""T-16: the persistent and time-boxed markers (claims, expiry, fail-closed reads, races)."""
 
 from __future__ import annotations
 
@@ -6,17 +6,25 @@ import json
 import os
 import stat
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from mailferret.auth import AttemptNotRecorded, AuthMarkers, marker_path
-from mailferret.auth.markers import MarkerKind
+from mailferret.auth import (
+    AttemptNotRecorded,
+    AuthFailed,
+    AuthMarkers,
+    LoginPaused,
+    attempt_path,
+    rejection_path,
+)
+from mailferret.auth.markers import Held
 from mailferret.limits import FLOORS
 from tests.unit.auth.conftest import key_for
 
 PAUSE_SECONDS = FLOORS["auth_pause_seconds"]
-USER = b'"username": "user@example.com@127.0.0.1"'
+USER = key_for().username
 
 
 class Clock:
@@ -25,6 +33,10 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+def _stamp(**fields: object) -> bytes:
+    return json.dumps({"username": USER, "nonce": "n", "ended": False, **fields}).encode()
 
 
 def test_no_marker_means_not_blocked(tmp_path: Path) -> None:
@@ -38,10 +50,9 @@ def test_a_rejection_persists_for_every_process_and_never_expires(tmp_path: Path
     assert AuthMarkers(tmp_path / "data", clock).blocked(key_for()) == "rejected"
 
 
-def test_an_indeterminate_marker_blocks_for_the_time_box_only(tmp_path: Path) -> None:
+def test_an_attempt_blocks_for_the_time_box_only(tmp_path: Path) -> None:
     clock = Clock()
-    markers = AuthMarkers(tmp_path / "data", clock)
-    markers.record_indeterminate(key_for())
+    AuthMarkers(tmp_path / "data", clock).begin_attempt(key_for())
     other = AuthMarkers(tmp_path / "data", clock)
     assert other.blocked(key_for()) == "indeterminate"
     clock.now += PAUSE_SECONDS - 1
@@ -53,51 +64,78 @@ def test_an_indeterminate_marker_blocks_for_the_time_box_only(tmp_path: Path) ->
 def test_a_marker_is_per_login_and_host(tmp_path: Path) -> None:
     markers = AuthMarkers(tmp_path / "data")
     markers.record_rejected(key_for())
-    assert markers.blocked(key_for("other@example.com")) is None
+    markers.begin_attempt(key_for("other@example.com"))
+    assert markers.blocked(key_for("third@example.com")) is None
 
 
-def test_the_file_name_is_hashed_and_holds_no_secret(tmp_path: Path) -> None:
-    markers = AuthMarkers(tmp_path / "data")
+def test_the_file_names_are_hashed_and_hold_no_secret(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    markers = AuthMarkers(data)
+    attempt = markers.begin_attempt(key_for())
     markers.record_rejected(key_for())
-    path = marker_path(tmp_path / "data", key_for())
-    assert "user" not in path.name
-    assert json.loads(path.read_bytes())["username"] == key_for().username
-    assert [p.name for p in path.parent.iterdir()] == [path.name]
+    names = sorted(p.name for p in data.iterdir())
+    assert names == sorted(
+        [rejection_path(data, key_for()).name, attempt_path(data, key_for(), 1).name]
+    )
+    assert not any("user" in name for name in names)
+    assert json.loads(rejection_path(data, key_for()).read_bytes())["username"] == USER
+    assert attempt.generation == 1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
-def test_the_file_is_private(tmp_path: Path) -> None:
-    AuthMarkers(tmp_path / "data").record_rejected(key_for())
-    mode = stat.S_IMODE(os.stat(marker_path(tmp_path / "data", key_for())).st_mode)
-    assert mode == 0o600
+def test_the_files_are_private(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    markers = AuthMarkers(data)
+    markers.begin_attempt(key_for())
+    markers.record_rejected(key_for())
+    for path in (rejection_path(data, key_for()), attempt_path(data, key_for(), 1)):
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
-@pytest.mark.parametrize(
-    "content",
-    [
-        b"",
-        b"not json",
-        b"[1, 2]",
-        b'{"username": "someone@else", "kind": "indeterminate", "at": 1}',
-        b'{"username": "user@example.com@127.0.0.1", "kind": "indeterminate"}',
-        b'{"username": "user@example.com@127.0.0.1", "kind": "indeterminate", "at": "x"}',
-        b"{" + USER + b', "kind": "indeterminate", "at": NaN}',
-        b"{" + USER + b', "kind": "indeterminate", "at": Infinity}',
-        b"{" + USER + b', "kind": "indeterminate", "at": -Infinity}',
-        b"{" + USER + b', "kind": "indeterminate", "at": 1e308}',
-        b"{" + USER + b', "kind": "indeterminate", "at": -5}',
-        b"{" + USER + b', "kind": "indeterminate", "at": true}',
-        b"[" * 4000,
-        b"x" * 5000,
-    ],
-)
-@pytest.mark.parametrize("kind", ["rejected", "indeterminate"])
-def test_an_unreadable_or_corrupt_marker_counts_as_present(
-    tmp_path: Path, content: bytes, kind: MarkerKind
+CORRUPT = [
+    b"",
+    b"not json",
+    b"[1, 2]",
+    b'{"username": "someone@else", "at": 1}',
+    b'{"username": "' + USER.encode() + b'"}',
+    b'{"username": "' + USER.encode() + b'", "at": "x"}',
+    b'{"username": "' + USER.encode() + b'", "at": NaN}',
+    b'{"username": "' + USER.encode() + b'", "at": Infinity}',
+    b'{"username": "' + USER.encode() + b'", "at": -Infinity}',
+    b'{"username": "' + USER.encode() + b'", "at": 1e308}',
+    b'{"username": "' + USER.encode() + b'", "at": -5}',
+    b'{"username": "' + USER.encode() + b'", "at": true}',
+    b"[" * 4000,
+    b"x" * 5000,
+]
+
+
+@pytest.mark.parametrize("content", CORRUPT)
+def test_an_unreadable_or_corrupt_attempt_file_counts_as_a_rejection(
+    tmp_path: Path, content: bytes
 ) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    marker_path(data, key_for(), kind).write_bytes(content)
+    attempt_path(data, key_for(), 1).write_bytes(content)
+    assert AuthMarkers(data).blocked(key_for()) == "rejected"
+    with pytest.raises(AuthFailed):
+        AuthMarkers(data).begin_attempt(key_for())
+
+
+def test_a_corrupt_rejection_file_counts_as_a_rejection(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    rejection_path(data, key_for()).write_bytes(b"garbage")
+    assert AuthMarkers(data).blocked(key_for()) == "rejected"
+
+
+def test_an_oddly_named_attempt_file_counts_as_a_rejection(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    AuthMarkers(data).begin_attempt(key_for())
+    odd = attempt_path(data, key_for(), 1).with_name(
+        attempt_path(data, key_for(), 1).name.replace(".1.", ".x.")
+    )
+    odd.write_bytes(b"{}")
     assert AuthMarkers(data).blocked(key_for()) == "rejected"
 
 
@@ -107,6 +145,8 @@ def test_a_rejection_that_cannot_be_written_still_blocks_this_process(tmp_path: 
     markers = AuthMarkers(blocker)
     assert markers.record_rejected(key_for()) is False
     assert markers.blocked(key_for()) == "rejected"
+    with pytest.raises(AuthFailed):
+        markers.begin_attempt(key_for())
 
 
 def test_an_attempt_that_cannot_be_recorded_is_refused(tmp_path: Path) -> None:
@@ -117,33 +157,44 @@ def test_an_attempt_that_cannot_be_recorded_is_refused(tmp_path: Path) -> None:
     assert AuthMarkers(blocker).blocked(key_for()) is None
 
 
-def test_an_attempt_record_blocks_every_process_until_it_is_ended_or_expires(
-    tmp_path: Path,
-) -> None:
+def test_an_attempt_blocks_every_process_until_it_is_ended_or_expires(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
-    AuthMarkers(data, clock).begin_attempt(key_for())
+    attempt = AuthMarkers(data, clock).begin_attempt(key_for())
     other = AuthMarkers(data, clock)
     assert other.blocked(key_for()) == "indeterminate"
-    other.end_attempt(key_for())
+    with pytest.raises(LoginPaused):
+        other.begin_attempt(key_for())
+    other.end_attempt(attempt)
     assert AuthMarkers(data, clock).blocked(key_for()) is None
-    other.begin_attempt(key_for())
+    second = other.begin_attempt(key_for())
+    assert second.generation == 2
     clock.now += PAUSE_SECONDS
     assert AuthMarkers(data, clock).blocked(key_for()) is None
 
 
+def test_a_restamp_restarts_the_pause(tmp_path: Path) -> None:
+    clock = Clock()
+    markers = AuthMarkers(tmp_path / "data", clock)
+    attempt = markers.begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS - 1
+    markers.restamp(attempt)
+    clock.now += PAUSE_SECONDS - 1
+    assert markers.blocked(key_for()) == "indeterminate"
+
+
 def test_ending_an_attempt_never_removes_a_rejection(tmp_path: Path) -> None:
     markers = AuthMarkers(tmp_path / "data")
-    markers.begin_attempt(key_for())
+    attempt = markers.begin_attempt(key_for())
     markers.record_rejected(key_for())
-    markers.end_attempt(key_for())
+    markers.end_attempt(attempt)
     assert AuthMarkers(tmp_path / "data").blocked(key_for()) == "rejected"
 
 
 def test_a_stamp_in_the_future_stays_in_force_until_it_ages_out(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
-    AuthMarkers(data, clock).record_indeterminate(key_for())
+    AuthMarkers(data, clock).begin_attempt(key_for())
     clock.now -= 10_000
     markers = AuthMarkers(data, clock)
     assert markers.blocked(key_for()) == "indeterminate"
@@ -156,88 +207,177 @@ def test_a_stamp_in_the_future_stays_in_force_until_it_ages_out(tmp_path: Path) 
 def test_the_pause_can_be_raised_but_never_lowered(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
-    AuthMarkers(data, clock).record_indeterminate(key_for())
+    AuthMarkers(data, clock).begin_attempt(key_for())
     clock.now += PAUSE_SECONDS
     assert AuthMarkers(data, clock, pause_seconds=1).blocked(key_for()) is None
     assert AuthMarkers(data, clock, pause_seconds=PAUSE_SECONDS + 60).blocked(key_for())
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
-@pytest.mark.parametrize("kind", ["rejected", "indeterminate"])
-def test_a_planted_fifo_neither_hangs_nor_unblocks(tmp_path: Path, kind: MarkerKind) -> None:
+@pytest.mark.parametrize("kind", ["rejected", "attempt"])
+def test_a_planted_fifo_neither_hangs_nor_unblocks(tmp_path: Path, kind: str) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    os.mkfifo(marker_path(data, key_for(), kind))
+    path = (
+        rejection_path(data, key_for()) if kind == "rejected" else attempt_path(data, key_for(), 1)
+    )
+    os.mkfifo(path)
     assert AuthMarkers(data).blocked(key_for()) == "rejected"
 
 
-def test_clear_removes_either_kind(tmp_path: Path) -> None:
-    markers = AuthMarkers(tmp_path / "data")
+def test_clear_removes_both_kinds(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    markers = AuthMarkers(data)
+    markers.begin_attempt(key_for())
     markers.record_rejected(key_for())
     markers.clear(key_for())
-    assert markers.blocked(key_for()) is None
-    markers.record_indeterminate(key_for())
-    markers.clear(key_for())
-    assert AuthMarkers(tmp_path / "data").blocked(key_for()) is None
+    assert AuthMarkers(data).blocked(key_for()) is None
+    assert not list(data.iterdir())
     markers.clear(key_for())
 
 
-def test_the_two_kinds_live_in_two_files(tmp_path: Path) -> None:
-    markers = AuthMarkers(tmp_path / "data")
-    markers.record_indeterminate(key_for())
-    markers.record_rejected(key_for())
-    assert marker_path(tmp_path / "data", key_for(), "rejected").exists()
-    assert marker_path(tmp_path / "data", key_for(), "indeterminate").exists()
-
-
-def test_a_later_time_box_never_replaces_a_rejection(tmp_path: Path) -> None:
-    """Two processes that raced through login: the slower one's time box lands last."""
-    clock = Clock()
-    AuthMarkers(tmp_path / "data", clock).record_rejected(key_for())
-    AuthMarkers(tmp_path / "data", clock).record_indeterminate(key_for())
-    clock.now += 100 * PAUSE_SECONDS
-    assert AuthMarkers(tmp_path / "data", clock).blocked(key_for()) == "rejected"
-
-
-def test_an_unwritten_rejection_wins_over_an_expired_time_box_file(
+def test_an_unwritten_rejection_wins_over_an_expired_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = Clock()
     data = tmp_path / "data"
-    AuthMarkers(data, clock).record_indeterminate(key_for())
-    clock.now += PAUSE_SECONDS
     markers = AuthMarkers(data, clock)
+    markers.begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
     assert markers.blocked(key_for()) is None
 
     def refuse(*args: object) -> None:
         raise OSError("read-only")
 
     monkeypatch.setattr(os, "replace", refuse)
-    markers.record_rejected(key_for())
+    assert markers.record_rejected(key_for()) is False
     monkeypatch.undo()
-    assert marker_path(data, key_for(), "indeterminate").exists()
-    assert not marker_path(data, key_for(), "rejected").exists()
+    assert not rejection_path(data, key_for()).exists()
     assert markers.blocked(key_for()) == "rejected"
 
 
-def test_an_unwritten_time_box_blocks_beside_an_expired_file(tmp_path: Path) -> None:
+def test_a_later_attempt_never_replaces_a_rejection(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
-    AuthMarkers(data, clock).record_indeterminate(key_for())
+    AuthMarkers(data, clock).record_rejected(key_for())
+    with pytest.raises(AuthFailed):
+        AuthMarkers(data, clock).begin_attempt(key_for())
+    clock.now += 100 * PAUSE_SECONDS
+    assert AuthMarkers(data, clock).blocked(key_for()) == "rejected"
+
+
+# The claim is atomic: T-16 "never retry" across processes that race check and begin.
+
+
+def test_a_second_claim_of_the_same_generation_loses(tmp_path: Path) -> None:
+    markers = AuthMarkers(tmp_path / "data")
+    assert markers._claim(key_for(), 1, "first") == "won"
+    assert markers._claim(key_for(), 1, "second") == "exists"
+    body = json.loads(attempt_path(tmp_path / "data", key_for(), 1).read_bytes())
+    assert body["nonce"] == "first"
+
+
+def _race(count: int, begin: object) -> list[object]:
+    barrier = threading.Barrier(count)
+    results: list[object] = []
+    lock = threading.Lock()
+
+    def run() -> None:
+        barrier.wait()
+        try:
+            outcome: object = begin()  # type: ignore[operator]
+        except LoginPaused as exc:
+            outcome = exc
+        with lock:
+            results.append(outcome)
+
+    threads = [threading.Thread(target=run) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    return results
+
+
+@pytest.mark.parametrize("round_", range(10))
+def test_of_racing_processes_exactly_one_claims_a_free_account(tmp_path: Path, round_: int) -> None:
+    data = tmp_path / "data"
+    results = _race(8, lambda: AuthMarkers(data).begin_attempt(key_for()))
+    assert [type(r).__name__ for r in results].count("Attempt") == 1
+    assert [type(r).__name__ for r in results].count("LoginPaused") == 7
+
+
+@pytest.mark.parametrize("round_", range(10))
+def test_an_expired_attempt_is_reclaimed_by_exactly_one_racer(tmp_path: Path, round_: int) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    AuthMarkers(data, clock).begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
+    results = _race(8, lambda: AuthMarkers(data, clock).begin_attempt(key_for()))
+    assert [type(r).__name__ for r in results].count("Attempt") == 1
+    assert [type(r).__name__ for r in results].count("LoginPaused") == 7
+    assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
+
+
+def test_a_stale_view_cannot_take_a_held_account(tmp_path: Path) -> None:
+    """Both racers saw the account free; the claim, not the view, decides."""
+    data = tmp_path / "data"
+    first = AuthMarkers(data).begin_attempt(key_for())
+
+    class Stale(AuthMarkers):
+        seen = False
+
+        def _top(self, key: object) -> tuple[int, Held]:
+            if not self.seen:
+                self.seen = True
+                return 0, "free"
+            return super()._top(key)  # type: ignore[arg-type]
+
+    with pytest.raises(LoginPaused):
+        Stale(data).begin_attempt(key_for())
+    assert first.generation == 1
+    assert AuthMarkers(data).blocked(key_for()) == "indeterminate"
+
+
+def test_a_claim_below_a_pruned_generation_is_given_back(tmp_path: Path) -> None:
+    """A very stale racer lands on a name a later claim pruned: it must not hold the account."""
+    clock = Clock()
+    data = tmp_path / "data"
+    AuthMarkers(data, clock).begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
+    second = AuthMarkers(data, clock).begin_attempt(key_for())
+    assert second.generation == 2
+    assert not attempt_path(data, key_for(), 1).exists()
+
+    class Stale(AuthMarkers):
+        seen = False
+
+        def _top(self, key: object) -> tuple[int, Held]:
+            if not self.seen:
+                self.seen = True
+                return 0, "free"
+            return super()._top(key)  # type: ignore[arg-type]
+
+    with pytest.raises(LoginPaused):
+        Stale(data, clock).begin_attempt(key_for())
+    assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
+    body = json.loads(attempt_path(data, key_for(), 2).read_bytes())
+    assert body["nonce"] == second.nonce and body["ended"] is False
+
+
+def test_an_old_owner_never_ends_or_restamps_a_newer_attempt(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    old = AuthMarkers(data, clock).begin_attempt(key_for())
     clock.now += PAUSE_SECONDS
     markers = AuthMarkers(data, clock)
-    markers._unwritten[(key_for().username, "indeterminate")] = clock.now
+    new = markers.begin_attempt(key_for())
+    markers.end_attempt(old)
+    markers.restamp(old)
     assert markers.blocked(key_for()) == "indeterminate"
-
-
-def test_the_strictest_of_file_and_memory_wins_in_either_order(tmp_path: Path) -> None:
-    clock = Clock()
-    data = tmp_path / "data"
-    markers = AuthMarkers(data, clock)
-    markers.record_rejected(key_for())
-    markers._unwritten[(key_for().username, "indeterminate")] = clock.now
-    assert markers.blocked(key_for()) == "rejected"
-    markers.clear(key_for())
-    markers._unwritten[(key_for().username, "rejected")] = clock.now
-    AuthMarkers(data, clock).record_indeterminate(key_for())
-    assert markers.blocked(key_for()) == "rejected"
+    # even if the old owner's name were reused, a foreign nonce is left alone
+    forged = type(old)(old.key, new.generation, old.nonce)
+    markers.end_attempt(forged)
+    assert markers.blocked(key_for()) == "indeterminate"
+    markers.end_attempt(new)
+    assert markers.blocked(key_for()) is None

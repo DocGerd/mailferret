@@ -1,14 +1,21 @@
 """Persistent auth-failed markers per ``<login>@<host>``, shared by every server process (T-16).
 
-Two files per key, so no writer replaces the other kind: ``auth-failed-*`` holds an explicit
-server rejection and stays until ``clear``; ``auth-paused-*`` holds a login attempt and blocks
-for ``auth_pause_seconds`` (L-33) by the stamp inside it. The attempt is recorded *before* the
-login line leaves (``begin_attempt``; no record, no login), so a process killed mid-login, or a
-data directory that cannot be written, never lets a second login go out. After the outcome the
-record is dropped (success, nothing sent) or kept (no tagged answer); a rejection becomes
-``auth-failed-*``. ``blocked`` reads both files and this process's own record and takes the
-strictest. A marker that cannot be trusted (unreadable, not a regular file, malformed or absurd
-stamp) counts as a rejection. A stamp in the future stays in force until it has aged out.
+Two kinds of file per key. ``auth-failed-*`` holds an explicit server rejection and stays until
+``clear``. ``auth-paused-*.<generation>.json`` holds a login attempt and blocks for
+``auth_pause_seconds`` (L-33) by the stamp inside it.
+
+The attempt is *claimed* before the login line leaves: a create-only link of the next
+generation's file, which exactly one of any number of racing processes wins. Nobody overwrites
+or deletes a generation but its owner (nonce-checked), and an expired or ended record is
+reclaimed by claiming the next generation, never by replacing it, so the claim is atomic and
+no stale view can take a held one. No claim, no login: a data directory that cannot be written,
+or a process killed mid-login, never lets a second login go out. After the outcome the owner
+ends its record (success, nothing sent), restamps it (no tagged answer) or writes the rejection.
+
+``blocked`` reads the rejection file, the highest generation and this process's own record and
+takes the strictest. A file that cannot be trusted (unreadable, not a regular file, malformed or
+absurd stamp, odd name) counts as a rejection. A stamp in the future stays in force until it has
+aged out.
 """
 
 from __future__ import annotations
@@ -23,24 +30,47 @@ import stat
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
-from mailferret.auth.errors import AttemptNotRecorded
+from mailferret.auth.errors import AttemptNotRecorded, AuthFailed, LoginPaused
 from mailferret.credentials import EntryKey
 from mailferret.limits import FLOORS, MARKER_MAX_BYTES
 
 MarkerKind = Literal["rejected", "indeterminate"]
-_PREFIX: Final[dict[MarkerKind, str]] = {
-    "rejected": "auth-failed-",
-    "indeterminate": "auth-paused-",
-}
 _MAX_STAMP: Final = 32_503_680_000.0  # the year 3000
+_MAX_GENERATION: Final = 10**12
+_CLAIM_ROUNDS: Final = 16
+
+Held = Literal["free", "held", "untrusted"]
+Claim = Literal["won", "exists", "failed"]
+
+
+def _digest(key: EntryKey) -> str:
+    return hashlib.sha256(key.username.encode()).hexdigest()[:32]
+
+
+def rejection_path(data_dir: Path, key: EntryKey) -> Path:
+    return data_dir / f"auth-failed-{_digest(key)}.json"
+
+
+def attempt_path(data_dir: Path, key: EntryKey, generation: int) -> Path:
+    return data_dir / f"auth-paused-{_digest(key)}.{generation}.json"
 
 
 def marker_path(data_dir: Path, key: EntryKey, kind: MarkerKind = "rejected") -> Path:
-    digest = hashlib.sha256(key.username.encode()).hexdigest()[:32]
-    return data_dir / f"{_PREFIX[kind]}{digest}.json"
+    """The rejection file, or the first attempt generation."""
+    return rejection_path(data_dir, key) if kind == "rejected" else attempt_path(data_dir, key, 1)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """A claimed login attempt: only its owner may end or restamp it."""
+
+    key: EntryKey
+    generation: int
+    nonce: str
 
 
 class AuthMarkers:
@@ -54,61 +84,120 @@ class AuthMarkers:
         self._clock = clock
         self._pause = max(pause_seconds, FLOORS["auth_pause_seconds"])
         self._lock = threading.Lock()
-        self._unwritten: dict[tuple[str, MarkerKind], float] = {}
+        self._unwritten: set[str] = set()
 
     def blocked(self, key: EntryKey) -> MarkerKind | None:
         """The strictest marker in force for ``key``, or ``None``."""
-        with self._lock:
-            kept = {kind: self._unwritten.get((key.username, kind)) for kind in _PREFIX}
-        paused = self._paused(key)
-        if self._rejected(key) or kept["rejected"] is not None or paused is False:
+        _, state = self._top(key)
+        if self._rejection_in_force(key) or state == "untrusted":
             return "rejected"
-        stamps = [at for at in (paused, kept["indeterminate"]) if at is not None]
-        if any(self._clock() - at < self._pause for at in stamps):
-            return "indeterminate"
-        return None
+        return "indeterminate" if state == "held" else None
 
-    def begin_attempt(self, key: EntryKey) -> None:
-        """Record the attempt before its login line leaves; raises if it cannot be persisted."""
-        if not self._write(key, "indeterminate"):
-            raise AttemptNotRecorded
+    def begin_attempt(self, key: EntryKey) -> Attempt:
+        """Claim the attempt before its login line leaves.
 
-    def end_attempt(self, key: EntryKey) -> None:
-        """Nothing was answered wrongly: drop the attempt record (a rejection is kept apart)."""
-        with self._lock:
-            self._unwritten.pop((key.username, "indeterminate"), None)
-        with contextlib.suppress(OSError):
-            marker_path(self._dir, key, "indeterminate").unlink(missing_ok=True)
+        Raises ``AuthFailed`` (a rejection is in force), ``LoginPaused`` (another attempt is) or
+        ``AttemptNotRecorded`` (the claim cannot be written): in each case no login is sent.
+        """
+        nonce = secrets.token_hex(8)
+        for _ in range(_CLAIM_ROUNDS):
+            generation, state = self._top(key)
+            if self._rejection_in_force(key) or state == "untrusted":
+                raise AuthFailed("blocked", key.account_id)
+            if state == "held":
+                raise LoginPaused
+            outcome = self._claim(key, generation + 1, nonce)
+            if outcome == "failed":
+                raise AttemptNotRecorded
+            if outcome == "exists":
+                continue
+            attempt = Attempt(key, generation + 1, nonce)
+            if self._generations(key)[0][-1:] != [attempt.generation]:
+                self._finish(attempt, ended=True)
+                raise LoginPaused
+            self._prune(key, attempt.generation)
+            return attempt
+        raise LoginPaused
+
+    def end_attempt(self, attempt: Attempt) -> None:
+        """Nothing was answered wrongly: release the claim (a rejection is kept apart)."""
+        self._finish(attempt, ended=True)
+
+    def restamp(self, attempt: Attempt) -> None:
+        """No tagged answer: the pause runs from now."""
+        self._finish(attempt, ended=False)
 
     def record_rejected(self, key: EntryKey) -> bool:
-        """Persist a rejection; ``False``: only this process knows, the attempt record stays."""
-        if self._write(key, "rejected"):
+        """Persist a rejection; ``False``: only this process knows, the claim stays."""
+        payload = self._payload(key, "", ended=False)
+        if self._publish(rejection_path(self._dir, key), payload):
             return True
-        self._keep(key, "rejected")
+        with self._lock:
+            self._unwritten.add(key.username)
         return False
-
-    def record_indeterminate(self, key: EntryKey) -> None:
-        """Restamp the attempt at the end of an unanswered login."""
-        if not self._write(key, "indeterminate"):
-            self._keep(key, "indeterminate")
 
     def clear(self, key: EntryKey) -> None:
         """For `auth set`, `setup` and `auth retry`; raises ``OSError`` if a file stays."""
         with self._lock:
-            for kind in _PREFIX:
-                self._unwritten.pop((key.username, kind), None)
-        for kind in _PREFIX:
-            marker_path(self._dir, key, kind).unlink(missing_ok=True)
+            self._unwritten.discard(key.username)
+        rejection_path(self._dir, key).unlink(missing_ok=True)
+        for generation in self._generations(key)[0]:
+            attempt_path(self._dir, key, generation).unlink(missing_ok=True)
 
-    def _keep(self, key: EntryKey, kind: MarkerKind) -> None:
+    def _rejection_in_force(self, key: EntryKey) -> bool:
         with self._lock:
-            self._unwritten[(key.username, kind)] = self._clock()
+            kept = key.username in self._unwritten
+        return kept or self._read(rejection_path(self._dir, key), key) is not None
 
-    def _load(self, key: EntryKey, kind: MarkerKind) -> dict[str, object] | Literal[False] | None:
+    def _payload(self, key: EntryKey, nonce: str, *, ended: bool) -> bytes:
+        body = {"username": key.username, "nonce": nonce, "at": self._clock(), "ended": ended}
+        return json.dumps(body).encode()
+
+    def _generations(self, key: EntryKey) -> tuple[list[int], bool]:
+        """The attempt generations on disk, ascending, and whether every name parsed."""
+        prefix = f"auth-paused-{_digest(key)}."
+        found: list[int] = []
+        clean = True
+        try:
+            names = [p.name for p in self._dir.glob(f"{prefix}*")]
+        except OSError:
+            return [], False
+        for name in names:
+            middle = name[len(prefix) :].removesuffix(".json")
+            if name.endswith(".json") and middle.isascii() and middle.isdigit():
+                found.append(int(middle))
+            else:
+                clean = False
+        return sorted(f for f in found if f < _MAX_GENERATION), clean
+
+    def _top(self, key: EntryKey) -> tuple[int, Held]:
+        """The highest generation and whether it still holds the account."""
+        generations, clean = self._generations(key)
+        top = generations[-1] if generations else 0
+        if not clean:
+            return top, "untrusted"
+        if not generations:
+            return 0, "free"
+        body = self._read(attempt_path(self._dir, key, top), key)
+        if body is None:
+            return top, "free"
+        if body is False:
+            return top, "untrusted"
+        if body.get("ended") is True:
+            return top, "free"
+        at = body.get("at")
+        if isinstance(at, bool) or not isinstance(at, int | float):
+            return top, "untrusted"
+        if not math.isfinite(at) or not 0 <= at <= _MAX_STAMP:
+            return top, "untrusted"
+        return top, "held" if self._clock() - at < self._pause else "free"
+
+    @staticmethod
+    def _read(path: Path, key: EntryKey) -> dict[str, object] | Literal[False] | None:
         """The file's body, ``None`` if absent, ``False`` if it exists but cannot be trusted."""
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
         try:
-            fd = os.open(marker_path(self._dir, key, kind), flags)
+            fd = os.open(path, flags)
         except (FileNotFoundError, NotADirectoryError):
             return None
         except OSError:
@@ -129,33 +218,73 @@ class AuthMarkers:
             return False
         return body
 
-    def _rejected(self, key: EntryKey) -> bool:
-        return self._load(key, "rejected") is not None
-
-    def _paused(self, key: EntryKey) -> float | Literal[False] | None:
-        """The stamp, ``None`` if absent, ``False`` if the file cannot be trusted."""
-        body = self._load(key, "indeterminate")
-        if body is None or body is False:
-            return body
-        at = body.get("at")
-        if isinstance(at, bool) or not isinstance(at, int | float):
-            return False
-        if not math.isfinite(at) or not 0 <= at <= _MAX_STAMP:
-            return False
-        return float(at)
-
-    def _write(self, key: EntryKey, kind: MarkerKind) -> bool:
-        path = marker_path(self._dir, key, kind)
+    def _claim(self, key: EntryKey, generation: int, nonce: str) -> Claim:
+        path = attempt_path(self._dir, key, generation)
+        payload = self._payload(key, nonce, ended=False)
         tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
-        payload = json.dumps({"username": key.username, "kind": kind, "at": self._clock()}).encode()
         try:
             self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            self._write_tmp(tmp, payload)
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                return "exists"
+            except OSError:
+                return self._claim_in_place(path, payload)
+        except OSError:
+            return "failed"
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+        return "won"
+
+    @staticmethod
+    def _claim_in_place(path: Path, payload: bytes) -> Claim:
+        """Where hard links are unavailable: create-exclusive. A reader that catches the file
+        half written finds it untrusted, which blocks (fail closed)."""
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return "exists"
+        except OSError:
+            return "failed"
+        try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(payload)
+        except OSError:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            return "failed"
+        return "won"
+
+    def _finish(self, attempt: Attempt, *, ended: bool) -> None:
+        """Rewrite the owner's own file; a file that is gone or holds another nonce is left."""
+        path = attempt_path(self._dir, attempt.key, attempt.generation)
+        body = self._read(path, attempt.key)
+        if not isinstance(body, dict) or body.get("nonce") != attempt.nonce:
+            return
+        self._publish(path, self._payload(attempt.key, attempt.nonce, ended=ended))
+
+    def _prune(self, key: EntryKey, keep: int) -> None:
+        for generation in self._generations(key)[0]:
+            if generation < keep:
+                with contextlib.suppress(OSError):
+                    attempt_path(self._dir, key, generation).unlink(missing_ok=True)
+
+    def _publish(self, path: Path, payload: bytes) -> bool:
+        tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._write_tmp(tmp, payload)
             os.replace(tmp, path)
         except OSError:
             with contextlib.suppress(OSError):
                 tmp.unlink()
             return False
         return True
+
+    @staticmethod
+    def _write_tmp(tmp: Path, payload: bytes) -> None:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)

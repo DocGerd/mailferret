@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -9,8 +10,7 @@ from typing import Any
 import pytest
 
 from mailferret.auth import AttemptNotRecorded, AuthFailed, AuthMarkers, LoginPaused, PasswordAuth
-from mailferret.auth.markers import MarkerKind
-from mailferret.credentials import EntryKey, Secret
+from mailferret.credentials import Secret
 from mailferret.imap import (
     ConnectionDropped,
     DeadlineExceeded,
@@ -23,6 +23,7 @@ from mailferret.imap import (
     connect,
     parse_capabilities,
 )
+from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import FLOORS, Limits
 from tests.support.imap_fake import Close, Stall, TlsMaterial
 from tests.unit.auth.conftest import HOST, PASSWORD, Maker, Rig, key_for, logins
@@ -39,7 +40,14 @@ class Clock:
 
 
 def _marker_files(rig: Rig) -> list[Path]:
-    return sorted(rig.data_dir.glob("auth-*.json")) if rig.data_dir.exists() else []
+    """The marker files that still hold something: a rejection or an attempt not ended."""
+    if not rig.data_dir.exists():
+        return []
+    held = [p for p in rig.data_dir.glob("auth-failed-*.json")]
+    for path in rig.data_dir.glob("auth-paused-*.json"):
+        if json.loads(path.read_bytes())["ended"] is not True:
+            held.append(path)
+    return sorted(held)
 
 
 @pytest.mark.parametrize("completion", ["NO", "BAD"])
@@ -233,12 +241,12 @@ def test_a_rejection_that_cannot_be_persisted_is_still_one_login_across_processe
     """The attempt record, written before the line left, holds the other processes back."""
     rig = make_rig()
     rig.server.on("LOGIN", ["{tag} NO rejected\r\n"])
-    real = AuthMarkers._write
+    real = AuthMarkers._publish
 
-    def refuse_rejections(self: AuthMarkers, key: EntryKey, kind: MarkerKind) -> bool:
-        return False if kind == "rejected" else real(self, key, kind)
+    def refuse_rejections(self: AuthMarkers, path: Path, payload: bytes) -> bool:
+        return False if path.name.startswith("auth-failed-") else real(self, path, payload)
 
-    monkeypatch.setattr(AuthMarkers, "_write", refuse_rejections)
+    monkeypatch.setattr(AuthMarkers, "_publish", refuse_rejections)
     with pytest.raises(AuthFailed) as first:
         rig.pool().call(lambda s: s.noop())
     assert first.value.reason == "rejected"
@@ -286,3 +294,28 @@ def test_a_failure_before_the_guard_vets_the_login_line_sets_no_marker(
         assert _marker_files(rig) == []
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("round_", range(5))
+def test_two_racing_processes_send_exactly_one_login(make_rig: Maker, round_: int) -> None:
+    """Both pass the marker check before either has begun: the claim lets one login through."""
+    rig = make_rig()
+    rig.server.on("LOGIN", [Stall()])
+    pools = [rig.pool(limits=Limits(imap_read_seconds=2)) for _ in range(2)]
+    barrier = threading.Barrier(2)
+    failures: list[Exception] = []
+
+    def run(pool: AccountSession) -> None:
+        barrier.wait()
+        try:
+            pool.call(lambda s: s.noop())
+        except Exception as exc:
+            failures.append(exc)
+
+    threads = [threading.Thread(target=run, args=(pool,)) for pool in pools]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert logins(rig.server) == 1
+    assert sorted(type(f).__name__ for f in failures) == ["LoginPaused", "SessionTimeout"]
