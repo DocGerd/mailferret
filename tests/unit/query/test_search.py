@@ -201,3 +201,17 @@ def test_the_wire_holds_only_read_only_commands(server: FakeImapServer, opener: 
         ("LOGOUT", None),
     }
     assert not any("BODY[" in c.line.replace("BODY[HEADER", "") for c in server.commands)
+
+
+def test_a_sort_answered_with_only_ok_is_an_empty_window_and_the_session_lives(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on(
+        "EXAMINE", ["* 1 EXISTS\r\n* OK [UIDVALIDITY 7]\r\n* OK [UIDNEXT 9]\r\n{tag} OK done\r\n"]
+    )
+    server.on("LIST", ['* LIST () "/" "INBOX"\r\n{tag} OK done\r\n'])
+    server.on("UID SORT", ["{tag} OK done\r\n"])
+    session = opener(server)
+    page = search(session, ACCOUNT, SearchRequest("INBOX"), RULES)
+    assert page.hits == () and page.next_cursor is None
+    assert session.usable
