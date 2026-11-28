@@ -189,7 +189,8 @@ def test_an_unknown_folder_never_reaches_examine(server: FakeImapServer, opener:
 
 def test_the_wire_holds_only_read_only_commands(server: FakeImapServer, opener: Opener) -> None:
     mailbox(server, [1, 2])
-    search(opener(server), ACCOUNT, SearchRequest("inbox", SearchFilters(subject="x")), RULES)
+    request = SearchRequest("inbox", SearchFilters(subject="x"), sort="date")
+    search(opener(server), ACCOUNT, request, RULES)
     verbs = {(c.verb, c.sub) for c in server.commands}
     assert verbs <= {
         ("CAPABILITY", None),
@@ -212,6 +213,6 @@ def test_a_sort_answered_with_only_ok_is_an_empty_window_and_the_session_lives(
     server.on("LIST", ['* LIST () "/" "INBOX"\r\n{tag} OK done\r\n'])
     server.on("UID SORT", ["{tag} OK done\r\n"])
     session = opener(server)
-    page = search(session, ACCOUNT, SearchRequest("INBOX"), RULES)
+    page = search(session, ACCOUNT, SearchRequest("INBOX", sort="date"), RULES)
     assert page.hits == () and page.next_cursor is None
     assert session.usable

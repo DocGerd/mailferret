@@ -34,7 +34,8 @@ def test_a_sort_answer_is_cut_to_the_window_and_deduplicated(
     server: FakeImapServer, opener: Opener
 ) -> None:
     _box(server, "SORT")
-    page = search(opener(server), "work", SearchRequest("INBOX", page_size=10), RULES)
+    request = SearchRequest("INBOX", page_size=10, sort="subject")
+    page = search(opener(server), "work", request, RULES)
     assert [h.uid for h in page.hits] == [5, 7, 3]
     assert page.next_cursor is None and page.considered == 3
 

@@ -25,8 +25,9 @@ class Order:
     reverse: bool = True
 
     @property
-    def is_default(self) -> bool:
-        return self.key == "arrival" and self.reverse
+    def by_uid(self) -> bool:
+        """Arrival is UID order: UIDs rise with arrival, so SEARCH gives it with no server sort."""
+        return self.key == "arrival"
 
 
 def window_uids(
@@ -51,5 +52,5 @@ def window_uids(
         return list(dict.fromkeys(i for i in raw if type(i) is int and lo <= i <= hi))
     raw = session.search(criteria, charset)
     valid = {i for i in raw if type(i) is int and lo <= i <= hi}
-    ascending = order.key == "arrival" and not order.reverse
+    ascending = order.by_uid and not order.reverse
     return sorted(valid, reverse=not ascending)

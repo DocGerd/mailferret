@@ -71,6 +71,7 @@ class _Stop:
     window: tuple[int, int]
     pos: int
     last: int
+    seen: int = 0
 
 
 def _resume(uids: list[int], pos: int, last: int) -> int:
@@ -104,7 +105,7 @@ class _Scan:
         self.page_size = page_size
         self.limits = limits
         self.deadline = deadline
-        self.use_sort = session.capabilities.sort
+        self.use_sort = session.capabilities.sort and not order.by_uid
         self.results: list[int] = []
         self.notes: list[Note] = []
         self.considered = 0
@@ -121,19 +122,20 @@ class _Scan:
         span = window_span(self.limits)
         if start is None:
             window = window_below(uidnext - 1, span)
-            pos = last = 0
+            pos = last = seen = 0
         else:
             window, pos, last = (start.lo, start.hi), start.pos, start.last
+            seen = start.seen
         first = start is not None
         while window is not None:
             if self.deadline.near():
                 self.truncated = True
-                self.stop = _Stop(window, pos, last)
+                self.stop = _Stop(window, pos, last, seen)
                 return
             uids = self._uids(window)
-            index = _resume(uids, pos, last) if first else 0
+            index = self._resume(uids, pos, last, seen) if first else 0
             first = False
-            pos = last = 0
+            pos = last = seen = 0
             outcome = self._consume(window, uids, index)
             if outcome is not None:
                 full = not self.truncated
@@ -141,16 +143,33 @@ class _Scan:
                 return
             window = window_below(window[0] - 1, span)
 
+    def _resume(self, uids: list[int], pos: int, last: int, seen: int) -> int:
+        """Where a cursor's position falls in a window searched again.
+
+        In UID order only expunges can have moved it, so it follows ``last``. In a server's sort
+        order ties may fall differently on each call, which would drop or repeat candidates
+        silently: the candidates before the position must be the ones already taken.
+        """
+        if not self.use_sort or pos == 0:
+            return _resume(uids, pos, last)
+        if cursors.digest(uids[:pos]) != seen:
+            raise QueryError("invalid_input", detail="cursor no longer matches the mailbox")
+        return pos
+
+    def _stop(self, window: tuple[int, int], uids: list[int], index: int) -> _Stop:
+        last = uids[index - 1] if index else 0
+        seen = cursors.digest(uids[:index]) if self.use_sort and index else 0
+        return _Stop(window, index, last, seen)
+
     def _consume(self, window: tuple[int, int], uids: list[int], index: int) -> _Stop | None:
         """Take candidates from ``uids`` from ``index``; a ``_Stop`` if the call ends here."""
         while index < len(uids):
-            last = uids[index - 1] if index else 0
             if len(self.results) >= self.page_size:
-                return _Stop(window, index, last)
+                return self._stop(window, uids, index)
             room = self.limits.max_candidates - self.considered
             if room <= 0 or self.deadline.near():
                 self.truncated = True
-                return _Stop(window, index, last)
+                return self._stop(window, uids, index)
             if self.post.active:
                 batch = uids[index : index + max(1, min(self.post.chunk, room))]
                 verdicts, notes = self.post.evaluate(self.session, batch, self.deadline)
@@ -162,7 +181,7 @@ class _Scan:
             for verdict in verdicts:
                 if not verdict.evaluated:
                     self.truncated = True
-                    return _Stop(window, index, uids[index - 1] if index else 0)
+                    return self._stop(window, uids, index)
                 index += 1
                 self.considered += 1
                 if verdict.keep:
@@ -170,7 +189,7 @@ class _Scan:
                     if len(self.results) >= self.page_size:
                         break
         if len(self.results) >= self.page_size:
-            return _Stop(window, index, uids[index - 1] if index else 0)
+            return self._stop(window, uids, index)
         return None
 
     def _peek(self, stop: _Stop, uids: list[int], span: int) -> _Stop | None:
@@ -228,7 +247,7 @@ def search(
     bound = cursors.binding(account, info.name, info.uidvalidity, order, request.filters)
     start = cursors.claim(unpacked, bound) if unpacked is not None else None
     scan = _Scan(session, info, built, post, order, page_size, limits, deadline)
-    if not session.capabilities.sort and not order.is_default:
+    if not session.capabilities.sort and not order.by_uid:
         scan.notes.append(Note("sort_unavailable"))
     uidnext = start.uidnext if start else info.uidnext
     scan.run(uidnext, start)
@@ -236,7 +255,9 @@ def search(
     next_cursor = None
     if scan.stop is not None:
         stop = scan.stop
-        position = cursors.Cursor(uidnext, stop.window[0], stop.window[1], stop.pos, stop.last)
+        position = cursors.Cursor(
+            uidnext, stop.window[0], stop.window[1], stop.pos, stop.last, stop.seen
+        )
         next_cursor = cursors.encode(position, bound)
     return SearchPage(
         info, hits, next_cursor, scan.truncated, (*scan.notes, *notes), scan.considered
