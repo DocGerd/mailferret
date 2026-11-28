@@ -8,20 +8,26 @@ from typing import Any
 
 import pytest
 
-from mailferret.auth import PAUSE_SECONDS, AuthFailed, AuthMarkers, LoginPaused, PasswordAuth
-from mailferret.credentials import Secret
+from mailferret.auth import AttemptNotRecorded, AuthFailed, AuthMarkers, LoginPaused, PasswordAuth
+from mailferret.auth.markers import MarkerKind
+from mailferret.credentials import EntryKey, Secret
 from mailferret.imap import (
     ConnectionDropped,
     DeadlineExceeded,
     LoginInputRefused,
     LoginRejected,
     ServerError,
+    SessionError,
     SessionTimeout,
+    TlsMode,
+    connect,
     parse_capabilities,
 )
-from mailferret.limits import Limits
-from tests.support.imap_fake import Close, Stall
-from tests.unit.auth.conftest import PASSWORD, Maker, Rig, key_for, logins
+from mailferret.limits import FLOORS, Limits
+from tests.support.imap_fake import Close, Stall, TlsMaterial
+from tests.unit.auth.conftest import HOST, PASSWORD, Maker, Rig, key_for, logins
+
+PAUSE_SECONDS = FLOORS["auth_pause_seconds"]
 
 
 class Clock:
@@ -33,7 +39,7 @@ class Clock:
 
 
 def _marker_files(rig: Rig) -> list[Path]:
-    return sorted(rig.data_dir.glob("auth-failed-*.json")) if rig.data_dir.exists() else []
+    return sorted(rig.data_dir.glob("auth-*.json")) if rig.data_dir.exists() else []
 
 
 @pytest.mark.parametrize("completion", ["NO", "BAD"])
@@ -207,3 +213,76 @@ def test_a_refused_input_and_a_rejection_are_not_indeterminate(tmp_path: Path) -
     with pytest.raises(AuthFailed):
         auth.authenticate(session, key_for(), backend)
     assert markers.blocked(key_for()) == "rejected"
+
+
+def test_an_unwritable_data_directory_sends_no_login_from_any_process(make_rig: Maker) -> None:
+    """T-16 fail closed: no attempt record, no login line, no credential lookup."""
+    rig = make_rig()
+    rig.data_dir.parent.joinpath("data").write_bytes(b"a file where the directory should be")
+    for _ in range(3):
+        with pytest.raises(AttemptNotRecorded) as err:
+            rig.pool().call(lambda s: s.noop())
+        assert err.value.code == "server_error"
+    assert logins(rig.server) == 0
+    assert rig.backend.gets == 0
+
+
+def test_a_rejection_that_cannot_be_persisted_is_still_one_login_across_processes(
+    make_rig: Maker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The attempt record, written before the line left, holds the other processes back."""
+    rig = make_rig()
+    rig.server.on("LOGIN", ["{tag} NO rejected\r\n"])
+    real = AuthMarkers._write
+
+    def refuse_rejections(self: AuthMarkers, key: EntryKey, kind: MarkerKind) -> bool:
+        return False if kind == "rejected" else real(self, key, kind)
+
+    monkeypatch.setattr(AuthMarkers, "_write", refuse_rejections)
+    with pytest.raises(AuthFailed) as first:
+        rig.pool().call(lambda s: s.noop())
+    assert first.value.reason == "rejected"
+    for _ in range(3):
+        with pytest.raises(LoginPaused):
+            rig.pool().call(lambda s: s.noop())
+    assert (rig.server.connections, logins(rig.server)) == (1, 1)
+
+
+def test_a_process_killed_mid_login_leaves_a_record_for_the_others(make_rig: Maker) -> None:
+    rig = make_rig()
+    AuthMarkers(rig.data_dir).begin_attempt(key_for())
+    with pytest.raises(LoginPaused):
+        rig.pool().call(lambda s: s.noop())
+    assert rig.server.connections == 0
+
+
+def test_a_successful_login_leaves_no_record(make_rig: Maker) -> None:
+    rig = make_rig()
+    rig.pool().call(lambda s: s.noop())
+    assert _marker_files(rig) == []
+
+
+@pytest.mark.parametrize("boom", [OSError("down"), ValueError("odd")])
+def test_a_failure_before_the_guard_vets_the_login_line_sets_no_marker(
+    make_rig: Maker, tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch, boom: Exception
+) -> None:
+    """A real session: ``login_sent`` is the guard's count, not an assumption."""
+    rig = make_rig()
+    session = connect(
+        HOST, rig.server.port, TlsMode.IMPLICIT, ca_file=tls_material.cert_file, limits=Limits()
+    )
+    markers = AuthMarkers(rig.data_dir)
+    try:
+
+        def fail(*args: object) -> None:
+            raise boom
+
+        monkeypatch.setattr(session._client, "login", fail)
+        with pytest.raises(SessionError) as err:
+            PasswordAuth(markers).authenticate(session, key_for(), rig.backend)
+        assert not session.login_sent
+        assert not isinstance(err.value, LoginRejected)
+        assert markers.blocked(key_for()) is None
+        assert _marker_files(rig) == []
+    finally:
+        session.close()

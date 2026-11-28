@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from mailferret import limits
 from mailferret.config import Limits as ConfigLimits
 from mailferret.config import parse
-from mailferret.limits import CEILINGS, Limits, merge
+from mailferret.limits import CEILINGS, FLOOR_BOUND, FLOORS, Limits, merge
 
 MIB = 1024**2
 SECURITY_TABLE = {
@@ -48,6 +48,7 @@ SECURITY_TABLE = {
     "L-31": {"max_header_addresses": 64},
     "L-32": {"max_response_line_bytes": 5 * MIB // 2},
 }
+FLOOR_TABLE = {"L-33": {"auth_pause_seconds": 300}}
 EXPECTED = {k: v for row in SECURITY_TABLE.values() for k, v in row.items()}
 
 
@@ -65,9 +66,33 @@ def test_ceilings_are_read_only() -> None:
 
 
 def test_table_and_models_cover_the_same_keys() -> None:
+    floors = {k: v for row in FLOOR_TABLE.values() for k, v in row.items()}
     assert dict(CEILINGS) == EXPECTED
-    assert set(Limits.model_fields) == set(CEILINGS)
-    assert set(ConfigLimits.model_fields) == set(CEILINGS)
+    assert dict(FLOORS) == floors
+    assert set(Limits.model_fields) == set(CEILINGS) | set(FLOORS)
+    assert set(ConfigLimits.model_fields) == set(CEILINGS) | set(FLOORS)
+
+
+def test_the_auth_pause_is_a_floor_that_config_may_only_raise() -> None:
+    floor = FLOORS["auth_pause_seconds"]
+    assert Limits().auth_pause_seconds == floor
+    assert merge({"auth_pause_seconds": floor + 1}).auth_pause_seconds == floor + 1
+    assert merge({"auth_pause_seconds": FLOOR_BOUND}).auth_pause_seconds == FLOOR_BOUND
+    for bad in (floor - 1, 1, 0, -1, FLOOR_BOUND + 1):
+        with pytest.raises(ValidationError, match="auth_pause_seconds"):
+            merge({"auth_pause_seconds": bad})
+        with pytest.raises(ValidationError, match="auth_pause_seconds"):
+            Limits(auth_pause_seconds=bad)
+    config = parse(
+        '[accounts.a]\nhost = "imap.example.com"\ntls = "implicit"\n'
+        'login = "user@example.com"\n[limits]\nauth_pause_seconds = 600\n'
+    )
+    assert config.limits.resolve().auth_pause_seconds == 600
+    with pytest.raises(Exception, match="auth_pause_seconds"):
+        parse(
+            '[accounts.a]\nhost = "imap.example.com"\ntls = "implicit"\n'
+            'login = "user@example.com"\n[limits]\nauth_pause_seconds = 60\n'
+        )
 
 
 def test_response_ceiling_covers_a_full_fallback_fetch() -> None:

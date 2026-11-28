@@ -10,9 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from mailferret.auth import PAUSE_SECONDS, AuthMarkers, marker_path
+from mailferret.auth import AttemptNotRecorded, AuthMarkers, marker_path
 from mailferret.auth.markers import MarkerKind
+from mailferret.limits import FLOORS
 from tests.unit.auth.conftest import key_for
+
+PAUSE_SECONDS = FLOORS["auth_pause_seconds"]
+USER = b'"username": "user@example.com@127.0.0.1"'
 
 
 class Clock:
@@ -77,6 +81,12 @@ def test_the_file_is_private(tmp_path: Path) -> None:
         b'{"username": "someone@else", "kind": "indeterminate", "at": 1}',
         b'{"username": "user@example.com@127.0.0.1", "kind": "indeterminate"}',
         b'{"username": "user@example.com@127.0.0.1", "kind": "indeterminate", "at": "x"}',
+        b"{" + USER + b', "kind": "indeterminate", "at": NaN}',
+        b"{" + USER + b', "kind": "indeterminate", "at": Infinity}',
+        b"{" + USER + b', "kind": "indeterminate", "at": -Infinity}',
+        b"{" + USER + b', "kind": "indeterminate", "at": 1e308}',
+        b"{" + USER + b', "kind": "indeterminate", "at": -5}',
+        b"{" + USER + b', "kind": "indeterminate", "at": true}',
         b"[" * 4000,
         b"x" * 5000,
     ],
@@ -91,13 +101,74 @@ def test_an_unreadable_or_corrupt_marker_counts_as_present(
     assert AuthMarkers(data).blocked(key_for()) == "rejected"
 
 
-def test_a_marker_that_cannot_be_written_still_blocks_this_process(tmp_path: Path) -> None:
+def test_a_rejection_that_cannot_be_written_still_blocks_this_process(tmp_path: Path) -> None:
     blocker = tmp_path / "data"
     blocker.write_bytes(b"a file where the directory should be")
     markers = AuthMarkers(blocker)
-    markers.record_rejected(key_for())
+    assert markers.record_rejected(key_for()) is False
     assert markers.blocked(key_for()) == "rejected"
+
+
+def test_an_attempt_that_cannot_be_recorded_is_refused(tmp_path: Path) -> None:
+    blocker = tmp_path / "data"
+    blocker.write_bytes(b"a file where the directory should be")
+    with pytest.raises(AttemptNotRecorded):
+        AuthMarkers(blocker).begin_attempt(key_for())
     assert AuthMarkers(blocker).blocked(key_for()) is None
+
+
+def test_an_attempt_record_blocks_every_process_until_it_is_ended_or_expires(
+    tmp_path: Path,
+) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    AuthMarkers(data, clock).begin_attempt(key_for())
+    other = AuthMarkers(data, clock)
+    assert other.blocked(key_for()) == "indeterminate"
+    other.end_attempt(key_for())
+    assert AuthMarkers(data, clock).blocked(key_for()) is None
+    other.begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
+    assert AuthMarkers(data, clock).blocked(key_for()) is None
+
+
+def test_ending_an_attempt_never_removes_a_rejection(tmp_path: Path) -> None:
+    markers = AuthMarkers(tmp_path / "data")
+    markers.begin_attempt(key_for())
+    markers.record_rejected(key_for())
+    markers.end_attempt(key_for())
+    assert AuthMarkers(tmp_path / "data").blocked(key_for()) == "rejected"
+
+
+def test_a_stamp_in_the_future_stays_in_force_until_it_ages_out(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    AuthMarkers(data, clock).record_indeterminate(key_for())
+    clock.now -= 10_000
+    markers = AuthMarkers(data, clock)
+    assert markers.blocked(key_for()) == "indeterminate"
+    clock.now += 10_000 + PAUSE_SECONDS - 1
+    assert markers.blocked(key_for()) == "indeterminate"
+    clock.now += 1
+    assert markers.blocked(key_for()) is None
+
+
+def test_the_pause_can_be_raised_but_never_lowered(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    AuthMarkers(data, clock).record_indeterminate(key_for())
+    clock.now += PAUSE_SECONDS
+    assert AuthMarkers(data, clock, pause_seconds=1).blocked(key_for()) is None
+    assert AuthMarkers(data, clock, pause_seconds=PAUSE_SECONDS + 60).blocked(key_for())
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+@pytest.mark.parametrize("kind", ["rejected", "indeterminate"])
+def test_a_planted_fifo_neither_hangs_nor_unblocks(tmp_path: Path, kind: MarkerKind) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    os.mkfifo(marker_path(data, key_for(), kind))
+    assert AuthMarkers(data).blocked(key_for()) == "rejected"
 
 
 def test_clear_removes_either_kind(tmp_path: Path) -> None:

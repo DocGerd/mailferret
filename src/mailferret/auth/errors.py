@@ -49,3 +49,10 @@ class LoginPaused(AuthError):
 
     code = "server_error"
     message = "an earlier login attempt got no answer; no new login is sent for a while"
+
+
+class AttemptNotRecorded(AuthError):
+    """The attempt record could not be written, so no login is sent (T-16)."""
+
+    code = "server_error"
+    message = "the login attempt cannot be recorded in the data directory, so no login is sent"

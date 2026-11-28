@@ -24,6 +24,14 @@ LIST_LINE_ALLOWANCE_BYTES: Final = 512
 # Proposed; to be re-measured on real mail in D5. Not a [limits] key.
 FETCH_LINE_ALLOWANCE_BYTES: Final = 32 * KIB
 
+# Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.
+MARKER_MAX_BYTES: Final = 4 * KIB
+
+# L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
+# weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
+FLOORS: Final[Mapping[str, int]] = MappingProxyType({"auth_pause_seconds": 300})
+FLOOR_BOUND: Final = 86_400
+
 CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
     {
         "max_message_bytes": 25 * MIB,
@@ -77,8 +85,16 @@ def violation(key: str, value: int) -> str | None:
     return None
 
 
+def floor_violation(key: str, value: int) -> str | None:
+    """Return why ``value`` is not allowed for the floor row ``key``, or ``None``."""
+    floor = FLOORS[key]
+    if not floor <= value <= FLOOR_BOUND:
+        return f"{key} must be between {floor} and {FLOOR_BOUND} (it may only be raised)"
+    return None
+
+
 class Limits(BaseModel):
-    """Effective limits: every field defaults to its ceiling and may only be lowered."""
+    """Effective limits: a field defaults to its ceiling and may only be lowered, except floors."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -118,11 +134,16 @@ class Limits(BaseModel):
     credential_status_bytes: int = CEILINGS["credential_status_bytes"]
     max_header_values: int = CEILINGS["max_header_values"]
     max_header_addresses: int = CEILINGS["max_header_addresses"]
+    auth_pause_seconds: int = FLOORS["auth_pause_seconds"]
 
     @model_validator(mode="after")
     def _within_ceilings(self) -> Self:
         for key in CEILINGS:
             problem = violation(key, getattr(self, key))
+            if problem:
+                raise ValueError(problem)
+        for key in FLOORS:
+            problem = floor_violation(key, getattr(self, key))
             if problem:
                 raise ValueError(problem)
         if self.max_response_line_bytes < self.max_line_bytes + FETCH_LINE_ALLOWANCE_BYTES:

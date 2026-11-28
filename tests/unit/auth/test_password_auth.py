@@ -11,9 +11,10 @@ import pytest
 
 from mailferret.auth import AuthFailed
 from mailferret.credentials import CredentialRejected
-from mailferret.imap import TlsMode
+from mailferret.imap import DeadlineExceeded, ReadOnlySession, SessionTimeout, TlsMode
+from mailferret.limits import Limits
 from mailferret.logging import clear_secrets, redact
-from tests.support.imap_fake import Close, Command, FakeImapServer
+from tests.support.imap_fake import Close, Command, FakeImapServer, Stall
 from tests.unit.auth.conftest import (
     BASE,
     LOGIN,
@@ -191,7 +192,7 @@ def test_a_secret_the_rule_would_refuse_sends_nothing(make_rig: Maker, secret: s
 
 
 @pytest.mark.parametrize("secret", [PASSWORD, NON_ASCII])
-@pytest.mark.parametrize("outcome", ["ok", "rejected", "dropped"])
+@pytest.mark.parametrize("outcome", ["ok", "rejected", "dropped", "timeout", "deadline"])
 def test_the_secret_is_only_in_the_login_command(
     make_rig: Maker,
     caplog: pytest.LogCaptureFixture,
@@ -206,14 +207,24 @@ def test_the_secret_is_only_in_the_login_command(
     elif outcome == "dropped":
         rig.server.on("LOGIN", [Close()])
         rig.server.on("AUTHENTICATE", [Close()])
+    limits = None
+    if outcome in {"timeout", "deadline"}:
+        rig.server.on("LOGIN", [Stall()])
+        rig.server.on("AUTHENTICATE", [Stall()])
+        limits = (
+            Limits(imap_read_seconds=1) if outcome == "timeout" else Limits(tool_deadline_seconds=1)
+        )
     caplog.set_level(logging.DEBUG)
-    pool = rig.pool()
+    pool = rig.pool(limits=limits)
     failure: Exception | None = None
     try:
         pool.call(lambda s: s.noop())
     except Exception as exc:
         failure = exc
     assert (failure is None) == (outcome == "ok")
+    expected = {"timeout": SessionTimeout, "deadline": DeadlineExceeded}.get(outcome)
+    if expected is not None:
+        assert type(failure) is expected
     if failure is not None:
         assert "server-detail" not in str(failure)
         _assert_exception_clean(failure, secret)
@@ -300,3 +311,22 @@ def test_only_the_post_tls_capabilities_choose_the_mechanism(make_rig: Maker) ->
     assert err.value.reason == "no_mechanism"
     assert logins(rig.server) == 0
     assert rig.backend.gets == 0
+
+
+def test_records_logged_during_authenticate_are_redacted_whole(
+    make_rig: Maker, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-03: a continuation line may carry the credential, so every record is replaced."""
+    rig = make_rig(PLAIN_ONLY)
+    real = ReadOnlySession.plain_login
+
+    def chatty(self: ReadOnlySession, identity: str, password: str) -> None:
+        logging.getLogger("mailferret.test").warning("exchange unregistered-form-9c1e")
+        real(self, identity, password)
+
+    monkeypatch.setattr(ReadOnlySession, "plain_login", chatty)
+    caplog.set_level(logging.DEBUG)
+    rig.pool().call(lambda s: s.noop())
+    assert "AUTHENTICATE" in _verbs(rig.server)
+    assert "unregistered-form-9c1e" not in caplog.text
+    assert any("redacted" in record.getMessage() for record in caplog.records)
