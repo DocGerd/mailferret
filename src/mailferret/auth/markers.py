@@ -181,11 +181,17 @@ class AuthMarkers:
             return [], False
         for name in names:
             middle = name[len(prefix) :].removesuffix(".json")
-            if name.endswith(".json") and middle.isascii() and middle.isdigit():
+            if (
+                name.endswith(".json")
+                and middle.isascii()
+                and middle.isdigit()
+                and middle == str(int(middle))
+                and int(middle) < _MAX_GENERATION
+            ):
                 found.append(int(middle))
             else:
                 clean = False
-        return sorted(f for f in found if f < _MAX_GENERATION), clean
+        return sorted(found), clean
 
     def _top(self, key: EntryKey) -> tuple[int, Held]:
         """The highest generation and whether it still holds the account."""
