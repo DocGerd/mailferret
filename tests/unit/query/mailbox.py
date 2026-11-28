@@ -13,11 +13,11 @@ _RANGE = re.compile(r"\bUID (\d+):(\d+)")
 _SET = re.compile(r"UID FETCH ([0-9,:*]+) ")
 _FIELDS = re.compile(r"BODY\.PEEK\[(HEADER\.FIELDS \(([^)]*)\))\]")
 STRUCTURE = '("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 10 1 NIL NIL NIL NIL)'
-ATTACHED = (
-    '(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 10 1 NIL NIL NIL NIL)'
+PDF = (
     '("APPLICATION" "PDF" ("NAME" "a.pdf") NIL NIL "BASE64" 100 NIL '
-    '("ATTACHMENT" ("FILENAME" "a.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "b") NIL NIL NIL)'
+    '("ATTACHMENT" ("FILENAME" "a.pdf")) NIL NIL)'
 )
+ATTACHED = f'({STRUCTURE}{PDF} "MIXED" ("BOUNDARY" "b") NIL NIL NIL)'
 
 
 @dataclass

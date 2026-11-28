@@ -23,7 +23,7 @@ from mailferret.query import (
 from mailferret.query.postfilter import PostFilter, header_item, parse_header_block
 from tests.support.imap_fake import Command, FakeImapServer, Part
 from tests.unit.query.conftest import Opener
-from tests.unit.query.mailbox import ATTACHED, FakeMailbox, Msg
+from tests.unit.query.mailbox import ATTACHED, PDF, STRUCTURE, FakeMailbox, Msg
 
 ACCOUNT = "work"
 _EXAMINED = "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK done\r\n"
@@ -262,3 +262,64 @@ def test_headers_beyond_the_value_and_address_caps_make_the_scan_truncated(
         ("headers_truncated", 1),
         ("headers_truncated", 2),
     ]
+
+
+def _text_then_pdf(texts: int) -> str:
+    return "(" + STRUCTURE * texts + PDF + ' "MIXED" ("BOUNDARY" "b") NIL NIL NIL)'
+
+
+def _nested_pdf(depth: int) -> str:
+    return "(" * depth + STRUCTURE + PDF + ' "MIXED" NIL NIL NIL)' * depth
+
+
+def _cut_structure_cases() -> list[tuple[str, Limits, list[tuple[str, str | None]]]]:
+    return [
+        (_text_then_pdf(5), Limits(max_mime_parts=3), [("limit_exceeded", "L-07")]),
+        (_nested_pdf(4), Limits(max_mime_depth=2), [("limit_exceeded", "L-06")]),
+        (
+            "(" + STRUCTURE + ' ("BAD") "MIXED" NIL NIL NIL)',
+            Limits(),
+            [("unusable_structure", None)],
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("structure", "limits", "notes"), _cut_structure_cases())
+def test_a_cut_or_partly_unreadable_structure_is_a_truncated_scan_not_a_miss(
+    server: FakeImapServer,
+    opener: Opener,
+    structure: str,
+    limits: Limits,
+    notes: list[tuple[str, str | None]],
+) -> None:
+    """L-06/L-07, A§2.6: an attachment that may lie past the cut is "could not tell"."""
+    box = FakeMailbox({1: Msg(1, structure=structure)})
+    box.install(server)
+    request = SearchRequest("INBOX", SearchFilters(has_attachment=True))
+    page = search(opener(server, limits), ACCOUNT, request, RULES, limits)
+    assert page.hits == ()
+    assert page.truncated
+    assert [(n.kind, n.limit) for n in page.notes] == notes
+
+
+def test_an_alias_cut_in_a_higher_priority_header_is_never_a_clean_answer(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """L-30/L-31: the cut may hide the header the alias would have come from."""
+    limits = Limits(max_header_addresses=3)
+    cut = b"a@elsewhere.test, b@elsewhere.test, c@elsewhere.test"
+    headers = {
+        1: b"Delivered-To: " + cut + b", other@alias.test\r\nTo: shop@alias.test\r\n",
+        2: b"To: " + cut + b", shop@alias.test\r\nCc: other@alias.test\r\n",
+    }
+    FakeMailbox({u: Msg(u, h) for u, h in headers.items()}).install(server)
+    session = opener(server, limits)
+    for alias, hits in (("shop@alias.test", [1]), ("other@alias.test", [2])):
+        request = SearchRequest("INBOX", SearchFilters(alias=alias))
+        page = search(session, ACCOUNT, request, RULES, limits)
+        assert [h.uid for h in page.hits] == hits
+        assert page.truncated
+        assert {(n.kind, n.uid) for n in page.notes} == {
+            ("headers_truncated", 1),
+            ("headers_truncated", 2),
+        }
