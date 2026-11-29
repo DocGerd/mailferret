@@ -21,7 +21,6 @@ Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that fo
 
 - Decisions for the user:
   - Confirm the proposed limits (L-nn marked proposed in `docs/SECURITY.md`).
-  - The `cryptography` wheel gap on macOS x86_64 and Windows arm64 against the platform-support requirement (`docs/research/library-survey.md`).
   - Rulesets (deferred, issue #48).
   - The OpenSSF maintainer answers on issue #50.
 - Decisions left to their owning task:

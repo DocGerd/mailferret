@@ -24,4 +24,8 @@ Pre-release: the server and CLI are under construction and nothing has been rele
 - Community files: security policy, contributing guide, code of conduct, issue and pull request templates.
 - CI on Linux, Windows and macOS, a PII scan, and Dependabot for `uv`, GitHub Actions and the integration compose file.
 
+### Changed
+
+- Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
+
 [Unreleased]: https://github.com/DocGerd/mailferret/commits/main
