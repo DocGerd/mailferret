@@ -27,10 +27,10 @@ from pathlib import Path
 
 EXPORT_ARGS = ["export", "--frozen", "--no-config", "--no-dev", "--no-emit-project", "--no-hashes"]
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-# A plugin id `mailferret@<marketplace>` is not a pin; a direct reference `mailferret @ <url>` is.
+# `@` is uvx's `mailferret@X.Y.Z`, a direct reference, or the plugin id `mailferret@<marketplace>`.
 PIN = re.compile(
     r"mailferret(?:[ \t]*\[[^\]\n]*\])?[ \t]*"
-    r"(===|==|~=|!=|<=|>=|<|>|@(?=[ \t]*[a-z][a-z0-9+.-]*:))[ \t]*([^\s\"',;)\]]*)",
+    r"(===|==|~=|!=|<=|>=|<|>|@)[ \t]*([^\s\"',;)\]]*)",
     re.IGNORECASE,
 )
 
@@ -143,16 +143,18 @@ def check(repo: Path) -> list[str]:
     if plugin_v > parse_version(project_version, "pyproject.toml"):
         errors.append(f"plugin.json version {version} > pyproject version {project_version}")
 
-    found = pins(repo / "plugin")
+    marketplace = read_json(repo / ".claude-plugin" / "marketplace.json")
+    plugin_id = f"@{marketplace.get('name')}"
+    found = [p for p in pins(repo / "plugin") if p[1] + p[2] != plugin_id]
     if not any(rel == "plugin/.mcp.json" for rel, _, _ in found):
         errors.append("plugin/.mcp.json: no mailferret pin")
     for rel, op, pinned in found:
-        if op != "==" or pinned != version:
+        if op not in ("==", "@") or pinned != version:
             errors.append(f"{rel}: pin mailferret{op}{pinned} != mailferret=={version}")
 
     label, lock_pyproject, lock = lock_source(repo, version)
     if label.startswith("working-tree"):
-        listed = read_json(repo / ".claude-plugin" / "marketplace.json").get("plugins")
+        listed = marketplace.get("plugins")
         if listed != []:
             errors.append("marketplace.json lists a plugin before the first release (A§9.4)")
     constraints = repo / "plugin" / "constraints.txt"

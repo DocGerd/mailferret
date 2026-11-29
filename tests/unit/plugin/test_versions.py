@@ -147,6 +147,9 @@ def test_inexact_pins_fail(case: Case, pin: str) -> None:
         "mailferret[cli]==0.0.9",
         "mailferret @ https://example.com/mailferret.whl",
         "mailferret@git+https://example.com/mailferret",
+        "mailferret@0.0.9",
+        "mailferret@latest",
+        "mailferret@example",
     ],
 )
 def test_every_pin_spelling_is_checked(case: Case, spelling: str) -> None:
@@ -154,10 +157,17 @@ def test_every_pin_spelling_is_checked(case: Case, spelling: str) -> None:
     case.assert_fails("plugin/README.md: pin ")
 
 
-def test_plugin_id_is_not_a_pin(case: Case) -> None:
-    case.path("plugin/README.md").write_text("claude plugin disable mailferret@example\n")
+def test_uvx_at_version_and_plugin_id_pass(case: Case) -> None:
+    case.path("plugin/README.md").write_text(
+        f"uvx mailferret@{VERSION} --version\nclaude plugin disable mailferret@mailferret\n"
+    )
     res = case.script("check")
     assert res.returncode == 0, res.stderr
+
+
+def test_uvx_at_version_alone_satisfies_the_mcp_pin(case: Case) -> None:
+    case.edit("plugin/.mcp.json", f"mailferret=={VERSION}", f"mailferret@{VERSION}")
+    assert case.script("check").returncode == 0
 
 
 def test_generated_constraints_carry_no_hashes(case: Case) -> None:
