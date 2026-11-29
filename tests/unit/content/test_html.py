@@ -234,6 +234,40 @@ HIDDEN_VECTORS = {
     "select_in_group": (
         "<select><optgroup><option></option><option>{c}</option></optgroup></select>"
     ),
+    "select_non_option_child": "<select><b>{c}</b><option></option></select>",
+    "select_tail_of_a_rule": "<select><option></option><hr>{c}</select>",
+    "select_optgroup_child": "<select><optgroup><b>{c}</b><option></option></optgroup></select>",
+    "select_last_selected": (
+        "<select><option selected>{c}</option><option selected></option></select>"
+    ),
+    "svg_tspan_alone": "<svg><tspan>{c}</tspan></svg>",
+    "svg_textpath_alone": "<svg><textPath>{c}</textPath></svg>",
+    "svg_foreign_unsized": "<svg><foreignObject><div>{c}</div></foreignObject></svg>",
+    "svg_foreign_zero": (
+        '<svg><foreignObject width="0" height="0"><div>{c}</div></foreignObject></svg>'
+    ),
+    "svg_foreign_width_only": (
+        '<svg><foreignObject width="100"><div>{c}</div></foreignObject></svg>'
+    ),
+    "svg_foreign_zero_style": (
+        '<svg><foreignObject width="100" height="100" style="height:0">'
+        "<p>{c}</p></foreignObject></svg>"
+    ),
+    "svg_viewbox_zero": '<svg viewBox="0 0 0 0"><text>{c}</text></svg>',
+    "svg_viewbox_no_width": '<svg viewBox="0 0 0 10"><text>{c}</text></svg>',
+    "svg_viewbox_negative_height": '<svg viewBox="0,0,10,-1"><text>{c}</text></svg>',
+    "svg_fill_none": '<svg><text fill="none">{c}</text></svg>',
+    "svg_fill_white": '<svg><text fill="white">{c}</text></svg>',
+    "svg_fill_style": '<svg><text style="fill:#fff">{c}</text></svg>',
+    "svg_fill_inherited": '<svg fill="#fff"><g><text>{c}</text></g></svg>',
+    "svg_fill_opacity": '<svg><text fill-opacity="0">{c}</text></svg>',
+    "svg_clip_path_attribute": '<svg><text clip-path="url(#c)">{c}</text></svg>',
+    "svg_mask_attribute": '<svg><text mask="url(#m)">{c}</text></svg>',
+    "svg_filter": '<svg><text filter="opacity(0)">{c}</text></svg>',
+    "svg_translate_far": '<svg><text transform="translate(10000, 0)">{c}</text></svg>',
+    "svg_translate_space": '<svg><text transform="translate(500)">{c}</text></svg>',
+    "svg_scale_tiny": '<svg><text transform="scale(0.1)">{c}</text></svg>',
+    "svg_rotate_axis": '<svg><text transform="rotate(5 10 10)">{c}</text></svg>',
     "svg_text_node": "<svg>{c}</svg>",
     "svg_group_text": "<svg><g>{c}</g></svg>",
     "svg_gradient_text": "<svg><lineargradient>{c}</lineargradient></svg>",
@@ -1129,6 +1163,14 @@ def test_an_anchor_with_its_own_colour_ignores_the_body_link_attributes() -> Non
         ),
         ("<select>text<option>A</option>tail<option>B</option></select>after", "Aafter"),
         ("<select></select>after", "after"),
+        ("<select><b>S</b><option>x</option></select>", "x"),
+        ("<select><option>x</option><hr>S</select>", "x"),
+        ("<select><optgroup><b>S</b><option>x</option></optgroup></select>", "x"),
+        ("<select><option selected>S</option><option selected>x</option></select>", "x"),
+        ('<select><option label="x">S</option></select>', "x"),
+        ('<select><option label="x"><b>S</b></option></select>', "x"),
+        ('<select><option label="">S</option></select>', "S"),
+        ("<select><option>A</option>tail<optgroup>text</optgroup></select>", "A"),
     ],
 )
 def test_a_select_shows_its_selected_or_first_option_only(html: str, expected: str) -> None:
@@ -1142,7 +1184,13 @@ def test_a_select_shows_its_selected_or_first_option_only(html: str, expected: s
         ("<svg><text>A<tspan>B</tspan></text></svg>", "AB"),
         ("<svg><g><a><text>A</text></a></g></svg>", "A"),
         ("<svg><text><textPath>A</textPath></text></svg>", "A"),
-        ("<svg><foreignObject><p>A</p></foreignObject></svg>", "A"),
+        ('<svg><foreignObject width="100" height="20"><p>A</p></foreignObject></svg>', "A"),
+        ('<svg><foreignObject style="width:100px;height:2em"><p>A</p></foreignObject></svg>', "A"),
+        ('<svg viewBox="0 0 100 20"><text>A</text></svg>', "A"),
+        ('<svg viewBox="0,0,10,10"><text fill="#000">A</text></svg>', "A"),
+        ('<svg><text transform="translate(10, 20) rotate(5)">A</text></svg>', "A"),
+        ('<svg><text transform="translate(10 20) scale(1.5)">A</text></svg>', "A"),
+        ('<svg style="fill:#000"><text>A</text></svg>', "A"),
         ("<svg><switch><text>A</text><text>B</text></switch></svg>", "A"),
         ('<svg width="100" height="20"><text>A</text></svg>', "A"),
         ('<svg width="100%"><text opacity="1" display="inline">A</text></svg>', "A"),

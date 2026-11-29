@@ -38,6 +38,7 @@ from mailferret.content.css import (
     normalize,
     parse_declarations,
     parse_stylesheet,
+    svg_transform,
 )
 from mailferret.content.invisible import strip_invisible
 from mailferret.content.truncate import truncate_chars, truncate_text_bytes
@@ -95,8 +96,19 @@ _NEVER_SHOWN: Final = frozenset(
     }
 )
 # In SVG only these elements draw character data; foreignObject holds HTML again.
-_SVG_TEXT: Final = frozenset({"text", "tspan", "textpath"})
-_SVG_PRESENTATION: Final = ("display", "visibility", "opacity", "font-size", "transform")
+_SVG_TEXT: Final = frozenset({"text"})  # tspan and textPath draw only inside one
+_SVG_PRESENTATION: Final = (
+    "display",
+    "visibility",
+    "opacity",
+    "fill",
+    "fill-opacity",
+    "font-size",
+    "transform",
+    "clip-path",
+    "mask",
+    "filter",
+)
 _SVG_CONDITIONAL: Final = ("systemlanguage", "requiredfeatures", "requiredextensions")
 _VAR_CALL: Final = re.compile(r"var\(", re.IGNORECASE)
 _BLOCK: Final = frozenset(
@@ -375,12 +387,17 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     style = _attribute_style(el)
     if in_svg:
         hidden = hidden or any(name in attrs for name in _SVG_CONDITIONAL)
-        presentation = [(n, normalize(attrs[n]), False) for n in _SVG_PRESENTATION if n in attrs]
+        presentation = [
+            (
+                n,
+                svg_transform(normalize(attrs[n])) if n == "transform" else normalize(attrs[n]),
+                False,
+            )
+            for n in _SVG_PRESENTATION
+            if n in attrs
+        ]
         style = style.merge(evaluate(presentation))
-        hidden = hidden or (
-            tag == "svg"
-            and any(empty_size(normalize(attrs[n])) for n in ("width", "height") if n in attrs)
-        )
+        hidden = hidden or _svg_box_hidden(tag, attrs, raw_style)
     style = style.merge(walk.sheet.style_for(tag, classes, ident.lower() if ident else None))
     if raw_style:
         declarations, unclosed = parse_declarations(raw_style)
@@ -407,6 +424,32 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     svg = in_svg and tag != "foreignobject"
     svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
     return False, hidden, _State(background, color, fill, tiny, invisible, svg, svg_text)
+
+
+def _svg_box_hidden(tag: str, attrs: Any, raw_style: str) -> bool:
+    """An ``svg`` with an empty size or an empty view box does not render, and a
+    ``foreignObject`` (0 by 0 unless sized) clips its content to its width and height."""
+    if tag not in ("svg", "foreignobject"):
+        return False
+    sizes = {n: normalize(attrs[n]) for n in ("width", "height") if n in attrs}
+    if raw_style:
+        sizes.update(
+            {n: v for n, v, _ in parse_declarations(raw_style)[0] if n in ("width", "height")}
+        )
+    if tag == "foreignobject":
+        return len(sizes) < 2 or any(empty_size(v) or not v for v in sizes.values())
+    if any(empty_size(v) for v in sizes.values()):
+        return True
+    numbers = [_number_of(part) for part in attrs.get("viewbox", "").replace(",", " ").split()]
+    values = [n for n in numbers if n is not None]
+    return len(numbers) == len(values) == 4 and (values[2] <= 0 or values[3] <= 0)
+
+
+def _number_of(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
 
 
 def _keep_only(el: Any, keep: Any, flags: _Flags) -> None:
@@ -442,21 +485,27 @@ def _collapse_switch(el: Any, flags: _Flags) -> None:
 
 
 def _collapse_select(el: Any, flags: _Flags) -> None:
-    """A closed dropdown shows its first ``selected`` option, else its first option."""
+    """A closed dropdown shows one option: the last ``selected`` one, else the first, or its
+    ``label`` where it has one. Everything else in the select, text included, is dropped."""
     options = list(el.iter("option"))
-    keep: Any = next(
-        (o for o in options if "selected" in o.attrib), options[0] if options else None
-    )
-    for holder in (el, *el.iter("optgroup")):
-        flags.hidden = flags.hidden or bool((holder.text or "").strip())
-        holder.text = None
-    for option in options:
-        flags.hidden = flags.hidden or bool((option.tail or "").strip())
-        if option is keep:
-            option.tail = None
-        else:
-            flags.hidden = True
-            option.getparent().remove(option)
+    selected = [o for o in options if "selected" in o.attrib]
+    keep: Any = selected[-1] if selected else (options[0] if options else None)
+    shown = "" if keep is None else "".join(keep.itertext())
+    if len(options) > 1 or "".join(el.itertext()).split() != shown.split():
+        flags.hidden = True
+    if keep is not None:
+        keep.getparent().remove(keep)
+    for child in list(el):
+        el.remove(child)
+    el.text = None
+    if keep is not None:
+        label = (keep.get("label") or "").strip()
+        if label:
+            keep.text = label
+            for child in list(keep):
+                keep.remove(child)
+        keep.tail = None
+        el.append(keep)
 
 
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
