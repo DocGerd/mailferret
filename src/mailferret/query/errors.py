@@ -41,6 +41,8 @@ NoteKind = Literal[
     "html_structure_removed",
     "html_comments_removed",
     "html_nesting_limit",
+    "memory_cap_unavailable",
+    "thread_fallback",
 ]
 
 
