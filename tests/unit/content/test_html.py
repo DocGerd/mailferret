@@ -226,8 +226,36 @@ HIDDEN_VECTORS = {
     "noframes": "<noframes>{c}</noframes>",
     "noframes_markup": "<noframes><p>{c}</p></noframes>",
     "ruby_parenthesis": "<rp>{c}</rp>",
-    "select_option": "<select><option>{c}</option></select>",
-    "select_later_option": "<select><option>a</option><option>{c}</option></select>",
+    "select_later_option": "<select><option></option><option>{c}</option></select>",
+    "select_unselected_later": (
+        "<select><option></option><option>{c}</option><option selected></option></select>"
+    ),
+    "select_text": "<select>{c}<option></option></select>",
+    "select_in_group": (
+        "<select><optgroup><option></option><option>{c}</option></optgroup></select>"
+    ),
+    "noscript": "<noscript>{c}</noscript>",
+    "noscript_markup": "<noscript><p>{c}</p></noscript>",
+    "svg_text_node": "<svg>{c}</svg>",
+    "svg_group_text": "<svg><g>{c}</g></svg>",
+    "svg_gradient_text": "<svg><lineargradient>{c}</lineargradient></svg>",
+    "svg_tail": "<svg><text></text>{c}</svg>",
+    "svg_text_tail_in_group": "<svg><g><text></text>{c}</g></svg>",
+    "svg_switch_branch": "<svg><switch><g></g><text>{c}</text></switch></svg>",
+    "svg_switch_conditional": (
+        '<svg><switch><text systemLanguage="xx">{c}</text><g></g></switch></svg>'
+    ),
+    "svg_conditional": '<svg><text requiredFeatures="x">{c}</text></svg>',
+    "svg_zero_size": '<svg width="0" height="0"><text>{c}</text></svg>',
+    "svg_zero_width": '<svg width="0"><text>{c}</text></svg>',
+    "svg_zero_style": '<svg style="width:0;height:0"><text>{c}</text></svg>',
+    "svg_display_attribute": '<svg><text display="none">{c}</text></svg>',
+    "svg_group_display": '<svg><g display="none"><text>{c}</text></g></svg>',
+    "svg_opacity_attribute": '<svg><text opacity="0">{c}</text></svg>',
+    "svg_visibility_attribute": '<svg><text visibility="hidden">{c}</text></svg>',
+    "svg_font_size_attribute": '<svg><text font-size="0">{c}</text></svg>',
+    "svg_transform_attribute": '<svg><text transform="scale(0)">{c}</text></svg>',
+    "svg_svg_text_after_foreign": ("<svg><foreignObject></foreignObject>{c}</svg>"),
     "audio_fallback": "<audio>{c}</audio>",
     "video_fallback": "<video>{c}</video>",
     "popover": "<div popover>{c}</div>",
@@ -957,12 +985,51 @@ def test_closed_details_shows_only_its_first_summary(html: str, expected: str) -
         "<noscript>{c}</noscript>",
         "<noscript><p>{c}</p></noscript>",
         "<div><noscript><span>{c}</span></noscript></div>",
+        "<head><noscript>{c}</noscript></head>",
     ],
 )
-def test_noscript_content_is_shown(html: str) -> None:
+def test_noscript_content_is_hidden(html: str) -> None:
     result = html_to_text(html.replace("{c}", CANARY))
-    assert result.text == CANARY
-    assert result.notes == ()
+    assert result.text == ""
+    assert set(result.notes) & {NOTE_HIDDEN, NOTE_STRUCTURE}
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<select><option selected>Choice A</option><option>B</option></select>", "Choice A"),
+        ("<select><option>First</option><option>B</option></select>", "First"),
+        ("<select><option>A</option><option selected>Second</option></select>", "Second"),
+        (
+            "<select><optgroup label=g><option>A</option><option selected>S</option></optgroup>"
+            "<option>C</option></select>",
+            "S",
+        ),
+        ("<select>text<option>A</option>tail<option>B</option></select>after", "Aafter"),
+        ("<select></select>after", "after"),
+    ],
+)
+def test_a_select_shows_its_selected_or_first_option_only(html: str, expected: str) -> None:
+    assert html_to_text(html).text == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<svg><text>A</text></svg>", "A"),
+        ("<svg><text>A<tspan>B</tspan></text></svg>", "AB"),
+        ("<svg><g><a><text>A</text></a></g></svg>", "A"),
+        ("<svg><text><textPath>A</textPath></text></svg>", "A"),
+        ("<svg><foreignObject><p>A</p></foreignObject></svg>", "A"),
+        ("<svg><switch><text>A</text><text>B</text></switch></svg>", "A"),
+        ('<svg width="100" height="20"><text>A</text></svg>', "A"),
+        ('<svg width="100%"><text opacity="1" display="inline">A</text></svg>', "A"),
+        ('<svg><text font-size="12" transform="rotate(5deg)">A</text></svg>', "A"),
+        ("<p>a</p><svg><path d='M0 0'/></svg><p>b</p>", "a\n\nb"),
+    ],
+)
+def test_svg_draws_only_character_data_under_text_elements(html: str, expected: str) -> None:
+    assert html_to_text(html).text == expected
 
 
 def test_outlook_personal_compose_style_is_visible() -> None:
