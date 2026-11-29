@@ -2,7 +2,8 @@
 
 The candidate UIDs are cut to `L-17` before any header is fetched, so the aggregation never asks
 for a message beyond the scan limit; one extra UID is looked up only to know whether the scan was
-cut. ``truncated`` also covers messages that were not read (deadline, unreadable).
+cut. ``truncated`` also covers every message left out of the count (deadline, unreadable,
+malformed); ``scanned`` counts only the messages aggregated.
 """
 
 from __future__ import annotations
@@ -75,11 +76,17 @@ def list_aliases(
         deadline,
     )
     messages: list[tuple[int, dict[str, list[bytes]]]] = []
-    for uid in wanted:
-        block = fields_block(got.data[uid]) if uid in got.data else None
-        if block is not None:
-            messages.append((uid, parse_header_block(block)))
     notes = [Note("unreadable", uid=u) for u in sorted(got.failed)]
+    dropped = bool(got.skipped or got.failed)
+    for uid in wanted:
+        if uid not in got.data:
+            continue
+        block = fields_block(got.data[uid])
+        if block is None:
+            notes.append(Note("unreadable", uid=uid))
+            dropped = True
+        else:
+            messages.append((uid, parse_header_block(block)))
     try:
         aggregation = aggregate_aliases((m for _, m in messages), rules, limits)
     except Exception:  # a header value the parser cannot take costs only its own message
@@ -87,8 +94,9 @@ def list_aliases(
         for uid, headers in messages:
             if guarded_resolve_alias(headers, rules, limits) is None:
                 notes.append(Note("malformed", uid=uid))
+                dropped = True
             else:
                 good.append(headers)
         aggregation = aggregate_aliases(good, rules, limits)
-    truncated = cut or aggregation.truncated or bool(got.skipped or got.failed)
+    truncated = cut or aggregation.truncated or dropped
     return AliasListing(tuple(aggregation.aliases), aggregation.scanned, truncated, tuple(notes))

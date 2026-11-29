@@ -113,7 +113,8 @@ def test_list_aliases_counts_the_other_messages_when_one_cannot_be_parsed(
     listing = list_aliases_query(opener(server), "INBOX", RULES, today=date(2024, 6, 1))
     assert {a.address: a.count for a in listing.aliases} == {"shop@alias.test": 2}
     assert any(n.kind == "malformed" and n.uid == 2 for n in listing.notes)
-    assert listing.truncated is False
+    assert listing.truncated is True
+    assert listing.scanned == 2
 
 
 # --- every cut and removal is noted ---------------------------------------------------------
