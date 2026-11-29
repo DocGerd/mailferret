@@ -65,8 +65,8 @@ _CONTROLS: Final = dict.fromkeys(
 # Skipped with their subtree and noted as script/style/head removal.
 _STRUCTURAL: Final = frozenset({"head", "script", "style", "title", "meta", "link", "base"})
 # Skipped with their subtree and noted as hidden: what the user agent style sheet does not render,
-# fallback content of media, and SVG that only others paint with. ``noscript`` is hidden too: a
-# webmail page runs script, a mail client does not, and the same mail must not differ.
+# and SVG that only others paint with. ``noscript`` and the fallback content of audio and video
+# are shown: mail clients run no script and play no media.
 _NEVER_SHOWN: Final = frozenset(
     {
         "template",
@@ -80,9 +80,6 @@ _NEVER_SHOWN: Final = frozenset(
         "datalist",
         "noframes",
         "rp",
-        "noscript",
-        "audio",
-        "video",
         "annotation",
         "annotation-xml",
         "desc",
@@ -320,6 +317,7 @@ class _Walk:
     writer: _Writer
     flags: _Flags
     variables: Variables
+    link_colors: tuple[ColorValue, ...] = ()  # the <body> link, vlink and alink attributes
     pre_depth: int = 0
     lists: list[list[Any]] = field(default_factory=list)
     rows: list[list[int | None]] = field(default_factory=list)
@@ -402,6 +400,9 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
             _blend(background, base) if isinstance(base, tuple) and len(base) == 3 else UNKNOWN
         )
     color = inherited.color if style.color is None else style.color
+    if tag == "a" and "href" in attrs and style.color is None:
+        # a link takes the body's link colours, whichever state it is in
+        color = next((c for c in walk.link_colors if c and _camouflaged(c, background)), color)
     fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
@@ -544,7 +545,17 @@ def _exit(el: Any, walk: _Walk) -> None:
 
 
 def _walk(root: Any, sheet: Sheet, budget: int, variables: Variables) -> tuple[str, _Flags, bool]:
-    walk = _Walk(sheet, _Writer(budget), _Flags(), variables)
+    body = next(root.iter("body"), None)
+    links = (
+        tuple(
+            legacy_color(body.get(name, ""))
+            for name in ("link", "vlink", "alink")
+            if name in body.attrib
+        )
+        if body is not None
+        else ()
+    )
+    walk = _Walk(sheet, _Writer(budget), _Flags(), variables, links)
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, _State())]
     while stack and not walk.writer.full:
         kind, el, state = stack.pop()

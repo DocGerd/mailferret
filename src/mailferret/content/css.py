@@ -19,8 +19,8 @@ so a conflict hides. An unquoted ``url(`` is one token (CSS Syntax 4.3.6); a quo
 unclosed comment, or an escape inside a function name, makes the caller treat the element as
 hidden. Input is preprocessed first (CR, CRLF and FF become LF). A background is the set of opaque
 colours it paints (the fallback colour, every gradient stop); text must differ from all of them. A
-``url()`` image without a fallback colour, a transparent or translucent stop, and any colour not
-evaluated make the backdrop ``UNKNOWN``, which hides.
+transparent or translucent stop, a translucent colour over an image and any colour not evaluated
+make the backdrop ``UNKNOWN``, which hides; an image without a fallback colour counts as white.
 
 Hiding states inherit through a ``Flag`` allowlist: only a recognised value (an absolute size above
 one point, a size keyword, ``visible``, ``initial``) clears an inherited state. Relative sizes,
@@ -261,14 +261,14 @@ class Style:
 
     @property
     def background(self) -> ColorValue:
-        """The backdrop colour if one is known, ``UNKNOWN`` for an image, else ``None``."""
+        """The backdrop colour if one is known, white for an image without one, else ``None``."""
         known = (
             self.normal.background
             if self.important.background is None
             else self.important.background
         )
         if known is None and (self.normal.image or self.important.image):
-            return UNKNOWN
+            return (255, 255, 255)
         return known
 
 
@@ -1079,17 +1079,17 @@ _SIZE_KEYWORDS_BOX: Final = frozenset(
 )
 
 
-_CALC_REMAINDER: Final = re.compile(r"calc\((\d+(?:\.\d+)?)% - ([^()]+)\)")
+_CALC_REMAINDER: Final = re.compile(r"calc\(100% - ([^()]+)\)")
 
 
 def _room_for_text(value: str) -> bool:
-    """``calc(N% - length)`` with N at least 50 and a length of at most 100 px: the usual
-    "a column minus its gutter", which leaves most of the box."""
+    """``calc(100% - length)`` with a length of at most 100 px: the usual "a column minus its
+    gutter", which leaves most of the box."""
     match = _CALC_REMAINDER.fullmatch(value)
     if match is None:
         return False
-    length = _number(match.group(2))
-    if length is None or float(match.group(1)) < 50 or not math.isfinite(length[0]):
+    length = _number(match.group(1))
+    if length is None or not math.isfinite(length[0]):
         return False
     unit = length[1]
     scale = _ABSOLUTE_UNITS.get(unit, _EM_PX if unit in ("em", "rem") else None)
@@ -1136,7 +1136,12 @@ def _hides(name: str, value: str) -> bool:
     if name == "mso-hide":
         return bool(value) and value not in _NO_EFFECT
     if name in _OFFSET_PROPERTIES:
-        return not all(_offset_benign(token) for token in _tokens(value))
+        # only a margin has a generous allowance ahead: a positive right or bottom moves content
+        # back, and left and top are as far as the others
+        limits = (
+            {} if name.startswith("margin") else {"high_px": _NEAR_PX, "high_em": _NEAR_PX / _EM_PX}
+        )
+        return not all(_offset_benign(token, **limits) for token in _tokens(value))
     if name == "clip":
         return bool(value) and value != "auto" and value not in _NO_EFFECT
     if name == "clip-path" or _is_mask(name):
@@ -1227,8 +1232,8 @@ def _background(name: str, value: str) -> tuple[ColorValue, ColorValue, bool]:
 def _combine(color: ColorValue, stops: ColorValue, url: bool) -> ColorValue:
     """The backdrop a colour layer, gradient stops and an image together paint.
 
-    Every stop and the fallback must be an opaque colour; an image without a fallback colour, or
-    a translucent colour over one, is ``UNKNOWN``.
+    Every stop and the fallback must be an opaque colour; a translucent colour over an image is
+    ``UNKNOWN``, and an image without a fallback colour counts as white.
     """
     if color == UNKNOWN or stops == UNKNOWN:
         return UNKNOWN
@@ -1236,11 +1241,11 @@ def _combine(color: ColorValue, stops: ColorValue, url: bool) -> ColorValue:
         return color
     if isinstance(color, tuple) and len(color) == 4:
         return UNKNOWN if url or stops else color
-    if url and color is None:
-        return UNKNOWN
     colours = set(stops if isinstance(stops, frozenset) else ())
     if isinstance(color, tuple):
         colours.add(color)
+    elif url:
+        colours.add((255, 255, 255))  # an image with no fallback colour: read it as white
     if not colours:
         return None
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)

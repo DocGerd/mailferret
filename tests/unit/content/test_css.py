@@ -198,9 +198,13 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ("background:linear-gradient(#fff,#000)", frozenset({(255, 255, 255), (0, 0, 0)})),
         ("background:linear-gradient(#fff,transparent)", UNKNOWN),
         ("background:linear-gradient(#fff,blue)", frozenset({(255, 255, 255), (0, 0, 255)})),
-        ("background:linear-gradient(#fff,#fff),url(x.png)", UNKNOWN),
-        ("background:url(x.png)", UNKNOWN),
-        ("background-image:url(x.png)", UNKNOWN),
+        ("background:linear-gradient(#fff,#fff),url(x.png)", (255, 255, 255)),
+        (
+            "background:linear-gradient(#000,#fff),url(x.png)",
+            frozenset({(0, 0, 0), (255, 255, 255)}),
+        ),
+        ("background:url(x.png)", (255, 255, 255)),
+        ("background-image:url(x.png)", (255, 255, 255)),
         ("background-image:linear-gradient(#000,#111)", frozenset({(0, 0, 0), (17, 17, 17)})),
         ("background-color:#fff;background-image:url(x.png)", (255, 255, 255)),
         ("background-image:url(x.png);background-color:#fff", (255, 255, 255)),
@@ -714,7 +718,7 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("none", None),
         ("initial", None),
         ("inherit", None),
-        ("url(x.png)", UNKNOWN),
+        ("url(x.png)", (255, 255, 255)),
         ("transparent", None),
         ("oklch(0 0 0)", UNKNOWN),
         ("#000 oklch(0 0 0)", UNKNOWN),
@@ -833,7 +837,7 @@ def test_a_far_absolute_offset_hides_on_every_side_in_either_direction(
     assert _direct(f"{name}:{sign}1e-9px 1e9{unit}") or sign == "-"
 
 
-@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
+@pytest.mark.parametrize("name", [n for n in OFFSET_PROPERTIES if n.startswith("margin")])
 @pytest.mark.parametrize(
     ("value", "hides"),
     [
@@ -857,7 +861,27 @@ def test_a_far_absolute_offset_hides_on_every_side_in_either_direction(
         ("2000px 2001px", True),
     ],
 )
-def test_a_positive_offset_is_kept_up_to_a_generous_cap(name: str, value: str, hides: bool) -> None:
+def test_a_margin_is_kept_up_to_a_generous_cap(name: str, value: str, hides: bool) -> None:
+    assert _direct(f"{name}:{value}") is hides
+
+
+@pytest.mark.parametrize("name", [n for n in OFFSET_PROPERTIES if not n.startswith("margin")])
+@pytest.mark.parametrize(
+    ("value", "hides"),
+    [
+        ("100px", False),
+        ("101px", True),
+        ("150px", True),
+        ("2000px", True),
+        ("6.25em", False),
+        ("7em", True),
+        ("-100px", False),
+        ("-101px", True),
+        ("100%", False),
+        ("101%", True),
+    ],
+)
+def test_an_inset_or_indent_keeps_the_tight_bounds(name: str, value: str, hides: bool) -> None:
     assert _direct(f"{name}:{value}") is hides
 
 
@@ -1029,8 +1053,10 @@ def test_clipping_transforms_and_their_allowlists(css: str, hides: bool) -> None
         ("height:calc(1px)", True),
         ("height:calc(2px)", True),
         ("height:calc(100% - 20px)", False),
-        ("height:calc(50% - 100px)", False),
-        ("height:calc(50% - 5em)", False),
+        ("height:calc(50% - 100px)", True),
+        ("height:calc(100% - 6.25em)", False),
+        ("height:calc(100% - 7em)", True),
+        ("height:calc(100% - 0px)", False),
         ("height:calc(49% - 20px)", True),
         ("height:calc(100% - 101px)", True),
         ("height:calc(100% + 20px)", True),
