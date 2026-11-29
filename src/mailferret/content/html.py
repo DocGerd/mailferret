@@ -24,6 +24,7 @@ from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     UNKNOWN,
     WHITE,
+    Backdrop,
     ColorValue,
     Declarations,
     Flag,
@@ -279,7 +280,7 @@ def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
     image without a fallback or otherwise not evaluated, and translucent text over anything but
     a plain colour. Over several colours (gradient stops, a fallback) the text must differ from all.
     """
-    if isinstance(background, str) or color in ("transparent", UNKNOWN):
+    if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN):
         return True
     text = _BLACK if color is None else color
     if not isinstance(text, tuple):
@@ -366,6 +367,32 @@ def _resolve(declared: Flag | None, inherited: bool) -> bool:
     return declared is Flag.ON
 
 
+def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue:
+    """The backdrop an element paints given the one behind it. What a gradient stop, a transparent
+    layer or a translucent colour leaves open is that backdrop (an image is read as white only
+    where it is painted); when it is not a plain colour or colours, the result is unknown."""
+    if declared is None or declared == "transparent":
+        return inherited
+    if isinstance(declared, tuple) and len(declared) == 4:
+        declared = Backdrop(overlays=frozenset({declared}))
+    if not isinstance(declared, Backdrop):
+        return declared
+    colours = set(declared.opaque)
+    if declared.overlays or declared.clear:
+        if inherited is None:
+            behind: set[tuple[int, ...]] = {WHITE}
+        elif isinstance(inherited, tuple) and len(inherited) == 3:
+            behind = {inherited}
+        elif isinstance(inherited, frozenset):
+            behind = set(inherited)
+        else:
+            return UNKNOWN
+        colours.update(blend(overlay, base) for overlay in declared.overlays for base in behind)
+        if declared.clear:
+            colours.update(behind)  # type: ignore[arg-type]
+    return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
+
+
 def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _State]:
     """Return (structural, subtree hidden, the element's own state)."""
     tag: str = el.tag
@@ -413,15 +440,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     if declarations:
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
-    background = inherited.background if style.background is None else style.background
-    if background == "transparent":
-        background = inherited.background  # nothing of its own: the parent's shows through
-    elif isinstance(background, tuple) and len(background) == 4:
-        base = WHITE if inherited.background is None else inherited.background
-        if isinstance(base, frozenset):
-            background = frozenset(blend(background, b) for b in base)
-        else:
-            background = blend(background, base) if isinstance(base, tuple) else UNKNOWN
+    background = _resolve_backdrop(style.background, inherited.background)
     color = inherited.color if style.color is None else style.color
     if tag == "a" and "href" in attrs and style.color is None:
         # a link takes the body's link colours, whichever state it is in
