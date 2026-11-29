@@ -893,10 +893,15 @@ _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+
 
 
 def _size_flag(value: str) -> Flag:
-    """Classify one size value: only an absolute length or keyword may clear a tiny size."""
+    """Classify one size value: only an absolute length or keyword may clear a tiny size.
+
+    A function that cannot be evaluated is tiny.
+    """
     constant = _math_value(value, None)
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
+    if _function_name(value) is not None:
+        return Flag.ON  # a function that is not evaluated could be any size
     number = _number(value)
     if number is not None:
         size, unit = number
