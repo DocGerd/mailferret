@@ -27,3 +27,7 @@ class Deadline:
 
     def near(self) -> bool:
         return self._end - self._clock() <= self._margin
+
+    def remaining(self) -> float:
+        """Seconds of the budget left, negative once it is spent."""
+        return self._end - self._clock()
