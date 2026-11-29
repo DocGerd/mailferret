@@ -1036,6 +1036,19 @@ class _Reach:
 _GENEROUS: Final = _Reach(_FAR_PX, _MAX_EM, 0.0, 100.0, 100.0)
 _TIGHT: Final = _Reach(_NEAR_PX, _NEAR_PX / _EM_PX, 0.0, 50.0, 0.0)
 _CENTERING: Final = _Reach(_NEAR_PX, _NEAR_PX / _EM_PX, -50.0, 50.0, 0.0)
+# Font-relative units other than em and rem, in pixels at a 16 px font.
+_FONT_UNIT_PX: Final = {
+    "ex": 8.0,
+    "ch": 8.0,
+    "rex": 8.0,
+    "rch": 8.0,
+    "cap": 11.2,
+    "rcap": 11.2,
+    "ic": 16.0,
+    "ric": 16.0,
+    "lh": 19.2,
+    "rlh": 19.2,
+}
 _VERTICAL_MARGINS: Final = frozenset(
     {"margin-top", "margin-bottom", "margin-block", "margin-block-start", "margin-block-end"}
 )
@@ -1068,6 +1081,9 @@ def _offset_benign(token: str, reach: _Reach) -> bool:
         return -_NEAR_PX <= value * _ABSOLUTE_UNITS[unit] <= reach.high_px
     if unit in ("em", "rem"):
         return value * _EM_PX >= -_NEAR_PX and value <= reach.high_em
+    if unit in _FONT_UNIT_PX:
+        pixels = value * _FONT_UNIT_PX[unit]
+        return -_NEAR_PX <= pixels <= min(reach.high_px, reach.high_em * _EM_PX)
     if unit == "%":
         return reach.low_pct <= value <= reach.high_pct
     return 0 <= value <= reach.other
