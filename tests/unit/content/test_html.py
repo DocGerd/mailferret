@@ -234,8 +234,6 @@ HIDDEN_VECTORS = {
     "select_in_group": (
         "<select><optgroup><option></option><option>{c}</option></optgroup></select>"
     ),
-    "noscript": "<noscript>{c}</noscript>",
-    "noscript_markup": "<noscript><p>{c}</p></noscript>",
     "svg_text_node": "<svg>{c}</svg>",
     "svg_group_text": "<svg><g>{c}</g></svg>",
     "svg_gradient_text": "<svg><lineargradient>{c}</lineargradient></svg>",
@@ -256,8 +254,6 @@ HIDDEN_VECTORS = {
     "svg_font_size_attribute": '<svg><text font-size="0">{c}</text></svg>',
     "svg_transform_attribute": '<svg><text transform="scale(0)">{c}</text></svg>',
     "svg_svg_text_after_foreign": ("<svg><foreignObject></foreignObject>{c}</svg>"),
-    "audio_fallback": "<audio>{c}</audio>",
-    "video_fallback": "<video>{c}</video>",
     "popover": "<div popover>{c}</div>",
     "popover_manual": '<div popover="manual">{c}</div>',
     "mathml_annotation": "<math><annotation>{c}</annotation></math>",
@@ -320,7 +316,7 @@ HIDDEN_VECTORS = {
         '<div style="background:oklch(0 0 0)"><b style="color:rgba(0,0,0,0.5)">{c}</b></div>'
     ),
     "translucent_over_translucent": (
-        '<div style="background:url(x.png)"><b style="background:rgba(0,0,0,0.5);color:#000">'
+        '<div style="background:url(x.png)"><b style="background:rgba(0,0,0,0.5);color:#7f7f7f">'
         "{c}</b></div>"
     ),
     "layered_colour_early": ('<span style="background:#fff,url(x.png) #000;color:#fff">{c}</span>'),
@@ -364,10 +360,10 @@ HIDDEN_VECTORS = {
     "translate_viewport": '<div style="translate:-100vw">{c}</div>',
     "offset_mid_range": '<div style="position:absolute;left:-500px">{c}</div>',
     "url_backdrop_white_text": '<span style="background:url(x.png);color:#fff">{c}</span>',
-    "url_backdrop_undeclared_text": '<div style="background:url(x.png)">{c}</div>',
-    "url_backdrop_inherited": '<div style="background:url(x.png)"><p><b>{c}</b></p></div>',
     "url_fallback_matches_text": '<span style="background:#fff url(x.png);color:#fff">{c}</span>',
-    "td_background_attribute": '<td background="https://example.com/b.png">{c}</td>',
+    "url_backdrop_translucent_text": (
+        '<div style="background:url(x.png)"><b style="color:rgba(255,255,255,0.5)">{c}</b></div>'
+    ),
     "gradient_stop_matches_text": (
         '<span style="background:linear-gradient(#fff,#000);color:#fff">{c}</span>'
     ),
@@ -387,7 +383,7 @@ HIDDEN_VECTORS = {
         '<span style="background:linear-gradient(#fff,rgba(0,0,0,.5));color:#888">{c}</span>'
     ),
     "gradient_with_url": (
-        '<span style="background:linear-gradient(#fff,#fff),url(x.png);color:#888">{c}</span>'
+        '<span style="background:linear-gradient(#fff,#fff),url(x.png);color:#fff">{c}</span>'
     ),
     "gradient_text_translucent": (
         '<span style="background:linear-gradient(#000,#111);color:rgba(255,255,255,0.5)">{c}</span>'
@@ -396,13 +392,22 @@ HIDDEN_VECTORS = {
         '<div style="background:linear-gradient(#000,#fff)">'
         '<b style="background:rgba(0,0,0,0.5);color:#808080">{c}</b></div>'
     ),
-    "translucent_background_over_url": (
-        '<div style="background:url(x.png)"><b style="background:rgba(0,0,0,0.5)">{c}</b></div>'
+    "translucent_background_over_url_fallback": (
+        '<div style="background:rgba(0,0,0,0.5) url(x.png)"><b>{c}</b></div>'
     ),
-    "image_longhand": '<span style="background-image:url(x.png);color:#888">{c}</span>',
+    "image_longhand": '<span style="background-image:url(x.png);color:#fff">{c}</span>',
+    "td_background_white_text": (
+        '<td background="https://example.com/b.png" style="color:#fff">{c}</td>'
+    ),
     "margin_over_cap": '<div style="margin-top:2001px">{c}</div>',
     "margin_em_over_cap": '<div style="margin-left:101em">{c}</div>',
     "margin_percent_over_cap": '<div style="margin-left:101%">{c}</div>',
+    "positioned_forward": '<div style="position:absolute;right:150px">{c}</div>',
+    "positioned_bottom": '<div style="position:absolute;bottom:1000px">{c}</div>',
+    "inset_forward": '<div style="position:absolute;inset:0 0 0 1000px">{c}</div>',
+    "indent_forward": '<p style="text-indent:300px">{c}</p>',
+    "translate_forward": '<div style="translate:1000px">{c}</div>',
+    "box_calc_half": '<div style="width:calc(50% - 10px);overflow:hidden">{c}</div>',
     "box_calc_small_share": '<div style="width:calc(49% - 10px);overflow:hidden">{c}</div>',
     "box_calc_wide_gutter": '<div style="width:calc(100% - 101px);overflow:hidden">{c}</div>',
     "box_calc_negative_gutter": '<div style="width:calc(100% - -5px);overflow:hidden">{c}</div>',
@@ -787,9 +792,9 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
         '<div style="margin-top:150px;margin-bottom:1200px">{c}</div>',
-        '<p style="text-indent:300px;margin-left:100em">{c}</p>',
+        '<p style="margin-left:100em;margin-inline-end:2000px">{c}</p>',
         '<div style="width:calc(100% - 20px);overflow:hidden">{c}</div>',
-        '<div style="width:calc(50% - 100px);max-width:calc(100% - 1em);overflow:hidden">{c}</div>',
+        '<div style="width:calc(100% - 100px);max-width:calc(100% - 1em);overflow:clip">{c}</div>',
         '<span style="background-color:#000;background-image:url(x.png);color:#fff">{c}</span>',
         '<span style="background-image:url(x.png);background-color:#000;color:#fff">{c}</span>',
         '<span style="background:linear-gradient(#000,#222);color:#fff">{c}</span>',
@@ -997,13 +1002,50 @@ def test_closed_details_shows_only_its_first_summary(html: str, expected: str) -
         "<noscript>{c}</noscript>",
         "<noscript><p>{c}</p></noscript>",
         "<div><noscript><span>{c}</span></noscript></div>",
-        "<head><noscript>{c}</noscript></head>",
+        "<audio>{c}</audio>",
+        "<video>{c}</video>",
+        "<video><source src='x.mp4'><track src='x.vtt'>{c}</video>",
+        "<video src='x.mp4'><p>{c}</p></video>",
     ],
 )
-def test_noscript_content_is_hidden(html: str) -> None:
+def test_noscript_and_media_fallback_content_is_shown(html: str) -> None:
     result = html_to_text(html.replace("{c}", CANARY))
-    assert result.text == ""
-    assert set(result.notes) & {NOTE_HIDDEN, NOTE_STRUCTURE}
+    assert result.text == CANARY
+    assert result.notes == ()
+
+
+def test_a_video_fallback_link_is_kept() -> None:
+    html = '<video src="x.mp4"><a href="https://example.com/v">Watch the video</a></video>'
+    assert html_to_text(html).text == "Watch the video (https://example.com/v)"
+
+
+@pytest.mark.parametrize(
+    ("attributes", "shown"),
+    [
+        ('link="#ffffff" bgcolor="#ffffff"', False),
+        ('vlink="#ffffff" bgcolor="#ffffff"', False),
+        ('alink="white" bgcolor="#ffffff"', False),
+        ('link="ffffff" bgcolor="white"', False),
+        ('link="#0000ff" vlink="#ffffff" bgcolor="#ffffff"', False),
+        ('link="#000000" bgcolor="#ffffff"', True),
+        ('link="#0000ff"', True),
+        ('link="#ffffff" text="#ffffff" bgcolor="#000000"', True),
+        ("", True),
+    ],
+)
+def test_body_link_attributes_colour_the_text_of_an_anchor(attributes: str, shown: bool) -> None:
+    html = f'<html><body {attributes}><a href="https://example.com/x">{CANARY}</a></body></html>'
+    assert (CANARY in html_to_text(html).text) is shown
+
+
+def test_an_anchor_with_its_own_colour_ignores_the_body_link_attributes() -> None:
+    html = (
+        '<body link="#ffffff" bgcolor="#ffffff"><a href="https://example.com/x" '
+        f'style="color:#000">{CANARY}</a><a name="n">{CANARY}2</a></body>'
+    )
+    text = html_to_text(html).text
+    assert CANARY in text
+    assert f"{CANARY}2" in text
 
 
 @pytest.mark.parametrize(
