@@ -255,6 +255,57 @@ HIDDEN_VECTORS = {
     "details_open_in_open_closed": (
         "<details open><details><summary></summary>{c}</details></details>"
     ),
+    "fill_transparent": '<span style="-webkit-text-fill-color:transparent">{c}</span>',
+    "fill_white": '<span style="-webkit-text-fill-color:#fff;background:#fff">{c}</span>',
+    "fill_beats_color": (
+        '<span style="color:#000;-webkit-text-fill-color:#fff;background:#fff">{c}</span>'
+    ),
+    "fill_before_color": (
+        '<span style="-webkit-text-fill-color:#fff;color:#000;background:#fff">{c}</span>'
+    ),
+    "fill_unevaluated": '<span style="-webkit-text-fill-color:oklch(1 0 0)">{c}</span>',
+    "fill_inherited": (
+        '<div style="-webkit-text-fill-color:#fff;background:#fff"><b style="color:#000">{c}</b></div>'
+    ),
+    "clip_text": '<span style="background:#fff;-webkit-background-clip:text;color:#000">{c}</span>',
+    "clip_text_longhand": '<span style="background-clip:text;color:transparent">{c}</span>',
+    "clip_text_shorthand": (
+        '<span style="background:linear-gradient(#fff,#fff) text;color:#000">{c}</span>'
+    ),
+    "background_image_variable": '<span style="color:#000;background-image:var(--g)">{c}</span>',
+    "undeclared_on_black": '<div style="background:#000">{c}</div>',
+    "undeclared_on_black_attribute": ('<table bgcolor="black"><tr><td>{c}</td></tr></table>'),
+    "undeclared_on_black_named": '<div style="background:black">{c}</div>',
+    "undeclared_on_unknown_backdrop": '<div style="background:oklch(0 0 0)">{c}</div>',
+    "undeclared_on_variable_backdrop": '<div style="background:var(--b)">{c}</div>',
+    "undeclared_on_near_opaque_black": '<div style="background:rgba(0,0,0,0.99)">{c}</div>',
+    "undeclared_on_inherited_black": '<div style="background:#000"><p><b>{c}</b></p></div>',
+    "translucent_white_on_white": (
+        '<span style="color:rgba(255,255,255,0.5);background:#fff">{c}</span>'
+    ),
+    "translucent_on_default_white": '<span style="color:rgba(255,255,255,0.5)">{c}</span>',
+    "translucent_background": ('<span style="background:rgba(0,0,0,0.5);color:#7f7f7f">{c}</span>'),
+    "translucent_over_image": (
+        '<span style="background:url(x.png);color:rgba(255,255,255,0.5)">{c}</span>'
+    ),
+    "translucent_over_unknown": (
+        '<div style="background:oklch(0 0 0)"><b style="color:rgba(0,0,0,0.5)">{c}</b></div>'
+    ),
+    "translucent_over_translucent": (
+        '<div style="background:url(x.png)"><b style="background:rgba(0,0,0,0.5);color:#000">'
+        "{c}</b></div>"
+    ),
+    "layered_colour_early": ('<span style="background:#fff,url(x.png) #000;color:#fff">{c}</span>'),
+    "two_colour_tokens": '<span style="background:#fff #000;color:#fff">{c}</span>',
+    "system_colour_match": '<span style="color:Canvas;background:#fff">{c}</span>',
+    "system_colour_window_text": '<span style="color:windowtext;background:#000">{c}</span>',
+    "system_colour_unevaluated": '<span style="color:graytext;background:#fff">{c}</span>',
+    "legacy_function_mixed": '<span style="color:rgb(255, 255, 100%);background:#fff">{c}</span>',
+    "legacy_function_none": '<span style="color:rgb(none, 255, 255);background:#fff">{c}</span>',
+    "hwb_comma": '<span style="color:hwb(0, 100%, 0%);background:#fff">{c}</span>',
+    "hsl_numbers": '<span style="color:hsl(0 0 100);background:#fff">{c}</span>',
+    "colour_overflow": '<span style="color:rgb(1e308% 0 0)">{c}</span>',
+    "background_overflow": '<span style="background:rgb(1e308% 0 0);color:#000">{c}</span>',
     "offscreen": '<span style="position:absolute;left:-9999px">{c}</span>',
     "text_indent": '<p style="text-indent:-5000px">{c}</p>',
     "clipped_box": '<div style="max-height:0;overflow:hidden">{c}</div>',
@@ -633,6 +684,26 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<span style="color:windowtext">{c}</span>',
+        '<span style="color:windowtext;background:window">{c}</span>',
+        '<span style="color:-webkit-link;background:#fff">{c}</span>',
+        '<span style="background-color:window;color:#000">{c}</span>',
+        '<span style="color:rgba(0,0,0,0.5);background:#fff">{c}</span>',
+        '<span style="color:rgb(0 0 0 / 60%)">{c}</span>',
+        '<span style="color:#fff;background:rgba(0,0,0,0.5)">{c}</span>',
+        '<div style="background:#000"><b style="color:#fff">{c}</b></div>',
+        '<div style="background:rgba(0,0,0,0.5)"><b style="color:#000">{c}</b></div>',
+        '<div style="background:#fff"><b>{c}</b></div>',
+        '<div style="background:white;color:inherit">{c}</div>',
+        '<div style="background:url(x.png)">{c}</div>',
+        '<div style="background:#000 url(x.png)"><b style="color:#fff">{c}</b></div>',
+        '<div style="background:#eee"><p style="color:#333"><span>{c}</span></p></div>',
+        '<span style="-webkit-text-fill-color:#000;background:#fff">{c}</span>',
+        '<span style="-webkit-text-fill-color:currentcolor;color:#000">{c}</span>',
+        '<span style="background-clip:padding-box;background:#000;color:#fff">{c}</span>',
+        '<table bgcolor="#ffffff"><tr><td>{c}</td></tr></table>',
+        '<table bgcolor="#ffffff"><tr><td><font color="#333333">{c}</font></td></tr></table>',
+        '<span style="background:url(a.png) 0 0 no-repeat, url(b.png) #000;color:#fff">{c}</span>',
         '<span style="position:absolute;left:-50px">{c}</span>',
         '<span style="position:absolute;left:-10em">{c}</span>',
         '<span style="position:absolute;left:-100%">{c}</span>',
@@ -824,6 +895,35 @@ def test_noscript_content_is_shown(html: str) -> None:
     result = html_to_text(html.replace("{c}", CANARY))
     assert result.text == CANARY
     assert result.notes == ()
+
+
+def test_outlook_personal_compose_style_is_visible() -> None:
+    html = (
+        "<style>span.EmailStyle17{color:windowtext}</style>"
+        "<p><span class=EmailStyle17>Thanks, see you Monday.</span></p>"
+        '<p><span style="color:windowtext">From: user@example.com</span></p>'
+    )
+    result = html_to_text(html)
+    assert result.text == "Thanks, see you Monday.\n\nFrom: user@example.com"
+    assert NOTE_HIDDEN not in result.notes
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "color:rgb(1e308%,0,0)",
+        "background:rgb(1e308% 0 0)",
+        "color:hsl(1e999 0% 0%)",
+        "color:rgb(0 0 0 / 1e999)",
+        "-webkit-text-fill-color:rgb(1e308% 0 0)",
+    ],
+)
+def test_a_non_finite_colour_does_not_blank_the_mail(style: str) -> None:
+    result = html_to_text(f'<p>legit</p><p style="{style}">x</p>')
+    assert NOTE_PARSE_FAILED not in result.notes
+    assert result.text.startswith("legit")
+    assert "x" not in result.text
+    assert NOTE_HIDDEN in result.notes
 
 
 def test_hidden_removal_keeps_tail_text() -> None:
