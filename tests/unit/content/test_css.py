@@ -472,6 +472,47 @@ def test_text_that_cannot_fit_a_clipping_box_hides(css: str, hidden: bool) -> No
     assert _style(css).hidden is hidden
 
 
+@pytest.mark.parametrize(
+    ("css", "hidden"),
+    [
+        ("clip:rect(0,0,0,0)", True),
+        ("clip:rect(1px 1px 1px 1px)", True),
+        ("clip:rect(0 auto 0 auto)", True),
+        ("clip:rect(0,10px)", True),
+        ("clip:rect(0,10zz,10px,0)", True),
+        ("clip:inset(0)", True),
+        ("clip:auto", False),
+        ("clip:rect(auto,auto,auto,auto)", False),
+        ("clip:rect(0,100px,50px,0)", False),
+        ("clip-path:inset(50%)", True),
+        ("clip-path:inset(0 0 100% 0)", True),
+        ("clip-path:inset(100%", True),
+        ("clip-path:inset(0 50% 0 50% round 4px)", True),
+        ("-webkit-clip-path:inset(50%)", True),
+        ("clip-path:circle(0)", True),
+        ("clip-path:circle(0.1% at 50% 50%)", True),
+        ("clip-path:ellipse(10px 0)", True),
+        ("clip-path:polygon(0 0,0 0,0 0)", True),
+        ("clip-path:path('M0 0')", True),
+        ("clip-path:url(#c)", True),
+        ("clip-path:xywh(0 0 0 0)", True),
+        ("clip-path:inset(0) circle(0)", True),
+        ("clip-path:none", False),
+        ("clip-path:border-box", False),
+        ("clip-path:inset(0 round 8px)", False),
+        ("clip-path:inset(10%) padding-box", False),
+        ("clip-path:circle()", False),
+        ("clip-path:circle(50%)", False),
+        ("clip-path:ellipse(closest-side 40px at center)", False),
+        ("content-visibility:hidden", True),
+        ("content-visibility:auto", False),
+        ("content-visibility:visible", False),
+    ],
+)
+def test_clipping_and_skipped_content(css: str, hidden: bool) -> None:
+    assert _style(css).hidden is hidden
+
+
 UNIMPLEMENTED = [
     "round(0.4px,1px)",
     "abs(0px)",
@@ -613,6 +654,8 @@ HIDING_DECLARATIONS = [
     "display:{v}",
     "mso-hide:{v}",
     "clip-path:{v}",
+    "clip:{v}",
+    "content-visibility:{v}",
     "left:{v}",
     "margin-left:{v}",
     "margin:{v}",

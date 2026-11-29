@@ -71,6 +71,12 @@ _NEVER_SHOWN: Final = frozenset(
         "applet",
         "canvas",
         "noembed",
+        "audio",
+        "video",
+        "rp",
+        "svg",
+        "annotation",
+        "annotation-xml",
         "noframes",
         "noscript",
         "frameset",
@@ -346,6 +352,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     hidden = (
         tag in _NEVER_SHOWN
         or "hidden" in attrs
+        or "popover" in attrs
         or (tag == "dialog" and "open" not in attrs)
         or (tag == "input" and attrs.get("type", "").lower() == "hidden")
     )

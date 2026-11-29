@@ -971,19 +971,83 @@ def _empty_size(value: str) -> bool:
     return px is not None and not px > _TINY_PX
 
 
+_BOXES: Final = frozenset(
+    {"margin-box", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box"}
+)
+_RADII: Final = frozenset({"closest-side", "farthest-side", "closest-corner", "farthest-corner"})
+
+
+def _unreadable(px: float | None) -> bool:
+    return px is None or not px > _TINY_PX  # NaN too
+
+
+def _clip_hides(value: str) -> bool:
+    """``clip``: only ``auto`` or a ``rect()`` wider and taller than a point shows the text."""
+    if value in ("auto", "initial") or value in _RESETS:
+        return False
+    name, paren, body = value.partition("(")
+    edges = body.removesuffix(")").replace(",", " ").split()
+    if name != "rect" or not paren or len(edges) != 4:
+        return True
+    px = [None if edge == "auto" else _length(edge) for edge in edges]
+    if any(
+        edge != "auto" and (v is None or math.isnan(v)) for edge, v in zip(edges, px, strict=True)
+    ):
+        return True
+    top, right, bottom, left = px
+    return any(
+        start is not None and end is not None and _unreadable(end - start)
+        for start, end in ((top, bottom), (left, right))
+    )
+
+
+def _shape_hides(name: str, args: list[str]) -> bool:
+    """Whether an ``inset()``, ``circle()`` or ``ellipse()`` clip leaves less than a point."""
+    if name == "inset":
+        args = args[: args.index("round")] if "round" in args else args
+        px = [_length(arg) for arg in args]
+        if not 1 <= len(px) <= 4 or any(v is None or math.isnan(v) for v in px):
+            return True
+        top, right, bottom, left = (px[i] or 0.0 for i in _SHORTHAND_INDEX[len(px) - 1])
+        return _BOX_PX - top - bottom <= _TINY_PX or _BOX_PX - left - right <= _TINY_PX
+    radii = args[: args.index("at")] if "at" in args else args
+    if len(radii) > (1 if name == "circle" else 2):
+        return True
+    return any(radius not in _RADII and _unreadable(_length(radius)) for radius in radii)
+
+
+def _clip_path_hides(value: str) -> bool:
+    """``clip-path``: an allowlist; a shape it cannot measure, a path or a ``url()`` hides."""
+    if value in ("none", "initial") or value in _RESETS:
+        return False
+    shapes = [token for token in _tokens(value) if token not in _BOXES]
+    if not shapes:
+        return False
+    name, paren, body = shapes[0].partition("(")
+    if len(shapes) > 1 or not paren or name not in ("inset", "circle", "ellipse"):
+        return True
+    return _shape_hides(name, _tokens(body.removesuffix(")")))
+
+
 def _hides(name: str, value: str) -> bool:
     """Whether one declaration removes the element and everything below it."""
-    if value == _FAILED and name in ("display", "mso-hide", "clip-path"):
+    if name == "-webkit-clip-path":
+        name = "clip-path"
+    if value == _FAILED and name in ("display", "mso-hide", "content-visibility"):
         return True
     if name == "display":
         return value == "none"
+    if name == "content-visibility":
+        return value == "hidden"
     if name == "opacity":
         return _transparent(value)
     if name == "mso-hide":
         return value == "all"
     if name in _OFFSET_PROPERTIES:
         return _off_screen(name, value)
-    return name == "clip-path" and value.replace(" ", "").startswith("inset(100%")
+    if name == "clip":
+        return _clip_hides(value)
+    return name == "clip-path" and _clip_path_hides(value)
 
 
 _GRADIENT: Final = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(")
@@ -1160,6 +1224,9 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "opacity",
         "mso-hide",
         "clip-path",
+        "-webkit-clip-path",
+        "clip",
+        "content-visibility",
         "font-size",
         "font",
         "overflow",
