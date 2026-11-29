@@ -37,7 +37,7 @@ def main(hook: str, args: list[str]) -> str | None:
                                 env=env).returncode
         except FileNotFoundError:
             return f"{hook}: uv not found, tests cannot run"
-        if rc not in (0, 5):  # 5 = no tests collected
+        if rc != 0:  # 5 (nothing collected) blocks too: the path is explicit
             return f"{hook}: tests failed (exit {rc})"
     return None
 

@@ -31,6 +31,7 @@ ENV = {
 }
 UV_STUB = r"""#!/bin/sh
 env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p' > "$UV_ENV_OUT"
+exit "${UV_EXIT:-0}"
 """
 
 
