@@ -106,7 +106,9 @@ def unpack(text: str, span: int) -> Unpacked:
     seen = items[7]
     if type(seen) is not int or not 0 <= seen <= SEEN_MAX:
         raise _invalid()
-    if not (lo <= hi < uidnext) or hi - lo + 1 > span or pos > hi - lo + 1 or last > hi:
+    if not (lo <= hi < uidnext) or hi - lo + 1 > span or pos > hi - lo + 1:
+        raise _invalid()
+    if (pos == 0) != (last == 0) or (pos and not lo <= last <= hi):
         raise _invalid()
     return Unpacked(items[1], Cursor(uidnext, lo, hi, pos, last, seen))
 

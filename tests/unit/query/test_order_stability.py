@@ -98,3 +98,72 @@ def test_the_default_order_is_by_uid_whatever_the_servers_ties(
         request = SearchRequest("INBOX", page_size=7, cursor=page.next_cursor)
     assert seen == STABLE
     assert not [c for c in server.commands if c.sub == "SORT"]
+
+
+def _walk(session: object, request: SearchRequest) -> list[list[int]]:
+    pages: list[list[int]] = []
+    while True:
+        page = search(session, "work", request, RULES)  # type: ignore[arg-type]
+        pages.append([h.uid for h in page.hits])
+        if page.next_cursor is None:
+            return pages
+        assert len(pages) < 50
+        request = SearchRequest(
+            request.folder, request.filters, request.page_size, page.next_cursor,
+            request.sort, request.reverse,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("gone", [[8], [9, 8], [8, 3], [7]])
+@pytest.mark.parametrize(
+    ("sort", "reverse", "sortable"),
+    [("arrival", True, True), ("arrival", False, True), ("subject", True, False)],
+)
+def test_uid_order_resumes_by_uid_when_the_last_uid_of_a_page_is_expunged(
+    server: FakeImapServer,
+    server_no_sort: FakeImapServer,
+    opener: Opener,
+    gone: list[int],
+    sort: str,
+    reverse: bool,
+    sortable: bool,
+) -> None:
+    """Nothing is lost or repeated: a page resumes past its last UID, not at its position."""
+    srv = server if sortable else server_no_sort
+    box = FakeMailbox({u: Msg(u) for u in range(1, 11)})
+    box.install(srv)
+    session = opener(srv)
+    ascending = sort == "arrival" and not reverse
+    order = list(range(1, 11)) if ascending else list(range(10, 0, -1))
+    request = SearchRequest("INBOX", page_size=3, sort=sort, reverse=reverse)  # type: ignore[arg-type]
+    first = search(session, "work", request, RULES)
+    assert [h.uid for h in first.hits] == order[:3]
+    assert first.next_cursor is not None
+    for uid in gone:
+        box.messages.pop(uid, None)
+    follow = SearchRequest(
+        "INBOX",
+        page_size=3,
+        cursor=first.next_cursor,
+        sort=sort,
+        reverse=reverse,  # type: ignore[arg-type]
+    )
+    rest = [u for u in order[3:] if u not in gone]
+    assert [p for page in _walk(session, follow) for p in page] == rest
+
+
+def test_a_cursor_is_refused_when_the_order_comes_from_another_mode(
+    server: FakeImapServer, server_no_sort: FakeImapServer, opener: Opener
+) -> None:
+    """T-14: a SORT position read as a UID position (or the reverse) would lose candidates."""
+    _server(server, [TIES_SHIFTED])
+    FakeMailbox({u: Msg(u) for u in range(1, COUNT + 1)}).install(server_no_sort)
+    sorted_session, plain_session = opener(server), opener(server_no_sort)
+    for made_on, used_on in ((sorted_session, plain_session), (plain_session, sorted_session)):
+        request = SearchRequest("INBOX", page_size=5, sort="subject")
+        cursor = search(made_on, "work", request, RULES).next_cursor
+        assert cursor is not None
+        follow = SearchRequest("INBOX", page_size=5, sort="subject", cursor=cursor)
+        with pytest.raises(QueryError) as err:
+            search(used_on, "work", follow, RULES)
+        assert err.value.code == "invalid_input"
