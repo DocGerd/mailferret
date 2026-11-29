@@ -363,6 +363,7 @@ def test_opacity_and_offsets_accept_exponents_and_math() -> None:
         "opacity:0e0",
         "opacity:1e-9",
         "opacity:calc(0)",
+        "opacity:calc(0.001px)",
         "left:-1e9px",
         "left:calc(-9999px)",
     ):
@@ -392,6 +393,7 @@ def test_opacity_and_offsets_accept_exponents_and_math() -> None:
         "left:calc(-50% - 600px)",
         "left:calc(0px 1px)",
         "right:9999px",
+        "right:-9999px",
         "bottom:100vh",
         "margin-top:-9999px",
         "margin:-9999px 0 0 0",
@@ -416,7 +418,6 @@ def test_offsets_in_any_unit_and_direction_hide(css: str) -> None:
         "left:-99%",
         "left:-62em",
         "left:1e9px",
-        "right:-9999px",
         "top:9999px",
         "margin:0 -9999px 0 0",
         "margin:0 0 -9999px 0",

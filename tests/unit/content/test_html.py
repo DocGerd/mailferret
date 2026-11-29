@@ -108,6 +108,9 @@ HIDDEN_VECTORS = {
         '<div style="color:#fff"><span style="color:#000;color:inherit">{c}</span></div>'
     ),
     "text_fill": '<span style="-webkit-text-fill-color:#fff">{c}</span>',
+    "text_fill_over_hidden_color": (
+        '<span style="color:#fff;-webkit-text-fill-color:#000">{c}</span>'
+    ),
     "text_fill_inherited": (
         '<div style="-webkit-text-fill-color:transparent"><b style="color:#000">{c}</b></div>'
     ),

@@ -153,11 +153,11 @@ _FONT_UNITS: Final = {  # in em
 }
 _BOX_UNIT: Final = re.compile(r"%|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max)")
 _ALPHA_STEP: Final = 1 / 255
-# The side an offset moves the box off-screen to: -1 left or up, 1 right or down, 0 either
-# (logical properties depend on the writing mode). Content far right or down can be scrolled to.
+# The side an offset moves the box off-screen to: -1 left or up, 1 right or down, 0 either.
+# A large positive left or top can be scrolled to; logical properties depend on the writing mode.
 _OFFSETS: Final = {
     **dict.fromkeys(("left", "top", "margin-left", "margin-top", "text-indent"), -1),
-    **dict.fromkeys(("right", "bottom"), 1),
+    **dict.fromkeys(("right", "bottom"), 0),
     **dict.fromkeys(
         (
             f"{kind}-{axis}{end}"
@@ -169,7 +169,7 @@ _OFFSETS: Final = {
     ),
 }
 # Shorthands: the side of each of top, right, bottom and left; None never moves the box.
-_SHORTHAND_OFFSETS: Final = {"margin": (-1, None, None, -1), "inset": (-1, 1, 1, -1)}
+_SHORTHAND_OFFSETS: Final = {"margin": (-1, None, None, -1), "inset": (-1, 0, 0, -1)}
 _SHORTHAND_INDEX: Final = ((0, 0, 0, 0), (0, 1, 0, 1), (0, 1, 2, 1), (0, 1, 2, 3))
 _OFFSET_PROPERTIES: Final = frozenset({*_OFFSETS, *_SHORTHAND_OFFSETS})
 _SIZE_PROPERTIES: Final = frozenset({"height", "max-height", "width", "max-width"})
@@ -434,7 +434,9 @@ def _font_px(number: float, unit: str) -> float | None:
 
 
 def _opacity_unit(number: float, unit: str) -> float | None:
-    return number / 100 if unit == "%" else None
+    if unit == "%":
+        return number / 100
+    return number * _ABSOLUTE_UNITS[unit] if unit in _ABSOLUTE_UNITS else None
 
 
 def _with_alpha(rgb: tuple[int, int, int], alpha: float) -> Color | str:

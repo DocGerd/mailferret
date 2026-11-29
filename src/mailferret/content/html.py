@@ -285,9 +285,10 @@ class _State:
 
     @property
     def soft_hidden(self) -> bool:
-        text = self.color if self.fill is None else self.fill
+        """A client without ``-webkit-text-fill-color`` paints the colour, so either can hide."""
         hidden = self.tiny or self.invisible or self.collapsed
-        return hidden or _camouflaged(text, self.background)
+        fill = self.fill is not None and _camouflaged(self.fill, self.background)
+        return hidden or fill or _camouflaged(self.color, self.background)
 
 
 @dataclass(slots=True)
