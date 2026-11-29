@@ -360,7 +360,7 @@ def run_tests(root: Path) -> None:
         raise Blocked("Commit blocked: uv not found, tests cannot run.") from None
     except subprocess.TimeoutExpired:
         raise Blocked("Commit blocked: the test suite timed out.") from None
-    if res.returncode not in (0, 5):  # 5 = no tests collected
+    if res.returncode != 0:  # 5 (nothing collected) blocks too: the path is explicit
         tail = "\n".join((res.stdout + res.stderr).strip().splitlines()[-30:])
         raise Blocked(f"Commit blocked: `uv run pytest -q -x -n auto tests/unit` failed (exit {res.returncode}).\n{tail}")
 

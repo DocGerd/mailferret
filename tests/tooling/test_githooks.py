@@ -40,3 +40,13 @@ class PreCommit(RepoCase):
         res = run(["sh", hook], self.repo, env={**hook_env, "GIT_INDEX_FILE": str(self.repo / ".git" / "index")})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(out.read_text().split(), [])
+
+    def test_tests_block_when_nothing_is_collected(self) -> None:
+        shutil.copytree(REPO / ".githooks", self.repo / ".githooks")
+        self.write("pyproject.toml", "")
+        stub, out = self.uv_stub()
+        hook_env = {**ENV, "PATH": f"{stub.parent}{os.pathsep}{ENV['PATH']}", "UV_ENV_OUT": str(out),
+                    "GIT_DIR": str(self.repo / ".git"), "UV_EXIT": "5"}
+        res = run(["sh", str(self.repo / ".githooks" / "pre-commit")], self.repo, env=hook_env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("exit 5", res.stdout + res.stderr)

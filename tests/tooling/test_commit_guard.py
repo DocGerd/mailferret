@@ -91,6 +91,14 @@ class Guard(RepoCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(out.read_text().split(), [])
 
+    def test_tests_mode_blocks_when_nothing_is_collected(self) -> None:
+        self.write("pyproject.toml", "")
+        stub, out = self.uv_stub()
+        env = {"PATH": f"{stub.parent}{os.pathsep}{ENV['PATH']}", "UV_ENV_OUT": str(out), "UV_EXIT": "5"}
+        res = self.guard_run("git commit -m x", env=env, mode="tests")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("exit 5", res.stderr)
+
     def test_force_added_ignored_file(self) -> None:
         self.write(".env", ENV_LINE + "\n")
         self.assertEqual(self.guard("git add -f .env && git commit -m wip"), 2)
