@@ -10,7 +10,9 @@ from mailferret.content.css import (
     UNKNOWN,
     ColorValue,
     Flag,
+    Scope,
     Style,
+    custom_properties,
     evaluate,
     legacy_color,
     override,
@@ -20,6 +22,7 @@ from mailferret.content.css import (
     svg_transform,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
+from mailferret.limits import MAX_VAR_DEPTH, MAX_VAR_SUBSTITUTIONS, MAX_VAR_VALUE_CHARS
 from tests.unit.content.timing import assert_scales_linearly
 
 CR, LF, FF, NUL, REPLACEMENT = chr(13), chr(10), chr(12), chr(0), chr(0xFFFD)
@@ -1304,42 +1307,167 @@ def test_a_non_finite_colour_never_raises(value: str) -> None:
         evaluate(parse_declarations(f"{name}:{value}")[0])
 
 
+def _scope(values: dict[str, str] | None, blocked: tuple[str, ...] = ()) -> Scope | None:
+    return None if values is None else Scope.root(frozenset(blocked)).child(values)
+
+
+def _tiny_in(css: str, values: dict[str, str] | None, blocked: tuple[str, ...] = ()) -> Flag | None:
+    return evaluate(parse_declarations(css)[0], _scope(values, blocked)).tiny
+
+
 @pytest.mark.parametrize(
-    ("css", "variables", "expected"),
+    ("css", "values", "expected"),
     [
-        ("font-size:var(--z)", {"--z": {"0px"}}, Flag.ON),
-        ("font-size:var(--z)", {"--z": {"13px"}}, Flag.OFF),
+        ("font-size:var(--z)", {"--z": "0px"}, Flag.ON),
+        ("font-size:var(--z)", {"--z": "13px"}, Flag.OFF),
         ("font-size:var(--z)", {}, Flag.ON),
         ("font-size:var(--z, 13px)", {}, Flag.OFF),
         ("font-size:var(--z, 0px)", {}, Flag.ON),
-        ("font-size:var(--z, 0px)", {"--z": {"13px"}}, Flag.OFF),
-        ("font-size:var(--z)", {"--z": {"13px", "0px"}}, Flag.ON),
-        ("font-size:var(--a)", {"--a": {"var(--b)"}, "--b": {"13px"}}, Flag.OFF),
-        ("font-size:var(--a)", {"--a": {"var(--b)"}, "--b": {"var(--a)"}}, Flag.ON),
-        ("font-size:var(--z", {"--z": {"13px"}}, Flag.OFF),
-        ("font-size:var(z)", {"--z": {"13px"}}, Flag.ON),
-        ("font-size:calc(var(--z) * 1)", {"--z": {"13px"}}, Flag.INHERIT),
+        ("font-size:var(--z, 0px)", {"--z": "13px"}, Flag.OFF),
+        ("font-size:var(--z, 13px)", {"--z": "0px"}, Flag.ON),
+        ("font-size:var(--a)", {"--a": "var(--b)", "--b": "13px"}, Flag.OFF),
+        ("font-size:var(--a)", {"--a": "var(--b)", "--b": "var(--a)"}, Flag.ON),
+        ("font-size:var(--a, 13px)", {"--a": "var(--a)"}, Flag.ON),
+        ("font-size:var(--z", {"--z": "13px"}, Flag.OFF),
+        ("font-size:var(z)", {"--z": "13px"}, Flag.ON),
+        ("font-size:calc(var(--z) * 1)", {"--z": "13px"}, Flag.INHERIT),
+        ("font-size:var(--z, var(--y, 13px))", {}, Flag.OFF),
+        ("font-size:var(--z, var(--y))", {}, Flag.ON),
         ("font-size:env(x, 13px)", {}, Flag.ON),
         ("font-size:var(--z)", None, Flag.ON),
         ("font-size:var(--z, 13px)", None, Flag.ON),
         ("font-size:xvar(--z, 13px)", {}, Flag.ON),
+        ("font-size:var(--Z)", {"--z": "13px"}, Flag.ON),
+        ("font-size:var(--z)", {"--Z": "13px"}, Flag.ON),
+        ("font-size:var(--z, 13px)", {"--Z": "0px"}, Flag.OFF),
+        ("font-size:var(--Z)", {"--Z": "13px"}, Flag.OFF),
+        ("font-size:VAR(--Z)", {"--Z": "13px"}, Flag.OFF),
     ],
 )
-def test_variables_resolve_from_the_document_else_the_fallback(
-    css: str, variables: dict[str, set[str]] | None, expected: Flag
+def test_variables_resolve_from_the_scope_else_the_fallback(
+    css: str, values: dict[str, str] | None, expected: Flag
 ) -> None:
-    known = None if variables is None else {k: frozenset(v) for k, v in variables.items()}
-    assert evaluate(parse_declarations(css)[0], known).tiny is expected
+    assert _tiny_in(css, values) is expected
 
 
-def test_a_long_variable_chain_fails_closed() -> None:
-    chain = {f"--v{i}": frozenset({f"var(--v{i + 1})"}) for i in range(40)}
-    chain["--v40"] = frozenset({"13px"})
-    assert evaluate(parse_declarations("font-size:var(--v0)")[0], chain).tiny is Flag.ON
-    short = {"--v0": frozenset({"var(--v1)"}), "--v1": frozenset({"13px"})}
-    assert evaluate(parse_declarations("font-size:var(--v0)")[0], short).tiny is Flag.OFF
-    growth = {"--a": frozenset({"var(--a) var(--a)"})}
-    assert evaluate(parse_declarations("font-size:var(--a)")[0], growth).tiny is Flag.ON
+@pytest.mark.parametrize("keyword", ["initial", "inherit", "unset", "revert", "revert-layer"])
+def test_a_css_wide_keyword_value_is_unresolvable(keyword: str) -> None:
+    assert _tiny_in("font-size:var(--z, 13px)", {"--z": keyword}) is Flag.ON
+    assert _tiny_in("font-size:var(--z)", {"--z": f" {keyword} "}) is Flag.ON
+
+
+def test_a_blocked_name_never_resolves_not_even_to_its_fallback() -> None:
+    assert _tiny_in("font-size:var(--z)", {"--z": "13px"}, ("--z",)) is Flag.ON
+    assert _tiny_in("font-size:var(--z, 13px)", {}, ("--z",)) is Flag.ON
+    assert _tiny_in("font-size:var(--z, 13px)", {"--y": "0px"}, ("--y",)) is Flag.OFF
+
+
+def test_a_child_scope_shares_its_parents_blocked_names_and_budget() -> None:
+    root = Scope.root(frozenset({"--b"}))
+    assert root.child({}) is root
+    child = root.child({"--a": "13px", "--b": "13px"})
+    assert child.blocked == root.blocked
+    assert child.budget is root.budget
+    assert _tiny_in("font-size:var(--a)", None) is Flag.ON
+    assert evaluate(parse_declarations("font-size:var(--a)")[0], child).tiny is Flag.OFF
+    assert evaluate(parse_declarations("font-size:var(--b)")[0], child).tiny is Flag.ON
+
+
+def test_the_variable_depth_is_limited() -> None:
+    def chain(names: int) -> Flag | None:
+        values = {f"--v{i}": f"var(--v{i + 1})" for i in range(names - 1)}
+        values[f"--v{names - 1}"] = "13px"
+        return _tiny_in("font-size:var(--v0)", values)
+
+    assert chain(MAX_VAR_DEPTH) is Flag.OFF
+    assert chain(MAX_VAR_DEPTH + 1) is Flag.ON
+    assert chain(500) is Flag.ON
+
+
+def test_a_resolved_value_is_limited_in_length() -> None:
+    long = "calc(" + "1px + " * MAX_VAR_VALUE_CHARS + "1px)"
+    assert _tiny_in("font-size:var(--z)", {"--z": long}) is Flag.ON
+    assert _tiny_in("font-size:var(--z, " + long + ")", {}) is Flag.ON
+    assert _tiny_in("font-size:var(--z)", {"--z": "a" * MAX_VAR_VALUE_CHARS}) is Flag.INHERIT
+
+
+def test_the_substitutions_per_part_are_limited_and_a_resolved_name_is_remembered() -> None:
+    scope = Scope.root().child({"--a": "var(--b)", "--b": "var(--c)", "--c": "13px"})
+    declaration = parse_declarations("font-size:var(--a)")[0]
+    before = scope.budget.left
+    assert evaluate(declaration, scope).tiny is Flag.OFF
+    first = before - scope.budget.left
+    assert first == 3  # the use, then the var() inside --a and inside --b
+    assert scope.memo["--a"] == "13px"
+    before = scope.budget.left
+    assert evaluate(declaration, scope).tiny is Flag.OFF
+    assert before - scope.budget.left == 1  # only the use: --a is remembered
+    scope.budget.left = 0
+    assert evaluate(declaration, scope).tiny is Flag.ON
+    assert MAX_VAR_SUBSTITUTIONS > 1
+
+
+def test_a_failed_resolution_is_remembered_too() -> None:
+    scope = Scope.root().child({"--a": "var(--missing)"})
+    declaration = parse_declarations("font-size:var(--a)")[0]
+    assert evaluate(declaration, scope).tiny is Flag.ON
+    assert scope.memo["--a"] is None
+    before = scope.budget.left
+    assert evaluate(declaration, scope).tiny is Flag.ON
+    assert before - scope.budget.left == 1
+
+
+def test_a_cycle_is_not_left_marked_active() -> None:
+    scope = Scope.root().child({"--a": "var(--b)", "--b": "var(--a)"})
+    assert evaluate(parse_declarations("font-size:var(--a)")[0], scope).tiny is Flag.ON
+    assert not scope.active
+
+
+def test_custom_property_names_keep_their_case_and_values_do_not() -> None:
+    assert parse_declarations("--Z:0px;--z:13px")[0] == [
+        ("--Z", "0px", False),
+        ("--z", "13px", False),
+    ]
+    assert parse_declarations("--Z:#FFF")[0] == [("--Z", "#fff", False)]
+    assert parse_declarations("--Z:var(--Foo, #FFF)")[0] == [("--Z", "var(--Foo, #fff)", False)]
+    assert parse_declarations("COLOR:RED")[0] == [("color", "red", False)]
+
+
+def test_a_variable_in_a_sheet_rule_is_resolved_for_the_element_that_matches() -> None:
+    sheet = parse_stylesheet(".a{--s:13px;font-size:var(--s)}.b{font-size:var(--s)}")
+
+    def tiny(classes: list[str]) -> Flag | None:
+        scope = Scope.root().child(sheet.custom_for("b", classes, None)[0])
+        return sheet.style_for("b", classes, None, scope).tiny
+
+    assert tiny(["a"]) is Flag.OFF
+    assert tiny(["b"]) is Flag.ON  # --s is declared only where .a matches
+    assert sheet.style_for("b", ["a"], None).tiny is Flag.ON  # no scope: nothing resolves
+
+
+def test_a_sheet_collects_blocked_names_from_rules_it_cannot_match() -> None:
+    sheet = parse_stylesheet(
+        "@media screen{.a{--m:1}}.b .c{--d:1}.e{.f{--n:1}}@property --p{syntax:'*'}.g,.h .i{--k:1}"
+        ".ok{--fine:1}"
+    )
+    assert sheet.blocked == {"--m", "--d", "--n", "--p", "--k"}
+    assert sheet.custom_for("b", ["ok"], None) == ({"--fine": "1"}, {})
+    assert sheet.custom_for("b", ["g"], None) == ({"--k": "1"}, {})
+
+
+def test_root_is_read_as_the_html_element() -> None:
+    sheet = parse_stylesheet(":root{--c:#222}")
+    assert sheet.custom_for("html", [], None) == ({"--c": "#222"}, {})
+    assert sheet.blocked == set()
+
+
+def test_an_important_custom_property_is_kept_apart() -> None:
+    sheet = parse_stylesheet(".a{--z:1 !important}.a{--y:2}")
+    assert sheet.custom_for("b", ["a"], None) == ({"--y": "2"}, {"--z": "1"})
+    assert custom_properties(parse_declarations("--a:1;--a:2 !important;--b:3")[0]) == (
+        {"--a": "1", "--b": "3"},
+        {"--a": "2"},
+    )
 
 
 @pytest.mark.parametrize(

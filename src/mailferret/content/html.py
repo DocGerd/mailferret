@@ -25,11 +25,12 @@ from mailferret.content.css import (
     UNKNOWN,
     WHITE,
     ColorValue,
+    Declarations,
     Flag,
     Props,
+    Scope,
     Sheet,
     Style,
-    Variables,
     blend,
     custom_properties,
     empty_size,
@@ -110,7 +111,6 @@ _SVG_PRESENTATION: Final = (
     "filter",
 )
 _SVG_CONDITIONAL: Final = ("systemlanguage", "requiredfeatures", "requiredextensions")
-_VAR_CALL: Final = re.compile(r"var\(", re.IGNORECASE)
 _BLOCK: Final = frozenset(
     {
         "address",
@@ -298,6 +298,7 @@ class _State:
     invisible: bool = False
     svg: bool = False  # inside <svg>, outside any foreignObject
     svg_text: bool = False  # inside <text>: the only place SVG draws character data
+    scope: Scope | None = None  # the custom properties in effect
 
     @property
     def soft_hidden(self) -> bool:
@@ -322,7 +323,6 @@ class _Walk:
     sheet: Sheet
     writer: _Writer
     flags: _Flags
-    variables: Variables
     link_colors: tuple[ColorValue, ...] = ()  # the <body> link, vlink and alink attributes
     pre_depth: int = 0
     lists: list[list[Any]] = field(default_factory=list)
@@ -398,11 +398,19 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         ]
         style = style.merge(evaluate(presentation))
         hidden = hidden or _svg_box_hidden(tag, attrs, raw_style)
-    style = style.merge(walk.sheet.style_for(tag, classes, ident.lower() if ident else None))
+    ident = ident.lower() if ident else None
+    declarations: Declarations = []
     if raw_style:
         declarations, unclosed = parse_declarations(raw_style)
         hidden = hidden or unclosed
-        style = style.merge(evaluate(declarations, walk.variables))
+    scope = inherited.scope
+    if scope is not None:
+        rule_normal, rule_important = walk.sheet.custom_for(tag, classes, ident)
+        inline_normal, inline_important = custom_properties(declarations)
+        scope = scope.child({**rule_normal, **inline_normal, **rule_important, **inline_important})
+    style = style.merge(walk.sheet.style_for(tag, classes, ident, scope))
+    if declarations:
+        style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag == "svg" and style.empty)
     background = inherited.background if style.background is None else style.background
     if background == "transparent":
@@ -423,7 +431,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     invisible = _resolve(style.invisible, inherited.invisible)
     svg = in_svg and tag != "foreignobject"
     svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
-    return False, hidden, _State(background, color, fill, tiny, invisible, svg, svg_text)
+    return False, hidden, _State(background, color, fill, tiny, invisible, svg, svg_text, scope)
 
 
 def _svg_box_hidden(tag: str, attrs: Any, raw_style: str) -> bool:
@@ -591,7 +599,7 @@ def _exit(el: Any, walk: _Walk) -> None:
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
 
-def _walk(root: Any, sheet: Sheet, budget: int, variables: Variables) -> tuple[str, _Flags, bool]:
+def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
         tuple(
@@ -602,8 +610,10 @@ def _walk(root: Any, sheet: Sheet, budget: int, variables: Variables) -> tuple[s
         if body is not None
         else ()
     )
-    walk = _Walk(sheet, _Writer(budget), _Flags(), variables, links)
-    stack: list[tuple[int, Any, _State]] = [(_ENTER, root, _State())]
+    walk = _Walk(sheet, _Writer(budget), _Flags(), links)
+    stack: list[tuple[int, Any, _State]] = [
+        (_ENTER, root, _State(scope=Scope.root(frozenset(sheet.blocked))))
+    ]
     while stack and not walk.writer.full:
         kind, el, state = stack.pop()
         if kind == _ENTER:
@@ -615,24 +625,10 @@ def _walk(root: Any, sheet: Sheet, budget: int, variables: Variables) -> tuple[s
     return "".join(walk.writer.parts), walk.flags, walk.writer.full
 
 
-def _collect_variables(root: Any) -> Variables:
-    """Every value each custom property is declared with, in any style sheet or style attribute."""
-    declared: dict[str, set[str]] = {}
-    pairs: list[tuple[str, str]] = []
-    for style in root.iter("style"):
-        parse_stylesheet(style.text or "", None, pairs)
-    for el in root.iter():
-        if isinstance(el.tag, str) and "--" in (el.get("style") or ""):
-            pairs.extend(custom_properties(parse_declarations(el.get("style"))[0]))
-    for name, value in pairs:
-        declared.setdefault(name, set()).add(value)
-    return {name: frozenset(values) for name, values in declared.items()}
-
-
-def _collect_sheet(root: Any, variables: Variables) -> Sheet:
+def _collect_sheet(root: Any) -> Sheet:
     sheet = Sheet()
     for style in root.iter("style"):
-        sheet.update(parse_stylesheet(style.text or "", variables))
+        sheet.update(parse_stylesheet(style.text or ""))
     return sheet
 
 
@@ -719,7 +715,6 @@ def _extract(source: str, budget: int) -> tuple[str, _Flags, bool]:
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
-    variables = _collect_variables(root) if _VAR_CALL.search(source) else {}
-    text, flags, full = _walk(root, _collect_sheet(root, variables), budget, variables)
+    text, flags, full = _walk(root, _collect_sheet(root), budget)
     flags.nesting = limited
     return text, flags, full
