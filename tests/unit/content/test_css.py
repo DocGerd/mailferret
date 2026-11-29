@@ -137,7 +137,7 @@ def _tiny(css: str) -> Flag | None:
         ("font-size:100%", Flag.INHERIT),
         ("font-size:12", Flag.INHERIT),
         ("font-size:larger", Flag.INHERIT),
-        ("font-size:calc(1px+1em)", Flag.INHERIT),
+        ("font-size:calc(1px+1em)", Flag.ON),
         ("font-size:var(--s)", Flag.ON),
         ("font:1em a", Flag.INHERIT),
         ("font:inherit", Flag.INHERIT),
@@ -249,10 +249,13 @@ def test_exponents_parse_and_em_is_not_an_exponent() -> None:
         ("font-size:calc(12px)", Flag.INHERIT),
         ("font-size:max(12px,0px)", Flag.INHERIT),
         ("font-size:max(0px,var(--x))", Flag.ON),
-        ("font-size:calc(1em + 0px)", Flag.INHERIT),
+        ("font-size:calc(1em + 0px)", Flag.ON),
+        ("font-size:calc(0.01em + 0px)", Flag.ON),
+        ("font-size:min(1em, 2em)", Flag.ON),
+        ("font-size:calc(100% - 1px)", Flag.ON),
         ("font-size:calc(0px", Flag.ON),
-        ("font-size:calc(0px) bogus", Flag.INHERIT),
-        ("font-size:calc(0px 1px)", Flag.INHERIT),
+        ("font-size:calc(0px) bogus", Flag.ON),
+        ("font-size:calc(0px 1px)", Flag.ON),
         ("font-size:calc(1px / 0)", Flag.ON),
     ],
 )
@@ -390,11 +393,13 @@ def test_non_finite_results_fail_closed_even_where_they_are_not_small() -> None:
 
 def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
     # min() with an unknown only bounds the value from above: later arithmetic must not treat
-    # the bound as the value, or readable text is hidden.
-    assert _tiny("font-size:calc(min(0px, 1%) * -1)") is Flag.INHERIT
-    assert _tiny("font-size:calc(1px - min(0px, 1%))") is Flag.INHERIT
-    assert _tiny("font-size:calc(1em + 2px)") is Flag.INHERIT
+    # the bound as the value. What cannot be evaluated is then tiny, never readable.
+    assert _tiny("font-size:calc(min(0px, 1%) * -1)") is Flag.ON
+    assert _tiny("font-size:calc(1px - min(0px, 1%))") is Flag.ON
+    assert _tiny("font-size:calc(1em + 2px)") is Flag.ON
     assert _tiny("font-size:calc(1em * 0 + 12px)") is Flag.INHERIT
+    assert _tiny("font-size:clamp(14px, 2vw, 18px)") is Flag.INHERIT
+    assert _tiny("font-size:min(20px, 1em)") is Flag.INHERIT
 
 
 def _style(css: str) -> Style:
@@ -1111,7 +1116,7 @@ def test_only_a_visible_overflow_does_not_clip(value: str, clips: bool) -> None:
         ("1%", Flag.ON),
         ("0.01vw", Flag.ON),
         ("0.05cqw", Flag.ON),
-        ("calc(0.05em)", Flag.INHERIT),
+        ("calc(0.05em)", Flag.ON),
         ("0.1em", Flag.INHERIT),
         ("80%", Flag.INHERIT),
         ("1rem", Flag.INHERIT),
