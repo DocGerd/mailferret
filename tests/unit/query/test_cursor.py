@@ -60,6 +60,9 @@ def test_a_cursor_is_bound_to_its_search() -> None:
         [2, BOUND, 500, 100, 199, -1, 150, 0],
         [2, BOUND, 500, 100, 199, 7, 200, 0],
         [2, BOUND, 500, 100, 199, 7, MAX_UID + 1, 0],
+        [2, BOUND, 500, 100, 199, 7, 0, 0],
+        [2, BOUND, 500, 100, 199, 7, 99, 0],
+        [2, BOUND, 500, 100, 199, 0, 150, 0],
         [2, BOUND, 500, 100, 199, True, 150, 0],
         [2, BOUND, 500, 100, 199, 7.0, 150, 0],
         [2, BOUND, "500", 100, 199, 7, 150, 0],
@@ -111,7 +114,8 @@ def test_decode_only_ever_returns_a_bounded_cursor_or_a_query_error(text: str) -
 def test_every_valid_cursor_round_trips(uidnext: int, hi: int, width: int, pos: int) -> None:
     hi = min(hi, uidnext - 1)
     lo = max(1, hi - width)
-    cursor = Cursor(uidnext, lo, hi, min(pos, hi - lo + 1), hi)
+    pos = min(pos, hi - lo + 1)
+    cursor = Cursor(uidnext, lo, hi, pos, hi if pos else 0)
     assert decode(encode(cursor, BOUND), BOUND, SPAN) == cursor
 
 

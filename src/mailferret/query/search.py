@@ -9,8 +9,10 @@ is never reported as "no match".
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime
+from operator import neg
 from typing import Any, Final
 
 from mailferret.aliases import AliasRules
@@ -74,15 +76,16 @@ class _Stop:
     seen: int = 0
 
 
-def _resume(uids: list[int], pos: int, last: int) -> int:
-    """Where a cursor's position falls in a window searched again (expunges shift it)."""
-    if pos == 0:
-        return 0
-    if pos <= len(uids) and uids[pos - 1] == last:
-        return pos
-    if last in uids:
-        return uids.index(last) + 1
-    return min(pos, len(uids))
+def _after(uids: list[int], last: int, ascending: bool) -> int:
+    """Index of the first UID past ``last`` in the window's direction; UID order is total."""
+    if ascending:
+        return bisect_right(uids, last)
+    return bisect_right(uids, -last, key=neg)
+
+
+def server_sorted(session: ReadOnlySession, order: Order) -> bool:
+    """Whether the window's order comes from a SORT; arrival is UID order and needs none."""
+    return session.capabilities.sort and not order.by_uid
 
 
 class _Scan:
@@ -105,7 +108,7 @@ class _Scan:
         self.page_size = page_size
         self.limits = limits
         self.deadline = deadline
-        self.use_sort = session.capabilities.sort and not order.by_uid
+        self.use_sort = server_sorted(session, order)
         self.results: list[int] = []
         self.notes: list[Note] = []
         self.considered = 0
@@ -146,12 +149,15 @@ class _Scan:
     def _resume(self, uids: list[int], pos: int, last: int, seen: int) -> int:
         """Where a cursor's position falls in a window searched again.
 
-        In UID order only expunges can have moved it, so it follows ``last``. In a server's sort
-        order ties may fall differently on each call, which would drop or repeat candidates
-        silently: the candidates before the position must be the ones already taken.
+        UID order is total, so it resumes by ``last``, never by position: an expunged or no longer
+        matching ``last`` loses nothing. In a server's sort order ties may fall differently on each
+        call, which would drop or repeat candidates silently: the candidates before the position
+        must be the ones already taken.
         """
-        if not self.use_sort or pos == 0:
-            return _resume(uids, pos, last)
+        if pos == 0:
+            return 0
+        if not self.use_sort:
+            return _after(uids, last, self.order.ascending)
         if cursors.digest(uids[:pos]) != seen:
             raise QueryError("invalid_input", detail="cursor no longer matches the mailbox")
         return pos
@@ -244,7 +250,9 @@ def search(
     unpacked = cursors.unpack(request.cursor, span) if request.cursor is not None else None
     folder = resolve_folder(session, request.folder, limits)
     info = open_folder(session, folder, limits)
-    bound = cursors.binding(account, info.name, info.uidvalidity, order, request.filters)
+    bound = cursors.binding(
+        account, info.name, info.uidvalidity, order, request.filters, server_sorted(session, order)
+    )
     start = cursors.claim(unpacked, bound) if unpacked is not None else None
     scan = _Scan(session, info, built, post, order, page_size, limits, deadline)
     if not session.capabilities.sort and not order.by_uid:
