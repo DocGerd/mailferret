@@ -965,6 +965,7 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        "<style>.a{{--a\u20ac:0px}}</style><span style='--a:16px;font-size:var(--a)'>{c}</span>",
         "<style>.a{{--/**/x:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
         '<span style="--a/**/b:1;--x:16px;font-size:var(--x, 13px)">{c}</span>',
         "<style>.a{{color:var(--y, #222)}}</style>"
@@ -1429,6 +1430,23 @@ def test_a_variable_that_resolves_to_something_visible_is_kept(html: str) -> Non
         "<style>@layer a;@property --q{{syntax:'*'}}</style>"
         "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
         "<style>.a{{width:100px\\9}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>.a{{--\u00e9:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>.a{{--\U0001f600:0px}}</style>"
+        "<span style='font-size:var(--\U0001f600, 16px)'>{c}</span>",
+        "<style>.a{{--d\u00b7:0px}}</style><span style='font-size:var(--d\u00b7, 16px)'>{c}</span>",
+        "<span style='--d\u00b7:0px;font-size:var(--d\u00b7, 16px)'>{c}</span>",
+        "<span style='--\U0001f600:16px;font-size:var(--\U0001f600)'>{c}</span>",
+        "<style>.a{{--a\x00b:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<span style='--a\ufffdb:16px;font-size:var(--a\x00b)'>{c}</span>",
+        "<style>.a{{--a\x00b:0px}}</style>"
+        "<span style='--a\ufffdb:16px;font-size:var(--a\ufffdb)'>{c}</span>",
+        "<style>.a{{--\U0001f600:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>.a{{\uff0d\uff0dx:0px}}</style>"
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>.a{{--a\u2212b:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<div style='--a\x00b:0px'><span style='--x:16px;font-size:var(--x)'>{c}</span></div>",
+        "<div style='\uff0d\uff0dx:0px'><span style='--x:16px;font-size:var(--x)'>{c}</span></div>",
+        "<style>.a{{--x:0px}}</style><p class=a style='font-size:var(--x, 16px)'>{c}</p>",
         '<span style="--s:0px;font-size:var(--s)">{c}</span>',
         '<span style="font-size:var(--undeclared, 0px)">{c}</span>',
         '<span style="font-size:var(--undeclared)">{c}</span>',

@@ -22,6 +22,7 @@ from lxml import etree
 
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
+    ALL_NAMES,
     UNKNOWN,
     WHITE,
     Backdrop,
@@ -734,12 +735,13 @@ def html_to_text(
             source, cut = clipped.text, clipped.truncated
         if cut:
             notes.append(NOTE_LIMIT_PART)
+        nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
         source, removed = _clean(source)
         if removed:
             notes.append(NOTE_FORMAT)
         if "<!--" in source:
             notes.append(NOTE_COMMENTS)
-        text, flags, full = _extract(source, _BUDGET_FACTOR * limits.max_body_chars + 3)
+        text, flags, full = _extract(source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul)
     except Exception:  # lxml and libxml2 can fail outside their documented errors
         return HtmlText("", False, (*notes, NOTE_PARSE_FAILED))
     text, late = _clean(text)
@@ -758,11 +760,13 @@ def html_to_text(
     return HtmlText(result.text, over or flags.nesting or cut, tuple(notes))
 
 
-def _extract(source: str, budget: int) -> tuple[str, _Flags, bool]:
+def _extract(source: str, budget: int, nul: bool = False) -> tuple[str, _Flags, bool]:
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
     in_sheets, declared = _custom_names(root)
+    if nul:  # a NUL may sit in any custom property name
+        in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
     text, flags, full = _walk(root, _collect_sheet(root, declared), in_sheets, budget)
     flags.nesting = limited
     return text, flags, full
