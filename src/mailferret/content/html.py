@@ -111,6 +111,7 @@ _SVG_PRESENTATION: Final = (
     "filter",
 )
 _SVG_CONDITIONAL: Final = ("systemlanguage", "requiredfeatures", "requiredextensions")
+_USER_UNITS: Final = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:px)?")
 _BLOCK: Final = frozenset(
     {
         "address",
@@ -411,7 +412,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     style = style.merge(walk.sheet.style_for(tag, classes, ident, scope))
     if declarations:
         style = style.merge(evaluate(declarations, scope))
-    hidden = hidden or style.hidden or (tag == "svg" and style.empty)
+    hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     background = inherited.background if style.background is None else style.background
     if background == "transparent":
         background = inherited.background  # nothing of its own: the parent's shows through
@@ -435,8 +436,10 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
 
 
 def _svg_box_hidden(tag: str, attrs: Any, raw_style: str) -> bool:
-    """An ``svg`` with an empty size or an empty view box does not render, and a
-    ``foreignObject`` (0 by 0 unless sized) clips its content to its width and height."""
+    """An ``svg`` with an empty size does not render, and a ``foreignObject`` (0 by 0 unless
+    sized) clips its content to its width and height. A view box that is not 1:1 with the size
+    (an offset, a different size, or no size to compare) scales every length in it by an unknown
+    factor, so the box is not trusted."""
     if tag not in ("svg", "foreignobject"):
         return False
     sizes = {n: normalize(attrs[n]) for n in ("width", "height") if n in attrs}
@@ -448,9 +451,27 @@ def _svg_box_hidden(tag: str, attrs: Any, raw_style: str) -> bool:
         return len(sizes) < 2 or any(empty_size(v) or not v for v in sizes.values())
     if any(empty_size(v) for v in sizes.values()):
         return True
-    numbers = [_number_of(part) for part in attrs.get("viewbox", "").replace(",", " ").split()]
-    values = [n for n in numbers if n is not None]
-    return len(numbers) == len(values) == 4 and (values[2] <= 0 or values[3] <= 0)
+    box = attrs.get("viewbox")
+    if box is None:
+        return False
+    numbers = [_number_of(part) for part in box.replace(",", " ").split()]
+    if len(numbers) != 4 or None in numbers:
+        return True
+    x, y, width, height = (n or 0.0 for n in numbers)
+    return (
+        x != 0
+        or y != 0
+        or width <= 0
+        or height <= 0
+        or _user_units(sizes.get("width")) != width
+        or _user_units(sizes.get("height")) != height
+    )
+
+
+def _user_units(size: str | None) -> float | None:
+    """A width or height in user units: a bare number or pixels."""
+    match = _USER_UNITS.fullmatch(size or "")
+    return None if match is None else _number_of(match.group(1))
 
 
 def _number_of(text: str) -> float | None:

@@ -253,6 +253,27 @@ HIDDEN_VECTORS = {
         '<svg><foreignObject width="100" height="100" style="height:0">'
         "<p>{c}</p></foreignObject></svg>"
     ),
+    "svg_viewbox_scaled": (
+        '<svg width="100" height="100" viewBox="0 0 10 10"><text transform="translate(5,5)">{c}'
+        "</text></svg>"
+    ),
+    "svg_viewbox_offset": (
+        '<svg width="10" height="10" viewBox="5 0 10 10"><text>{c}</text></svg>'
+    ),
+    "svg_viewbox_without_size": '<svg viewBox="0 0 100 20"><text>{c}</text></svg>',
+    "svg_viewbox_percent_size": (
+        '<svg width="100%" height="20" viewBox="0 0 100 20"><text>{c}</text></svg>'
+    ),
+    "svg_viewbox_malformed": '<svg width="10" height="10" viewBox="0 0 10"><text>{c}</text></svg>',
+    "svg_foreign_object_empty_by_rule": (
+        "<style>foreignobject{{height:0}}</style>"
+        '<svg><foreignObject width="100" height="100"><p>{c}</p></foreignObject></svg>'
+    ),
+    "svg_empty_by_rule": (
+        '<style>svg{{width:0}}</style><svg width="100" height="100"><text>{c}</text></svg>'
+    ),
+    "webkit_filter": '<div style="-webkit-filter:opacity(0)">{c}</div>',
+    "webkit_filter_variable": '<div style="-webkit-filter:var(--f)">{c}</div>',
     "svg_viewbox_zero": '<svg viewBox="0 0 0 0"><text>{c}</text></svg>',
     "svg_viewbox_no_width": '<svg viewBox="0 0 0 10"><text>{c}</text></svg>',
     "svg_viewbox_negative_height": '<svg viewBox="0,0,10,-1"><text>{c}</text></svg>',
@@ -1236,8 +1257,8 @@ def test_a_select_shows_its_selected_or_first_option_only(html: str, expected: s
         ("<svg><text><textPath>A</textPath></text></svg>", "A"),
         ('<svg><foreignObject width="100" height="20"><p>A</p></foreignObject></svg>', "A"),
         ('<svg><foreignObject style="width:100px;height:2em"><p>A</p></foreignObject></svg>', "A"),
-        ('<svg viewBox="0 0 100 20"><text>A</text></svg>', "A"),
-        ('<svg viewBox="0,0,10,10"><text fill="#000">A</text></svg>', "A"),
+        ('<svg width="100" height="20" viewBox="0 0 100 20"><text>A</text></svg>', "A"),
+        ('<svg width="10px" height="10" viewBox="0,0,10,10"><text fill="#000">A</text></svg>', "A"),
         ('<svg><text transform="translate(10, 20) rotate(5)">A</text></svg>', "A"),
         ('<svg><text transform="translate(10 20) scale(1.5)">A</text></svg>', "A"),
         ('<svg style="fill:#000"><text>A</text></svg>', "A"),
