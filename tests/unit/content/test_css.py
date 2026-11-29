@@ -937,8 +937,14 @@ def test_a_vertical_margin_is_kept_up_to_a_generous_cap(name: str, value: str, h
         ("1vw", True),
         ("100vw", True),
         ("50vh", True),
-        ("1ch", True),
-        ("1ex", True),
+        ("12.5ex", False),
+        ("12.6ex", True),
+        ("12ch", False),
+        ("13ch", True),
+        ("1lh", False),
+        ("6lh", True),
+        ("0.8ex", False),
+        ("-12.6ex", True),
         ("1foo", True),
     ],
 )
@@ -951,7 +957,15 @@ def test_an_inset_indent_or_side_margin_keeps_the_tight_bounds(
 @pytest.mark.parametrize("name", VERTICAL_MARGINS)
 @pytest.mark.parametrize(
     ("value", "hides"),
-    [("100vw", False), ("101vw", True), ("100vh", False), ("100ch", False), ("-1vw", True)],
+    [
+        ("100vw", False),
+        ("101vw", True),
+        ("100vh", False),
+        ("100ch", False),
+        ("200ch", False),
+        ("201ch", True),
+        ("-1vw", True),
+    ],
 )
 def test_a_vertical_margin_may_use_viewport_units_up_to_a_hundred(
     name: str, value: str, hides: bool
@@ -968,6 +982,8 @@ def test_a_vertical_margin_may_use_viewport_units_up_to_a_hundred(
         ("150px 10px 150px", False),
         ("10px 10px 10px 150px", True),
         ("150px 10px 150px 10px", False),
+        ("0 0 0 0.8ex", False),
+        ("0 0 0 13ch", True),
         ("150px 10px 150px 150px", True),
         ("2001px 10px", True),
         ("0 100vw", True),

@@ -939,6 +939,8 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);'
+        'padding-left:1ex">{c}</blockquote>',
         "<style>html{{--s:13px}}.a{{font-size:0;font-size:var(--s)}}</style><b class=a>{c}</b>",
         '<div style="--s:0px"><p style="--s:13px"><b style="font-size:var(--s)">{c}</b></p></div>',
         '<div style="--s:0px;font-size:0"><p style="--s:13px">'
