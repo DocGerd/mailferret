@@ -156,16 +156,17 @@ def _criteria(ids: list[str]) -> tuple[Any, ...]:
 class _Graph:
     """Messages linked by the ids they name, built one message at a time.
 
-    Two messages are linked when one's References or In-Reply-To names the other's Message-ID
-    (union-find over UIDs, so a loop links once). A parent is the message the In-Reply-To, or the
-    last reference, names, and only if that arrived earlier.
+    Two messages are linked when one's References or In-Reply-To names the other's Message-ID,
+    or when both name the same id (as ``THREAD=REFERENCES`` does, so a thread whose root is not
+    in the folder stays one thread); union-find over UIDs, so a loop links once. A parent is the
+    message the In-Reply-To, or the last reference, names, and only if that arrived earlier.
     """
 
     limits: Limits
     drops: _Drops
     root: dict[int, int] = field(default_factory=dict)
     owner: dict[str, list[int]] = field(default_factory=dict)
-    namers: dict[str, list[int]] = field(default_factory=dict)
+    namer: dict[str, int] = field(default_factory=dict)
     parent_id: dict[int, str | None] = field(default_factory=dict)
     ids: dict[int, tuple[str, ...]] = field(default_factory=dict)
     pool: dict[str, str] = field(default_factory=dict)
@@ -200,12 +201,12 @@ class _Graph:
         self.parent_id[uid] = parent
         self.ids[uid] = tuple(dict.fromkeys(t for t in (own, parent, first, *named) if t))
         for token in named:
-            self.namers.setdefault(token, []).append(uid)
+            self._join(uid, self.namer.setdefault(token, uid))
             for other in self.owner.get(token, ()):
                 self._join(uid, other)
         if own is not None:
-            for other in self.namers.get(own, ()):
-                self._join(uid, other)
+            if own in self.namer:
+                self._join(uid, self.namer[own])
             self.owner.setdefault(own, []).append(uid)
 
     def frontier(self, anchor: int, emitted: set[int], searched: set[str]) -> list[str]:
