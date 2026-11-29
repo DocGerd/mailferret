@@ -7,7 +7,8 @@ the whole message when the structure is unusable: that is noted (listing) or a s
 A section comes from the model: it is matched against the parsed structure and only the
 structure's own string is sent to the server. The size is checked before any download (`L-08`),
 the one FETCH is ``BODY.PEEK`` of that part with the literal cap enforced on read, and extraction
-runs in its own try block, a PDF in the worker (`L-09`, `L-10`). Nothing here sets ``\\Seen``.
+runs in its own try block, a PDF in the worker (`L-09`, `L-10`) for no longer than the whole
+call has left (`L-13`). Nothing here sets ``\\Seen``.
 Text and names in the results are mail-derived (untrusted).
 """
 
@@ -222,7 +223,12 @@ def get_attachment_text(
     else:
         data = _fetch_part(session, uid, part, limits, notes)
         if data is not None:
-            text, truncated = _text(part, data, cap, limits, notes, extractors)
+            seconds = min(limits.pdf_worker_seconds, int(deadline.remaining()))
+            if seconds < 1:
+                notes.add(Note("limit_exceeded", "L-13", part=part.section))
+            else:
+                bounded = limits.model_copy(update={"pdf_worker_seconds": seconds})
+                text, truncated = _text(part, data, cap, bounded, notes, extractors)
     return AttachmentText(info, uid, meta, text, truncated, tuple(notes.items))
 
 

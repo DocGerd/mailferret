@@ -31,7 +31,7 @@ from mailferret.limits import Limits
 from mailferret.query.attachment_meta import AttachmentMeta, attachment_meta
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import batch_size, fetch_batched
-from mailferret.query.folders import OpenFolder, open_folder, resolve_folder
+from mailferret.query.folders import OpenFolder, open_message_folder
 from mailferret.query.guarded import guarded_resolve_alias
 from mailferret.query.message_text import (
     Notes,
@@ -41,7 +41,6 @@ from mailferret.query.message_text import (
     render_part,
 )
 from mailferret.query.postfilter import parse_header_block
-from mailferret.query.windows import MAX_UID
 
 SUMMARY_ITEMS: Final = [
     "RFC822.SIZE",
@@ -121,16 +120,10 @@ def get_message(
     is ``invalid_input``, as for a paging cursor.
     """
     limits = limits or Limits()
-    if type(uid) is not int or not 1 <= uid <= MAX_UID:
-        raise QueryError("invalid_input", detail="uid")
-    if type(uidvalidity) is not int or not 1 <= uidvalidity <= MAX_UID:
-        raise QueryError("invalid_input", detail="uidvalidity")
     if max_chars is not None and (type(max_chars) is not int or max_chars < 1):
         raise QueryError("invalid_input", detail="max_chars")
     cap = limits.max_body_chars if max_chars is None else min(max_chars, limits.max_body_chars)
-    info = open_folder(session, resolve_folder(session, folder, limits), limits)
-    if info.uidvalidity != uidvalidity:
-        raise QueryError("invalid_input", detail="message_ref no longer matches the mailbox")
+    info = open_message_folder(session, folder, uid, uidvalidity, limits)
     notes = Notes()
     summary = _summary(session, uid, limits)
     size = summary.fields.get(b"RFC822.SIZE")
