@@ -168,6 +168,8 @@ _SIZE_PROPERTIES: Final = frozenset(
 _UNCLIPPED: Final = frozenset({"visible", "initial", "unset", "revert", "revert-layer"})
 
 Declarations = list[tuple[str, str, bool]]  # name, value, !important
+# Every distinct value a custom property is declared with anywhere in the document.
+Variables = dict[str, frozenset[str]]
 
 
 class Flag(enum.Enum):
@@ -1318,20 +1320,65 @@ _VARIABLE_PROPERTIES: Final = frozenset(
 _FAILED: Final = "fail-closed()"
 
 
-def _close_variables(declarations: Declarations) -> Declarations:
-    """Make a declaration that reads ``var()`` or ``env()`` in a hiding property fail closed.
+_MAX_SUBSTITUTIONS: Final = 16
+_MAX_RESOLVED: Final = 4096
 
-    The value of a variable depends on ancestors, case and rule order, so it is not modelled.
+
+def _var_at(value: str, start: int) -> int:
+    """The index of the next ``var(`` that is a call and not the end of a longer name, or -1."""
+    while (found := value.find("var(", start)) >= 0:
+        if found == 0 or not (value[found - 1].isalnum() or value[found - 1] in "-_"):
+            return found
+        start = found + 4
+    return -1
+
+
+def _resolve(value: str, variables: Variables) -> str | None:
+    """Replace every ``var()`` with the one value its property is declared with in the document,
+    else its fallback. ``None`` when a variable is not declared and has no fallback, is declared
+    with differing values, or the chain is cyclic or too long."""
+    if "env(" in value:
+        return None
+    for _ in range(_MAX_SUBSTITUTIONS + 1):
+        found = _var_at(value, 0)
+        if found < 0:
+            return value
+        arguments, end = _arguments(value, found + 4)
+        name = arguments[0].strip()
+        fallback = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
+        declared = variables.get(name, frozenset())
+        if not name.startswith("--") or len(declared) > 1 or (not declared and fallback is None):
+            return None
+        replacement = next(iter(declared)) if declared else fallback
+        value = value[:found] + str(replacement) + value[end:]
+        if len(value) > _MAX_RESOLVED:
+            return None
+    return None
+
+
+def custom_properties(declarations: Declarations) -> list[tuple[str, str]]:
+    """The custom property declarations in a list."""
+    return [(name, value) for name, value, _ in declarations if name.startswith("--")]
+
+
+def _close_variables(declarations: Declarations, variables: Variables | None) -> Declarations:
+    """Resolve ``var()`` in a hiding property from the document's custom properties and their
+    fallbacks; a value that cannot be resolved, and every ``env()``, fails closed.
+
+    Without ``variables`` nothing resolves.
     """
-    return [
-        (name, _FAILED, important)
-        if (name in _VARIABLE_PROPERTIES or _is_mask(name)) and ("var(" in value or "env(" in value)
-        else (name, value, important)
-        for name, value, important in declarations
-    ]
+    closed: Declarations = []
+    for name, value, important in declarations:
+        if (name in _VARIABLE_PROPERTIES or _is_mask(name)) and (
+            "var(" in value or "env(" in value
+        ):
+            resolved = None if variables is None else _resolve(value, variables)
+            closed.append((name, _FAILED if resolved is None else resolved, important))
+        else:
+            closed.append((name, value, important))
+    return closed
 
 
-# Prefixed spellings that browsers read as a hiding standard property; no other prefix is stripped.
 _ALIASES: Final = {
     **dict.fromkeys(
         ("-webkit-transform", "-moz-transform", "-ms-transform", "-o-transform"), "transform"
@@ -1341,13 +1388,14 @@ _ALIASES: Final = {
 }
 
 
-def evaluate(declarations: Declarations) -> Style:
+def evaluate(declarations: Declarations, variables: Variables | None = None) -> Style:
     """Reduce declarations to a ``Style``; later declarations of a property win per importance.
 
-    A vendor-prefixed spelling listed in ``_ALIASES`` is read as the standard property.
+    A vendor-prefixed spelling listed in ``_ALIASES`` is read as the standard property. A
+    ``var()`` in a hiding property is resolved from ``variables`` (see ``_close_variables``).
     """
     declarations = _close_variables(
-        [(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations]
+        [(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations], variables
     )
     direct = clipped = empty = False
     for name, value, _ in declarations:
@@ -1454,12 +1502,20 @@ class Sheet:
         return Style(flags.direct, flags.clipped, flags.empty, normal, important_props)
 
 
-def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
+def _add_rule(
+    sheet: Sheet,
+    prelude: str,
+    body: str,
+    variables: Variables | None,
+    custom: list[tuple[str, str]] | None,
+) -> None:
     prelude = prelude.strip()
     if not prelude or prelude.startswith("@") or "{" in body:
         return
     declarations, _ = parse_declarations(body)
-    style = evaluate(declarations)
+    if custom is not None:
+        custom.extend(custom_properties(declarations))
+    style = evaluate(declarations, variables)
     if style == Style():
         return
     position = sheet.count
@@ -1479,8 +1535,15 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             sheet.add(("c", name), style, position)
 
 
-def parse_stylesheet(css: str) -> Sheet:
-    """Read top-level rules; at-rules (with or without a block) and nested rules are skipped."""
+def parse_stylesheet(
+    css: str,
+    variables: Variables | None = None,
+    custom: list[tuple[str, str]] | None = None,
+) -> Sheet:
+    """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
+
+    ``custom`` collects the custom property declarations seen; ``variables`` resolves ``var()``.
+    """
     sheet = Sheet()
     text, _ = strip_comments(css)
     text = text.replace("<!--", " ").replace("-->", " ")
@@ -1504,7 +1567,7 @@ def parse_stylesheet(css: str) -> Sheet:
                 continue
             block -= 1
             if block == 0:
-                _add_rule(sheet, prelude, text[body_start : match.start()])
+                _add_rule(sheet, prelude, text[body_start : match.start()], variables, custom)
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
@@ -1521,6 +1584,8 @@ __all__ = [
     "Props",
     "Sheet",
     "Style",
+    "Variables",
+    "custom_properties",
     "empty_size",
     "evaluate",
     "first_color",

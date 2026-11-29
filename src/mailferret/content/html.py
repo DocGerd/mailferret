@@ -28,6 +28,8 @@ from mailferret.content.css import (
     Props,
     Sheet,
     Style,
+    Variables,
+    custom_properties,
     empty_size,
     evaluate,
     legacy_color,
@@ -97,6 +99,7 @@ _NEVER_SHOWN: Final = frozenset(
 _SVG_TEXT: Final = frozenset({"text", "tspan", "textpath"})
 _SVG_PRESENTATION: Final = ("display", "visibility", "opacity", "font-size", "transform")
 _SVG_CONDITIONAL: Final = ("systemlanguage", "requiredfeatures", "requiredextensions")
+_VAR_CALL: Final = re.compile(r"var\(", re.IGNORECASE)
 _BLOCK: Final = frozenset(
     {
         "address",
@@ -316,6 +319,7 @@ class _Walk:
     sheet: Sheet
     writer: _Writer
     flags: _Flags
+    variables: Variables
     pre_depth: int = 0
     lists: list[list[Any]] = field(default_factory=list)
     rows: list[list[int | None]] = field(default_factory=list)
@@ -389,7 +393,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     if raw_style:
         declarations, unclosed = parse_declarations(raw_style)
         hidden = hidden or unclosed
-        style = style.merge(evaluate(declarations))
+        style = style.merge(evaluate(declarations, walk.variables))
     hidden = hidden or style.hidden or (tag == "svg" and style.empty)
     background = inherited.background if style.background is None else style.background
     if isinstance(background, tuple) and len(background) == 4:
@@ -539,8 +543,8 @@ def _exit(el: Any, walk: _Walk) -> None:
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
 
-def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
-    walk = _Walk(sheet, _Writer(budget), _Flags())
+def _walk(root: Any, sheet: Sheet, budget: int, variables: Variables) -> tuple[str, _Flags, bool]:
+    walk = _Walk(sheet, _Writer(budget), _Flags(), variables)
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, _State())]
     while stack and not walk.writer.full:
         kind, el, state = stack.pop()
@@ -553,10 +557,24 @@ def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
     return "".join(walk.writer.parts), walk.flags, walk.writer.full
 
 
-def _collect_sheet(root: Any) -> Sheet:
+def _collect_variables(root: Any) -> Variables:
+    """Every value each custom property is declared with, in any style sheet or style attribute."""
+    declared: dict[str, set[str]] = {}
+    pairs: list[tuple[str, str]] = []
+    for style in root.iter("style"):
+        parse_stylesheet(style.text or "", None, pairs)
+    for el in root.iter():
+        if isinstance(el.tag, str) and "--" in (el.get("style") or ""):
+            pairs.extend(custom_properties(parse_declarations(el.get("style"))[0]))
+    for name, value in pairs:
+        declared.setdefault(name, set()).add(value)
+    return {name: frozenset(values) for name, values in declared.items()}
+
+
+def _collect_sheet(root: Any, variables: Variables) -> Sheet:
     sheet = Sheet()
     for style in root.iter("style"):
-        sheet.update(parse_stylesheet(style.text or ""))
+        sheet.update(parse_stylesheet(style.text or "", variables))
     return sheet
 
 
@@ -643,6 +661,7 @@ def _extract(source: str, budget: int) -> tuple[str, _Flags, bool]:
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
-    text, flags, full = _walk(root, _collect_sheet(root), budget)
+    variables = _collect_variables(root) if _VAR_CALL.search(source) else {}
+    text, flags, full = _walk(root, _collect_sheet(root, variables), budget, variables)
     flags.nesting = limited
     return text, flags, full
