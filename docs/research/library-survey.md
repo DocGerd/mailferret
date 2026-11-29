@@ -63,22 +63,22 @@ Policy: significant downloads (≥1M/month for core runtime deps), regular patch
 | typing-inspection (pydantic, runtime) | PASS (MIT on PyPI; pydantic project, 0.4.5 released 2026-11-04, 11 releases since 2025-02; ~1,054M downloads/month, no OSV advisories) | adopt as a pydantic transitive |
 | typing-extensions (pydantic, pydantic-core, typing-inspection, runtime; mypy, dev) | PASS (PSF-2.0 on PyPI; CPython typing team, 4.16.0 released 2026-07-02, 52 releases since 2017; ~1,827M downloads/month, no OSV advisories) | adopt as a runtime transitive of pydantic; also pulled in by mypy |
 | Dev-only indirect packages of vetted tools, listed only: mypy-extensions, pathspec (MPL-2.0), pluggy, iniconfig, packaging, pygments (mypy, pytest), sortedcontainers (hypothesis; Apache-2.0, mature, last release 2021-05, no OSV advisories) | accepted on the strength of `uv.lock` plus the `uv audit` CI job; licenses checked on PyPI (MIT, MPL-2.0, Apache-2.0 OR BSD-2-Clause, BSD-2-Clause, Apache-2.0) | dev-only, never shipped; any new indirect package needs vetting before it is accepted |
-| anyio (mcp, httpx2, starlette, runtime) | PASS (MIT on PyPI; 4.16.0) | adopt as an mcp transitive |
-| attrs (jsonschema, referencing, runtime) | PASS (MIT on PyPI; 26.1.0) | adopt as an mcp transitive |
-| idna (anyio, httpx2, runtime) | PASS (BSD-3-Clause on PyPI; 3.20) | adopt as an mcp transitive |
-| h11 (httpcore2, runtime; not on emscripten) | BORDERLINE (MIT on PyPI; 0.16.0; low release cadence, pure Python) | accept as an mcp transitive; re-check with mcp |
-| httpcore2, httpx2 (mcp, runtime) | PASS (BSD-3-Clause on PyPI; 2.16.2; Pydantic-maintained fork of httpx/httpcore, young) | adopt as mcp transitives; re-check cadence with mcp |
-| httpx2-jsfetch (httpx2, runtime, emscripten only) | BORDERLINE (1.0; never installed on a desktop platform, present in `uv.lock` only for the marker) | accept as listed; re-check with httpx2 |
-| truststore (httpx2, httpcore2, runtime; not on emscripten) | PASS (MIT on PyPI; 0.10.5) | adopt as an mcp transitive |
-| jsonschema (mcp, runtime) | PASS (MIT on PyPI; 4.26.0) | adopt as an mcp transitive |
-| jsonschema-specifications, referencing (jsonschema, runtime) | BORDERLINE (MIT on PyPI; 2025.9.1 and 0.37.0; same maintainer as jsonschema, small pure-Python packages) | accept as mcp transitives; re-check with jsonschema |
-| rpds-py (jsonschema, referencing, runtime) | PASS (MIT on PyPI; 2026.9.1; compiled Rust wheels) | adopt as an mcp transitive |
-| mcp-types (mcp, runtime) | PASS (MIT on PyPI; 2.3.0; same release line as mcp) | adopt as an mcp transitive |
-| opentelemetry-api (mcp, runtime) | PASS (Apache-2.0 on PyPI; 1.45.2) | adopt as an mcp transitive |
-| pyjwt (mcp, runtime; extra `crypto` pulls cryptography) | PASS (MIT on PyPI; 2.15.1) | adopt as an mcp transitive |
-| python-multipart (mcp, runtime) | PASS (Apache-2.0 on PyPI; 0.0.34) | adopt as an mcp transitive |
-| starlette, uvicorn, sse-starlette (mcp, runtime) | PASS (BSD-3-Clause on PyPI; 1.10.0, 0.55.0, 3.7.1; uvicorn not on emscripten) | adopt as mcp transitives; `mcp.server` imports starlette at top level, uvicorn lazily (HTTP transports only) |
-| pywin32 (mcp, runtime, Windows only) | PASS (PSF-2.0 on PyPI; 312) | accept as an mcp transitive on Windows only |
+| anyio (mcp, httpx2, starlette, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 4.16.0) | adopt as an mcp transitive |
+| attrs (jsonschema, referencing, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 26.1.0) | adopt as an mcp transitive |
+| idna (anyio, httpx2, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; BSD-3-Clause on PyPI; 3.20) | adopt as an mcp transitive |
+| h11 (httpcore2, runtime; not on emscripten) | BORDERLINE (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 0.16.0; low release cadence, pure Python) | accept as an mcp transitive; re-check with mcp |
+| httpcore2, httpx2 (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; BSD-3-Clause on PyPI; 2.16.2; Pydantic-maintained fork of httpx/httpcore, young) | adopt as mcp transitives; re-check cadence with mcp |
+| httpx2-jsfetch (httpx2, runtime, emscripten only) | BORDERLINE (BSD-3-Clause on PyPI; 1.0; ~286k downloads/month, below the 1M bar; no OSV advisories; never installed on a desktop platform, present in `uv.lock` only for the marker) | accept as listed; re-check with httpx2 |
+| truststore (httpx2, httpcore2, runtime; not on emscripten) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 0.10.5) | adopt as an mcp transitive |
+| jsonschema (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 4.26.0) | adopt as an mcp transitive |
+| jsonschema-specifications, referencing (jsonschema, runtime) | BORDERLINE (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 2025.9.1 and 0.37.0; same maintainer as jsonschema, small pure-Python packages) | accept as mcp transitives; re-check with jsonschema |
+| rpds-py (jsonschema, referencing, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 2026.9.1; compiled Rust wheels) | adopt as an mcp transitive |
+| mcp-types (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 2.3.0; same release line as mcp) | adopt as an mcp transitive |
+| opentelemetry-api (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; Apache-2.0 on PyPI; 1.45.2) | adopt as an mcp transitive |
+| pyjwt (mcp, runtime; extra `crypto` pulls cryptography) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 2.15.1) | adopt as an mcp transitive |
+| python-multipart (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; Apache-2.0 on PyPI; 0.0.34) | adopt as an mcp transitive |
+| starlette, uvicorn, sse-starlette (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; BSD-3-Clause on PyPI; 1.10.0, 0.55.0, 3.7.1; uvicorn not on emscripten) | adopt as mcp transitives; imported at `mcp` import time (sse-starlette imports uvicorn), but nothing binds or connects until an HTTP transport runs |
+| pywin32 (mcp, runtime, Windows only) | PASS (no OSV advisories on the locked version; >1M downloads/month; PSF-2.0 on PyPI; 312) | accept as an mcp transitive on Windows only |
 | Windows job objects (T-06, T-17) | no package: own stdlib `ctypes` code | pywin32 not adopted as a direct dependency (mcp pulls it transitively on Windows only) |
 
 Transitive dependencies worth tracking:
