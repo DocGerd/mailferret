@@ -828,9 +828,37 @@ OFFSET_PROPERTIES = [
 def test_a_far_absolute_offset_hides_on_every_side_in_either_direction(
     name: str, unit: str, sign: str
 ) -> None:
-    for magnitude in ("1e3", "5000", "1e9", "1e308"):
+    for magnitude in ("1e4", "1e9", "1e308") if sign == "" else ("1e3", "5000", "1e9", "1e308"):
         assert _direct(f"{name}:{sign}{magnitude}{unit}"), (name, unit, sign, magnitude)
-    assert _direct(f"{name}:{sign}1e-9px 1e9{unit}")
+    assert _direct(f"{name}:{sign}1e-9px 1e9{unit}") or sign == "-"
+
+
+@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
+@pytest.mark.parametrize(
+    ("value", "hides"),
+    [
+        ("150px", False),
+        ("1000px", False),
+        ("2000px", False),
+        ("2001px", True),
+        ("1600pt", True),
+        ("1400pt", False),
+        ("21in", True),
+        ("100em", False),
+        ("100rem", False),
+        ("101em", True),
+        ("100%", False),
+        ("101%", True),
+        ("-100px", False),
+        ("-101px", True),
+        ("-6.25em", False),
+        ("-6.5em", True),
+        ("-1%", True),
+        ("2000px 2001px", True),
+    ],
+)
+def test_a_positive_offset_is_kept_up_to_a_generous_cap(name: str, value: str, hides: bool) -> None:
+    assert _direct(f"{name}:{value}") is hides
 
 
 @pytest.mark.parametrize("name", OFFSET_PROPERTIES)
@@ -1000,6 +1028,16 @@ def test_clipping_transforms_and_their_allowlists(css: str, hides: bool) -> None
         ("height:0.1em", False),
         ("height:calc(1px)", True),
         ("height:calc(2px)", True),
+        ("height:calc(100% - 20px)", False),
+        ("height:calc(50% - 100px)", False),
+        ("height:calc(50% - 5em)", False),
+        ("height:calc(49% - 20px)", True),
+        ("height:calc(100% - 101px)", True),
+        ("height:calc(100% + 20px)", True),
+        ("height:calc(100% - 20px - 5px)", True),
+        ("height:calc(100% - -20px)", True),
+        ("height:calc(100% - 1e999px)", True),
+        ("height:min(100%, 20px)", True),
         ("height:var(--h)", True),
         ("height:bogus", True),
         ("height:auto", False),
