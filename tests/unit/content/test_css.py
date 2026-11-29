@@ -196,7 +196,7 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ),
         ("background:radial-gradient(circle at 50% 50%,#000,#000)", (0, 0, 0)),
         ("background:linear-gradient(#fff,#000)", frozenset({(255, 255, 255), (0, 0, 0)})),
-        ("background:linear-gradient(#fff,transparent)", UNKNOWN),
+        ("background:linear-gradient(#fff,transparent)", (255, 255, 255)),
         ("background:linear-gradient(#fff,blue)", frozenset({(255, 255, 255), (0, 0, 255)})),
         ("background:linear-gradient(#fff,#fff),url(x.png)", (255, 255, 255)),
         (
@@ -213,16 +213,49 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
             frozenset({(255, 255, 255), (0, 0, 0)}),
         ),
         ("background:#fff;background-image:none", (255, 255, 255)),
-        ("background-color:rgba(0,0,0,.5);background-image:url(x.png)", UNKNOWN),
+        ("background-color:rgba(0,0,0,.5);background-image:url(x.png)", (127, 127, 127)),
+        (
+            "background-color:rgba(0,0,0,.5);background-image:linear-gradient(#000,#fff)",
+            frozenset({(0, 0, 0), (127, 127, 127)}),
+        ),
+        (
+            "background:linear-gradient(#000,#111),url(x.png)",
+            frozenset({(0, 0, 0), (17, 17, 17), (255, 255, 255)}),
+        ),
+        ("background:#000 url(x.png)", (0, 0, 0)),
+        ("background-color:#fff;background-color:transparent", "transparent"),
+        ("background-color:#fff;background-color:initial", "transparent"),
+        ("background-color:#fff;background-color:unset", "transparent"),
+        ("background:#fff;background:url(x.png)", (255, 255, 255)),
+        ("background:#fff;background:none", "transparent"),
+        ("background-image:none", None),
+        (
+            "background-image:url(a.png), linear-gradient(#000,#111)",
+            frozenset({(0, 0, 0), (17, 17, 17), (255, 255, 255)}),
+        ),
+        ("background-image:url(a.png), foo(1)", UNKNOWN),
+        ("background-image:-webkit-gradient(linear,0 0,0 100%,from(#000),to(#000))", UNKNOWN),
+        ("background:-webkit-gradient(linear,0 0,0 100%,from(#000),to(#000))", UNKNOWN),
+        ("background-image:image(#000)", UNKNOWN),
+        ("background-image:element(#x)", UNKNOWN),
+        ("background-image:paint(x)", UNKNOWN),
+        ("background-image:cross-fade(url(a.png), url(b.png), 50%)", UNKNOWN),
+        ("background-image:image-set(url(a.png) 1x)", UNKNOWN),
+        ("background:image-set(url(a.png) 1x) #fff", UNKNOWN),
+        ("background-image:-webkit-linear-gradient(top, #fff, #fff)", (255, 255, 255)),
+        ("background-image:repeating-radial-gradient(#fff, #fff 10px)", (255, 255, 255)),
         ("background-color:rgba(0,0,0,.5)", (0, 0, 0, 128)),
-        ("background-image:linear-gradient(rgba(0,0,0,.5),#000)", UNKNOWN),
+        (
+            "background-image:linear-gradient(rgba(0,0,0,.5),#000)",
+            frozenset({(127, 127, 127), (0, 0, 0)}),
+        ),
         ("background-image:linear-gradient(oklch(0 0 0),#000)", UNKNOWN),
         ("background:url(x.png) #123456", (0x12, 0x34, 0x56)),
         (
             "background:linear-gradient(#000,#111) #fff",
             frozenset({(0, 0, 0), (17, 17, 17), (255, 255, 255)}),
         ),
-        ("background:transparent", None),
+        ("background:transparent", "transparent"),
     ],
 )
 def test_backdrop_of_gradients_and_fallbacks(css: str, expected: ColorValue) -> None:
@@ -692,9 +725,9 @@ def test_an_unevaluated_color_is_unknown_never_undeclared(value: str) -> None:
 
 
 @pytest.mark.parametrize("value", ["inherit", "initial", "unset", "revert", "revert-layer"])
-def test_reset_keywords_leave_the_color_undeclared(value: str) -> None:
+def test_reset_keywords_leave_the_text_colour_undeclared_and_clear_a_backdrop(value: str) -> None:
     assert _text_color(value) is None
-    assert _backdrop(value, "background-color") is None
+    assert _backdrop(value, "background-color") == "transparent"
 
 
 def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop() -> None:
@@ -720,11 +753,11 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("linear-gradient(#fff, #fff) text", UNKNOWN),
         ("url(a.png), url(b.png) repeat-x #000", (0, 0, 0)),
         ("none #000", (0, 0, 0)),
-        ("none", None),
-        ("initial", None),
-        ("inherit", None),
+        ("none", "transparent"),
+        ("initial", "transparent"),
+        ("inherit", "transparent"),
         ("url(x.png)", (255, 255, 255)),
-        ("transparent", None),
+        ("transparent", "transparent"),
         ("oklch(0 0 0)", UNKNOWN),
         ("#000 oklch(0 0 0)", UNKNOWN),
         ("#000 foo", UNKNOWN),
@@ -737,7 +770,7 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("linear-gradient(to right, #fff, #fff)", (255, 255, 255)),
         ("-webkit-linear-gradient(top, #fff, #fff)", (255, 255, 255)),
         ("linear-gradient(45deg, #fff 0%, #fff 100%)", (255, 255, 255)),
-        ("linear-gradient(#fff, transparent)", UNKNOWN),
+        ("linear-gradient(#fff, transparent)", (255, 255, 255)),
     ],
 )
 def test_background_shorthand_tokens(value: str, expected: ColorValue) -> None:

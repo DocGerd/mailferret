@@ -376,24 +376,60 @@ HIDDEN_VECTORS = {
     "gradient_with_blue": (
         '<span style="background:linear-gradient(#fff,blue);color:#fff">{c}</span>'
     ),
-    "gradient_transparent_stop": (
-        '<span style="background:linear-gradient(#fff,transparent);color:#888">{c}</span>'
+    "gradient_transparent_stop_white_text": (
+        '<span style="background:linear-gradient(#fff,transparent);color:#fff">{c}</span>'
     ),
     "gradient_translucent_stop": (
-        '<span style="background:linear-gradient(#fff,rgba(0,0,0,.5));color:#888">{c}</span>'
+        '<span style="background:linear-gradient(#fff,rgba(0,0,0,.5));color:#7f7f7f">{c}</span>'
     ),
     "gradient_with_url": (
         '<span style="background:linear-gradient(#fff,#fff),url(x.png);color:#fff">{c}</span>'
     ),
-    "gradient_text_translucent": (
-        '<span style="background:linear-gradient(#000,#111);color:rgba(255,255,255,0.5)">{c}</span>'
+    "gradient_text_matches_blended_stop": (
+        '<span style="background:linear-gradient(#000,#fff);color:rgba(0,0,0,0.5)">{c}</span>'
     ),
     "translucent_background_over_gradient": (
         '<div style="background:linear-gradient(#000,#fff)">'
-        '<b style="background:rgba(0,0,0,0.5);color:#808080">{c}</b></div>'
+        '<b style="background:rgba(0,0,0,0.5);color:#7f7f7f">{c}</b></div>'
     ),
     "translucent_background_over_url_fallback": (
-        '<div style="background:rgba(0,0,0,0.5) url(x.png)"><b>{c}</b></div>'
+        '<div style="background:rgba(0,0,0,0.5) url(x.png)"><b style="color:#7f7f7f">{c}</b></div>'
+    ),
+    "image_adds_white": (
+        '<span style="background:linear-gradient(#000,#111),url(x.png);color:#fff">{c}</span>'
+    ),
+    "transparent_replaces_a_stale_colour_rule": (
+        "<style>span{{background-color:#fff}}</style>"
+        '<div style="background:#000"><span style="background-color:transparent">{c}</span></div>'
+    ),
+    "transparent_replaces_an_earlier_colour": (
+        '<div style="background:#000"><span style="background-color:#fff;'
+        'background-color:transparent">{c}</span></div>'
+    ),
+    "initial_replaces_an_earlier_colour": (
+        '<div style="background:#000"><span style="background-color:#fff;'
+        'background-color:initial">{c}</span></div>'
+    ),
+    "shorthand_resets_the_colour": (
+        '<div style="background:#000"><span style="background-color:#fff;'
+        'background:none">{c}</span></div>'
+    ),
+    "old_webkit_gradient": (
+        '<span style="color:#000;'
+        'background-image:-webkit-gradient(linear,0 0,0 100%,from(#000),to(#000))">{c}</span>'
+    ),
+    "old_webkit_gradient_shorthand": (
+        '<span style="color:#000;background:-webkit-gradient(linear,0 0,0 100%,from(#000))">'
+        "{c}</span>"
+    ),
+    "image_set_backdrop": '<span style="color:#000;background:image-set(url(a.png) 1x)">{c}</span>',
+    "element_backdrop": '<span style="color:#000;background-image:element(#x)">{c}</span>',
+    "link_on_link_blue": '<div style="background:#0000ee"><a href="https://example.com/">{c}</a></div>',
+    "link_on_visited_purple": (
+        '<div style="background:#551a8b"><a href="https://example.com/">{c}</a></div>'
+    ),
+    "link_with_no_colour_on_black": (
+        '<div style="background:#000"><a href="https://example.com/">{c}</a></div>'
     ),
     "image_longhand": '<span style="background-image:url(x.png);color:#fff">{c}</span>',
     "td_background_white_text": (
@@ -807,6 +843,22 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<div style="background:#223 url(hero.jpg) center/cover">'
+        '<div style="background:rgba(0,0,0,0.5)"><h1 style="color:#fff">{c}</h1></div></div>',
+        '<div style="background:url(hero.jpg)"><div style="background:rgba(0,0,0,0.5)">'
+        '<h1 style="color:#fff">{c}</h1></div></div>',
+        '<div style="background:linear-gradient(to bottom, rgba(255,255,255,0), #fff);'
+        'color:#333">{c}</div>',
+        '<span style="background:linear-gradient(#fff,transparent);color:#888">{c}</span>',
+        '<span style="background:linear-gradient(#000,#111);color:rgba(255,255,255,0.5)">'
+        "{c}</span>",
+        '<span style="background:#000 url(x.png);color:rgba(255,255,255,0.8)">{c}</span>',
+        '<span style="background:-webkit-linear-gradient(top,#fff,#eee);color:#333">{c}</span>',
+        '<span style="background-image:url(x.png);background-color:#fff;color:#000">{c}</span>',
+        '<div style="background:#000">'
+        '<span style="background-color:transparent;color:#fff">{c}</span></div>',
+        '<div style="background:#000">'
+        '<span style="background-color:#fff;color:#000">{c}</span></div>',
         '<div style="transform:translate3d(0,0,0)">{c}</div>',
         '<div style="translate:-50%;position:absolute;left:50%">{c}</div>',
         '<div style="margin:10px auto 150px">{c}</div>',
@@ -1178,6 +1230,17 @@ def test_a_variable_that_cannot_resolve_or_hides_stays_hidden(html: str) -> None
     result = html_to_text(html.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY))
     assert result.text == ""
     assert NOTE_HIDDEN in result.notes
+
+
+def test_a_link_shows_on_white_and_on_a_contrasting_backdrop() -> None:
+    for backdrop in ("#ffffff", "#000000", "#00ff00"):
+        html = (
+            f'<div style="background:{backdrop}"><a href="https://example.com/">{CANARY}</a></div>'
+        )
+        text = html_to_text(html).text
+        # a link with no colour of its own is read as the inherited, black text: on black it stays
+        # hidden, which may be more than a browser hides (it paints the link blue)
+        assert (CANARY in text) is (backdrop != "#000000"), backdrop
 
 
 def test_hidden_removal_keeps_tail_text() -> None:
