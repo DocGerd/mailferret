@@ -73,3 +73,45 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv audit --locked --preview-features audit-command
+
+  plugin-versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release tags; the check refuses a shallow clone
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: python3 -I scripts/plugin_versions.py check
+
+  plugin-validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The platform package carries the binary and has no install scripts. Not covered by Dependabot.
+      CLAUDE_PKG: "@anthropic-ai/claude-code-linux-x64@2.1.332"
+      CLAUDE_SHA512: 7f8256873c18bad2481d2702eff75838f5fab36f2db7b6400e1b0e8bccf0387ab97c53c4b94782861d8d31f8a74a0d06ad472463169e79b0b88740ea88accb73
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the pinned Claude Code CLI
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/claude"
+          mkdir -p "$dir/home"
+          tgz="$(cd "$dir" && npm pack --silent "$CLAUDE_PKG" </dev/null)"
+          echo "$CLAUDE_SHA512  $dir/$tgz" | sha512sum -c -
+          tar -xzf "$dir/$tgz" -C "$dir" package/claude
+          echo "CLAUDE=$dir/package/claude" >> "$GITHUB_ENV"
+          echo "HOME=$dir/home" >> "$GITHUB_ENV"
+      - run: timeout -k 5 60 "$CLAUDE" plugin validate --strict plugin </dev/null
+      # Strict once the marketplace lists the plugin; until the first release it lists none (A§9.4).
+      - run: |
+          set -eu
+          if [ "$(jq '.plugins | length' .claude-plugin/marketplace.json)" -eq 0 ]; then
+            timeout -k 5 60 "$CLAUDE" plugin validate . </dev/null
+          else
+            timeout -k 5 60 "$CLAUDE" plugin validate --strict . </dev/null
+          fi
