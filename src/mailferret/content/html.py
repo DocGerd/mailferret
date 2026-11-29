@@ -2,9 +2,10 @@
 
 Pure: no I/O, no logging, no network. The tree is built by libxml2 through lxml with
 ``no_network`` set; this module never reads a URL, resolves an image or follows a link.
-Hidden content (``<head>``, scripts, styles, comments, ``hidden``, inline and simple
-stylesheet rules) is skipped during one iterative walk, and every format or invisible
-character is stripped from the text, including those produced by entity decoding.
+Hidden content (``<head>``, scripts, styles, comments, ``hidden``, closed ``<details>`` and
+dialogs, inline and simple stylesheet rules) is skipped during one iterative walk, and every
+format or invisible character is stripped from the text, including those produced by entity
+decoding.
 
 Residual risk: only inline styles and single-class, single-id or single-tag stylesheet rules
 are evaluated. Content hidden by a descendant selector, ``@media`` rule, external stylesheet
@@ -60,7 +61,9 @@ _CONTROLS: Final = dict.fromkeys(
 
 # Skipped with their subtree and noted as script/style/head removal.
 _STRUCTURAL: Final = frozenset({"head", "script", "style", "title", "meta", "link", "base"})
-# Skipped with their subtree and noted as hidden.
+# Skipped with their subtree and noted as hidden: what the user agent style sheet does not render,
+# fallback content of media, a closed dropdown's other options, and SVG that only others paint with.
+# ``noscript`` is not here: a mail client runs no script, so its content is shown.
 _NEVER_SHOWN: Final = frozenset(
     {
         "template",
@@ -72,9 +75,21 @@ _NEVER_SHOWN: Final = frozenset(
         "noembed",
         "frameset",
         "datalist",
+        "noframes",
+        "rp",
+        "select",
+        "audio",
+        "video",
+        "annotation",
+        "annotation-xml",
         "desc",
         "defs",
         "metadata",
+        "symbol",
+        "clippath",
+        "mask",
+        "marker",
+        "pattern",
     }
 )
 _BLOCK: Final = frozenset(
@@ -322,6 +337,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     hidden = (
         tag in _NEVER_SHOWN
         or "hidden" in attrs
+        or "popover" in attrs
         or (tag == "dialog" and "open" not in attrs)
         or (tag == "input" and attrs.get("type", "").lower() == "hidden")
     )
@@ -345,6 +361,25 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     return False, hidden, _State(background, color, tiny, invisible)
 
 
+def _collapse_details(el: Any, flags: _Flags) -> None:
+    """Drop what a closed ``<details>`` does not render: all but its first ``<summary>`` child.
+
+    Text before and after the children goes too, and ``remove`` takes a child's tail with it.
+    """
+    summary: Any = next((child for child in el if child.tag == "summary"), None)
+    if (el.text or "").strip():
+        flags.hidden = True
+    el.text = None
+    for child in list(el):
+        tail = child.tail or ""
+        if child is summary:
+            child.tail = None
+            flags.hidden = flags.hidden or bool(tail.strip())
+        else:
+            flags.hidden = flags.hidden or isinstance(child.tag, str) or bool(tail.strip())
+            el.remove(child)
+
+
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
     stack.append((_TAIL, el, inherited))
     if not isinstance(el.tag, str):
@@ -358,6 +393,8 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         return
     soft = state.soft_hidden
     tag: str = el.tag
+    if tag == "details" and "open" not in el.attrib:
+        _collapse_details(el, walk.flags)
     writer = walk.writer
     if tag in _PARAGRAPH:
         writer.block(2)
