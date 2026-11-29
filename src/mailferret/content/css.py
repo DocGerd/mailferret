@@ -1588,6 +1588,7 @@ _ALIASES: Final = {
         ("-webkit-transform", "-moz-transform", "-ms-transform", "-o-transform"), "transform"
     ),
     "-webkit-clip-path": "clip-path",
+    "-webkit-filter": "filter",
     **dict.fromkeys(("-moz-opacity", "-khtml-opacity"), "opacity"),
 }
 

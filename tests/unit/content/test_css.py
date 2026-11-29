@@ -1499,6 +1499,9 @@ def test_an_svg_transform_attribute_is_read_as_css(value: str, expected: str) ->
         ("filter:blur(1px)", True),
         ("filter:opacity(0)", True),
         ("filter:var(--f)", True),
+        ("-webkit-filter:none", False),
+        ("-webkit-filter:blur(1px)", True),
+        ("-webkit-filter:var(--f)", True),
     ],
 )
 def test_fill_opacity_and_filter(css: str, hides: bool) -> None:
