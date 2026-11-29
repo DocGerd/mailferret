@@ -965,6 +965,9 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        "<style>.a{{font-size:var(--s, 13px)}}</style><b class=a>{c}</b>",
+        "<style>.a{{font-size:0;font-size:var(--s, 13px)}}</style><b class=a>{c}</b>",
+        "<style>.a{{color:var(--c, #222);margin-top:var(--m, 8px)}}</style><p class=a>{c}</p>",
         '<span style="background:linear-gradient(#000,#111), url(x.png);color:#fff">{c}</span>',
         '<span style="background:linear-gradient(rgba(0,0,0,.5), rgba(0,0,0,.5)), url(hero.jpg);'
         'color:#fff">{c}</span>',
@@ -983,16 +986,12 @@ def test_hidden_vector_is_removed(name: str) -> None:
         'color:#fff">{c}</span>',
         '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);'
         'padding-left:1ex">{c}</blockquote>',
-        "<style>html{{--s:13px}}.a{{font-size:0;font-size:var(--s)}}</style><b class=a>{c}</b>",
         '<div style="--s:0px"><p style="--s:13px"><b style="font-size:var(--s)">{c}</b></p></div>',
         '<div style="--s:0px;font-size:0"><p style="--s:13px">'
         '<b style="font-size:var(--s)">{c}</b></p></div>',
         '<div style="--s:13px"><span style="font-size:var(--s)">{c}</span></div>',
         '<div style="--x:16px;font-size:0"><span style="font-size:var(--x)">{c}</span></div>',
         '<span style="--X:16px;font-size:var(--X)">{c}</span>',
-        "<style>html{{--c:#222}}</style><p style='color:var(--c)'><b>{c}</b></p>",
-        "<style>:root{{--s:13px}}</style><div style='font-size:var(--s)'>{c}</div>",
-        "<style>body{{--s:13px}}</style><div><p style='font-size:var(--s)'>{c}</p></div>",
         '<div style="background:#223 url(hero.jpg) center/cover">'
         '<div style="background:rgba(0,0,0,0.5)"><h1 style="color:#fff">{c}</h1></div></div>',
         '<div style="background:url(hero.jpg)"><div style="background:rgba(0,0,0,0.5)">'
@@ -1357,8 +1356,6 @@ def test_a_non_finite_colour_does_not_blank_the_mail(style: str) -> None:
         '<span style="--bg:#fff;--fg:#000;color:var(--fg);background:var(--bg)">{c}</span>',
         '<span style="position:absolute;left:var(--x, 10px)">{c}</span>',
         '<span style="margin:var(--m, 0) auto">{c}</span>',
-        "<style>:root{{--c:#222;--m:8px}}</style>"
-        '<p style="color:var(--c);margin-top:var(--m)"><b>{c}</b></p>',
         '<span style="opacity:var(--o, 1)">{c}</span>',
         '<span style="--s:1px;font-size:12px">{c}</span>',
     ],
@@ -1392,6 +1389,15 @@ def test_a_variable_that_resolves_to_something_visible_is_kept(html: str) -> Non
         "<style>html{{--s:13px}}.a{{font-size:var(--s);font-size:0}}</style><b class=a>{c}</b>",
         "<style>html{{--s:13px}}.a{{font-size:0}}.a{{font-size:var(--s)}}.a{{font-size:0}}</style>"
         "<b class=a>{c}</b>",
+        "<style>html{{--s:13px}}.a{{font-size:var(--s)}}</style><b class=a>{c}</b>",
+        "<style>html{{--s:13px}}.a{{font-size:var(--s, 13px)}}</style><b class=a>{c}</b>",
+        "<style>:root{{--s:13px}}</style><div style='font-size:var(--s)'>{c}</div>",
+        "<style>body{{--s:13px}}</style><div><p style='font-size:var(--s)'>{c}</p></div>",
+        "<style>.a{{--s:0px}}.b{{font-size:var(--s, 13px)}}</style><b class=b>{c}</b>",
+        "<style>.a{{font-size:var(--s, 13px)}}</style><b class=a style='--s:13px'>{c}</b>",
+        "<style>.a{{font-size:var(--s, var(--t, 13px))}}</style><b class=a>{c}</b>",
+        "<style>.a{{font-size:var(--s)}}</style><b class=a style='--s:13px'>{c}</b>",
+        "<style>.a{{color:var(--c)}}</style><b class=a style='--c:#000'>{c}</b>",
         '<span style="--s:0px;font-size:var(--s)">{c}</span>',
         '<span style="font-size:var(--undeclared, 0px)">{c}</span>',
         '<span style="font-size:var(--undeclared)">{c}</span>',
