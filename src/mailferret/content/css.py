@@ -46,6 +46,7 @@ from __future__ import annotations
 import enum
 import math
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
@@ -1653,8 +1654,17 @@ class Scope:
 ALL_NAMES: Final = "\x00*"
 
 
-_NAME_TOKEN: Final = re.compile(r"--[\w-]*+")
-_VAR_USE: Final = re.compile(r"var\(\s*+--[\w-]*+", re.IGNORECASE)
+# A CSS identifier holds letters, digits, ``_``, ``-`` and every character from U+0080 up.
+_IDENT: Final = "[A-Za-z0-9_\\-\u0080-\U0010ffff]*+"
+_CUSTOM_IDENT: Final = re.compile("--" + _IDENT)
+_VAR_NAME: Final = re.compile(r"var\(\s*+([^\s,)]*+)", re.IGNORECASE)
+_PLAIN_NAME: Final = re.compile(r"--[A-Za-z0-9_-]++")
+_NON_ASCII_DASH: Final = re.compile("-[\u0080-\U0010ffff]|[\u0080-\U0010ffff]-")
+
+
+def _dash_like(char: str) -> bool:
+    """A hyphen or minus other than the ASCII one (U+FF0D, U+2010 to U+2015, U+2212...)."""
+    return unicodedata.category(char) == "Pd" or char == "\u2212"
 
 
 def custom_name_sets(
@@ -1663,15 +1673,24 @@ def custom_name_sets(
     """The custom property names that a var() must not resolve, from the raw text: (those a style
     sheet mentions, those a style sheet or a style attribute mentions).
 
-    A name counts when its text appears anywhere, a ``var()`` call's own name excepted; nothing is
-    tokenized, so nothing is out-parsed (a brace in a string, a comment, a nested rule). A backslash
-    anywhere, or any ``@property``, blocks every name (``ALL_NAMES``): it may spell any of them.
+    A name counts when its identifier appears anywhere (after NUL becomes U+FFFD, as in CSS), a
+    ``var()`` call's own name excepted; nothing else is tokenized, so nothing is out-parsed (a
+    brace in a string, a comment, a nested rule). A backslash, a NUL or a non-ASCII character right
+    after ``--`` anywhere, a ``var()`` name that is not plain ASCII, or any ``@property`` blocks
+    every name (``ALL_NAMES``): it may spell any of them.
     """
-    sheet_text, inline_text = "\n".join(sheets), "\n".join(inline)
-    everything = "\\" in sheet_text or "\\" in inline_text
-    everything = everything or "@property" in (sheet_text + inline_text).lower()
-    in_sheets = set(_NAME_TOKEN.findall(_VAR_USE.sub("var(", sheet_text)))
-    anywhere = in_sheets | set(_NAME_TOKEN.findall(_VAR_USE.sub("var(", inline_text)))
+    sheet_raw, inline_raw = "\n".join(sheets), "\n".join(inline)
+    raw = sheet_raw + "\n" + inline_raw
+    sheet_text, inline_text = preprocess(sheet_raw), preprocess(inline_raw)
+    everything = "\\" in raw or "\x00" in raw or "@property" in raw.lower()
+    text = sheet_text + inline_text
+    everything = everything or _NON_ASCII_DASH.search(text) is not None
+    everything = everything or any(_dash_like(char) for char in text if char > "\x7f")
+    for text in (sheet_text, inline_text):
+        names = _VAR_NAME.findall(text)
+        everything = everything or any(not _PLAIN_NAME.fullmatch(name) for name in names)
+    in_sheets = set(_CUSTOM_IDENT.findall(_VAR_NAME.sub("var(", sheet_text)))
+    anywhere = in_sheets | set(_CUSTOM_IDENT.findall(_VAR_NAME.sub("var(", inline_text)))
     if everything:
         in_sheets.add(ALL_NAMES)
         anywhere.add(ALL_NAMES)
@@ -1704,8 +1723,8 @@ def _expand(value: str, scope: Scope) -> str | None:
         pieces.append(value[position:found])
         arguments, position = _arguments(value, found + 4)
         name = arguments[0].strip()
-        if not name.startswith("--") or "\\" in name or any(c.isspace() for c in name):
-            return None
+        if not _PLAIN_NAME.fullmatch(name):
+            return None  # an escape, a space or a character outside ASCII may spell any name
         declared = scope.get(name)
         if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
             return None
