@@ -52,6 +52,9 @@ MAX_VAR_SUBSTITUTIONS: Final = 20_000
 # L-34 to L-36 (L-36 proposed, pending user confirmation). Not [limits] keys: they only bound
 # the resolution of CSS var() in one HTML part (T-04, L-13). Past one, a declaration reads as
 # unresolvable and its text is hidden.
+
+# L-34 to L-36. Not [limits] keys: they only bound the resolution of CSS var() in one HTML part
+# (T-04, L-13). Past one, a declaration reads as unresolvable and its text is hidden.
 # L-34: characters of a custom property's value, a fallback or a resolved value.
 MAX_VAR_VALUE_CHARS: Final = 256
 # L-35: characters of declaration values scanned for var() in one part.
