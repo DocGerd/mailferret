@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Final
 
-from mailferret.aliases import AliasRules, matches, resolve_alias
+from mailferret.aliases import AliasRules, matches
 from mailferret.content.mime import parse_bodystructure
 from mailferret.imap import LiteralItem, ReadOnlySession
 from mailferret.limits import Limits
@@ -20,6 +20,7 @@ from mailferret.query.criteria import BuiltCriteria
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note
 from mailferret.query.fetch import batch_size, fetch_batched
+from mailferret.query.guarded import guarded_resolve_alias
 
 # The guard's atom class for a header name in a section list; anything else is quoted.
 _ATOM: Final = re.compile(r"[A-Za-z0-9!#$&'+\-./;<=>?@^_`|~]+")
@@ -132,7 +133,10 @@ class PostFilter:
         if block is None:
             notes.append(Note("unreadable", uid=uid))
             return False
-        resolution = resolve_alias(parse_header_block(block), self._rules, self._limits)
+        resolution = guarded_resolve_alias(parse_header_block(block), self._rules, self._limits)
+        if resolution is None:
+            notes.append(Note("malformed", uid=uid))
+            return False
         if resolution.truncated:
             notes.append(Note("headers_truncated", uid=uid))
         if resolution.alias is not None:

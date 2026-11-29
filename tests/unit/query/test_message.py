@@ -258,7 +258,7 @@ def test_header_lists_are_bounded_and_noted(fetch: Fetch) -> None:
         limits=Limits(max_header_addresses=5),
     )
     assert len(got.headers.to) == 5
-    assert "headers_truncated" in _kinds(got)
+    assert "L-31" in _limits(got)
 
 
 def test_a_malformed_address_header_is_shown_as_text(fetch: Fetch) -> None:

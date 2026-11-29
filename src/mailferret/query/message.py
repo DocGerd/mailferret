@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from mailferret.aliases import AliasRules, resolve_alias
+from mailferret.aliases import AliasRules
 from mailferret.content.headers import decode_header_value
 from mailferret.content.mime import (
     AttachmentListing,
@@ -32,6 +32,7 @@ from mailferret.limits import Limits
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import batch_size, fetch_batched
 from mailferret.query.folders import OpenFolder, open_folder, resolve_folder
+from mailferret.query.guarded import guarded_resolve_alias
 from mailferret.query.message_text import (
     Notes,
     header_addresses,
@@ -161,14 +162,16 @@ def get_message(
     else:
         notes.add(Note("unusable_structure"))
         body = _from_whole(session, uid, size, cap, limits, notes)
-    resolution = resolve_alias(block, rules, limits) if rules is not None else None
+    resolution = guarded_resolve_alias(block, rules, limits) if rules is not None else None
+    if rules is not None and resolution is None:
+        notes.add(Note("malformed"))
     if resolution is not None and resolution.truncated:
         notes.add(Note("headers_truncated"))
     listing = body.listing
     return MessageResult(
         info,
         uid,
-        _flags(summary.fields.get(b"FLAGS"), limits),
+        _flags(summary.fields.get(b"FLAGS"), limits, notes),
         _date(summary.fields.get(b"INTERNALDATE")),
         size,
         headers,
@@ -289,6 +292,8 @@ def _decoded(
     except Exception:  # per-part fault isolation: hostile bytes can fail any codec
         notes.add(Note("part_failed", part=part.section))
         return body
+    if rendered.text is None:
+        return body
     body.text, body.content_type, body.truncated = (
         rendered.text,
         part.content_type,
@@ -297,10 +302,16 @@ def _decoded(
     return body
 
 
-def _flags(raw: object, limits: Limits) -> tuple[str, ...]:
+def _flags(raw: object, limits: Limits, notes: Notes) -> tuple[str, ...]:
     if not isinstance(raw, tuple | list):
         return ()
-    return tuple(decode_header_value(f, limits).text for f in raw if isinstance(f, bytes | str))
+    decoded = [decode_header_value(f, limits) for f in raw if isinstance(f, bytes | str)]
+    for flag in decoded:
+        if flag.truncated:
+            notes.add(Note("limit_exceeded", "L-04"))
+        if flag.stripped:
+            notes.add(Note("format_stripped"))
+    return tuple(flag.text for flag in decoded)
 
 
 def _date(raw: object) -> datetime | None:

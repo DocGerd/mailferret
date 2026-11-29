@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from email.utils import getaddresses
+from itertools import islice
 from typing import Final
 
 from mailferret.content.charset import decode_text
@@ -31,6 +31,7 @@ from mailferret.content.mime import PartInfo, decode_transfer
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
 from mailferret.query.errors import Note, NoteKind
+from mailferret.query.guarded import guarded_getaddresses
 
 _PARTS: Final[dict[str, NoteKind]] = {
     "malformed": "malformed",
@@ -87,7 +88,9 @@ def _html_note(text: str, section: str) -> Note:
 
 @dataclass(frozen=True, slots=True)
 class Rendered:
-    text: str
+    """``text`` is ``None`` when the part could not be rendered."""
+
+    text: str | None
     truncated: bool
 
 
@@ -107,6 +110,8 @@ def render_part(
     if part.content_type == "text/html":
         html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
         notes.extend(_html_note(n, part.section) for n in html.notes)
+        if NOTE_PARSE_FAILED in html.notes:
+            return Rendered(None, incomplete)
         text, body_cut = html.text, html.truncated
     else:
         decoded = decode_text(raw, part.charset, partial=incomplete, limits=limits)
@@ -130,47 +135,71 @@ class _Parts:
     host: str
 
 
+def _limit(notes: Notes, limit: str) -> None:
+    notes.add(Note("limit_exceeded", limit))
+
+
+def _cleaned(text: str, truncated: bool, stripped: bool, notes: Notes) -> str:
+    """The text of one header string; a cut or a removal of format characters is noted."""
+    if truncated:
+        _limit(notes, "L-04")
+    if stripped:
+        notes.add(Note("format_stripped"))
+    return text
+
+
 def header_text(values: list[bytes] | None, limits: Limits, notes: Notes) -> str | None:
     """The first value of a header, unfolded, decoded and bounded."""
     if not values:
         return None
     decoded = decode_header_value(values[0], limits)
-    if decoded.truncated:
-        notes.add(Note("headers_truncated"))
-    return decoded.text
+    return _cleaned(decoded.text, decoded.truncated, decoded.stripped, notes)
 
 
 def header_addresses(values: list[bytes] | None, limits: Limits, notes: Notes) -> tuple[str, ...]:
-    """Display forms of up to `L-31` addresses over up to `L-30` values; a cut is noted."""
+    """Display forms of up to `L-31` addresses over up to `L-30` values; a cut is noted.
+
+    At most `L-31` addresses are formatted. A value the address parser rejects or fails on is
+    shown as decoded text.
+    """
     out: list[str] = []
     wanted = values or []
     if len(wanted) > limits.max_header_values:
-        notes.add(Note("headers_truncated"))
+        _limit(notes, "L-30")
     for value in wanted[: limits.max_header_values]:
         if len(value) > limits.max_header_bytes:
-            notes.add(Note("headers_truncated"))
+            _limit(notes, "L-05")
         text = value[: limits.max_header_bytes].decode("utf-8", errors="replace")
-        pairs = getaddresses([text])
-        if any(not address for _, address in pairs):
+        pairs = guarded_getaddresses(text)
+        if pairs is None or any(not address for _, address in pairs):
+            if pairs is None:
+                notes.add(Note("malformed"))
             shown = decode_header_value(value, limits)
-            pairs = []
-            entries = [shown.text] if shown.text else []
-            if shown.truncated:
-                notes.add(Note("headers_truncated"))
+            entries = [_cleaned(shown.text, shown.truncated, shown.stripped, notes)]
+            more = False
         else:
-            entries = [_format(name, address, limits) for name, address in pairs]
+            room = limits.max_header_addresses - len(out)
+            entries = [_format(n, a, limits, notes) for n, a in islice(pairs, max(room, 0))]
+            more = len(pairs) > max(room, 0)
         for entry in entries:
             if len(out) >= limits.max_header_addresses:
-                notes.add(Note("headers_truncated"))
+                _limit(notes, "L-31")
                 return tuple(out)
             if entry:
                 out.append(entry)
+        if more:
+            _limit(notes, "L-31")
+            return tuple(out)
     return tuple(out)
 
 
-def _format(name: str, address: str, limits: Limits) -> str:
+def _format(name: str, address: str, limits: Limits, notes: Notes) -> str:
     mailbox, sep, host = address.rpartition("@")
     formatted = format_address(_Parts(name, None, mailbox, host), limits) if sep else None
     if formatted is not None:
-        return formatted.display
-    return decode_header_value(address, limits).text
+        shown = truncate_chars(formatted.display, limits.max_header_value_chars)
+        return _cleaned(
+            shown.text, formatted.truncated or shown.truncated, formatted.stripped, notes
+        )
+    decoded = decode_header_value(address, limits)
+    return _cleaned(decoded.text, decoded.truncated, decoded.stripped, notes)
