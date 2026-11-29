@@ -71,8 +71,23 @@ def _unbind(data_dir: Path, info: Resolved, command: bool) -> None:
             remove_binding(data_dir, info.key)
 
 
+def _retry_gate(prompt: str) -> None:
+    """Clearing a rejection is terminal-only: refused under the agent variables or off a TTY."""
+    if _under_agent():
+        raise click.ClickException("refused inside Claude Code; run this in your own terminal")
+    if not _is_tty():
+        raise click.ClickException("stdin is not a terminal; run this in your own terminal")
+    if not click.confirm(prompt, default=False):
+        raise click.ClickException("nothing changed")
+
+
 def _bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) -> None:
     """A get-only command account: the user's own tool stores the secret; bind it once it reads."""
+    _retry_gate(f"Bind {info.account_id} to the secret its command returns and allow a login?")
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        raise click.ClickException("cannot create the data directory") from None
     try:
         write_binding(data_dir, info.key)
         backend.get(info.key)
@@ -113,9 +128,10 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
     data_dir = deps.directory()
     backend = deps.backend_factory(account, info.account, data_dir, limits)
     command = info.account.credential_backend == "command"
-    if command and (
+    get_only = command and (
         info.account.credential_command is None or info.account.credential_command.set is None
-    ):
+    )
+    if get_only:
         _bind_existing(backend, data_dir, info)
     else:
         limit = limits.credential_command_output_bytes
@@ -132,7 +148,7 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
                 "the stored value did not read back; run `mailferret doctor`"
             )
     _clear(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
-    click.echo(f"Stored the credential for {account}.")
+    click.echo(f"{'Bound' if get_only else 'Stored'} the credential for {account}.")
 
 
 @auth.command("retry")
@@ -141,16 +157,9 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
 @click.pass_context
 def retry(ctx: click.Context, account: str, config_path: Path | None) -> None:
     """Allow one more login for ACCOUNT after changing its secret outside mailferret."""
-    if _under_agent():
-        raise click.ClickException(
-            "refused inside Claude Code; run `mailferret auth retry` in your own terminal"
-        )
-    if not _is_tty():
-        raise click.ClickException("stdin is not a terminal; run this in your own terminal")
     config = load_config(config_path)
     info = resolve(config, account)
-    if not click.confirm(f"Allow one more login attempt for {account}?", default=False):
-        raise click.ClickException("nothing cleared")
+    _retry_gate(f"Allow one more login attempt for {account}?")
     pause = config.limits.resolve().auth_pause_seconds
     _clear(AuthMarkers(deps_of(ctx).directory(), pause_seconds=pause), info)
     click.echo(f"Cleared the login markers for {account}; the next tool call logs in once.")
