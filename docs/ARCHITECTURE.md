@@ -169,6 +169,9 @@ The alias and has-attachment filters cannot be fully expressed in IMAP SEARCH, s
 | Plugin in Cowork | unverified (§10 item 14) | unverified | unverified | unverified |
 | CI unit tests | yes | covered by Linux, plus WSL detection unit tests with a faked `/proc` | yes | yes |
 | CI GreenMail integration | yes | — | — (Linux runners only; decided, §11) | — (Linux runners only; decided, §11) |
+| Architectures | x86_64, aarch64 | x86_64, aarch64 | x86_64 only (Windows arm64 unsupported) | arm64 only (Intel unsupported) |
+
+The unsupported combinations have no `cryptography` wheel (R§7).
 
 ## 6. Read-only enforcement in the server
 
