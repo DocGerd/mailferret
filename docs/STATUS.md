@@ -1,21 +1,29 @@
 # Status
 
-Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that folds the spike results into the design (issue #7). Phase 2b–2d under way: B1, B2, B3, B4, B5, B6, B7, C0, C1, C2, C4, C5, D0, D1, D2, D4, F1 merged.
+Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that folds the spike results into the design (issue #7). Phase 2b–2d under way: B1–B7, C0–C5, D0–D5, E1, F1 merged; D6 and the C3 hidden-content follow-up in flight.
 
 ## Done
 
 - Phase 1 design approved at Checkpoint 1 (`docs/ARCHITECTURE.md` §11).
 - Claude Code project configuration: `.claude/agents/mf-*`, `.claude/skills/`, `.claude/settings.json` (permissions, ruff/test/PII hooks), `.mcp.json` (Context7, development only), `scripts/pii_check.py` + `.githooks/` + `.github/workflows/pii-check.yml` (self-tests in `tests/tooling/`), `.gitattributes`.
 - Phase 2a: F0 scaffold; spikes V1–V4 (notes in `docs/research/v1-…` to `v4-…`); the architecture update (ARCHITECTURE §10 marks every item resolved, decided or open).
-- Phase 2b–2d: B1 (#17), B3 (#15), B7 (#16), C0 (#18), D0 (#19), B2 (#22), B6 (#23), F1 (#24), D4 (#25), D1 (#29), C1 (#31), B4 (#33, replacing #32), B5 (#37), C2 (#36), C4 (#40), C5 (#35), D2 (#43, replacing #39); Windows backup-name fix (#28); Python 3.13 floor (#44).
+- Phase 2b–2d: B1 (#17), B3 (#15), B7 (#16), C0 (#18), D0 (#19), B2 (#22), B6 (#23), F1 (#24), D4 (#25), D1 (#29), C1 (#31), B4 (#33, replacing #32), B5 (#37), C2 (#36), C4 (#40), C5 (#35), D2 (#43, replacing #39), D3 (#46), C3 (#58, replacing #38), D5 (#54), the `mcp` dependency (#61), E1 (#63); Windows backup-name fix (#28); Python 3.13 floor (#44).
+- GitHub hygiene: community files, templates, Dependabot grouping and changelog (#56, #57). Issue #48 stays open for rulesets and the release workflow.
+- In flight: C3 hidden-content follow-up (#59), D6 (#62).
 
 ## Next
 
 1. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-2. Start the next unblocked PLAN tasks (see `docs/PLAN.md` §2), each in its own worktree (§5).
+2. D7 (thread and attachments), then E2: the first runnable read-only server.
+3. Start other unblocked PLAN tasks (see `docs/PLAN.md` §2), each in its own worktree (§5).
 
 ## Open
 
+- Decisions for the user:
+  - Confirm the proposed limits (L-nn marked proposed in `docs/SECURITY.md`).
+  - The `cryptography` wheel gap on macOS x86_64 and Windows arm64 against the platform-support requirement (`docs/research/library-survey.md`).
+  - Rulesets (deferred, issue #48).
+  - The OpenSSF maintainer answers on issue #50.
 - Decisions left to their owning task:
   - F2: whether `register claude-code` still refuses unless `--force`, now that the reason is a duplicate server rather than shadowing (A§9.5); where the WSL launcher script goes, and what happens when no space-free absolute path exists (A§9.6).
   - P1: `--exclude-newer` as a second pin (A§9.2).
