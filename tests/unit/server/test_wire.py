@@ -142,7 +142,19 @@ def test_attachment_text_is_wrapped_and_hostile_text_cannot_leave_its_block(
 def test_logs_and_error_texts_carry_no_mail_or_server_text(
     make: Make, fake: FakeImapServer, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    mailbox = box(Stored(1, structure=MIXED_TEXT, parts={"1": b"body", "2": b"note"}))
+    canaries = [f"{CANARY}-{n}" for n in ("subject", "name", "addr", "file", "to", "tname")]
+    subject, name, addr, file, to, tname = canaries
+    structure = MIXED_TEXT.replace("n.txt", f"{file}.txt")
+    header = (
+        f'From: "{name}" <{addr}@example.com>\r\nTo: "{tname}" <{to}@example.com>\r\n'
+        f"Subject: {subject}\r\n\r\n"
+    ).encode()
+    mailbox = box(
+        Stored(1, header=header, structure=structure, parts={"1": b"body", "2": b"note"}),
+        subject=subject,
+        sender=f'(("{name}" NIL "{addr}" "example.com"))',
+        recipient=f'(("{tname}" NIL "{to}" "example.com"))',
+    )
     mailbox.folders = ("INBOX", f"Folder-{CANARY}")
     refuse: list[bool] = []
     examine = mailbox._examine
@@ -164,4 +176,5 @@ def test_logs_and_error_texts_carry_no_mail_or_server_text(
     assert "CANARY" not in joined and EIGHT_BIT not in joined
     captured = capfd.readouterr()
     assert "CANARY" not in captured.out + captured.err
+    assert all(c not in joined + captured.out + captured.err for c in canaries)
     assert "secret" not in joined.lower()
