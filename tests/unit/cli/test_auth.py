@@ -204,24 +204,71 @@ def _command_config(get: str, set_: str | None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def test_a_get_only_command_account_is_bound_once_its_secret_reads(env: Env, tty: Tty) -> None:
-    tty(False)
+def test_a_get_only_command_account_is_bound_in_a_fresh_data_dir(env: Env, tty: Tty) -> None:
+    tty(True)
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    assert not env.data_dir.exists()
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code == 0, result.output
+    assert "Bound" in result.output
+    assert check_binding(env.data_dir, KEY)
+    assert env.prompts == []
+
+
+def test_a_get_only_bind_clears_the_markers(env: Env, tty: Tty) -> None:
+    tty(True)
     env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
     markers = AuthMarkers(env.data_dir)
     markers.record_rejected(KEY)
-    result = env.run("auth", "set", "work", "--stdin", input="ignored\n", memory=False)
-    assert result.exit_code == 0, result.output
-    assert check_binding(env.data_dir, KEY)
+    assert env.run("auth", "set", "work", input="y\n", memory=False).exit_code == 0
     assert markers.blocked(KEY) is None
-    assert env.prompts == []
+
+
+def test_a_get_only_bind_applies_the_retry_gate(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    tty(False)
+    result = env.run("auth", "set", "work", "--stdin", input="x\n", memory=False)
+    assert result.exit_code != 0
+    tty(True)
+    assert env.run("auth", "set", "work", input="n\n", memory=False).exit_code != 0
+    assert env.run("auth", "set", "work", input="\n", memory=False).exit_code != 0
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert env.run("auth", "set", "work", input="y\n", memory=False).exit_code != 0
+    assert markers.blocked(KEY) == "rejected"
+    assert not check_binding(env.data_dir, KEY)
 
 
 def test_a_get_only_command_account_whose_secret_is_refused_stays_unbound(
     env: Env, tty: Tty
 ) -> None:
-    tty(False)
+    tty(True)
     env.config.write_text(_command_config("", None), encoding="utf-8")
-    result = env.run("auth", "set", "work", "--stdin", input="x\n", memory=False)
+    env.data_dir.mkdir()
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code != 0
+    assert "secret rule" in result.output
+    assert not check_binding(env.data_dir, KEY)
+
+
+def test_a_failed_read_back_of_a_command_account_leaves_no_binding(env: Env, tty: Tty) -> None:
+    tty(False)
+    env.config.write_text(_command_config("print('other')", "pass"), encoding="utf-8")
+    result = env.run("auth", "set", "work", "--stdin", input=PASSWORD, memory=False)
+    assert result.exit_code != 0
+    assert not check_binding(env.data_dir, KEY)
+
+
+def test_a_get_failure_after_a_set_leaves_no_binding(env: Env, tty: Tty) -> None:
+    tty(False)
+    env.config.write_text(
+        _command_config("import sys; sys.exit(1)", "import sys; sys.stdin.read()"),
+        encoding="utf-8",
+    )
+    result = env.run("auth", "set", "work", "--stdin", input=PASSWORD, memory=False)
     assert result.exit_code != 0
     assert not check_binding(env.data_dir, KEY)
 
