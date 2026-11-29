@@ -35,24 +35,6 @@ MAX_CURSOR_CHARS: Final = 256
 # The most a scan stops short of the L-13 deadline, in seconds. Not a [limits] key.
 DEADLINE_MARGIN_MAX_SECONDS: Final = 5.0
 
-# Proposed L-34 to L-36, pending user confirmation. Not [limits] keys: they only bound the
-# resolution of CSS var() in one HTML part (T-04, L-13). A part that needs more is not resolved:
-# the declaration reads as unresolvable and its text is hidden.
-# L-34: nesting depth of var() through custom properties and fallbacks.
-MAX_VAR_DEPTH: Final = 8
-# L-35: var() substitutions in one part, however many declarations use them.
-MAX_VAR_SUBSTITUTIONS: Final = 20_000
-# L-36: characters of a resolved value (resolved values are parsed once per declaration).
-
-# Proposed L-34 and L-35, pending user confirmation. Not [limits] keys: they only bound the
-
-# Proposed L-34 to L-36, pending user confirmation. Not [limits] keys: they only bound the
-# resolution of CSS var() in one HTML part (T-04, L-13). Past either, a declaration reads as
-
-# L-34 to L-36 (L-36 proposed, pending user confirmation). Not [limits] keys: they only bound
-# the resolution of CSS var() in one HTML part (T-04, L-13). Past one, a declaration reads as
-# unresolvable and its text is hidden.
-
 # L-34 to L-36. Not [limits] keys: they only bound the resolution of CSS var() in one HTML part
 # (T-04, L-13). Past one, a declaration reads as unresolvable and its text is hidden.
 # L-34: characters of a custom property's value, a fallback or a resolved value.
