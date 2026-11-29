@@ -223,7 +223,10 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
             frozenset({(255, 255, 255), (0, 0, 0)}),
         ),
         ("background:#fff;background-image:none", (255, 255, 255)),
-        ("background-color:rgba(0,0,0,.5);background-image:url(x.png)", (0, 0, 0, 128)),
+        (
+            "background-color:rgba(0,0,0,.5);background-image:url(x.png)",
+            Backdrop(frozenset({WHITE}), frozenset({(0, 0, 0, 128)})),
+        ),
         (
             "background-color:rgba(0,0,0,.5);background-image:linear-gradient(#000,#fff)",
             Backdrop(frozenset({(0, 0, 0), WHITE}), frozenset({(0, 0, 0, 128)})),
@@ -238,6 +241,19 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
             frozenset({(0, 0, 0), (17, 17, 17), WHITE}),
         ),
         ("background:url(x.png) #000", (0, 0, 0)),
+        (
+            "background:url(a.png), linear-gradient(#000,#111) #000",
+            frozenset({(0, 0, 0), (17, 17, 17), WHITE}),
+        ),
+        (
+            "background:url(a.png), url(b.png), linear-gradient(#000,#111)",
+            frozenset({(0, 0, 0), (17, 17, 17), WHITE}),
+        ),
+        ("background:linear-gradient(#000,#111), url(b.png)", frozenset({(0, 0, 0), (17, 17, 17)})),
+        (
+            "background:linear-gradient(transparent,#000), url(b.png) #fff",
+            frozenset({(0, 0, 0), WHITE}),
+        ),
         ("background:url(a.png), url(b.png)", WHITE),
         ("background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)),url(x.png)", (127, 127, 127)),
         ("background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)) #000", (0, 0, 0)),
@@ -250,7 +266,7 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ("background-image:none", None),
         (
             "background-image:url(a.png), linear-gradient(#000,#111)",
-            frozenset({(0, 0, 0), (17, 17, 17)}),
+            frozenset({(0, 0, 0), (17, 17, 17), WHITE}),
         ),
         ("background-image:url(a.png), foo(1)", UNKNOWN),
         ("background-image:-webkit-gradient(linear,0 0,0 100%,from(#000),to(#000))", UNKNOWN),
