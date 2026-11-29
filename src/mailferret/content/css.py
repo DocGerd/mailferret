@@ -1107,6 +1107,32 @@ def _transform_kind(name: str, arguments: list[str]) -> str | None:
     return None
 
 
+def svg_transform(value: str) -> str:
+    """An SVG ``transform`` attribute (unitless numbers, spaces or commas) as CSS."""
+    parts: list[str] = []
+    for name, arguments in _calls(value):
+        numbers = [
+            number for argument in arguments for number in argument.replace(",", " ").split()
+        ]
+        unit = (
+            "px"
+            if name.startswith("translate")
+            else "deg"
+            if name.startswith(("rotate", "skew"))
+            else ""
+        )
+        for index, number in enumerate(numbers):
+            if unit and _bare_number(number) and (unit == "px" or index == 0):
+                numbers[index] = number + unit
+        parts.append(f"{name}({', '.join(numbers)})")
+    return " ".join(parts)
+
+
+def _bare_number(text: str) -> bool:
+    number = _number(text)
+    return number is not None and number[1] == ""
+
+
 def _transform_hides(value: str) -> bool:
     """Whether a transform is anything but ``none`` or at most one benign function of each kind.
 
@@ -1206,8 +1232,10 @@ def _hides(name: str, value: str) -> bool:
         return True
     if name == "display":
         return value == "none"
-    if name == "opacity":
+    if name in ("opacity", "fill-opacity"):
         return _transparent(value)
+    if name == "filter":
+        return bool(value) and value not in _NO_EFFECT
     if name == "mso-hide":
         return bool(value) and value not in _NO_EFFECT
     if name in _OFFSET_PROPERTIES:
@@ -1358,7 +1386,7 @@ def _props(declarations: Declarations) -> Props:
                 layer = found or layer
                 stops, url = found_stops or stops, found_url or url
             image = image or found_url or found_stops is not None
-        elif name == "-webkit-text-fill-color":
+        elif name in ("-webkit-text-fill-color", "fill"):
             declared = _declared_color(value, backdrop=False)
             fill = fill if declared is None else declared
         elif name in ("background-clip", "-webkit-background-clip") and (
@@ -1394,6 +1422,9 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "background-clip",
         "-webkit-background-clip",
         "-webkit-text-fill-color",
+        "fill",
+        "fill-opacity",
+        "filter",
         "overflow",
         "overflow-x",
         "overflow-y",
@@ -1683,4 +1714,5 @@ __all__ = [
     "parse_stylesheet",
     "preprocess",
     "strip_comments",
+    "svg_transform",
 ]

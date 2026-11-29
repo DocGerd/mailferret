@@ -17,6 +17,7 @@ from mailferret.content.css import (
     parse_declarations,
     parse_stylesheet,
     preprocess,
+    svg_transform,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
 from tests.unit.content.timing import assert_scales_linearly
@@ -1339,3 +1340,52 @@ def test_a_long_variable_chain_fails_closed() -> None:
     assert evaluate(parse_declarations("font-size:var(--v0)")[0], short).tiny is Flag.OFF
     growth = {"--a": frozenset({"var(--a) var(--a)"})}
     assert evaluate(parse_declarations("font-size:var(--a)")[0], growth).tiny is Flag.ON
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("translate(10, 20) rotate(5)", "translate(10px, 20px) rotate(5deg)"),
+        ("translate(10 20)", "translate(10px, 20px)"),
+        ("translate(10px,20px)", "translate(10px, 20px)"),
+        ("rotate(45)", "rotate(45deg)"),
+        ("rotate(45deg)", "rotate(45deg)"),
+        ("rotate(45 10 10)", "rotate(45deg, 10, 10)"),
+        ("scale(2 3)", "scale(2, 3)"),
+        ("matrix(1 0 0 1 5 5)", "matrix(1, 0, 0, 1, 5, 5)"),
+        ("skewx(10)", "skewx(10deg)"),
+        ("", ""),
+    ],
+)
+def test_an_svg_transform_attribute_is_read_as_css(value: str, expected: str) -> None:
+    assert svg_transform(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("css", "hides"),
+    [
+        ("fill-opacity:0", True),
+        ("fill-opacity:0.5", False),
+        ("fill-opacity:1", False),
+        ("filter:none", False),
+        ("filter:blur(1px)", True),
+        ("filter:opacity(0)", True),
+        ("filter:var(--f)", True),
+    ],
+)
+def test_fill_opacity_and_filter(css: str, hides: bool) -> None:
+    assert _direct(css) is hides
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("#fff", (255, 255, 255)),
+        ("none", UNKNOWN),
+        ("transparent", "transparent"),
+        ("url(#grad)", UNKNOWN),
+        ("currentcolor", None),
+    ],
+)
+def test_the_svg_fill_colours_the_text(value: str, expected: ColorValue) -> None:
+    assert evaluate(parse_declarations(f"fill:{value}")[0]).fill == expected
