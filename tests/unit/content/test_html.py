@@ -450,8 +450,26 @@ HIDDEN_VECTORS = {
     "translucent_background_over_url_fallback": (
         '<div style="background:rgba(0,0,0,0.5) url(x.png)"><b style="color:#7f7f7f">{c}</b></div>'
     ),
-    "image_adds_white": (
-        '<span style="background:linear-gradient(#000,#111),url(x.png);color:#fff">{c}</span>'
+    "gradient_clear_over_url": (
+        '<span style="background:linear-gradient(transparent,#000),url(x.png);'
+        'color:#fff">{c}</span>'
+    ),
+    "gradient_clear_over_black_parent": (
+        '<div style="background:#000"><span style="background:linear-gradient(transparent,#fff);'
+        'color:#000">{c}</span></div>'
+    ),
+    "gradient_translucent_over_black_parent": (
+        '<div style="background:#000"><span style="background:linear-gradient('
+        "rgba(255,255,255,0.5),"
+        'rgba(255,255,255,0.5));color:#808080">{c}</span></div>'
+    ),
+    "gradient_clear_over_unknown_parent": (
+        '<div style="background:oklch(0 0 0)"><span style="background:linear-gradient(transparent,'
+        '#fff);color:#888">{c}</span></div>'
+    ),
+    "gradient_overlay_over_url": (
+        '<span style="background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)),url(x.png);'
+        'color:#7f7f7f">{c}</span>'
     ),
     "transparent_replaces_a_stale_colour_rule": (
         "<style>span{{background-color:#fff}}</style>"
@@ -939,6 +957,13 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<div style="background:#000"><span style="background:linear-gradient(transparent,'
+        'transparent);color:#fff">{c}</span></div>',
+        '<div style="background:#000"><span style="background:linear-gradient('
+        "rgba(255,255,255,0.5),"
+        'rgba(255,255,255,0.5));color:#000">{c}</span></div>',
+        '<span style="background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)),url(x.png);'
+        'color:#fff">{c}</span>',
         '<blockquote style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);'
         'padding-left:1ex">{c}</blockquote>',
         "<style>html{{--s:13px}}.a{{font-size:0;font-size:var(--s)}}</style><b class=a>{c}</b>",

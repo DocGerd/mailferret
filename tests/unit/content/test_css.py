@@ -8,6 +8,8 @@ from mailferret.content import css as css_module
 from mailferret.content.css import (
     CURRENT,
     UNKNOWN,
+    WHITE,
+    Backdrop,
     ColorValue,
     Flag,
     Scope,
@@ -200,7 +202,7 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ),
         ("background:radial-gradient(circle at 50% 50%,#000,#000)", (0, 0, 0)),
         ("background:linear-gradient(#fff,#000)", frozenset({(255, 255, 255), (0, 0, 0)})),
-        ("background:linear-gradient(#fff,transparent)", (255, 255, 255)),
+        ("background:linear-gradient(#fff,transparent)", Backdrop(frozenset({WHITE}), clear=True)),
         ("background:linear-gradient(#fff,blue)", frozenset({(255, 255, 255), (0, 0, 255)})),
         ("background:linear-gradient(#fff,#fff),url(x.png)", (255, 255, 255)),
         (
@@ -217,15 +219,24 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
             frozenset({(255, 255, 255), (0, 0, 0)}),
         ),
         ("background:#fff;background-image:none", (255, 255, 255)),
-        ("background-color:rgba(0,0,0,.5);background-image:url(x.png)", (127, 127, 127)),
+        ("background-color:rgba(0,0,0,.5);background-image:url(x.png)", (0, 0, 0, 128)),
         (
             "background-color:rgba(0,0,0,.5);background-image:linear-gradient(#000,#fff)",
-            frozenset({(0, 0, 0), (127, 127, 127)}),
+            Backdrop(frozenset({(0, 0, 0), WHITE}), frozenset({(0, 0, 0, 128)})),
         ),
         (
             "background:linear-gradient(#000,#111),url(x.png)",
-            frozenset({(0, 0, 0), (17, 17, 17), (255, 255, 255)}),
+            frozenset({(0, 0, 0), (17, 17, 17)}),
         ),
+        ("background:linear-gradient(transparent,#000),url(x.png)", frozenset({(0, 0, 0), WHITE})),
+        (
+            "background:linear-gradient(#000,#111),url(x.png) #fff",
+            frozenset({(0, 0, 0), (17, 17, 17), WHITE}),
+        ),
+        ("background:url(x.png) #000", (0, 0, 0)),
+        ("background:url(a.png), url(b.png)", WHITE),
+        ("background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)),url(x.png)", (127, 127, 127)),
+        ("background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5)) #000", (0, 0, 0)),
         ("background:#000 url(x.png)", (0, 0, 0)),
         ("background-color:#fff;background-color:transparent", "transparent"),
         ("background-color:#fff;background-color:initial", "transparent"),
@@ -235,7 +246,7 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ("background-image:none", None),
         (
             "background-image:url(a.png), linear-gradient(#000,#111)",
-            frozenset({(0, 0, 0), (17, 17, 17), (255, 255, 255)}),
+            frozenset({(0, 0, 0), (17, 17, 17)}),
         ),
         ("background-image:url(a.png), foo(1)", UNKNOWN),
         ("background-image:-webkit-gradient(linear,0 0,0 100%,from(#000),to(#000))", UNKNOWN),
@@ -251,7 +262,7 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ("background-color:rgba(0,0,0,.5)", (0, 0, 0, 128)),
         (
             "background-image:linear-gradient(rgba(0,0,0,.5),#000)",
-            frozenset({(127, 127, 127), (0, 0, 0)}),
+            Backdrop(frozenset({(0, 0, 0)}), frozenset({(0, 0, 0, 128)})),
         ),
         ("background-image:linear-gradient(oklch(0 0 0),#000)", UNKNOWN),
         ("background:url(x.png) #123456", (0x12, 0x34, 0x56)),
@@ -774,7 +785,7 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("linear-gradient(to right, #fff, #fff)", (255, 255, 255)),
         ("-webkit-linear-gradient(top, #fff, #fff)", (255, 255, 255)),
         ("linear-gradient(45deg, #fff 0%, #fff 100%)", (255, 255, 255)),
-        ("linear-gradient(#fff, transparent)", (255, 255, 255)),
+        ("linear-gradient(#fff, transparent)", Backdrop(frozenset({WHITE}), clear=True)),
     ],
 )
 def test_background_shorthand_tokens(value: str, expected: ColorValue) -> None:
