@@ -37,9 +37,10 @@ from dataclasses import dataclass
 from typing import Final
 
 Color = tuple[int, int, int]
+Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
 # None: not declared. "transparent": fully transparent. "image": an image or gradient (unknown).
 # UNKNOWN: declared but not evaluated, so it fails closed. CURRENT: ``currentcolor``.
-ColorValue = Color | str | None
+ColorValue = Color | Translucent | str | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 
@@ -101,6 +102,20 @@ _NAMED_COLORS: Final = {
         _NAMED_COLOR_DATA.split()[0::2], _NAMED_COLOR_DATA.split()[1::2], strict=True
     )
 }
+# Light-scheme values of the system colours that mail uses (``windowtext`` is all over Outlook
+# markup); every other system colour stays unevaluated.
+_SYSTEM_COLORS: Final = {
+    **dict.fromkeys(
+        ("windowtext", "canvastext", "buttontext", "fieldtext", "infotext", "menutext"), (0, 0, 0)
+    ),
+    **dict.fromkeys(("captiontext", "marktext"), (0, 0, 0)),
+    **dict.fromkeys(("window", "canvas", "field"), (255, 255, 255)),
+    **dict.fromkeys(("linktext", "-webkit-link"), (0, 0, 238)),
+    "visitedtext": (85, 26, 139),
+    **dict.fromkeys(("activetext", "-webkit-activelink"), (255, 0, 0)),
+}
+# An 8-bit alpha within this many steps of opaque counts as opaque.
+_CAMOUFLAGE: Final = 3
 _FAR: Final = 1000.0
 # Absolute lengths in px. Every other unit (em, %, ex, ch, rem, vw, ...) is relative to something
 # that may itself be zero, so it can never clear an inherited tiny size.
@@ -177,6 +192,7 @@ class Props:
     color: ColorValue = None  # text colour
     background: ColorValue = None  # the known (fallback) colour, never "transparent"
     image: bool = False  # a background image or gradient
+    fill: ColorValue = None  # -webkit-text-fill-color, which paints text over ``color``
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -185,6 +201,7 @@ class Props:
             self.color if later.color is None else later.color,
             self.background if later.background is None else later.background,
             self.image or later.image,
+            self.fill if later.fill is None else later.fill,
         )
 
 
@@ -227,6 +244,10 @@ class Style:
     @property
     def color(self) -> ColorValue:
         return self.normal.color if self.important.color is None else self.important.color
+
+    @property
+    def fill(self) -> ColorValue:
+        return self.normal.fill if self.important.fill is None else self.important.fill
 
     @property
     def background(self) -> ColorValue:
@@ -381,10 +402,10 @@ def _half_up(value: float) -> int:
     return min(max(math.floor(value + 0.5), 0), 255)
 
 
-def _color_arguments(text: str) -> list[str] | None:
-    """The three or four arguments of a colour function; one syntax throughout, else ``None``."""
+def _color_arguments(text: str, *, legacy: bool) -> list[str] | None:
+    """The three or four arguments of a colour function in exactly one of its two syntaxes."""
     text = text.strip()
-    if "," in text:
+    if legacy:
         parts = [part.strip() for part in text.split(",")]
         valid = len(parts) in (3, 4) and "/" not in text
     else:
@@ -396,17 +417,22 @@ def _color_arguments(text: str) -> list[str] | None:
     return parts if valid and all(parts) else None
 
 
-def _component(text: str, full: float, *, scale: float = 1.0) -> float | None:
-    """A number (times ``scale``) or a percentage of ``full``; ``none`` is 0."""
+def _component(text: str, full: float) -> float | None:
+    """A channel as a number or a percentage of ``full``; ``none`` is 0."""
     if text == "none":
         return 0.0
     number = _number(text)
-    if number is None or not math.isfinite(number[0]):
+    if number is None or number[1] not in ("", "%"):
         return None
-    value, unit = number
-    if unit == "%":
-        return value / 100 * full
-    return value * scale if unit == "" else None
+    value = number[0] / 100 * full if number[1] == "%" else number[0]
+    return value if math.isfinite(value) else None
+
+
+def _percentage(text: str) -> float | None:
+    number = _number(text) if text != "none" else (0.0, "%")
+    if number is None or number[1] != "%" or not math.isfinite(number[0]):
+        return None
+    return number[0] / 100
 
 
 _HUE_UNITS: Final = {"": 1.0, "deg": 1.0, "grad": 0.9, "turn": 360.0, "rad": 180 / math.pi}
@@ -416,9 +442,10 @@ def _hue(text: str) -> float | None:
     if text == "none":
         return 0.0
     number = _number(text)
-    if number is None or number[1] not in _HUE_UNITS or not math.isfinite(number[0]):
+    if number is None or number[1] not in _HUE_UNITS:
         return None
-    return number[0] * _HUE_UNITS[number[1]]
+    degrees = number[0] * _HUE_UNITS[number[1]]
+    return degrees if math.isfinite(degrees) else None
 
 
 def _hue_to_rgb(hue: float, saturation: float, lightness: float) -> list[float]:
@@ -438,19 +465,28 @@ def _unit(value: float | None) -> float | None:
 
 
 def _function_color(name: str, arguments: str) -> ColorValue:
-    """``rgb()``, ``hsl()`` and ``hwb()`` over plain numbers; anything else is not evaluated."""
-    parts = _color_arguments(arguments)
-    if parts is None or "(" in arguments:
+    """``rgb()``, ``hsl()`` and ``hwb()`` in CSS Color 4's exact grammar, else ``None``.
+
+    Commas only for ``rgb``/``rgba``/``hsl``/``hsla`` (and then no ``none``); ``rgb`` channels all
+    numbers or all percentages; ``hsl`` and ``hwb`` saturation, lightness, whiteness and blackness
+    percentages. A non-finite value is not evaluated.
+    """
+    legacy = "," in arguments
+    parts = _color_arguments(arguments, legacy=legacy)
+    if parts is None or "(" in arguments or (legacy and (name == "hwb" or "none" in parts)):
         return None
     alpha = _unit(_component(parts[3], 1.0)) if len(parts) == 4 else 1.0
+    if alpha is None:
+        return None
     channels: list[float] | None
     if name.startswith("rgb"):
+        if len({part.endswith("%") for part in parts[:3] if part != "none"}) > 1:
+            return None
         values = [_component(part, 255.0) for part in parts[:3]]
         channels = None if None in values else [v for v in values if v is not None]
     else:
         hue = _hue(parts[0])
-        one = _unit(_component(parts[1], 1.0, scale=0.01))
-        two = _unit(_component(parts[2], 1.0, scale=0.01))
+        one, two = _unit(_percentage(parts[1])), _unit(_percentage(parts[2]))
         if hue is None or one is None or two is None:
             return None
         if name != "hwb":
@@ -459,12 +495,17 @@ def _function_color(name: str, arguments: str) -> ColorValue:
             channels = [one / (one + two) * 255] * 3
         else:
             channels = [(c * (1 - one - two) + one) * 255 for c in _hue_to_rgb(hue, 1.0, 0.5)]
-    if channels is None or alpha is None:
+    if channels is None or not all(map(math.isfinite, channels)):
         return None
-    if alpha < _ALPHA_STEP:
+    return _with_alpha((_half_up(channels[0]), _half_up(channels[1]), _half_up(channels[2])), alpha)
+
+
+def _with_alpha(rgb: Color, alpha: float) -> ColorValue:
+    """``rgb`` at an alpha in 0..1: transparent, translucent, or opaque when near enough."""
+    step = _half_up(alpha * 255)
+    if step == 0:
         return "transparent"
-    red, green, blue = (_half_up(c) for c in channels)
-    return red, green, blue
+    return rgb if step >= 255 - _CAMOUFLAGE else (*rgb, step)
 
 
 def _color(value: str) -> ColorValue:
@@ -475,6 +516,8 @@ def _color(value: str) -> ColorValue:
         return CURRENT
     if value in _NAMED_COLORS:
         return _NAMED_COLORS[value]
+    if value in _SYSTEM_COLORS:
+        return _SYSTEM_COLORS[value]
     hexa = _HEX_COLOR.fullmatch(value)
     if hexa:
         digits = hexa.group(1)
@@ -482,9 +525,8 @@ def _color(value: str) -> ColorValue:
             digits = "".join(c * 2 for c in digits)
         if len(digits) not in (6, 8):
             return None
-        if len(digits) == 8 and digits[6:] == "00":
-            return "transparent"
-        return int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+        rgb = (int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16))
+        return _with_alpha(rgb, int(digits[6:], 16) / 255) if len(digits) == 8 else rgb
     call = _COLOR_CALL.fullmatch(value)
     return _function_color(call.group(1), call.group(2)) if call else None
 
@@ -541,7 +583,6 @@ _BACKGROUND_WORDS: Final = frozenset(
         "border-box",
         "padding-box",
         "content-box",
-        "text",
         "left",
         "right",
         "top",
@@ -566,14 +607,23 @@ def _background_token(token: str) -> bool:
 
 
 def first_color(value: str) -> ColorValue:
-    """The colour of a ``background`` shorthand; ``UNKNOWN`` if any part is not understood."""
+    """The colour of a ``background`` shorthand; ``UNKNOWN`` if any part is not understood.
+
+    Only the last comma-separated layer may hold a colour, and only one.
+    """
+    layers = _tokens(value, ",")
     found: ColorValue = None
-    for token in _tokens(value, " ,/"):
-        colour = _color(token)
-        if colour is not None:
-            found = found or colour
-        elif not _background_token(token):
+    for index, layer in enumerate(layers):
+        colours: list[ColorValue] = []
+        for token in _tokens(layer, " /"):
+            colour = _color(token)
+            if colour is not None:
+                colours.append(colour)
+            elif not _background_token(token):
+                return UNKNOWN
+        if colours and (len(colours) > 1 or index != len(layers) - 1):
             return UNKNOWN
+        found = colours[0] if colours else found
     return found
 
 
@@ -1117,9 +1167,9 @@ def _gradient_color(value: str) -> ColorValue:
         for argument in arguments:
             text = argument.strip()
             found = next((c for c in map(_color, _tokens(text)) if c is not None), None)
-            if isinstance(found, tuple):
+            if isinstance(found, tuple) and len(found) == 3:
                 stops.add(found)
-            elif found == "transparent":
+            elif found == "transparent" or isinstance(found, tuple):
                 return None
             elif found is not None or not _NON_STOP.fullmatch(text):
                 return UNKNOWN
@@ -1134,7 +1184,7 @@ def _background(name: str, value: str) -> tuple[bool, ColorValue]:
     """
     image = "url(" in value or "gradient(" in value
     if name == "background-image":
-        found: ColorValue = None
+        found: ColorValue = UNKNOWN if value == _FAILED else None
     elif name == "background":
         found = first_color(value)
     else:
@@ -1151,6 +1201,7 @@ def _props(declarations: Declarations) -> Props:
     invisible: Flag | None = None
     color: ColorValue = None
     background: ColorValue = None
+    fill: ColorValue = None
     image = False
     for name, value, _ in declarations:
         if name == "visibility" and value:
@@ -1165,7 +1216,14 @@ def _props(declarations: Declarations) -> Props:
             has_image, found = _background(name, value)
             image = image or has_image
             background = found or background
-    return Props(tiny, invisible, color, background, image)
+        elif name == "-webkit-text-fill-color":
+            declared = _declared_color(value, backdrop=False)
+            fill = fill if declared is None else declared
+        elif name in ("background-clip", "-webkit-background-clip") and (
+            value == _FAILED or "text" in value.split()
+        ):
+            background = UNKNOWN  # the text is painted with the background
+    return Props(tiny, invisible, color, background, image, fill)
 
 
 # --- variables ---------------------------------------------------------------------------------
@@ -1186,6 +1244,10 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "color",
         "background",
         "background-color",
+        "background-image",
+        "background-clip",
+        "-webkit-background-clip",
+        "-webkit-text-fill-color",
         "overflow",
         "overflow-x",
         "overflow-y",
@@ -1210,16 +1272,23 @@ def _close_variables(declarations: Declarations) -> Declarations:
     ]
 
 
-_VENDOR_PREFIX: Final = re.compile(r"-(?:webkit|moz|ms|o|khtml)-")
+# Prefixed spellings that browsers read as a hiding standard property; no other prefix is stripped.
+_ALIASES: Final = {
+    **dict.fromkeys(
+        ("-webkit-transform", "-moz-transform", "-ms-transform", "-o-transform"), "transform"
+    ),
+    "-webkit-clip-path": "clip-path",
+    **dict.fromkeys(("-moz-opacity", "-khtml-opacity"), "opacity"),
+}
 
 
 def evaluate(declarations: Declarations) -> Style:
     """Reduce declarations to a ``Style``; later declarations of a property win per importance.
 
-    A vendor-prefixed property is read as the standard one.
+    A vendor-prefixed spelling listed in ``_ALIASES`` is read as the standard property.
     """
     declarations = _close_variables(
-        [(_VENDOR_PREFIX.sub("", name, count=1), value, imp) for name, value, imp in declarations]
+        [(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations]
     )
     direct = clipped = empty = False
     for name, value, _ in declarations:
@@ -1262,6 +1331,8 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
         singles.append(("background", Props(background=props.background)))
     if props.image:
         singles.append(("image", Props(image=True)))
+    if props.fill is not None:
+        singles.append(("fill", Props(fill=props.fill)))
     return singles
 
 

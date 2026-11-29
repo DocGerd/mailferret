@@ -246,19 +246,33 @@ def _safe_url(href: str) -> str | None:
 _ENTER, _EXIT, _TAIL = 0, 1, 2
 
 
-def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
-    """Text colour equal to the background; white on an unset background counts as white.
+_WHITE: Final = (255, 255, 255)
+_BLACK: Final = (0, 0, 0)
 
-    A colour that was declared but not evaluated fails closed, as does a backdrop that is
-    ``currentcolor`` or not evaluated while the text colour is declared.
+
+def _blend(top: tuple[int, ...], base: tuple[int, ...]) -> tuple[int, int, int]:
+    """A translucent colour (red, green, blue, alpha) over an opaque one."""
+    alpha = top[3] / 255
+    red, green, blue = (round(t * alpha + b * (1 - alpha)) for t, b in zip(top, base, strict=False))
+    return red, green, blue
+
+
+def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
+    """Text colour equal to the background, an unset text colour being black and an unset
+    background white.
+
+    Fails closed: a colour declared but not evaluated, a backdrop that is ``currentcolor`` or not
+    evaluated, and translucent text over a backdrop that is not a plain colour.
     """
-    if color in ("transparent", UNKNOWN) or background == CURRENT:
+    if background in (CURRENT, UNKNOWN) or color in ("transparent", UNKNOWN):
         return True
-    if not isinstance(color, tuple):
+    if isinstance(background, str):  # an image or gradient: opaque text over it is kept
+        return isinstance(color, tuple) and len(color) == 4
+    base = _WHITE if background is None else background
+    text = _BLACK if color is None else color
+    if not isinstance(text, tuple):
         return False
-    if background == UNKNOWN:
-        return True
-    return color == (255, 255, 255) if background is None else color == background
+    return (_blend(text, base) if len(text) == 4 else text) == base
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,12 +281,18 @@ class _State:
 
     background: ColorValue = None
     color: ColorValue = None
+    fill: ColorValue = None  # -webkit-text-fill-color
     tiny: bool = False
     invisible: bool = False
 
     @property
     def soft_hidden(self) -> bool:
-        return self.tiny or self.invisible or _camouflaged(self.color, self.background)
+        return (
+            self.tiny
+            or self.invisible
+            or _camouflaged(self.color, self.background)
+            or (self.fill is not None and _camouflaged(self.fill, self.background))
+        )
 
 
 @dataclass(slots=True)
@@ -355,10 +375,14 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations))
     hidden = hidden or style.hidden
     background = inherited.background if style.background is None else style.background
+    if isinstance(background, tuple) and len(background) == 4:
+        base = _WHITE if inherited.background is None else inherited.background
+        background = _blend(background, base) if isinstance(base, tuple) else UNKNOWN
     color = inherited.color if style.color is None else style.color
+    fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
-    return False, hidden, _State(background, color, tiny, invisible)
+    return False, hidden, _State(background, color, fill, tiny, invisible)
 
 
 def _collapse_details(el: Any, flags: _Flags) -> None:

@@ -562,7 +562,7 @@ def _backdrop(value: str, name: str = "background") -> ColorValue:
         ("rgb(none 0 0)", (0, 0, 0)),
         ("rgba(0,0,0,0.001)", "transparent"),
         ("rgb(0 0 0 / 0.1%)", "transparent"),
-        ("rgb(0 0 0 / 0.5)", (0, 0, 0)),
+        ("rgb(0 0 0 / 0.5)", (0, 0, 0, 128)),
         ("hsl(0,0%,100%)", (255, 255, 255)),
         ("hsl(0 0% 100% / 0)", "transparent"),
         ("hsl(120deg 100% 50%)", (0, 255, 0)),
@@ -571,7 +571,6 @@ def _backdrop(value: str, name: str = "background") -> ColorValue:
         ("hsl(3.14159265rad 100% 50%)", (0, 255, 255)),
         ("hsl(480 100% 50%)", (0, 255, 0)),
         ("hsl(-240 100% 50%)", (0, 255, 0)),
-        ("hsl(0 100 50)", (255, 0, 0)),
         ("hsl(0 -50% 50%)", (128, 128, 128)),
         ("hsl(0 100% 150%)", (255, 255, 255)),
         ("hsla(240,100%,50%,1)", (0, 0, 255)),
@@ -580,6 +579,22 @@ def _backdrop(value: str, name: str = "background") -> ColorValue:
         ("hwb(120 0% 0%)", (0, 255, 0)),
         ("hwb(0 50% 50%)", (128, 128, 128)),
         ("hwb(0 0% 0% / 0)", "transparent"),
+        ("rgb(0 0 0 / 0.99)", (0, 0, 0)),
+        ("rgb(0 0 0 / 0.98)", (0, 0, 0, 250)),
+        ("rgba(0,0,0,0.5)", (0, 0, 0, 128)),
+        ("#00000080", (0, 0, 0, 128)),
+        ("#000f", (0, 0, 0)),
+        ("hsla(0,0%,100%,0.5)", (255, 255, 255, 128)),
+        ("rgb(0% 0% 0%)", (0, 0, 0)),
+        ("rgb(none 0 0)", (0, 0, 0)),
+        ("hsl(none none none)", (0, 0, 0)),
+        ("windowtext", (0, 0, 0)),
+        ("canvastext", (0, 0, 0)),
+        ("buttontext", (0, 0, 0)),
+        ("window", (255, 255, 255)),
+        ("canvas", (255, 255, 255)),
+        ("linktext", (0, 0, 238)),
+        ("-webkit-link", (0, 0, 238)),
         ("navy", (0, 0, 128)),
         ("rebeccapurple", (102, 51, 153)),
         ("transparent", "transparent"),
@@ -601,11 +616,27 @@ def test_color_values(value: str, expected: ColorValue) -> None:
         "light-dark(#fff, #000)",
         "rgb(from white r g b)",
         "hsl(from white h s l)",
-        "canvas",
-        "canvastext",
         "highlight",
-        "windowtext",
-        "-webkit-link",
+        "buttonface",
+        "graytext",
+        "accentcolor",
+        "-webkit-focus-ring-color",
+        "hsl(0 100 50)",
+        "hsl(0, 0, 0)",
+        "hsl(0 0% 0 / 1)",
+        "hwb(0, 0%, 0%)",
+        "hwb(0 0 0)",
+        "rgb(none, 0, 0)",
+        "rgb(0, none, 0)",
+        "rgb(1, 2, 50%)",
+        "rgb(1 2 50%)",
+        "rgb(1e308% 0 0)",
+        "rgb(-1e308% 0 0)",
+        "rgb(1e999 0 0)",
+        "rgb(0 0 0 / 1e999)",
+        "hsl(1e999 0% 0%)",
+        "hsl(1e999deg 0% 0%)",
+        "hsl(0 0% 0% / 1e999%)",
         "notacolor",
         "#ff",
         "#fffff",
@@ -656,6 +687,13 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("url(a.png), url(b.png) #000", (0, 0, 0)),
         ("url( 'a b.png' ) fixed border-box padding-box #000", (0, 0, 0)),
         ("calc(1px + 2px) 50% #000", (0, 0, 0)),
+        ("canvas", (255, 255, 255)),
+        ("url(a.png) #fff, url(b.png)", UNKNOWN),
+        ("#fff, url(b.png) #000", UNKNOWN),
+        ("#fff #000", UNKNOWN),
+        ("#fff text", UNKNOWN),
+        ("linear-gradient(#fff, #fff) text", UNKNOWN),
+        ("url(a.png), url(b.png) repeat-x #000", (0, 0, 0)),
         ("none #000", (0, 0, 0)),
         ("none", None),
         ("initial", None),
@@ -668,7 +706,6 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("#000 foo(1)", UNKNOWN),
         ("url(x.png) var(--c)", UNKNOWN),
         ("var(--b, #000)", UNKNOWN),
-        ("canvas", UNKNOWN),
         ("linear-gradient(oklch(1 0 0), #fff)", UNKNOWN),
         ("linear-gradient(var(--a), #fff)", UNKNOWN),
         ("linear-gradient(currentcolor, #fff)", UNKNOWN),
@@ -890,3 +927,60 @@ def test_only_a_visible_overflow_does_not_clip(value: str, clips: bool) -> None:
 )
 def test_a_tiny_relative_font_size_hides(value: str, expected: Flag) -> None:
     assert _tiny(f"font-size:{value}") is expected
+
+
+def test_background_image_and_clip_fail_closed() -> None:
+    for css in (
+        "background-image:var(--g)",
+        "background-clip:text",
+        "-webkit-background-clip:text",
+        "background-clip:border-box text",
+        "background-clip:var(--c)",
+    ):
+        assert evaluate(parse_declarations(css)[0]).background == UNKNOWN, css
+    for css in ("background-clip:border-box", "-webkit-background-clip:padding-box"):
+        assert evaluate(parse_declarations(css)[0]).background is None, css
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("#fff", (255, 255, 255)),
+        ("transparent", "transparent"),
+        ("oklch(1 0 0)", UNKNOWN),
+        ("var(--c)", UNKNOWN),
+        ("currentcolor", None),
+        ("inherit", None),
+    ],
+)
+def test_text_fill_colour_is_modelled_or_unknown(value: str, expected: ColorValue) -> None:
+    style = evaluate(parse_declarations(f"-webkit-text-fill-color:{value}")[0])
+    assert style.fill == expected
+    assert style.color is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"rgb({a}, {b}, {c}, {d})"
+        for a, b, c, d in [("1e308%", "0", "0", "1"), ("0", "-1e308%", "0", "1e999")]
+    ]
+    + [
+        f"{name}({args})"
+        for name in ("rgb", "rgba", "hsl", "hsla", "hwb")
+        for args in (
+            "1e308% 1e308% 1e308%",
+            "-1e308 1e308 1e999",
+            "1e999 0% 0%",
+            "0 1e999% 0%",
+            "0 0% 0% / -1e999",
+            "1e-999 1e-999 1e-999",
+            "1e308deg 50% 50%",
+            "1e308turn 50% 50%",
+            "0 1e308% 1e308%",
+        )
+    ],
+)
+def test_a_non_finite_colour_never_raises(value: str) -> None:
+    for name in ("color", "background", "background-color", "-webkit-text-fill-color"):
+        evaluate(parse_declarations(f"{name}:{value}")[0])
