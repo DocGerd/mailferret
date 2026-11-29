@@ -522,3 +522,78 @@ def test_a_summary_line_over_l20_is_a_breach(server: FakeImapServer, opener: Ope
     session = opener(server, SMALL_LINES)
     with pytest.raises(LimitBreach):
         get_message(session, "INBOX", 1, box.uidvalidity, limits=SMALL_LINES)
+
+
+def test_the_whole_part_retry_is_capped_at_l02_whatever_size_it_declares(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits(max_part_bytes=1024)
+    box = build(Stored(1, structure=plain(5), parts={"1": b"a" * 100_000}, tight=True))
+    box.install(server)
+    session = opener(server, limits)
+    with pytest.raises(LimitBreach):
+        get_message(session, "INBOX", 1, box.uidvalidity, limits=limits)
+    assert box.fetch_lines[-1].endswith("[1])")
+
+
+# --- fault isolation and the L-26 paths -------------------------------------------------------
+
+
+def test_a_part_that_fails_to_render_costs_only_the_body(
+    monkeypatch: pytest.MonkeyPatch, fetch: Fetch
+) -> None:
+    def boom(*_: object, **__: object) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr("mailferret.query.message.render_part", boom)
+    got = fetch(build(Stored(1, structure=plain(2), parts={"1": b"hi"})))
+    assert got.body is None and got.body_type is None
+    assert any(n.kind == "part_failed" and n.part == "1" for n in got.notes)
+    assert got.headers.subject == "Hello" and got.headers.to == ("bob@example.com",)
+
+
+def test_a_failed_html_parse_leaves_no_body_not_an_empty_one(
+    monkeypatch: pytest.MonkeyPatch, fetch: Fetch
+) -> None:
+    def boom(*_: object, **__: object) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr("mailferret.content.html._extract", boom)
+    page = b"<p>Visible</p>"
+    got = fetch(build(Stored(1, structure=html(len(page)), parts={"1": page})))
+    assert got.body is None and got.body_type is None
+    assert any(n.kind == "part_failed" and n.part == "1" for n in got.notes)
+
+
+def _l26(cap_mib: int) -> Limits:
+    return Limits(max_command_response_bytes=cap_mib * 1024 * 1024)
+
+
+def test_a_part_that_cannot_fit_the_response_total_is_noted_with_l26(fetch: Fetch) -> None:
+    box = build(Stored(1, structure=plain(2), parts={"1": b"hi"}))
+    got = fetch(box, limits=_l26(3))
+    assert got.body is None and "L-26" in _limits(got)
+    assert got.headers.subject == "Hello"
+    assert not any("BODY.PEEK[1]" in line for line in box.fetch_lines)
+
+
+def test_a_whole_message_that_cannot_fit_the_response_total_is_noted_with_l26(
+    fetch: Fetch,
+) -> None:
+    raw = _raw()
+    box = build(Stored(1, structure=SHORT_LEAF, raw=raw, size=len(raw)))
+    got = fetch(box, limits=_l26(3))
+    assert got.body is None and "L-26" in _limits(got)
+    assert "unusable_structure" in _kinds(got)
+    assert not any("BODY.PEEK[]" in line for line in box.fetch_lines)
+
+
+def test_a_summary_that_cannot_fit_the_response_total_fails_with_l26(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = _l26(2)
+    box = build(Stored(1, structure=plain(2), parts={"1": b"hi"}))
+    box.install(server)
+    with pytest.raises(QueryError) as caught:
+        get_message(opener(server, limits), "INBOX", 1, box.uidvalidity, limits=limits)
+    assert caught.value.code == "limit_exceeded" and caught.value.limit == "L-26"
