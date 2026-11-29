@@ -40,7 +40,7 @@ def test_a_name_without_a_component_is_dropped(raw: str) -> None:
 def test_a_right_to_left_override_cannot_disguise_the_extension() -> None:
     name, notes = _name("invoice\u202egpj.exe\u200b")
     assert name == "invoicegpj.exe"
-    assert Note("format_stripped") in notes
+    assert Note("format_stripped", part="2") in notes
 
 
 def test_a_long_name_is_cut_at_l04_and_noted() -> None:

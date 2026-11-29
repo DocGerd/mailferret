@@ -39,7 +39,7 @@ def safe_filename(name: str, limits: Limits, notes: Notes, section: str) -> str 
     """
     text, stripped = strip_invisible(name)
     if stripped:
-        notes.add(Note("format_stripped"))
+        notes.add(Note("format_stripped", part=section))
     parts = [p for p in _SEPARATORS.split(text.strip()) if p.strip()]
     base = parts[-1].strip() if parts else ""
     if not base.strip("."):

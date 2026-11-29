@@ -424,6 +424,49 @@ def test_an_expired_deadline_stops_before_the_download(text_of: TextRun) -> None
     assert part_fetches(box) == []
 
 
+def _clock_set_by_the_part_fetch(box: MessageBox, at: float) -> Deadline:
+    """A 30 s deadline whose clock jumps to ``at`` when the part is fetched."""
+    now = [0.0]
+
+    def hook(cmd: Any) -> None:
+        if "BODY.PEEK[2]" in cmd.line:
+            now[0] = at
+
+    box.hook = hook
+    return Deadline(30.0, lambda: now[0])
+
+
+@pytest.mark.parametrize(("at", "allowed"), [(0.0, 20), (24.9, 5), (10.0, 20)])
+def test_the_worker_gets_no_more_time_than_the_call_has_left(
+    text_of: TextRun, at: float, allowed: int
+) -> None:
+    seen: list[int] = []
+
+    def record(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
+        seen.append(limits.pdf_worker_seconds)
+        return DecodedPart(part.section, "text", None, False, ())
+
+    box = build(stored(mixed(leaf("application/pdf", 100)), {"2": b64(b"%PDF")}))
+    deadline = _clock_set_by_the_part_fetch(box, at)
+    got = text_of(
+        box, deadline=deadline, extractors={**DEFAULT_EXTRACTORS, "application/pdf": record}
+    )
+    assert seen == [allowed] and got.text == "text"
+
+
+def test_a_part_that_arrives_with_under_a_second_left_is_not_extracted(text_of: TextRun) -> None:
+    def never(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
+        raise AssertionError("started")
+
+    box = build(stored(mixed(leaf("application/pdf", 100)), {"2": b64(b"%PDF")}))
+    deadline = _clock_set_by_the_part_fetch(box, 29.5)
+    got = text_of(
+        box, deadline=deadline, extractors={**DEFAULT_EXTRACTORS, "application/pdf": never}
+    )
+    assert got.text is None and "L-13" in limits_of(got) and "part_failed" not in kinds(got)
+    assert got.attachment.filename == "a.pdf"
+
+
 def test_a_part_that_cannot_fit_the_response_total_is_not_asked_for(text_of: TextRun) -> None:
     limits = Limits(max_command_response_bytes=3 * 1024 * 1024)
     box = build(stored(mixed(leaf("text/plain", 10, "n.txt", "7BIT")), {"2": b"x" * 10}))
