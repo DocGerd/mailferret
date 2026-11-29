@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import getpass
 import os
 import sys
@@ -10,18 +11,20 @@ import click
 from mailferret.auth import AuthMarkers
 from mailferret.cli.context import Resolved, config_option, deps_of, load_config, resolve
 from mailferret.credentials import (
+    CredentialBackend,
     CredentialError,
     CredentialRejected,
     Secret,
     accept_output,
     validate_new_secret,
 )
+from mailferret.credentials.bindings import remove_binding, write_binding
 
 REFUSED = "that secret cannot be stored (empty, multi-line, NUL, not UTF-8 or too long)"
 
 
 def _under_agent() -> bool:
-    return os.environ.get("CLAUDECODE") == "1" or bool(os.environ.get("CLAUDE_CODE_CHILD_SESSION"))
+    return os.environ.get("CLAUDECODE") == "1" or "CLAUDE_CODE_CHILD_SESSION" in os.environ
 
 
 def _is_tty() -> bool:
@@ -61,22 +64,33 @@ def _check_channel(use_stdin: bool) -> None:
         )
 
 
-def _check_can_set(info: Resolved) -> None:
-    command = info.account.credential_command
-    if info.account.credential_backend == "command" and (command is None or command.set is None):
-        raise click.ClickException(
-            f"account {info.account_id} has no credential_command.set; store the secret "
-            "with your own tool"
-        )
+def _unbind(data_dir: Path, info: Resolved, command: bool) -> None:
+    """A write that did not read back leaves no binding; a keyring entry is not ours to delete."""
+    if command:
+        with contextlib.suppress(CredentialError):
+            remove_binding(data_dir, info.key)
+
+
+def _bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) -> None:
+    """A get-only command account: the user's own tool stores the secret; bind it once it reads."""
+    try:
+        write_binding(data_dir, info.key)
+        backend.get(info.key)
+    except CredentialError as exc:
+        _unbind(data_dir, info, True)
+        raise click.ClickException(str(exc)) from None
 
 
 def _clear(markers: AuthMarkers, info: Resolved) -> None:
     try:
         markers.clear(info.key)
+        cleared = markers.blocked(info.key) is None
     except OSError:
+        cleared = False
+    if not cleared:
         raise click.ClickException(
             f"could not clear the login markers for {info.account_id}; check the data directory"
-        ) from None
+        )
 
 
 @click.group()
@@ -94,20 +108,29 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
     _check_channel(use_stdin)
     config = load_config(config_path)
     info = resolve(config, account)
-    _check_can_set(info)
     deps = deps_of(ctx)
     limits = config.limits.resolve()
-    limit = limits.credential_command_output_bytes
-    secret = _read_stdin(limit) if use_stdin else _prompt(limit)
     data_dir = deps.directory()
     backend = deps.backend_factory(account, info.account, data_dir, limits)
-    try:
-        backend.set(info.key, secret)
-        stored = backend.get(info.key)
-    except CredentialError as exc:
-        raise click.ClickException(str(exc)) from None
-    if stored != secret:
-        raise click.ClickException("the stored value did not read back; run `mailferret doctor`")
+    command = info.account.credential_backend == "command"
+    if command and (
+        info.account.credential_command is None or info.account.credential_command.set is None
+    ):
+        _bind_existing(backend, data_dir, info)
+    else:
+        limit = limits.credential_command_output_bytes
+        secret = _read_stdin(limit) if use_stdin else _prompt(limit)
+        try:
+            backend.set(info.key, secret)
+            stored = backend.get(info.key)
+        except CredentialError as exc:
+            _unbind(data_dir, info, command)
+            raise click.ClickException(str(exc)) from None
+        if stored != secret:
+            _unbind(data_dir, info, command)
+            raise click.ClickException(
+                "the stored value did not read back; run `mailferret doctor`"
+            )
     _clear(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
     click.echo(f"Stored the credential for {account}.")
 
@@ -118,8 +141,16 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
 @click.pass_context
 def retry(ctx: click.Context, account: str, config_path: Path | None) -> None:
     """Allow one more login for ACCOUNT after changing its secret outside mailferret."""
+    if _under_agent():
+        raise click.ClickException(
+            "refused inside Claude Code; run `mailferret auth retry` in your own terminal"
+        )
+    if not _is_tty():
+        raise click.ClickException("stdin is not a terminal; run this in your own terminal")
     config = load_config(config_path)
     info = resolve(config, account)
+    if not click.confirm(f"Allow one more login attempt for {account}?", default=False):
+        raise click.ClickException("nothing cleared")
     pause = config.limits.resolve().auth_pause_seconds
     _clear(AuthMarkers(deps_of(ctx).directory(), pause_seconds=pause), info)
     click.echo(f"Cleared the login markers for {account}; the next tool call logs in once.")
