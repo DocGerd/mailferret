@@ -39,16 +39,30 @@ ErrorCode = Literal[
 
 _LOG: Final = get_logger("server")
 _NEVER_PASTE: Final = "Never paste a password into the chat."
-NO_ACCOUNTS: Final = (
+
+
+def not_configured(core: str) -> str:
+    """The one place a ``not_configured`` text is made, so each says never to paste a password."""
+    return f"{core} {_NEVER_PASTE}"
+
+
+NO_ACCOUNTS: Final = not_configured(
     "No account is configured. In a terminal run `mailferret setup`, then "
-    f"`mailferret auth set <account>`. {_NEVER_PASTE}"
+    "`mailferret auth set <account>`."
 )
+BAD_CONFIG: Final = not_configured("The config is invalid; run `mailferret doctor` in a terminal.")
 
 
 def no_secret(account: str) -> str:
-    return (
-        f"Account {account} has no stored secret. In a terminal run "
-        f"`mailferret auth set {account}`. {_NEVER_PASTE}"
+    return not_configured(
+        f"Account {account} has no stored secret. "
+        f"In a terminal run `mailferret auth set {account}`."
+    )
+
+
+def broken_account(account: str) -> str:
+    return not_configured(
+        f"Account {account} is misconfigured. In a terminal run `mailferret doctor`."
     )
 
 
@@ -84,7 +98,7 @@ def failure_from(exc: BaseException, account: str | None = None) -> ToolFailure:
     if isinstance(exc, ResponseTooLargeError):
         return ToolFailure("limit_exceeded", "the response exceeds L-19 even without its text")
     if isinstance(exc, ConfigError):
-        return ToolFailure("not_configured", "The config is invalid; run `mailferret doctor`.")
+        return ToolFailure("not_configured", BAD_CONFIG)
     return ToolFailure("server_error", "the tool failed unexpectedly")
 
 

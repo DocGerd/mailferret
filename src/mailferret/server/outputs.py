@@ -6,7 +6,6 @@ The plain ``str`` fields are the ones the server makes itself or validates to a 
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Final
@@ -28,11 +27,14 @@ from mailferret.server.envelope import Untrusted, UntrustedKind
 from mailferret.server.models import ResultNote, ToolResult
 from mailferret.server.refs import MessageRef, encode_ref
 
-_SYSTEM_FLAG: Final = re.compile(r"\\[A-Za-z]{1,32}")
-_TOKEN: Final = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}(/[a-z0-9][a-z0-9!#$&^_.+-]{0,126})?")
+_SYSTEM_FLAGS: Final = frozenset(
+    {"\\Seen", "\\Answered", "\\Flagged", "\\Deleted", "\\Draft", "\\Recent"}
+)
 _SPECIAL_USE: Final = frozenset(
     {"\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash"}
 )
+_DISPOSITIONS: Final = frozenset({"attachment", "inline"})
+_BODY_TYPES: Final = frozenset({"text/plain", "text/html"})
 
 
 def untrusted(kind: UntrustedKind, text: str | None) -> Untrusted | None:
@@ -48,16 +50,13 @@ def notes(items: Iterable[Note]) -> list[ResultNote]:
 
 
 def system_flags(flags: Iterable[str]) -> list[str]:
-    """Only IMAP system flags: a keyword is set by whoever filed the message."""
-    return [f for f in flags if _SYSTEM_FLAG.fullmatch(f)]
+    """Only the IMAP system flags: a keyword is set by whoever filed the message."""
+    return [f for f in flags if f in _SYSTEM_FLAGS]
 
 
-def token(value: str | None) -> str | None:
-    """A MIME type or disposition token, or ``None`` if it is not of that shape."""
-    if value is None:
-        return None
-    lowered = value.lower()
-    return lowered if _TOKEN.fullmatch(lowered) else None
+def one_of(allowed: frozenset[str], value: str | None) -> str | None:
+    """``value`` if it is in the fixed set, else ``None``: a sender picks these strings."""
+    return value.lower() if value is not None and value.lower() in allowed else None
 
 
 def _ref(account: str, folder: str, uidvalidity: int, uid: int) -> str:
@@ -68,11 +67,12 @@ class AccountInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    host: str
-    port: int
-    tls: str
-    default: bool
-    aliases_enabled: bool
+    usable: bool = True
+    host: str | None = None
+    port: int | None = None
+    tls: str | None = None
+    default: bool = False
+    aliases_enabled: bool = False
 
 
 class AccountList(ToolResult):
@@ -99,7 +99,7 @@ def folder_listing(account: str, result: FolderList) -> FolderListing:
         FolderInfo(
             name=Untrusted(kind="folder_name", text=f.name),
             selectable=f.selectable,
-            special_use=f.special_use if f.special_use in _SPECIAL_USE else None,
+            special_use=one_of(_SPECIAL_USE, f.special_use),
             total=f.total,
             unseen=f.unseen,
         )
@@ -163,7 +163,7 @@ class AttachmentInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     section: str
-    content_type: str | None
+    content_type: Untrusted
     size: int | None
     filename: Untrusted | None = None
     disposition: str | None = None
@@ -173,10 +173,10 @@ class AttachmentInfo(BaseModel):
 def attachment_info(meta: AttachmentMeta) -> AttachmentInfo:
     return AttachmentInfo(
         section=meta.section,
-        content_type=token(meta.content_type),
+        content_type=Untrusted(kind="header", text=meta.content_type),
         size=meta.size,
         filename=untrusted("attachment_name", meta.filename),
-        disposition=token(meta.disposition),
+        disposition=one_of(_DISPOSITIONS, meta.disposition),
         content_id=untrusted("header", meta.content_id),
     )
 
@@ -225,7 +225,7 @@ def message_out(account: str, result: MessageResult) -> MessageOut:
         message_id=untrusted("header", head.message_id),
         alias=untrusted("address", result.alias),
         body=body,
-        body_type=token(result.body_type),
+        body_type=one_of(_BODY_TYPES, result.body_type),
         attachments=[attachment_info(a) for a in result.attachments],
         attachments_total=result.attachments_total,
         truncated=result.truncated,

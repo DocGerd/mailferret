@@ -17,6 +17,7 @@ from mailferret.server.outputs import OUTPUT_MODELS
 # Server-made or shape-validated: ids from the config, refs and cursors the server encodes, IMAP
 # system flags (a fixed pattern), a fixed set of special-use flags, MIME tokens (a fixed pattern),
 # BODYSTRUCTURE section numbers, the config's host and tls, the grouping method.
+# Disposition and body type are cut to a fixed set; a MIME type is an `Untrusted` header.
 PLAIN_STRINGS = {
     "account",
     "id",
@@ -27,7 +28,6 @@ PLAIN_STRINGS = {
     "special_use",
     "flags",
     "section",
-    "content_type",
     "disposition",
     "body_type",
     "method",
@@ -78,7 +78,7 @@ def test_mail_text_fields_are_untrusted_models() -> None:
     expect = {
         "HitInfo": {"subject", "sender", "to", "cc"},
         "MessageOut": {"folder", "subject", "sender", "to", "cc", "reply_to", "sent", "body"},
-        "AttachmentInfo": {"filename", "content_id"},
+        "AttachmentInfo": {"filename", "content_id", "content_type"},
         "FolderInfo": {"name"},
         "AliasInfo": {"address"},
         "AttachmentTextOut": {"text"},

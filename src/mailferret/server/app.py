@@ -156,14 +156,15 @@ def build_server(runtime: Runtime) -> MCPServer:
                 raise ToolFailure("not_configured", NO_ACCOUNTS)
             infos = [
                 AccountInfo(
-                    id=a.id,
-                    host=a.host,
-                    port=a.port,
-                    tls=a.tls,
-                    default=a.id == runtime.default_account,
-                    aliases_enabled=a.rules.enabled,
+                    id=i,
+                    usable=i in runtime.accounts,
+                    host=a.host if (a := runtime.accounts.get(i)) else None,
+                    port=a.port if a else None,
+                    tls=a.tls if a else None,
+                    default=i == runtime.default_account,
+                    aliases_enabled=a.rules.enabled if a else False,
                 )
-                for a in (runtime.accounts[i] for i in sorted(runtime.accounts))
+                for i in runtime.ids()
             ]
             return build_result(AccountList(accounts=infos), runtime.limits)
         except Exception as exc:
@@ -242,7 +243,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         ] = None,
         page_size: Annotated[
             int | None,
-            Field(ge=1, description="Results per page; the server caps it. Default 25."),
+            Field(ge=1, description="Results per page, for example 10; the server caps it."),
         ] = None,
         cursor: Annotated[
             str | None,
@@ -387,7 +388,9 @@ def build_server(runtime: Runtime) -> MCPServer:
         folder: Annotated[str, Field(description="Folder to scan, for example 'INBOX'.")] = "INBOX",
         period_days: Annotated[
             int | None,
-            Field(ge=1, description="Look back this many days, for example 30 (the default)."),
+            Field(
+                ge=1, description="Look back this many days, for example 30; the server caps it."
+            ),
         ] = None,
     ) -> CallToolResult:
         """Recipient aliases seen in a period, with message counts."""

@@ -9,23 +9,26 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
 
 from platformdirs import user_data_dir
 
 from mailferret.aliases import AliasRules
 from mailferret.auth import AuthMarkers, PasswordAuth, guard_connect
 from mailferret.config import Account, Config
-from mailferret.credentials import CommandBackend, CredentialBackend, EntryKey
+from mailferret.credentials import (
+    CommandBackend,
+    CredentialBackend,
+    CredentialRejected,
+    EntryKey,
+)
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.imap import AccountSession, ReadOnlySession, TlsMode, connect
 from mailferret.imap.handle import ConnectHandle
 from mailferret.limits import Limits
 from mailferret.providers import ProviderError, apply_preset, resolve_presets
-from mailferret.server.errors import NO_ACCOUNTS, ToolFailure
+from mailferret.server.errors import NO_ACCOUNTS, ToolFailure, broken_account
 
 BackendFactory = Callable[[str, Account, Path, Limits], CredentialBackend]
-_NEEDS_REPAIR: Final = "Account {account} is misconfigured; run `mailferret doctor`."
 
 
 def default_data_dir() -> Path:
@@ -83,7 +86,7 @@ class Runtime:
             else:
                 raise ToolFailure("invalid_input", "account is required: " + ", ".join(ids))
         if chosen in self.broken:
-            raise ToolFailure("not_configured", _NEEDS_REPAIR.format(account=chosen))
+            raise ToolFailure("not_configured", broken_account(chosen))
         found = self.accounts.get(chosen)
         if found is None:
             raise ToolFailure("not_found", "no such account; configured: " + ", ".join(ids))
@@ -139,6 +142,6 @@ def build_runtime(
             accounts[account_id] = _build(
                 account_id, account, config, directory, limits, backend_factory
             )
-        except (ProviderError, ValueError):
+        except (ProviderError, ValueError, CredentialRejected):
             broken.add(account_id)
     return Runtime(accounts, frozenset(broken), config.default_account, limits)

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pytest
 
 from mailferret.auth import AuthFailed, LoginPaused
+from mailferret.config import ConfigError
 from mailferret.credentials import (
     CredentialBackendUnavailable,
     CredentialNotFound,
@@ -143,3 +145,44 @@ def test_failures_map_to_codes_with_fixed_texts(exc: Exception, code: str) -> No
     assert failure.code == code
     assert "secret detail" not in failure.text
     assert isinstance(failure, ToolFailure)
+
+
+def test_every_not_configured_text_says_never_to_paste_a_password(
+    make: Make, fake: FakeImapServer
+) -> None:
+    from mailferret.server.errors import BAD_CONFIG, NO_ACCOUNTS, broken_account, no_secret
+
+    for text in (NO_ACCOUNTS, BAD_CONFIG, broken_account("one"), no_secret("one")):
+        assert "never paste a password into the chat" in text.lower()
+    assert failure_from(ConfigError("x")).text == BAD_CONFIG
+    broken = make({"one": fake}, extra={"preset": "no-such-preset"})
+    result = broken.text("list_folders")
+    assert result.startswith("[not_configured] ")
+    assert "never paste a password into the chat" in result.lower()
+    assert fake.connections == 0
+
+
+def test_list_accounts_shows_an_unusable_account_flagged(
+    make: Make, fake: FakeImapServer, fake_other: FakeImapServer
+) -> None:
+    harness = make({"good": fake, "bad": fake_other})
+    harness.runtime.broken = frozenset({"bad"})
+    del harness.runtime.accounts["bad"]
+    data = harness.call("list_accounts").structured_content
+    assert data is not None
+    by_id = {a["id"]: a for a in data["accounts"]}
+    assert by_id["good"]["usable"] is True and by_id["bad"]["usable"] is False
+    assert by_id["bad"]["host"] is None
+
+
+def test_a_login_the_entry_key_refuses_marks_the_account_broken(
+    make: Make, fake: FakeImapServer, tmp_path: Path
+) -> None:
+    from mailferret.config import Config
+    from mailferret.server.runtime import build_runtime
+
+    config = Config.model_validate(
+        {"accounts": {"one": {"host": "h.example.com", "tls": "implicit", "login": "a\nb"}}}
+    )
+    runtime = build_runtime(config, data_dir=tmp_path)
+    assert runtime.broken == frozenset({"one"})

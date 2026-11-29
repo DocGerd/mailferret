@@ -138,7 +138,11 @@ def test_every_tool_works_and_nothing_is_marked_seen(served: Any, seeded: Greenm
     pdfs = []
     for ref in refs:
         listing = alice.data("list_attachments", {"message_ref": ref})
-        pdfs += [(ref, a) for a in listing["attachments"] if a["content_type"] == "application/pdf"]
+        pdfs += [
+            (ref, a)
+            for a in listing["attachments"]
+            if a["content_type"]["text"] == "application/pdf"
+        ]
     ref, attachment = pdfs[0]
     text = alice.data("get_attachment_text", {"message_ref": ref, "section": attachment["section"]})
     assert text["text"]["kind"] == "attachment_text"
