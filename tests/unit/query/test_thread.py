@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tracemalloc
 from typing import Any
 
 import pytest
@@ -238,3 +239,17 @@ def test_an_unknown_folder_is_not_found(server: FakeImapServer, opener: Opener) 
     with pytest.raises(QueryError) as caught:
         get_thread(opener(server), "Nope", 1, 7)
     assert caught.value.code == "not_found"
+
+
+def test_headers_of_every_message_at_l05_stay_within_a_memory_budget(run_headers: Run) -> None:
+    refs = " ".join(f"<r{i}@example.com>" for i in range(8000))[: Limits().max_header_bytes - 1000]
+    messages = [mail(u, f"<m{u}@example.com>", refs=f"{A} {refs}") for u in range(2, 40)]
+    box = build_thread_box(mail(1, A), *messages)
+    tracemalloc.start()
+    try:
+        got = run_headers(box, 1)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 1024 * 1024
+    assert len(got.messages) == 39
