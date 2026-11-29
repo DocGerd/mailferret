@@ -25,9 +25,14 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-EXPORT_ARGS = ["export", "--frozen", "--no-dev", "--no-emit-project", "--no-hashes"]
+EXPORT_ARGS = ["export", "--frozen", "--no-config", "--no-dev", "--no-emit-project", "--no-hashes"]
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-PIN = re.compile(r"mailferret[ \t]*(===|==|~=|!=|<=|>=|<|>)[ \t]*([^\s\"',;)\]]*)")
+# A plugin id `mailferret@<marketplace>` is not a pin; a direct reference `mailferret @ <url>` is.
+PIN = re.compile(
+    r"mailferret(?:[ \t]*\[[^\]\n]*\])?[ \t]*"
+    r"(===|==|~=|!=|<=|>=|<|>|@(?=[ \t]*[a-z][a-z0-9+.-]*:))[ \t]*([^\s\"',;)\]]*)",
+    re.IGNORECASE,
+)
 
 
 class CannotCheck(Exception):
