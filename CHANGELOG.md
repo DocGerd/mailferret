@@ -27,5 +27,6 @@ Pre-release: the server and CLI are under construction and nothing has been rele
 ### Changed
 
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
+- The test suite runs in parallel with `pytest-xdist`.
 
 [Unreleased]: https://github.com/DocGerd/mailferret/commits/main
