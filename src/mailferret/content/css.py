@@ -964,12 +964,43 @@ def _visibility(value: str) -> Flag:
 _OFFSET_KEYWORDS: Final = frozenset({"auto", "none", "hanging", "each-line", *_RESET_KEYWORDS})
 
 
-def _offset_benign(
-    token: str, *, below: float = 0.0, high_px: float = _FAR_PX, high_em: float = _MAX_EM
-) -> bool:
+@dataclass(frozen=True, slots=True)
+class _Reach:
+    """How far an offset may go and still be read as near its place; all lengths reach back
+    ``_NEAR_PX`` (or ``low_pct`` percent). ``other`` is the most of a viewport or font-relative
+    unit (``vw``, ``ex``...)."""
+
+    high_px: float
+    high_em: float
+    low_pct: float
+    high_pct: float
+    other: float
+
+
+# A vertical margin is ordinary spacing; everything else moves content sideways or off the box.
+_GENEROUS: Final = _Reach(_FAR_PX, _MAX_EM, 0.0, 100.0, 100.0)
+_TIGHT: Final = _Reach(_NEAR_PX, _NEAR_PX / _EM_PX, 0.0, 50.0, 0.0)
+_CENTERING: Final = _Reach(_NEAR_PX, _NEAR_PX / _EM_PX, -50.0, 50.0, 0.0)
+_VERTICAL_MARGINS: Final = frozenset(
+    {"margin-top", "margin-bottom", "margin-block", "margin-block-start", "margin-block-end"}
+)
+
+
+def _reach(name: str, index: int) -> _Reach:
+    """The reach of the ``index``-th value of an offset property."""
+    if name in _VERTICAL_MARGINS:
+        return _GENEROUS
+    if name == "translate":
+        return _CENTERING
+    if name == "margin":  # top, right, bottom, left: the values with an even index are vertical
+        return _GENEROUS if index in (0, 2) else _TIGHT
+    return _TIGHT
+
+
+def _offset_benign(token: str, reach: _Reach) -> bool:
     """Whether one offset is near its place: a keyword, zero, an absolute length from -100 px up
-    to ``high_px``, em or rem up to ``high_em``, or a relative one (percent, viewport...) from
-    ``below`` up to 100. Anything else, a function included, is far away."""
+    to ``reach``, em or rem likewise, or a relative one within ``reach``. Anything else, a
+    function included, is far away."""
     if token in _OFFSET_KEYWORDS:
         return True
     number = _number(token)
@@ -979,10 +1010,20 @@ def _offset_benign(
     if unit == "":
         return value == 0
     if unit in _ABSOLUTE_UNITS:
-        return -_NEAR_PX <= value * _ABSOLUTE_UNITS[unit] <= high_px
+        return -_NEAR_PX <= value * _ABSOLUTE_UNITS[unit] <= reach.high_px
     if unit in ("em", "rem"):
-        return value * _EM_PX >= -_NEAR_PX and value <= high_em
-    return below <= value <= 100.0
+        return value * _EM_PX >= -_NEAR_PX and value <= reach.high_em
+    if unit == "%":
+        return reach.low_pct <= value <= reach.high_pct
+    return 0 <= value <= reach.other
+
+
+def _offsets_benign(name: str, value: str) -> bool:
+    tokens = _tokens(value)
+    # a single margin value applies to every side, the horizontal ones included
+    if name == "margin" and len(tokens) == 1:
+        return _offset_benign(tokens[0], _TIGHT)
+    return all(_offset_benign(token, _reach(name, index)) for index, token in enumerate(tokens))
 
 
 def _plain_scale(text: str) -> bool:
@@ -1014,20 +1055,21 @@ def _calls(value: str) -> list[tuple[str, list[str]]]:
     return calls
 
 
+def _zero_length(text: str) -> bool:
+    number = _number(text)
+    return number is not None and number[0] == 0
+
+
 def _transform_kind(name: str, arguments: list[str]) -> str | None:
     """What a transform function is, when it is benign: a short translate, a scale between half
     and double, or a rotation by a plain angle."""
-    if name in ("translate", "translatex", "translatey") and 1 <= len(arguments) <= (
-        2 if name == "translate" else 1
-    ):
-        return (
-            "translate"
-            if all(
-                _offset_benign(a, below=-50.0, high_px=_NEAR_PX, high_em=_NEAR_PX / _EM_PX)
-                for a in arguments
-            )
-            else None
-        )
+    if name in ("translate", "translatex", "translatey", "translate3d"):
+        count = {"translate": (1, 2), "translate3d": (3, 3)}.get(name, (1, 1))
+        if not count[0] <= len(arguments) <= count[1]:
+            return None
+        if name == "translate3d" and not _zero_length(arguments[2]):
+            return None
+        return "translate" if all(_offset_benign(a, _CENTERING) for a in arguments[:2]) else None
     if name in ("scale", "scalex", "scaley") and 1 <= len(arguments) <= (
         2 if name == "scale" else 1
     ):
@@ -1141,12 +1183,7 @@ def _hides(name: str, value: str) -> bool:
     if name == "mso-hide":
         return bool(value) and value not in _NO_EFFECT
     if name in _OFFSET_PROPERTIES:
-        # only a margin has a generous allowance ahead: a positive right or bottom moves content
-        # back, and left and top are as far as the others
-        limits = (
-            {} if name.startswith("margin") else {"high_px": _NEAR_PX, "high_em": _NEAR_PX / _EM_PX}
-        )
-        return not all(_offset_benign(token, **limits) for token in _tokens(value))
+        return not _offsets_benign(name, value)
     if name == "clip":
         return bool(value) and value != "auto" and value not in _NO_EFFECT
     if name == "clip-path" or _is_mask(name):
