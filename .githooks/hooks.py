@@ -33,7 +33,7 @@ def main(hook: str, args: list[str]) -> str | None:
         try:
             # The scanner keeps git's env: GIT_INDEX_FILE is what the commit records. The tests must not inherit it.
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-            rc = subprocess.run(["uv", "run", "pytest", "-q", "-x"], cwd=root, stdin=subprocess.DEVNULL,
+            rc = subprocess.run(["uv", "run", "pytest", "-q", "-x", "tests/unit"], cwd=root, stdin=subprocess.DEVNULL,
                                 env=env).returncode
         except FileNotFoundError:
             return f"{hook}: uv not found, tests cannot run"

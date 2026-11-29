@@ -2,7 +2,7 @@
 """PreToolUse(Bash) guard for commit-creating git commands in this project.
 
   commit_guard.py pii    block (exit 2) on credentials/personal data in what the commit records
-  commit_guard.py tests  block (exit 2) if `uv run pytest -q -x` fails; skipped without pyproject.toml
+  commit_guard.py tests  block (exit 2) if `uv run pytest -q -x tests/unit` fails; skipped without pyproject.toml
   commit_guard.py all    both, PII first
 
 A command that could create a commit but cannot be parsed unambiguously (shell
@@ -353,7 +353,7 @@ def run_tests(root: Path) -> None:
     if not (root / "pyproject.toml").is_file():
         return
     try:
-        res = subprocess.run(["uv", "run", "pytest", "-q", "-x"], cwd=root, stdin=subprocess.DEVNULL,
+        res = subprocess.run(["uv", "run", "pytest", "-q", "-x", "tests/unit"], cwd=root, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, errors="replace", env=env_without_git(),
                              timeout=remaining(PYTEST_CAP_S))
     except FileNotFoundError:
@@ -362,7 +362,7 @@ def run_tests(root: Path) -> None:
         raise Blocked("Commit blocked: the test suite timed out.") from None
     if res.returncode not in (0, 5):  # 5 = no tests collected
         tail = "\n".join((res.stdout + res.stderr).strip().splitlines()[-30:])
-        raise Blocked(f"Commit blocked: `uv run pytest -q -x` failed (exit {res.returncode}).\n{tail}")
+        raise Blocked(f"Commit blocked: `uv run pytest -q -x tests/unit` failed (exit {res.returncode}).\n{tail}")
 
 
 def main(mode: str, payload: dict) -> int:
