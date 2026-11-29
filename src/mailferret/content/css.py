@@ -140,8 +140,11 @@ _EM_PX: Final = 16.0  # an em, to compare em and rem with the absolute bounds be
 _ALPHA_STEP: Final = 1 / 255
 # A font size under these (in its own unit) is tiny; any other relative unit is tiny under 1.
 _RELATIVE_FLOORS: Final = {"em": 0.1, "rem": 0.1, "%": 10.0, "ex": 0.2, "ch": 0.2}
-# An offset, margin or inset is visible only when it is within this many pixels of its place.
+# An offset, margin or inset is visible when it is no more than this far behind its place...
 _NEAR_PX: Final = 100.0
+# ... and no more than this far ahead (a margin of a few hundred pixels is ordinary spacing).
+_FAR_PX: Final = 2000.0
+_MAX_EM: Final = 100.0
 _MIN_SCALE: Final = 0.5  # a transform scale that keeps text readable...
 _MAX_SCALE: Final = 2.0  # ... and that keeps it on screen
 _OFFSET_PROPERTIES: Final = frozenset(
@@ -954,9 +957,12 @@ def _visibility(value: str) -> Flag:
 _OFFSET_KEYWORDS: Final = frozenset({"auto", "none", "hanging", "each-line", *_RESET_KEYWORDS})
 
 
-def _offset_benign(token: str, below: float = 0.0) -> bool:
-    """Whether one offset is near its place: a keyword, zero, a short absolute length, or a
-    relative one (percent, viewport...) from ``below`` up to 100. Anything else is far away."""
+def _offset_benign(
+    token: str, *, below: float = 0.0, high_px: float = _FAR_PX, high_em: float = _MAX_EM
+) -> bool:
+    """Whether one offset is near its place: a keyword, zero, an absolute length from -100 px up
+    to ``high_px``, em or rem up to ``high_em``, or a relative one (percent, viewport...) from
+    ``below`` up to 100. Anything else, a function included, is far away."""
     if token in _OFFSET_KEYWORDS:
         return True
     number = _number(token)
@@ -966,9 +972,9 @@ def _offset_benign(token: str, below: float = 0.0) -> bool:
     if unit == "":
         return value == 0
     if unit in _ABSOLUTE_UNITS:
-        return abs(value * _ABSOLUTE_UNITS[unit]) <= _NEAR_PX
+        return -_NEAR_PX <= value * _ABSOLUTE_UNITS[unit] <= high_px
     if unit in ("em", "rem"):
-        return abs(value * _EM_PX) <= _NEAR_PX
+        return value * _EM_PX >= -_NEAR_PX and value <= high_em
     return below <= value <= 100.0
 
 
@@ -1007,7 +1013,14 @@ def _transform_kind(name: str, arguments: list[str]) -> str | None:
     if name in ("translate", "translatex", "translatey") and 1 <= len(arguments) <= (
         2 if name == "translate" else 1
     ):
-        return "translate" if all(_offset_benign(a, below=-50.0) for a in arguments) else None
+        return (
+            "translate"
+            if all(
+                _offset_benign(a, below=-50.0, high_px=_NEAR_PX, high_em=_NEAR_PX / _EM_PX)
+                for a in arguments
+            )
+            else None
+        )
     if name in ("scale", "scalex", "scaley") and 1 <= len(arguments) <= (
         2 if name == "scale" else 1
     ):
@@ -1064,12 +1077,29 @@ _SIZE_KEYWORDS_BOX: Final = frozenset(
 )
 
 
+_CALC_REMAINDER: Final = re.compile(r"calc\((\d+(?:\.\d+)?)% - ([^()]+)\)")
+
+
+def _room_for_text(value: str) -> bool:
+    """``calc(N% - length)`` with N at least 50 and a length of at most 100 px: the usual
+    "a column minus its gutter", which leaves most of the box."""
+    match = _CALC_REMAINDER.fullmatch(value)
+    if match is None:
+        return False
+    length = _number(match.group(2))
+    if length is None or float(match.group(1)) < 50 or not math.isfinite(length[0]):
+        return False
+    unit = length[1]
+    scale = _ABSOLUTE_UNITS.get(unit, _EM_PX if unit in ("em", "rem") else None)
+    return scale is not None and 0 <= length[0] * scale <= _NEAR_PX
+
+
 def empty_size(value: str) -> bool:
     """Whether a box dimension is under one point or not understood (a function, garbage).
 
     Only a keyword, a positive relative length, or a positive absolute one over a point is not.
     """
-    if not value or value in _SIZE_KEYWORDS_BOX:
+    if not value or value in _SIZE_KEYWORDS_BOX or _room_for_text(value):
         return False
     number = _number(value)
     if number is None or not math.isfinite(number[0]) or number[0] <= 0:

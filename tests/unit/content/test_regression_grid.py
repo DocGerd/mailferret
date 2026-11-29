@@ -69,9 +69,19 @@ def test_a_math_offset_the_first_release_hid_is_still_hidden(name: str, value: s
     assert _hidden(f"{name}:{value}")
 
 
+FAR_BEHIND = ["1000", "5000", "1e9", "1e308"]
+FAR_AHEAD = ["2001", "5000", "1e9", "1e308"]
+
+
 @pytest.mark.parametrize(
     ("name", "sign", "unit", "magnitude"),
-    list(itertools.product(NEW_PROPERTIES, ["-", ""], ["px", "pt", "in", "cm", "em"], MAGNITUDES)),
+    [
+        (name, sign, unit, magnitude)
+        for name in NEW_PROPERTIES
+        for sign, magnitudes in (("-", FAR_BEHIND), ("", FAR_AHEAD))
+        for unit in ["px", "pt", "in", "cm", "em"]
+        for magnitude in magnitudes
+    ],
 )
 def test_a_far_offset_hides_on_every_side_and_in_either_direction(
     name: str, sign: str, unit: str, magnitude: str
