@@ -1152,3 +1152,41 @@ def test_text_fill_colour_is_modelled_or_unknown(value: str, expected: ColorValu
 def test_a_non_finite_colour_never_raises(value: str) -> None:
     for name in ("color", "background", "background-color", "-webkit-text-fill-color"):
         evaluate(parse_declarations(f"{name}:{value}")[0])
+
+
+@pytest.mark.parametrize(
+    ("css", "variables", "expected"),
+    [
+        ("font-size:var(--z)", {"--z": {"0px"}}, Flag.ON),
+        ("font-size:var(--z)", {"--z": {"13px"}}, Flag.OFF),
+        ("font-size:var(--z)", {}, Flag.ON),
+        ("font-size:var(--z, 13px)", {}, Flag.OFF),
+        ("font-size:var(--z, 0px)", {}, Flag.ON),
+        ("font-size:var(--z, 0px)", {"--z": {"13px"}}, Flag.OFF),
+        ("font-size:var(--z)", {"--z": {"13px", "0px"}}, Flag.ON),
+        ("font-size:var(--a)", {"--a": {"var(--b)"}, "--b": {"13px"}}, Flag.OFF),
+        ("font-size:var(--a)", {"--a": {"var(--b)"}, "--b": {"var(--a)"}}, Flag.ON),
+        ("font-size:var(--z", {"--z": {"13px"}}, Flag.OFF),
+        ("font-size:var(z)", {"--z": {"13px"}}, Flag.ON),
+        ("font-size:calc(var(--z) * 1)", {"--z": {"13px"}}, Flag.INHERIT),
+        ("font-size:env(x, 13px)", {}, Flag.ON),
+        ("font-size:var(--z)", None, Flag.ON),
+        ("font-size:var(--z, 13px)", None, Flag.ON),
+        ("font-size:xvar(--z, 13px)", {}, Flag.ON),
+    ],
+)
+def test_variables_resolve_from_the_document_else_the_fallback(
+    css: str, variables: dict[str, set[str]] | None, expected: Flag
+) -> None:
+    known = None if variables is None else {k: frozenset(v) for k, v in variables.items()}
+    assert evaluate(parse_declarations(css)[0], known).tiny is expected
+
+
+def test_a_long_variable_chain_fails_closed() -> None:
+    chain = {f"--v{i}": frozenset({f"var(--v{i + 1})"}) for i in range(40)}
+    chain["--v40"] = frozenset({"13px"})
+    assert evaluate(parse_declarations("font-size:var(--v0)")[0], chain).tiny is Flag.ON
+    short = {"--v0": frozenset({"var(--v1)"}), "--v1": frozenset({"13px"})}
+    assert evaluate(parse_declarations("font-size:var(--v0)")[0], short).tiny is Flag.OFF
+    growth = {"--a": frozenset({"var(--a) var(--a)"})}
+    assert evaluate(parse_declarations("font-size:var(--a)")[0], growth).tiny is Flag.ON

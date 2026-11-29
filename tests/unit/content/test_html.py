@@ -1073,6 +1073,55 @@ def test_a_non_finite_colour_does_not_blank_the_mail(style: str) -> None:
     assert NOTE_HIDDEN in result.notes
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<span style="--s:13px;font-size:var(--s)">{c}</span>',
+        '<span style="font-size:var(--undeclared, 13px)">{c}</span>',
+        '<span style="color:var(--c, #000);background:#fff">{c}</span>',
+        '<span style="--c:#000;color:var(--c);background:#fff">{c}</span>',
+        '<span style="--bg:#fff;--fg:#000;color:var(--fg);background:var(--bg)">{c}</span>',
+        '<span style="--a:var(--b);--b:13px;font-size:var(--a)">{c}</span>',
+        '<span style="font-size:var(--u, var(--v, 14px))">{c}</span>',
+        '<span style="position:absolute;left:var(--x, 10px)">{c}</span>',
+        '<span style="margin:var(--m, 0) auto">{c}</span>',
+        "<style>:root{{--c:#222;--m:8px}}</style>"
+        '<p style="color:var(--c);margin-top:var(--m)"><b>{c}</b></p>',
+        "<style>.a{{--s:14px}}</style><span class=a style='font-size:var(--s)'>{c}</span>",
+        '<span style="opacity:var(--o, 1)">{c}</span>',
+        '<span style="--s:1px;font-size:12px">{c}</span>',
+    ],
+)
+def test_a_variable_that_resolves_to_something_visible_is_kept(html: str) -> None:
+    assert _text(html.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY)) == CANARY
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<span style="--s:0px;font-size:var(--s)">{c}</span>',
+        '<span style="font-size:var(--undeclared, 0px)">{c}</span>',
+        '<span style="font-size:var(--undeclared)">{c}</span>',
+        '<span style="--w:#fff;color:var(--w);background:#fff">{c}</span>',
+        '<span style="color:var(--w, #fff);background:#fff">{c}</span>',
+        '<span style="--bg:#fff;background:var(--bg);color:#fff">{c}</span>',
+        "<style>.a{{--s:0px}}.b{{--s:13px}}</style>"
+        "<span class=a style='font-size:var(--s)'>{c}</span>",
+        '<span style="--a:var(--b);--b:var(--a);font-size:var(--a)">{c}</span>',
+        '<span style="--s:13px;font-size:var(s)">{c}</span>',
+        '<span style="font-size:env(x, 13px)">{c}</span>',
+        '<span style="--s:var(--s, 13px);font-size:var(--s)">{c}</span>',
+        '<span style="position:absolute;left:var(--x, -9999px)">{c}</span>',
+        '<span style="margin-left:var(--m, 2001px)">{c}</span>',
+        '<span style="--o:0;opacity:var(--o, 1)">{c}</span>',
+    ],
+)
+def test_a_variable_that_cannot_resolve_or_hides_stays_hidden(html: str) -> None:
+    result = html_to_text(html.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY))
+    assert result.text == ""
+    assert NOTE_HIDDEN in result.notes
+
+
 def test_hidden_removal_keeps_tail_text() -> None:
     assert _text("a<span hidden>X</span>b") == "ab"
     assert _text("a<!-- X -->b") == "ab"
@@ -1626,12 +1675,12 @@ def test_fuzz_unknown_function_in_a_hiding_property_fails_closed(
     assert NOTE_HIDDEN in result.notes
 
 
+# Forms that cannot resolve: no declaration and no fallback, a cycle, or env().
 _VARIABLE_FORMS = [
     "var(--u)",
     "var(--z)",
-    "var(--u, {fallback})",
-    "var(--z, {fallback})",
-    "var(--u, var(--z, {fallback}))",
+    "var(--u, var(--z))",
+    "var(--c)",
     "env(x)",
     "env(safe-area-inset-left, {fallback})",
     "VAR(--U)",
@@ -1680,7 +1729,7 @@ _HIDING_PROPERTIES = [
     st.sampled_from(_VARIABLE_FORMS),
     st.sampled_from(_VARIABLE_POSITIONS),
     st.sampled_from(["0px", "13px", "0", "1", "none", "visible", "block", "1em", ""]),
-    st.sampled_from(["", "--z:13px;", "--u:0px;--z:13px;", "--z:var(--z);"]),
+    st.sampled_from(["", "--q:13px;", "--q:0px;--r:13px;", "--c:var(--c);"]),
     st.booleans(),
     st.booleans(),
 )
