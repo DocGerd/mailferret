@@ -1,0 +1,200 @@
+"""scripts/plugin_versions.py on throwaway copies of the plugin, pyproject and lock (T-13)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "scripts" / "plugin_versions.py"
+VERSION = json.loads((REPO / "plugin/.claude-plugin/plugin.json").read_text("utf-8"))["version"]
+LOCK_ENTRY = 'name = "annotated-types"\nversion = "'
+
+
+class Case:
+    def __init__(self, root: Path) -> None:
+        gitconfig = root / "gitconfig"
+        gitconfig.write_text("[user]\n\tname = Test\n\temail = test@example.com\n")
+        self.env = {
+            **{k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "UV_"))},
+            "GIT_CONFIG_GLOBAL": str(gitconfig),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        shutil.copytree(REPO / "plugin", self.repo / "plugin")
+        shutil.copytree(REPO / ".claude-plugin", self.repo / ".claude-plugin")
+        for name in ("pyproject.toml", "uv.lock"):
+            shutil.copy(REPO / name, self.repo / name)
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        return subprocess.run(  # noqa: S603
+            ["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],  # noqa: S607
+            cwd=cwd or self.repo,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout
+
+    def commit(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "c")
+
+    def path(self, rel: str) -> Path:
+        return self.repo / rel
+
+    def edit(self, rel: str, old: str, new: str) -> None:
+        text = self.path(rel).read_text(encoding="utf-8")
+        assert old in text
+        self.path(rel).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+    def set_version(self, version: str) -> None:
+        self.edit("plugin/.claude-plugin/plugin.json", f'"{VERSION}"', f'"{version}"')
+        self.edit("plugin/.mcp.json", f"mailferret=={VERSION}", f"mailferret=={version}")
+
+    def bump_lock(self) -> None:
+        text = self.path("uv.lock").read_text(encoding="utf-8")
+        start = text.index(LOCK_ENTRY)
+        end = text.index("[[package]]", start)
+        version = text[start + len(LOCK_ENTRY) : text.index('"', start + len(LOCK_ENTRY))]
+        block = text[start:end].replace(version, "99.0.0")
+        self.path("uv.lock").write_text(
+            text[:start] + block + text[end:], encoding="utf-8", newline="\n"
+        )
+
+    def script(self, command: str, repo: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            [sys.executable, str(SCRIPT), command, "--repo", str(repo or self.repo)],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+
+    def assert_fails(self, needle: str, code: int = 1) -> None:
+        res = self.script("check")
+        assert res.returncode == code, res.stdout + res.stderr
+        assert needle in res.stderr
+
+
+@pytest.fixture
+def case(tmp_path: Path) -> Case:
+    return Case(tmp_path)
+
+
+def test_repo_version_set_passes_pre_release(case: Case) -> None:
+    res = case.script("check")
+    assert res.returncode == 0, res.stderr
+    assert "working-tree uv.lock (pre-release" in res.stdout
+
+
+def test_generate_restores_stale_constraints(case: Case) -> None:
+    case.path("plugin/constraints.txt").write_text("click==1.0\n")
+    case.assert_fails("constraints.txt differs")
+    assert case.script("generate").returncode == 0
+    assert case.script("check").returncode == 0
+    assert case.path("plugin/constraints.txt").read_bytes() == (
+        (REPO / "plugin/constraints.txt").read_bytes()
+    )
+
+
+def test_constraints_follow_the_working_tree_lock_pre_release(case: Case) -> None:
+    case.bump_lock()
+    case.assert_fails("constraints.txt differs from the export of the working-tree")
+
+
+def test_missing_constraints_fail(case: Case) -> None:
+    case.path("plugin/constraints.txt").unlink()
+    case.assert_fails("constraints.txt differs")
+
+
+def test_plugin_json_and_mcp_pin_must_agree(case: Case) -> None:
+    case.edit("plugin/.mcp.json", f"mailferret=={VERSION}", "mailferret==0.0.9")
+    case.assert_fails("plugin/.mcp.json: pin mailferret==0.0.9")
+
+
+def test_every_pin_under_plugin_is_checked(case: Case) -> None:
+    skill = case.path("plugin/skills/doctor/SKILL.md")
+    skill.parent.mkdir(parents=True)
+    skill.write_text("Bash(uvx --from mailferret==0.0.9 mailferret --version)\n")
+    case.assert_fails("plugin/skills/doctor/SKILL.md: pin mailferret==0.0.9")
+
+
+@pytest.mark.parametrize("pin", ["mailferret>=", "mailferret ~= ", "mailferret==="])
+def test_inexact_pins_fail(case: Case, pin: str) -> None:
+    case.edit("plugin/.mcp.json", "mailferret==", pin)
+    case.assert_fails("plugin/.mcp.json: pin mailferret")
+
+
+def test_mcp_json_without_pin_fails(case: Case) -> None:
+    case.edit("plugin/.mcp.json", f"mailferret=={VERSION}", "mailferret")
+    case.assert_fails("plugin/.mcp.json: no mailferret pin")
+
+
+def test_plugin_ahead_of_pyproject_fails(case: Case) -> None:
+    case.set_version("99.0.0")
+    case.assert_fails("> pyproject version")
+
+
+@pytest.mark.parametrize("version", ["0.1", "0.1.0rc1", "01.0.0", "0.1.0 "])
+def test_non_release_versions_cannot_be_checked(case: Case, version: str) -> None:
+    case.set_version(version)
+    case.assert_fails("is not X.Y.Z", code=2)
+
+
+def test_marketplace_entry_before_first_release_fails(case: Case) -> None:
+    case.edit(
+        ".claude-plugin/marketplace.json",
+        '"plugins": []',
+        '"plugins": [{"name": "mailferret", "source": "./plugin"}]',
+    )
+    case.assert_fails("lists a plugin before the first release")
+
+
+def test_tagged_release_uses_the_tag_lock(case: Case) -> None:
+    case.git("tag", f"v{VERSION}")
+    case.edit(
+        ".claude-plugin/marketplace.json",
+        '"plugins": []',
+        '"plugins": [{"name": "mailferret", "source": "./plugin"}]',
+    )
+    case.bump_lock()
+    case.commit()
+    res = case.script("check")
+    assert res.returncode == 0, res.stderr
+    assert f"lock source: tag v{VERSION}" in res.stdout
+    assert case.script("generate").returncode == 0
+    assert case.git("status", "--porcelain", "plugin") == ""
+
+
+def test_tagged_release_rejects_constraints_from_a_later_lock(case: Case) -> None:
+    case.bump_lock()
+    case.commit()
+    assert case.script("generate").returncode == 0
+    case.git("tag", f"v{VERSION}", "HEAD~1")
+    case.assert_fails(f"differs from the export of the tag v{VERSION}")
+
+
+def test_missing_tag_when_releases_exist_fails(case: Case) -> None:
+    case.git("tag", "v0.0.1")
+    case.assert_fails(f"tag v{VERSION} not found", code=2)
+
+
+def test_shallow_clone_fails(case: Case, tmp_path: Path) -> None:
+    case.commit()
+    shallow = tmp_path / "shallow"
+    case.git("clone", "-q", "--depth", "1", case.repo.as_uri(), str(shallow), cwd=tmp_path)
+    res = case.script("check", repo=shallow)
+    assert res.returncode == 2
+    assert "shallow clone" in res.stderr
