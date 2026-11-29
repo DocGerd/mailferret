@@ -647,6 +647,47 @@ HIDDEN_VECTORS = {
     "visibility_unknown_function": '<span style="visibility:round(1px)">{c}</span>',
     "var_undefined_fallback": '<span style="font-size:var(--undefined, 0px)">{c}</span>',
     "var_margin_shorthand": '<span style="margin:var(--m)">{c}</span>',
+    "var_from_a_sibling": (
+        '<div style="font-size:0"><span style="font-size:var(--x)">{c}</span></div>'
+        '<i style="--x:16px"></i>'
+    ),
+    "var_colour_from_a_sibling": (
+        '<div style="color:#fff;background:#fff"><span style="color:var(--c)">{c}</span></div>'
+        '<i style="--c:red"></i>'
+    ),
+    "var_visibility_from_a_sibling": (
+        '<div style="visibility:hidden"><span style="visibility:var(--v)">{c}</span></div>'
+        '<i style="--v:visible"></i>'
+    ),
+    "var_from_a_class_on_a_sibling": (
+        "<style>.z{{--x:16px}}</style>"
+        '<div style="font-size:0"><span style="font-size:var(--x)">{c}</span></div><b class=z></b>'
+    ),
+    "var_from_a_descendant": (
+        '<div style="font-size:0"><span style="font-size:var(--x)">{c}</span>'
+        '<b style="--x:16px"></b></div>'
+    ),
+    "var_name_case": (
+        '<div style="font-size:0"><span style="--X:16px;font-size:var(--x)">{c}</span></div>'
+    ),
+    "var_declared_in_a_media_rule": (
+        "<style>@media (min-width:1px){{.b{{--x:0px}}}}.a{{--x:16px}}</style>"
+        "<span class=a style='font-size:var(--x)'>{c}</span>"
+    ),
+    "var_declared_in_a_nested_rule": (
+        "<style>.n{{.m{{--x:0px}}}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>"
+    ),
+    "var_registered_property": (
+        "<style>@property --x{{syntax:'*';inherits:false;initial-value:0px}}</style>"
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>"
+    ),
+    "var_declared_by_an_unread_selector": (
+        "<style>.p .a{{--x:0px}}</style>"
+        "<span class=a style='--x:16px;font-size:var(--x)'>{c}</span>"
+    ),
+    "var_css_wide_keyword": '<span style="--x:initial;font-size:var(--x, 13px)">{c}</span>',
+    "var_inherit_keyword": '<span style="--x:inherit;font-size:var(--x, 13px)">{c}</span>',
+    "var_unset_keyword": '<span style="--x:unset;font-size:var(--x, 13px)">{c}</span>',
     "var_declared_zero": '<span style="--z:0px;font-size:var(--z)">{c}</span>',
     "var_unresolved_size": '<span style="font-size:var(--x)">{c}</span>',
     "var_unresolved_opacity": '<span style="opacity:var(--o)">{c}</span>',
@@ -877,6 +918,15 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<div style="--s:13px"><span style="font-size:var(--s)">{c}</span></div>',
+        '<div style="--x:16px;font-size:0"><span style="font-size:var(--x)">{c}</span></div>',
+        '<span style="--X:16px;font-size:var(--X)">{c}</span>',
+        "<style>html{{--c:#222}}</style><p style='color:var(--c)'><b>{c}</b></p>",
+        "<style>:root{{--s:13px}}</style><div style='font-size:var(--s)'>{c}</div>",
+        "<style>body{{--s:13px}}</style><div><p style='font-size:var(--s)'>{c}</p></div>",
+        "<style>.a{{--s:13px}}</style><div class=a><p style='font-size:var(--s)'>{c}</p></div>",
+        "<style>.a{{--s:13px !important}}</style>"
+        "<span class=a style='--s:0px;font-size:var(--s)'>{c}</span>",
         '<div style="background:#223 url(hero.jpg) center/cover">'
         '<div style="background:rgba(0,0,0,0.5)"><h1 style="color:#fff">{c}</h1></div></div>',
         '<div style="background:url(hero.jpg)"><div style="background:rgba(0,0,0,0.5)">'
@@ -1289,6 +1339,37 @@ def test_a_link_shows_on_white_and_on_a_contrasting_backdrop() -> None:
         # a link with no colour of its own is read as the inherited, black text: on black it stays
         # hidden, which may be more than a browser hides (it paints the link blue)
         assert (CANARY in text) is (backdrop != "#000000"), backdrop
+
+
+def _variable_flood(declarations: int, own: bool = False) -> str:
+    """One style sheet with a 16-step chain of 4000-character fallbacks, and ``<b>`` elements
+    that fill the part with declarations reading its head (the L-13 attack on var()). With
+    ``own`` every element declares a custom property too, so none shares a scope's memo."""
+    chain = ";".join(f"--a{i}:var(--a{i + 1}, {'x' * 4000})" for i in range(16))
+    style = f"<style>html{{{chain};--a16:1px}}</style>"
+    reads = "color:var(--a0);" * 400
+    return style + "".join(
+        f'<b style="--q{i}:1;{reads}">{CANARY}</b>' if own else f'<b style="{reads}">{CANARY}</b>'
+        for i in range(declarations // 400)
+    )
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_variable_resolution_is_linear_at_the_part_limit(own: bool) -> None:
+    def convert(n: int) -> None:
+        html_to_text(_variable_flood(n, own))
+
+    full = Limits().max_part_bytes // len("color:var(--a0);")
+    assert_scales_linearly(convert, full // 8, full // 2)
+    started = time.perf_counter()
+    convert(full)
+    assert time.perf_counter() - started < 20  # the flood took minutes before the memo and caps
+
+
+def test_the_flood_is_hidden_not_resolved() -> None:
+    result = html_to_text(_variable_flood(4000))
+    assert result.text == ""
+    assert NOTE_HIDDEN in result.notes
 
 
 def test_hidden_removal_keeps_tail_text() -> None:

@@ -26,9 +26,12 @@ Hiding states inherit through a ``Flag`` allowlist: only a recognised value (an 
 one point, a size keyword, ``visible``, ``initial``) clears an inherited state. Relative sizes,
 ``inherit``, functions, garbage and the whole ``font`` shorthand never do.
 
-Any ``var()`` or ``env()`` in a hiding property fails closed (hidden): the value of a variable
-depends on ancestors, case and rule order, which are not modelled. Layouts built on variables
-over-hide, and the note says so.
+A ``var()`` in a hiding property is resolved in the element's ``Scope``: the custom properties its
+own declarations and rules set, and its ancestors' (names are case-sensitive). An undeclared name
+takes the fallback; with none, or a name declared where the matcher cannot say which elements it
+reaches (an at-rule, a nested rule, a selector it does not read, ``@property``), a CSS-wide keyword
+value, a cycle, or past the depth, substitution and length limits (L-34 to L-36), the declaration
+fails closed (hidden), as does every ``env()``. Resolved names are remembered per scope.
 
 Colours: ``rgb()``, ``hsl()``, ``hwb()``, hex and the named colours are evaluated. A colour that is
 declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, system colours,
@@ -40,8 +43,11 @@ from __future__ import annotations
 import enum
 import math
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Final
+
+from mailferret.limits import MAX_VAR_DEPTH, MAX_VAR_SUBSTITUTIONS, MAX_VAR_VALUE_CHARS
 
 Color = tuple[int, int, int]
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
@@ -168,8 +174,6 @@ _SIZE_PROPERTIES: Final = frozenset(
 _UNCLIPPED: Final = frozenset({"visible", "initial", "unset", "revert", "revert-layer"})
 
 Declarations = list[tuple[str, str, bool]]  # name, value, !important
-# Every distinct value a custom property is declared with anywhere in the document.
-Variables = dict[str, frozenset[str]]
 
 
 class Flag(enum.Enum):
@@ -292,6 +296,23 @@ def normalize(text: str) -> str:
     return " ".join(_ESCAPE.sub(_unescape_match, preprocess(text)).lower().split())
 
 
+# A custom property name is case-sensitive; everything else in CSS is not.
+_CUSTOM_NAME: Final = re.compile(r"--[^\s,()/;:!'\"]*+")
+
+
+def normalize_declaration(text: str) -> str:
+    """``normalize`` that keeps the case of custom property names (``--Name``)."""
+    decoded = _ESCAPE.sub(_unescape_match, preprocess(text))
+    parts: list[str] = []
+    last = 0
+    for match in _CUSTOM_NAME.finditer(decoded):
+        parts.append(decoded[last : match.start()].lower())
+        parts.append(match.group())
+        last = match.end()
+    parts.append(decoded[last:].lower())
+    return " ".join("".join(parts).split())
+
+
 def strip_comments(text: str) -> tuple[str, bool]:
     """Replace comments with a space; ``/*`` inside a string or after ``\\`` starts none.
 
@@ -364,8 +385,8 @@ def parse_declarations(text: str) -> tuple[Declarations, bool]:
     for part in parts:
         name, sep, value = part.partition(":")
         if sep:
-            cleaned, important = _split_important(normalize(value))
-            result.append((normalize(name), cleaned, important))
+            cleaned, important = _split_important(normalize_declaration(value))
+            result.append((normalize_declaration(name), cleaned, important))
     return result, unsafe
 
 
@@ -1436,8 +1457,45 @@ _VARIABLE_PROPERTIES: Final = frozenset(
 _FAILED: Final = "fail-closed()"
 
 
-_MAX_SUBSTITUTIONS: Final = 16
-_MAX_RESOLVED: Final = 4096
+class _Budget:
+    """The var() substitutions a part may still make (L-35)."""
+
+    __slots__ = ("left",)
+
+    def __init__(self, left: int) -> None:
+        self.left = left
+
+    def spend(self) -> bool:
+        self.left -= 1
+        return self.left >= 0
+
+
+@dataclass(slots=True, eq=False)
+class Scope:
+    """The custom properties in effect at one element: its own and its ancestors'.
+
+    ``blocked`` names are declared where the matcher cannot say which elements they reach (an
+    at-rule, a nested rule, a selector it does not read, ``@property``) and never resolve.
+    """
+
+    values: Mapping[str, str]
+    blocked: frozenset[str]
+    budget: _Budget
+    memo: dict[str, str | None] = field(default_factory=dict)
+    active: set[str] = field(default_factory=set)
+
+    @classmethod
+    def root(cls, blocked: frozenset[str] = frozenset()) -> Scope:
+        return cls({}, blocked, _Budget(MAX_VAR_SUBSTITUTIONS))
+
+    def child(self, own: Mapping[str, str]) -> Scope:
+        """The scope of an element that declares ``own``; its own when it declares none."""
+        if not own:
+            return self
+        return Scope({**self.values, **own}, self.blocked, self.budget)
+
+
+_UNDECLARED: Final = object()
 
 
 def _var_at(value: str, start: int) -> int:
@@ -1449,46 +1507,76 @@ def _var_at(value: str, start: int) -> int:
     return -1
 
 
-def _resolve(value: str, variables: Variables) -> str | None:
-    """Replace every ``var()`` with the one value its property is declared with in the document,
-    else its fallback. ``None`` when a variable is not declared and has no fallback, is declared
-    with differing values, or the chain is cyclic or too long."""
-    if "env(" in value:
+def _declared(name: str, scope: Scope, depth: int) -> object:
+    """The resolved value of a custom property, ``_UNDECLARED``, or ``None`` when it cannot be."""
+    if name in scope.blocked:
         return None
-    for _ in range(_MAX_SUBSTITUTIONS + 1):
-        found = _var_at(value, 0)
-        if found < 0:
-            return value
-        arguments, end = _arguments(value, found + 4)
+    if name not in scope.values:
+        return _UNDECLARED
+    if name in scope.memo:
+        return scope.memo[name]
+    if name in scope.active:
+        return None  # a cycle
+    scope.active.add(name)
+    try:
+        result = _expand(scope.values[name], scope, depth + 1)
+    finally:
+        scope.active.discard(name)
+    scope.memo[name] = result
+    return result
+
+
+def _expand(value: str, scope: Scope, depth: int) -> str | None:
+    """``value`` with every ``var()`` replaced by the property's value in ``scope`` or else its
+    fallback; ``None`` when one cannot be (undeclared without a fallback, blocked, a CSS-wide
+    keyword, a cycle, past the depth, substitution or length limits)."""
+    if depth > MAX_VAR_DEPTH or "env(" in value:
+        return None
+    pieces: list[str] = []
+    position = 0
+    while (found := _var_at(value, position)) >= 0:
+        if not scope.budget.spend():
+            return None
+        pieces.append(value[position:found])
+        arguments, position = _arguments(value, found + 4)
         name = arguments[0].strip()
-        fallback = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
-        declared = variables.get(name, frozenset())
-        if not name.startswith("--") or len(declared) > 1 or (not declared and fallback is None):
+        if not name.startswith("--"):
             return None
-        replacement = next(iter(declared)) if declared else fallback
-        value = value[:found] + str(replacement) + value[end:]
-        if len(value) > _MAX_RESOLVED:
+        replacement = _declared(name, scope, depth)
+        if replacement is _UNDECLARED:
+            fallback = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
+            replacement = None if fallback is None else _expand(fallback, scope, depth + 1)
+        elif isinstance(replacement, str) and replacement.strip() in _RESET_KEYWORDS:
             return None
-    return None
+        if not isinstance(replacement, str):
+            return None
+        pieces.append(replacement)
+    pieces.append(value[position:])
+    result = "".join(pieces)
+    return result if len(result) <= MAX_VAR_VALUE_CHARS else None
 
 
-def custom_properties(declarations: Declarations) -> list[tuple[str, str]]:
-    """The custom property declarations in a list."""
-    return [(name, value) for name, value, _ in declarations if name.startswith("--")]
+def custom_properties(declarations: Declarations) -> tuple[dict[str, str], dict[str, str]]:
+    """The custom properties a list declares, the last of each: (normal, ``!important``)."""
+    declared = [d for d in declarations if d[0].startswith("--")]
+    return (
+        {name: value for name, value, important in declared if not important},
+        {name: value for name, value, important in declared if important},
+    )
 
 
-def _close_variables(declarations: Declarations, variables: Variables | None) -> Declarations:
-    """Resolve ``var()`` in a hiding property from the document's custom properties and their
-    fallbacks; a value that cannot be resolved, and every ``env()``, fails closed.
+def _uses_variable(name: str, value: str) -> bool:
+    return (name in _VARIABLE_PROPERTIES or _is_mask(name)) and ("var(" in value or "env(" in value)
 
-    Without ``variables`` nothing resolves.
+
+def _close_variables(declarations: Declarations, scope: Scope | None) -> Declarations:
+    """Resolve ``var()`` in a hiding property from the custom properties in ``scope`` and their
+    fallbacks; a value that cannot be resolved fails closed. Without a ``scope`` nothing resolves.
     """
     closed: Declarations = []
     for name, value, important in declarations:
-        if (name in _VARIABLE_PROPERTIES or _is_mask(name)) and (
-            "var(" in value or "env(" in value
-        ):
-            resolved = None if variables is None else _resolve(value, variables)
+        if _uses_variable(name, value):
+            resolved = None if scope is None else _expand(value, scope, 0)
             closed.append((name, _FAILED if resolved is None else resolved, important))
         else:
             closed.append((name, value, important))
@@ -1504,14 +1592,14 @@ _ALIASES: Final = {
 }
 
 
-def evaluate(declarations: Declarations, variables: Variables | None = None) -> Style:
+def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
     """Reduce declarations to a ``Style``; later declarations of a property win per importance.
 
     A vendor-prefixed spelling listed in ``_ALIASES`` is read as the standard property. A
-    ``var()`` in a hiding property is resolved from ``variables`` (see ``_close_variables``).
+    ``var()`` in a hiding property is resolved from ``scope`` (see ``_close_variables``).
     """
     declarations = _close_variables(
-        [(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations], variables
+        [(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations], scope
     )
     direct = clipped = empty = False
     for name, value, _ in declarations:
@@ -1570,6 +1658,10 @@ class Sheet:
     def __init__(self) -> None:
         self._flags: dict[_Key, Style] = {}
         self._entries: dict[_Key, _Entries] = {}
+        # Rules that read var() are evaluated per element, in its scope; so are custom properties.
+        self._deferred: dict[_Key, list[tuple[int, Declarations]]] = {}
+        self._custom: dict[_Key, list[tuple[int, str, str, bool]]] = {}
+        self.blocked: set[str] = set()  # custom properties declared where no element is matched
         self.count = 0  # rules seen: the position of the next one
 
     def add(self, key: _Key, style: Style, position: int) -> None:
@@ -1582,8 +1674,23 @@ class Sheet:
                 merged = single if previous is None else previous[1].merge(single)
                 entries[(important, name)] = (position, merged)
 
+    def add_variables(
+        self, key: _Key, position: int, deferred: Declarations, custom: Declarations
+    ) -> None:
+        if deferred:
+            self._deferred.setdefault(key, []).append((position, deferred))
+        for name, value, important in custom:
+            self._custom.setdefault(key, []).append((position, name, value, important))
+
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
+        self.blocked |= other.blocked
+        for key, rules in other._deferred.items():
+            self._deferred.setdefault(key, []).extend((p + self.count, d) for p, d in rules)
+        for key, declared in other._custom.items():
+            self._custom.setdefault(key, []).extend(
+                (p + self.count, n, v, i) for p, n, v, i in declared
+            )
         for key, flags in other._flags.items():
             self._flags[key] = self._flags.get(key, Style()).merge(flags)
         for key, entries in other._entries.items():
@@ -1594,20 +1701,47 @@ class Sheet:
                 own[slot] = (position + self.count, merged)
         self.count += other.count
 
-    def style_for(self, tag: str, classes: list[str], ident: str | None) -> Style:
-        """Merge the matching rules; classes and ids are lower-case, as the sheet is."""
+    @staticmethod
+    def _keys(tag: str, classes: list[str], ident: str | None) -> list[_Key]:
         keys = [("t", tag)]
         keys += [("c", c) for c in classes]
         keys += [("tc", f"{tag}.{c}") for c in classes]
         if ident:
             keys += [("i", ident), ("ti", f"{tag}#{ident}")]
+        return list(dict.fromkeys(keys))
+
+    def custom_for(
+        self, tag: str, classes: list[str], ident: str | None
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """The custom properties the matching rules declare on an element, in cascade order:
+        (normal, ``!important``)."""
+        declared: list[tuple[int, int, str, str, bool]] = []
+        for key in self._keys(tag, classes, ident):
+            for position, name, value, important in self._custom.get(key, ()):
+                declared.append((_SPECIFICITY[key[0]], position, name, value, important))
+        declared.sort(key=lambda entry: entry[:2])
+        return (
+            {name: value for _, _, name, value, important in declared if not important},
+            {name: value for _, _, name, value, important in declared if important},
+        )
+
+    def style_for(
+        self, tag: str, classes: list[str], ident: str | None, scope: Scope | None = None
+    ) -> Style:
+        """Merge the matching rules; classes and ids are lower-case, as the sheet is. A rule that
+        reads var() is evaluated here, in ``scope``."""
         flags = Style()
         applicable: list[tuple[int, int, bool, Props]] = []
-        for key in dict.fromkeys(keys):
+        for key in self._keys(tag, classes, ident):
             if key in self._flags:
                 flags = flags.merge(self._flags[key])
                 for (important, _), (position, props) in self._entries[key].items():
                     applicable.append((_SPECIFICITY[key[0]], position, important, props))
+            for position, declarations in self._deferred.get(key, ()):
+                rule = evaluate(declarations, scope)
+                flags = flags.merge(Style(rule.direct, rule.clipped, rule.empty))
+                applicable.append((_SPECIFICITY[key[0]], position, False, rule.normal))
+                applicable.append((_SPECIFICITY[key[0]], position, True, rule.important))
         applicable.sort(key=lambda entry: entry[:2])
         normal = important_props = Props()
         for _, _, important, props in applicable:
@@ -1618,47 +1752,53 @@ class Sheet:
         return Style(flags.direct, flags.clipped, flags.empty, normal, important_props)
 
 
-def _add_rule(
-    sheet: Sheet,
-    prelude: str,
-    body: str,
-    variables: Variables | None,
-    custom: list[tuple[str, str]] | None,
-) -> None:
+_CUSTOM_DECLARATION: Final = re.compile(r"(--[^\s:;{}()]*+)\s*:")
+_PROPERTY_RULE: Final = re.compile(r"@property\s+(--[^\s{]*+)", re.IGNORECASE)
+
+
+def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     prelude = prelude.strip()
-    if not prelude or prelude.startswith("@") or "{" in body:
+    if not prelude:
+        return
+    if prelude.startswith("@") or "{" in body:
+        # not matched to elements: whatever custom property it declares cannot be resolved
+        sheet.blocked.update(_CUSTOM_DECLARATION.findall(body))
+        defined = _PROPERTY_RULE.match(prelude)
+        if defined:
+            sheet.blocked.add(defined.group(1))
         return
     declarations, _ = parse_declarations(body)
-    if custom is not None:
-        custom.extend(custom_properties(declarations))
-    style = evaluate(declarations, variables)
-    if style == Style():
+    custom = [d for d in declarations if d[0].startswith("--")]
+    reading = [d for d in declarations if _uses_variable(d[0], d[1])]
+    style = evaluate([d for d in declarations if d not in reading])
+    if style == Style() and not reading and not custom:
         return
     position = sheet.count
     sheet.count += 1
+    deferred = reading
     for raw in prelude.split(","):
-        match = _SIMPLE_SELECTOR.fullmatch(normalize(raw))
+        selector = normalize(raw)
+        match = _SIMPLE_SELECTOR.fullmatch("html" if selector == ":root" else selector)
         if match is None or not match.group():
+            sheet.blocked.update(name for name, _, _ in custom)
             continue
         tag, kind, name = match.groups()
         if kind is None:
-            sheet.add(("t", str(tag)), style, position)
+            key: _Key = ("t", str(tag))
         elif kind == "#":
-            sheet.add(("ti", f"{tag}#{name}") if tag else ("i", name), style, position)
+            key = ("ti", f"{tag}#{name}") if tag else ("i", name)
         elif tag:
-            sheet.add(("tc", f"{tag}.{name}"), style, position)
+            key = ("tc", f"{tag}.{name}")
         else:
-            sheet.add(("c", name), style, position)
+            key = ("c", name)
+        sheet.add(key, style, position)
+        sheet.add_variables(key, position, deferred, custom)
 
 
-def parse_stylesheet(
-    css: str,
-    variables: Variables | None = None,
-    custom: list[tuple[str, str]] | None = None,
-) -> Sheet:
+def parse_stylesheet(css: str) -> Sheet:
     """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
 
-    ``custom`` collects the custom property declarations seen; ``variables`` resolves ``var()``.
+    The custom properties they declare are blocked: they never resolve.
     """
     sheet = Sheet()
     text, _ = strip_comments(css)
@@ -1683,7 +1823,7 @@ def parse_stylesheet(
                 continue
             block -= 1
             if block == 0:
-                _add_rule(sheet, prelude, text[body_start : match.start()], variables, custom)
+                _add_rule(sheet, prelude, text[body_start : match.start()])
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
@@ -1699,9 +1839,9 @@ __all__ = [
     "Declarations",
     "Flag",
     "Props",
+    "Scope",
     "Sheet",
     "Style",
-    "Variables",
     "blend",
     "custom_properties",
     "empty_size",
@@ -1709,6 +1849,7 @@ __all__ = [
     "first_color",
     "legacy_color",
     "normalize",
+    "normalize_declaration",
     "override",
     "parse_declarations",
     "parse_stylesheet",
