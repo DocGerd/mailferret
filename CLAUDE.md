@@ -64,8 +64,12 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
 - Isolated agent worktrees are auto-removed when the agent stops with no changes; before resuming such an agent, tell it to check/recreate its worktree, or create a named task worktree up front.
 - Scratch worktrees (reviewers): unique path per agent (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
-- Parser/filter fixes: fail closed on unrecognised input (allowlist), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
+- Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
+- Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge; scan findings are batched for one security-reviewer triage on the final head.
 - Automated security-scan findings that arrive mid-task go to the task's current fixer, in the same round.
+- Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one verbatim at once; shepherds also read verdicts from the PR's reviews instead of waiting.
+- A shepherd can act before reading a later message: put merge holds in its brief or as a PR comment, and TaskStop it once its PR merges (a live one keeps acting and can open duplicate PRs).
+- The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
 ## Review gate (PLAN §4)
 - Every module PR gets a fresh-agent review: `/review-module <task> <PR>` runs `mf-reviewer` and `mf-security-reviewer` in parallel.
@@ -74,6 +78,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Reviews are posted as event COMMENT with the verdict (approve/request-changes) on the first body line; GitHub rejects APPROVE from the author account.
 - Threads are for defects only; hardening ideas go in a "For task owners" list in the review body and are collected on issue #14.
 - Re-verify fixes by resuming the same reviewers (SendMessage) on the new head SHA, not fresh ones.
+- Merge on each reviewer's latest verdict, not GitHub's review state: a posted approve is void if that reviewer later reports a reproduced defect.
 - Fixers never merge main into a PR branch: the merge commit makes `gh pr merge --rebase` fail ("can't be rebased"). On a conflict, stop and decide (squash needs the user's OK).
 
 ## PII guard
