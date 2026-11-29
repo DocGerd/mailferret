@@ -221,7 +221,6 @@ HIDDEN_VECTORS = {
     "relative_size_ex": '<span style="font-size:0.01ex">{c}</span>',
     "relative_size_viewport": '<span style="font-size:0.01vw">{c}</span>',
     "relative_size_exponent": '<span style="font-size:1e-3ch">{c}</span>',
-    "relative_size_calc": '<span style="font-size:calc(0.01em)">{c}</span>',
     "relative_size_shorthand": '<span style="font:0.01em/1 a">{c}</span>',
     "mso_hide_screen": '<div style="mso-hide:screen">{c}</div>',
     "noframes": "<noframes>{c}</noframes>",
@@ -265,7 +264,8 @@ HIDDEN_VECTORS = {
     ),
     "fill_unevaluated": '<span style="-webkit-text-fill-color:oklch(1 0 0)">{c}</span>',
     "fill_inherited": (
-        '<div style="-webkit-text-fill-color:#fff;background:#fff"><b style="color:#000">{c}</b></div>'
+        '<div style="-webkit-text-fill-color:#fff;background:#fff">'
+        '<b style="color:#000">{c}</b></div>'
     ),
     "clip_text": '<span style="background:#fff;-webkit-background-clip:text;color:#000">{c}</span>',
     "clip_text_longhand": '<span style="background-clip:text;color:transparent">{c}</span>',
@@ -306,6 +306,72 @@ HIDDEN_VECTORS = {
     "hsl_numbers": '<span style="color:hsl(0 0 100);background:#fff">{c}</span>',
     "colour_overflow": '<span style="color:rgb(1e308% 0 0)">{c}</span>',
     "background_overflow": '<span style="background:rgb(1e308% 0 0);color:#000">{c}</span>',
+    "transform_rotate_x": '<div style="transform:rotateX(90deg)">{c}</div>',
+    "transform_rotate_y": '<div style="transform:rotateY(90deg)">{c}</div>',
+    "transform_rotate3d": '<div style="transform:rotate3d(1,0,0,90deg)">{c}</div>',
+    "transform_skew": '<div style="transform:skewX(90deg)">{c}</div>',
+    "transform_perspective": (
+        '<div style="transform:perspective(1px) translateZ(-1000px)">{c}</div>'
+    ),
+    "transform_matrix3d_w": (
+        '<div style="transform:matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,100)">{c}</div>'
+    ),
+    "transform_compound_scale": '<div style="transform:scale(.2) scale(.2)">{c}</div>',
+    "transform_compound_translate": (
+        '<div style="transform:translateX(-600px) translateX(-600px)">{c}</div>'
+    ),
+    "transform_translate_percent": '<div style="transform:translateX(-100%)">{c}</div>',
+    "rotate_axis": '<div style="rotate:y 90deg">{c}</div>',
+    "zoom_tiny": '<div style="zoom:0.01">{c}</div>',
+    "zoom_percent": '<div style="zoom:1%">{c}</div>',
+    "contain_strict": '<div style="contain:strict">{c}</div>',
+    "contain_paint_empty": '<div style="contain:paint;height:0">{c}</div>',
+    "mask_gradient": ('<div style="mask-image:linear-gradient(transparent,transparent)">{c}</div>'),
+    "mask_webkit": '<div style="-webkit-mask:linear-gradient(transparent,transparent)">{c}</div>',
+    "margin_viewport_width": '<div style="margin-left:-100vw">{c}</div>',
+    "offset_percent_full": '<div style="position:absolute;left:-100%">{c}</div>',
+    "offset_viewport_full": '<div style="position:absolute;left:-300vw">{c}</div>',
+    "text_indent_viewport": '<p style="text-indent:-100vw">{c}</p>',
+    "inset_viewport": '<div style="position:absolute;inset:0 0 0 -100vw">{c}</div>',
+    "translate_viewport": '<div style="translate:-100vw">{c}</div>',
+    "offset_mid_range": '<div style="position:absolute;left:-500px">{c}</div>',
+    "url_backdrop_white_text": '<span style="background:url(x.png);color:#fff">{c}</span>',
+    "url_backdrop_undeclared_text": '<div style="background:url(x.png)">{c}</div>',
+    "url_backdrop_inherited": '<div style="background:url(x.png)"><p><b>{c}</b></p></div>',
+    "url_fallback_matches_text": '<span style="background:#fff url(x.png);color:#fff">{c}</span>',
+    "td_background_attribute": '<td background="https://example.com/b.png">{c}</td>',
+    "gradient_stop_matches_text": (
+        '<span style="background:linear-gradient(#fff,#000);color:#fff">{c}</span>'
+    ),
+    "gradient_stop_matches_default_text": (
+        '<span style="background:linear-gradient(#fff,#000)">{c}</span>'
+    ),
+    "gradient_fallback_matches_text": (
+        '<span style="background:linear-gradient(#000,#111) #fff;color:#fff">{c}</span>'
+    ),
+    "gradient_with_blue": (
+        '<span style="background:linear-gradient(#fff,blue);color:#fff">{c}</span>'
+    ),
+    "gradient_transparent_stop": (
+        '<span style="background:linear-gradient(#fff,transparent);color:#888">{c}</span>'
+    ),
+    "gradient_translucent_stop": (
+        '<span style="background:linear-gradient(#fff,rgba(0,0,0,.5));color:#888">{c}</span>'
+    ),
+    "gradient_with_url": (
+        '<span style="background:linear-gradient(#fff,#fff),url(x.png);color:#888">{c}</span>'
+    ),
+    "gradient_text_translucent": (
+        '<span style="background:linear-gradient(#000,#111);color:rgba(255,255,255,0.5)">{c}</span>'
+    ),
+    "translucent_background_over_gradient": (
+        '<div style="background:linear-gradient(#000,#fff)">'
+        '<b style="background:rgba(0,0,0,0.5);color:#808080">{c}</b></div>'
+    ),
+    "translucent_background_over_url": (
+        '<div style="background:url(x.png)"><b style="background:rgba(0,0,0,0.5)">{c}</b></div>'
+    ),
+    "image_longhand": '<span style="background-image:url(x.png);color:#888">{c}</span>',
     "offscreen": '<span style="position:absolute;left:-9999px">{c}</span>',
     "text_indent": '<p style="text-indent:-5000px">{c}</p>',
     "clipped_box": '<div style="max-height:0;overflow:hidden">{c}</div>',
@@ -684,6 +750,15 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<span style="background-color:#000;background-image:url(x.png);color:#fff">{c}</span>',
+        '<span style="background-image:url(x.png);background-color:#000;color:#fff">{c}</span>',
+        '<span style="background:linear-gradient(#000,#222);color:#fff">{c}</span>',
+        '<span style="background:#222 linear-gradient(#000,#111);color:#fff">{c}</span>',
+        '<span style="dis-o-play:none">{c}</span>',
+        '<span style="x-webkit-transform:scale(0);-webkit-font-size:0">{c}</span>',
+        '<div style="transform:rotate(45deg) translate(10px, 5px)">{c}</div>',
+        '<div style="zoom:1;contain:layout">{c}</div>',
+        '<div style="margin:0 auto;padding:0 100px">{c}</div>',
         '<span style="color:windowtext">{c}</span>',
         '<span style="color:windowtext;background:window">{c}</span>',
         '<span style="color:-webkit-link;background:#fff">{c}</span>',
@@ -695,7 +770,6 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<div style="background:rgba(0,0,0,0.5)"><b style="color:#000">{c}</b></div>',
         '<div style="background:#fff"><b>{c}</b></div>',
         '<div style="background:white;color:inherit">{c}</div>',
-        '<div style="background:url(x.png)">{c}</div>',
         '<div style="background:#000 url(x.png)"><b style="color:#fff">{c}</b></div>',
         '<div style="background:#eee"><p style="color:#333"><span>{c}</span></p></div>',
         '<span style="-webkit-text-fill-color:#000;background:#fff">{c}</span>',
@@ -705,11 +779,9 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<table bgcolor="#ffffff"><tr><td><font color="#333333">{c}</font></td></tr></table>',
         '<span style="background:url(a.png) 0 0 no-repeat, url(b.png) #000;color:#fff">{c}</span>',
         '<span style="position:absolute;left:-50px">{c}</span>',
-        '<span style="position:absolute;left:-10em">{c}</span>',
-        '<span style="position:absolute;left:-100%">{c}</span>',
         '<span style="position:absolute;left:50%">{c}</span>',
-        '<span style="position:absolute;left:calc(50% - 10px)">{c}</span>',
-        '<span style="position:absolute;top:-2cm;left:5in">{c}</span>',
+        '<span style="position:absolute;top:-1cm;left:1in">{c}</span>',
+        '<span style="position:absolute;top:-5em;left:50%">{c}</span>',
         '<div style="margin:0 auto">{c}</div>',
         '<div style="margin:10px 20px 0 -15px">{c}</div>',
         '<div style="margin-left:auto;margin-top:-20px">{c}</div>',
@@ -719,7 +791,6 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<div style="transform:scale(1.5) translateX(10px)">{c}</div>',
         '<div style="transform:scale(0.5)">{c}</div>',
         '<div style="transform:translate(-50%, -50%)">{c}</div>',
-        '<div style="transform:matrix(1,0,0,1,10,10)">{c}</div>',
         '<div style="transform:none">{c}</div>',
         '<div style="scale:1.2;translate:10px 5px;rotate:3deg">{c}</div>',
         '<div style="clip:auto;clip-path:none">{c}</div>',
@@ -748,8 +819,8 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="background:url(x.png) 0 0 / 100% auto repeat-x #000;color:#fff">{c}</span>',
         '<span style="background:url(a.png), url(b.png) #000;color:#fff">{c}</span>',
         '<span style="background:#000 none;color:#fff">{c}</span>',
-        '<span style="background:linear-gradient(to right, #fff, #000);color:#fff">{c}</span>',
-        '<span style="background:-webkit-linear-gradient(top, #fff, #000);color:#fff">{c}</span>',
+        '<span style="background:linear-gradient(to right, #fff, #000);color:#888">{c}</span>',
+        '<span style="background:-webkit-linear-gradient(top, #fff, #000);color:#888">{c}</span>',
         '<table bgcolor="#000"><tr><td><font color="ffffff">{c}</font></td></tr></table>',
         '<table bgcolor="000000"><tr><td><font color="#fff">{c}</font></td></tr></table>',
         '<table bgcolor="transparent"><tr><td><font color="">{c}</font></td></tr></table>',
@@ -786,13 +857,12 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="opacity:calc(1)">{c}</span>',
         '<span style="opacity:50%">{c}</span>',
         '<span style="position:absolute;left:-1e2px">{c}</span>',
-        '<span style="position:absolute;left:calc(1px - 99px)">{c}</span>',
         '<div style="font-size:0"><span style="font-size:12pt">{c}</span></div>',
         '<div style="font-size:0"><span style="font-size:0.2in">{c}</span></div>',
         '<div style="font-size:0"><span style="font-size:initial">{c}</span></div>',
         '<td style="font-size:0"><span style="font-size:12px;font-size:13px">{c}</span></td>',
         '<style>.a{{font-size:12px}}</style><div style="font-size:0"><b class=a>{c}</b></div>',
-        '<td background="https://example.com/b.png" style="color:#fff">{c}</td>',
+        '<td background="https://example.com/b.png" bgcolor="#000" style="color:#fff">{c}</td>',
         "<style>span#x{{font-size:0}}</style><div id=x>{c}</div>",
         "<style>span#x{{visibility:hidden}}</style><b id=x>{c}</b>",
         "<style>#x{{font-size:14px}}span#x{{font-size:0}}</style><div id=x>{c}</div>",
@@ -817,21 +887,19 @@ def test_hidden_vector_is_removed(name: str) -> None:
         "<span class='h v'>{c}</span>",
         "<style>.v{{font-size:14px !important}}.h{{font-size:0}}</style>"
         "<span class='h v'>{c}</span>",
-        '<span style="background:linear-gradient(#fff,#000);color:#fff">{c}</span>',
-        '<span style="background:linear-gradient(#fff,#fff),url(x.png);color:#fff">{c}</span>',
-        '<span style="background:linear-gradient(#fff,blue);color:#fff">{c}</span>',
-        '<span style="background:linear-gradient(#fff,transparent);color:#fff">{c}</span>',
+        '<span style="background:linear-gradient(#fff,#000);color:#888">{c}</span>',
+        '<span style="background:linear-gradient(#fff,blue);color:#333">{c}</span>',
         '<div style="color:#fff"><span style="color:#000">{c}</span></div>',
         '<div style="background:#000">'
         '<span style="background:transparent;color:#fff">{c}</span></div>',
-        '<span style="background:url(x.png);color:#fff">{c}</span>',
+        '<span style="background:#000 url(x.png);color:#fff">{c}</span>',
         '<span style="background:linear-gradient(#000,#111);color:#fff">{c}</span>',
         '<table bgcolor="#000"><tr><td><font color="#fff">{c}</font></td></tr></table>',
         "<dialog open>{c}</dialog>",
         "<style>.f{{color:red}}</style><b class='f'>{c}</b>",
-        "<span style=\"background:url('a;b.png');color:red\">{c}</span>",
-        "<span style=\"background:url( 'x.png' );color:red\">{c}</span>",
-        "<style>.h{{background:url(a.png)}}.k{{display:none}}</style><b class=h>{c}</b>",
+        "<span style=\"background:#fff url('a;b.png');color:red\">{c}</span>",
+        "<span style=\"background:#fff url( 'x.png' );color:red\">{c}</span>",
+        "<style>.h{{background:#fff url(a.png)}}.k{{display:none}}</style><b class=h>{c}</b>",
         "<style>.h{{font-size:0}}</style><b class=h style='font-size:13px !important'>{c}</b>",
         "<style>.h{{font-size:0 !important}}</style>"
         "<b class=h style='font-size:13px !important'>{c}</b>",
@@ -1181,8 +1249,9 @@ FETCH_BAIT = (
     '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0//EN" "http://example.com/x.dtd">'
     "<html><head><link rel='stylesheet' href='https://example.com/a.css'>"
     "<base href='https://example.com/'><style>@import url(https://example.com/b.css);"
-    "body{background:url(https://example.com/bg.png)}</style></head>"
-    "<body background='https://example.com/bg.gif'><img src='https://example.com/p.png' alt='a'>"
+    "body{background:#fff url(https://example.com/bg.png)}</style></head>"
+    "<body background='https://example.com/bg.gif' bgcolor='#ffffff'>"
+    "<img src='https://example.com/p.png' alt='a'>"
     "<iframe src='https://example.com/f'></iframe><object data='https://example.com/o'></object>"
     "<a href='https://example.com/l'>l</a><video poster='https://example.com/v.png'></video>"
     "<?xml-stylesheet href='https://example.com/s.xsl'?><svg><image href='https://example.com/i'/>"
@@ -1435,7 +1504,7 @@ def test_fuzz_constant_math_hides_exactly_below_the_thresholds(expr: tuple[str, 
     size = html_to_text(f'<span style="font-size:calc({text})">{CANARY}</span>')
     assert (size.text == "") == (value <= 4 / 3)
     offset = html_to_text(f'<span style="position:absolute;left:calc({text})">{CANARY}</span>')
-    assert (offset.text == "") == (abs(value) >= 1000)
+    assert offset.text == ""  # a function is not a near offset, whatever it evaluates to
 
 
 _FUNCTION_NAMES = st.one_of(
@@ -1768,7 +1837,7 @@ def test_quote_inside_an_unquoted_url_fails_closed_inline() -> None:
     result = html_to_text(f"<p>a</p><span style='background:url(a\"b)'>{CANARY}</span>")
     assert result.text == "a"
     assert NOTE_HIDDEN in result.notes
-    quoted = html_to_text(f"<span style='background:url(\"a.png\")'>{CANARY}</span>")
+    quoted = html_to_text(f"<span style='background:#fff url(\"a.png\")'>{CANARY}</span>")
     assert quoted.text == CANARY
     assert NOTE_HIDDEN not in quoted.notes
 
