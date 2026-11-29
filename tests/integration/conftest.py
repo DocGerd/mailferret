@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from _pytest.nodeid import NodeId
 
 from mailferret.imap import build_context
 from tests.fixtures.corpus import Fixture, committed
@@ -52,7 +51,8 @@ def pytest_collection_modifyitems(
         # pytest 9.2 reads the node id from `_id`; xdist 3.8 writes the group suffix to `_nodeid`.
         for item in integration:
             if not item.nodeid.endswith(f"@{GREENMAIL_GROUP}"):
-                item._id = NodeId.parse(f"{item.nodeid}@{GREENMAIL_GROUP}")  # type: ignore[attr-defined]
+                item._id = type(item._id).parse(f"{item.nodeid}@{GREENMAIL_GROUP}")  # type: ignore[attr-defined]
+            assert item.nodeid.endswith(f"@{GREENMAIL_GROUP}"), item.nodeid
 
 
 def _unavailable(reason: str) -> None:
@@ -111,7 +111,11 @@ def seed(account: str, messages: list[Fixture], ca_file: Path) -> None:
 
 
 @pytest.fixture(scope="session")
-def greenmail(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Greenmail]:
+def greenmail(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Greenmail]:
+    if os.environ.get("PYTEST_XDIST_WORKER") and not request.config.getoption("loadgroup", False):
+        pytest.fail("the GreenMail container needs `--dist loadgroup` under xdist")
     if shutil.which("docker") is None:
         _unavailable("docker CLI not available")
     probe = subprocess.run(
