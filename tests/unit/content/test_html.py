@@ -81,6 +81,62 @@ HIDDEN_VECTORS = {
     "transparent": '<span style="color:transparent">{c}</span>',
     "alpha_zero": '<span style="color:rgba(0,0,0,0)">{c}</span>',
     "font_attr": '<table bgcolor="#fff"><tr><td><font color="#FFFFFF">{c}</font></td></tr></table>',
+    "hsl_comma": '<span style="color:hsl(0,0%,100%);background:#fff">{c}</span>',
+    "hsl_modern": '<span style="color:hsl(0 0% 100% / 1);background:white">{c}</span>',
+    "hsl_angle_unit": '<span style="color:hsl(0.5turn 100% 50%);background:#0ff">{c}</span>',
+    "hsl_percent_alpha": '<span style="color:hsla(0,0%,0%,0%)">{c}</span>',
+    "hwb_white": '<span style="color:hwb(0 100% 0%);background:#fff">{c}</span>',
+    "hwb_black": '<span style="color:hwb(90 0% 100%);background:#000">{c}</span>',
+    "named_late": '<span style="color:navy;background:#000080">{c}</span>',
+    "named_ivory": '<span style="color:ivory;background:#fffff0">{c}</span>',
+    "named_grey_spelling": '<span style="color:lightgrey;background:#d3d3d3">{c}</span>',
+    "named_both": '<span style="color:snow;background:snow">{c}</span>',
+    "rgb_over_range": '<span style="color:rgb(999,999,999);background:#fff">{c}</span>',
+    "rgb_percent_half": '<span style="color:rgb(50%,50%,50%);background:#808080">{c}</span>',
+    "rgb_tiny_alpha": '<span style="color:rgba(0,0,0,0.001)">{c}</span>',
+    "rgb_percent_alpha_zero": '<span style="color:rgb(0 0 0 / 0%)">{c}</span>',
+    "color_unevaluated_oklch": '<span style="color:oklch(1 0 0);background:#fff">{c}</span>',
+    "color_unevaluated_lab": '<span style="color:lab(100 0 0)">{c}</span>',
+    "color_function": '<span style="color:color(srgb 1 1 1)">{c}</span>',
+    "color_mix": '<span style="color:color-mix(in srgb, white, white)">{c}</span>',
+    "color_light_dark": '<span style="color:light-dark(#fff, #fff);background:#fff">{c}</span>',
+    "color_system": '<span style="color:Canvas;background:white">{c}</span>',
+    "color_relative": '<span style="color:rgb(from white r g b);background:#fff">{c}</span>',
+    "color_malformed_hex": '<span style="color:#fffff;background:#fff">{c}</span>',
+    "color_garbage": '<span style="color:notacolor">{c}</span>',
+    "color_calc_channel": '<span style="color:rgb(calc(255) 255 255);background:#fff">{c}</span>',
+    "color_variable": '<span style="--w:#fff;color:var(--w);background:#fff">{c}</span>',
+    "color_variable_unresolved": '<span style="color:var(--x)">{c}</span>',
+    "background_variable": '<span style="background:var(--b, #000);color:#000">{c}</span>',
+    "background_unevaluated": '<span style="background:oklch(0 0 0);color:#000">{c}</span>',
+    "background_color_unevaluated": (
+        '<span style="background-color:color-mix(in srgb, #000, #000);color:#000">{c}</span>'
+    ),
+    "background_shorthand_unknown_token": (
+        '<span style="background:#fff foo(1);color:#fff">{c}</span>'
+    ),
+    "background_currentcolor": '<span style="background:currentcolor">{c}</span>',
+    "background_gradient_unevaluated": (
+        '<span style="background:linear-gradient(oklch(1 0 0),oklch(1 0 0));color:#fff">{c}</span>'
+    ),
+    "background_gradient_variable": (
+        '<span style="background:linear-gradient(var(--a),#fff);color:#fff">{c}</span>'
+    ),
+    "color_unevaluated_in_sheet": "<style>.h{{color:oklch(1 0 0)}}</style><b class=h>{c}</b>",
+    "color_unevaluated_important": '<span style="color:oklch(1 0 0) !important">{c}</span>',
+    "color_unevaluated_after_known": '<span style="color:#000;color:oklch(1 0 0)">{c}</span>',
+    "legacy_hashless": (
+        '<table bgcolor="ffffff"><tr><td><font color="ffffff">{c}</font></td></tr></table>'
+    ),
+    "legacy_garbage": (
+        '<table bgcolor="#c00000"><tr><td><font color="chucknorris">{c}</font></td></tr></table>'
+    ),
+    "legacy_named": (
+        '<table bgcolor="Navy"><tr><td><font color="#000080">{c}</font></td></tr></table>'
+    ),
+    "legacy_css_name_in_attribute": (
+        '<table bgcolor="#fffff0"><tr><td><font color="ivory">{c}</font></td></tr></table>'
+    ),
     "offscreen": '<span style="position:absolute;left:-9999px">{c}</span>',
     "text_indent": '<p style="text-indent:-5000px">{c}</p>',
     "clipped_box": '<div style="max-height:0;overflow:hidden">{c}</div>',
@@ -458,6 +514,24 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<span style="color:hsl(0 0% 0%);background:#fff">{c}</span>',
+        '<span style="color:hsl(0,0%,100%);background:#000">{c}</span>',
+        '<span style="color:hwb(0 0% 100%);background:#fff">{c}</span>',
+        '<span style="color:navy;background:#fff">{c}</span>',
+        '<span style="color:rgb(0 0 0 / 50%);background:#fff">{c}</span>',
+        '<span style="color:rgb(100% 0% 0%);background:white">{c}</span>',
+        '<span style="color:inherit;background:inherit">{c}</span>',
+        '<span style="color:currentcolor;background:initial">{c}</span>',
+        '<span style="color:initial;background:unset">{c}</span>',
+        '<span style="background:#000 url(x.png) no-repeat center / cover;color:#fff">{c}</span>',
+        '<span style="background:url(x.png) 0 0 / 100% auto repeat-x #000;color:#fff">{c}</span>',
+        '<span style="background:url(a.png), url(b.png) #000;color:#fff">{c}</span>',
+        '<span style="background:#000 none;color:#fff">{c}</span>',
+        '<span style="background:linear-gradient(to right, #fff, #000);color:#fff">{c}</span>',
+        '<span style="background:-webkit-linear-gradient(top, #fff, #000);color:#fff">{c}</span>',
+        '<table bgcolor="#000"><tr><td><font color="ffffff">{c}</font></td></tr></table>',
+        '<table bgcolor="000000"><tr><td><font color="#fff">{c}</font></td></tr></table>',
+        '<table bgcolor="transparent"><tr><td><font color="">{c}</font></td></tr></table>',
         '<span style="display:block;opacity:1">{c}</span>',
         '<div style="max-height:0">{c}</div>',
         "<style>.h{{display:none}}</style><span class='shown'>{c}</span>",
@@ -475,9 +549,7 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:calc(12px)">{c}</span>',
         '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
         '<span style="font-size:calc(min(0px, 1%) * -1)">{c}</span>',
-        '<span style="color:var(--x)">{c}</span>',
         '<span style="padding:var(--x);margin:var(--m)">{c}</span>',
-        '<span style="background:var(--b, #000);color:#000">{c}</span>',
         '<span style="--font-size:0;--opacity:0;font-size:12px">{c}</span>',
         '<span style="padding-left:env(safe-area-inset-left)">{c}</span>',
         '<span style="font-size:calc(1em+2px)">{c}</span>',
@@ -554,6 +626,22 @@ def test_hidden_vector_is_removed(name: str) -> None:
 def test_visible_content_is_kept(visible: str) -> None:
     html = visible.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY)
     assert _text(html) == CANARY
+
+
+@pytest.mark.parametrize(
+    ("body", "shown"),
+    [
+        ('<body text="#ffffff" bgcolor="#ffffff">{c}</body>', False),
+        ('<body text="ffffff" bgcolor="white">{c}</body>', False),
+        ('<body text="#ffffff" bgcolor="#000000">{c}</body>', True),
+        ('<body text="#000000" bgcolor="#ffffff">{c}</body>', True),
+        ('<body text="#ffffff">{c}</body>', False),
+    ],
+)
+def test_body_text_attribute_is_a_text_colour(body: str, shown: bool) -> None:
+    result = _text(f"<html>{body.replace('{c}', CANARY)}</html>")
+    assert (result == CANARY) is shown
+    assert shown or result == ""
 
 
 def test_hidden_removal_keeps_tail_text() -> None:

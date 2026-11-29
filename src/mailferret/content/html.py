@@ -21,14 +21,15 @@ from lxml import etree
 
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
+    CURRENT,
+    UNKNOWN,
     ColorValue,
     Flag,
     Props,
     Sheet,
     Style,
     evaluate,
-    first_color,
-    normalize,
+    legacy_color,
     parse_declarations,
     parse_stylesheet,
 )
@@ -231,11 +232,17 @@ _ENTER, _EXIT, _TAIL = 0, 1, 2
 
 
 def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
-    """Text colour equal to the background; white on an unset background counts as white."""
-    if color == "transparent":
+    """Text colour equal to the background; white on an unset background counts as white.
+
+    A colour that was declared but not evaluated fails closed, as does a backdrop that is
+    ``currentcolor`` or not evaluated while the text colour is declared.
+    """
+    if color in ("transparent", UNKNOWN) or background == CURRENT:
         return True
     if not isinstance(color, tuple):
         return False
+    if background == UNKNOWN:
+        return True
     return color == (255, 255, 255) if background is None else color == background
 
 
@@ -284,12 +291,14 @@ class _Walk:
 
 
 def _attribute_style(el: Any) -> Style:
-    """Presentation attributes (``bgcolor``, ``<font color>``), weaker than any CSS."""
+    """Presentation attributes (``bgcolor``, ``<font color>``, ``<body text>``), weaker than CSS."""
     attrs = el.attrib
-    background = first_color(normalize(attrs.get("bgcolor", ""))) if "bgcolor" in attrs else None
+    background = legacy_color(attrs.get("bgcolor", "")) if "bgcolor" in attrs else None
     color = None
     if el.tag == "font" and "color" in attrs:
-        color = first_color(normalize(attrs.get("color", "")))
+        color = legacy_color(attrs.get("color", ""))
+    elif el.tag == "body" and "text" in attrs:
+        color = legacy_color(attrs.get("text", ""))
     return Style(
         normal=Props(
             color=color, background=background, image=bool(attrs.get("background", "").strip())
