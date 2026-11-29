@@ -74,9 +74,11 @@ def test_an_unusable_answer_falls_back_to_the_headers_and_says_so(
 
 def test_a_thread_of_one_candidate_sends_no_thread_command(run_thread: Run) -> None:
     box = build_thread_box(mail(1, A), mail(2, D))
+    box.matches = lambda uid, line: uid == 1
     box.answer = ["* THREAD (1)\r\n", OK]
     got = run_thread(box, 1)
-    assert uids(got) == [1]
+    assert uids(got) == [1] and got.method == "headers" and got.total == 1
+    assert box.searches and box.threads == []
 
 
 def test_the_thread_command_covers_at_most_l16_candidates(run_thread: Run) -> None:
@@ -106,6 +108,11 @@ def test_the_walk_survives_nesting_that_would_exhaust_recursion() -> None:
         deep = (deep,)
     assert flatten((deep,), {1, 2}, 1) is None
     assert flatten(((1,) + ((),) * 10,), {1}, 1) is None
+
+
+def test_a_wrapper_list_and_its_nested_threads_fit_the_budget() -> None:
+    assert flatten((((1,), (2,)), ((3,), (4,))), {1, 2, 3, 4}, 1) == {1: None, 2: None}
+    assert flatten(((1, (2, (3,)), (4,)),), {1, 2, 3, 4}, 4) == {1: None, 2: 1, 3: 2, 4: 1}
 
 
 def test_the_walk_keeps_only_distinct_candidates() -> None:

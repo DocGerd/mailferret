@@ -12,6 +12,7 @@ from mailferret.limits import Limits
 from mailferret.query import Deadline, QueryError, get_thread
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
+from tests.unit.query.message_box import Stored
 from tests.unit.query.thread_box import (
     CHAIN,
     A,
@@ -117,7 +118,8 @@ def test_an_id_outside_the_strict_shape_is_never_sent_or_linked(
     box = build_thread_box(mail(1, A, refs=f"{bad} {B}"), mail(2, B))
     got = run_headers(box, 1)
     assert uids(got) == [1, 2]
-    assert "malformed" in kinds(got)
+    assert got.truncated
+    assert "malformed" in kinds(got) or any(n.limit == "L-23" for n in got.notes)
     assert bad not in "\n".join(server.wire)
 
 
@@ -253,3 +255,32 @@ def test_headers_of_every_message_at_l05_stay_within_a_memory_budget(run_headers
         tracemalloc.stop()
     assert peak < 64 * 1024 * 1024
     assert len(got.messages) == 39
+
+
+def _with_header(stored: Stored, extra: bytes) -> Stored:
+    stored.header = extra + stored.header
+    return stored
+
+
+def test_an_id_over_l23_on_a_message_other_than_the_anchor_is_noted_and_truncates(
+    run_headers: Run,
+) -> None:
+    long = "<" + "x" * 300 + "@example.com>"
+    box = build_thread_box(mail(1, A), mail(2, long, refs=A), mail(3, C, refs=long))
+    got = run_headers(box, 1)
+    assert uids(got) == [1, 2] and got.truncated
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-23" for n in got.notes)
+
+
+def test_an_id_of_a_bad_shape_on_another_message_is_noted_and_truncates(run_headers: Run) -> None:
+    box = build_thread_box(mail(1, A), mail(2, B, refs=A), mail(3, C, refs='<q"r@example.com>'))
+    got = run_headers(box, 1)
+    assert uids(got) == [1, 2] and got.truncated and "malformed" in kinds(got)
+
+
+def test_header_values_past_l30_are_noted_and_truncate(run_headers: Run) -> None:
+    lines = "".join(f"References: <v{i}@example.com>\r\n" for i in range(20)).encode()
+    box = build_thread_box(mail(1, A), _with_header(mail(2, B, refs=A), lines))
+    got = run_headers(box, 1, Limits(max_header_values=16))
+    assert got.truncated
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-30" for n in got.notes)

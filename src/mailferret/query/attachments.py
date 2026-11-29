@@ -1,12 +1,14 @@
 """``list_attachments`` and ``get_attachment_text``: metadata first, text only on request (R§3).
 
 Both read the same BODYSTRUCTURE as ``get_message`` and pick attachments the same way, so a
-section means the same part in all three tools. A section comes from the model: it is matched
-against the parsed structure and only the structure's own string is sent to the server. The size
-is checked before any download (`L-08`), the one FETCH is ``BODY.PEEK`` of that part with the
-literal cap enforced on read, and extraction runs in its own try block, a PDF in the worker
-(`L-09`, `L-10`). Nothing here sets ``\\Seen``. Text and names in the results are mail-derived
-(untrusted).
+section means the same part in all three tools. Unlike ``get_message`` they do not fall back to
+the whole message when the structure is unusable: that is noted (listing) or a server error.
+
+A section comes from the model: it is matched against the parsed structure and only the
+structure's own string is sent to the server. The size is checked before any download (`L-08`),
+the one FETCH is ``BODY.PEEK`` of that part with the literal cap enforced on read, and extraction
+runs in its own try block, a PDF in the worker (`L-09`, `L-10`). Nothing here sets ``\\Seen``.
+Text and names in the results are mail-derived (untrusted).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from mailferret.query.folders import OpenFolder, open_message_folder
 from mailferret.query.message_text import Notes, render_part
 
 STRUCTURE_ITEMS: Final = ["RFC822.SIZE", "BODYSTRUCTURE"]
-_SECTION: Final = re.compile(r"[1-9][0-9]{0,5}(?:\.[1-9][0-9]{0,5}){0,15}")
+_NUMBER: Final = re.compile(r"[1-9][0-9]{0,5}")
 _HTML: Final = "text/html"
 
 
@@ -63,6 +65,14 @@ class AttachmentText:
     text: str | None
     truncated: bool
     notes: tuple[Note, ...]
+
+
+def _is_section(section: object, limits: Limits) -> bool:
+    """A dotted path of at most `L-06` positive numbers: what a BODYSTRUCTURE section can be."""
+    if type(section) is not str:
+        return False
+    numbers = section.split(".")
+    return len(numbers) <= limits.max_mime_depth and all(_NUMBER.fullmatch(n) for n in numbers)
 
 
 def _structure(session: ReadOnlySession, uid: int, limits: Limits) -> MimeTree | None:
@@ -187,7 +197,7 @@ def get_attachment_text(
     """
     limits = limits or Limits()
     deadline = deadline or Deadline.from_limits(limits)
-    if type(section) is not str or not _SECTION.fullmatch(section):
+    if not _is_section(section, limits):
         raise QueryError("invalid_input", detail="section")
     if max_chars is not None and (type(max_chars) is not int or max_chars < 1):
         raise QueryError("invalid_input", detail="max_chars")
