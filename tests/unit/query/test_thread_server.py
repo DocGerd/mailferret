@@ -124,3 +124,15 @@ def test_the_walk_keeps_only_distinct_candidates() -> None:
     assert flatten(((1, True),), {1, 2}, 1) is None
     assert flatten("x", {1}, 1) is None
     assert flatten(((2,),), {1, 2}, 1) is None
+
+
+@pytest.mark.parametrize("anchor", [2, 3, 4])
+def test_the_server_is_asked_about_the_same_candidates_from_every_anchor(
+    run_thread: Run, anchor: int
+) -> None:
+    gone = "<gone@example.com>"
+    box = build_thread_box(mail(2, B, refs=gone), mail(3, C, refs=gone), mail(4, D, reply=C))
+    box.answer = ["* THREAD (2 3 4)\r\n", OK]
+    got = run_thread(box, anchor)
+    assert got.method == "thread" and uids(got) == [2, 3, 4] and not got.truncated
+    assert box.threads[0].endswith("UID 2,3,4")
