@@ -259,9 +259,10 @@ def test_opacity_and_offsets_accept_exponents_and_math() -> None:
         "opacity:calc(0)",
         "left:-1e9px",
         "left:calc(-9999px)",
+        "left:1e9px",
     ):
         assert evaluate(parse_declarations(css)[0]).hidden, css
-    for css in ("opacity:1", "opacity:1e-1", "opacity:calc(1)", "left:-1e2px", "left:1e9px"):
+    for css in ("opacity:1", "opacity:1e-1", "opacity:calc(1)", "left:-1e2px", "left:1e2px"):
         assert not evaluate(parse_declarations(css)[0]).hidden, css
 
 
@@ -408,6 +409,13 @@ HIDING_DECLARATIONS = [
     "clip-path:{v}",
     "left:{v}",
     "margin-left:{v}",
+    "margin:{v} auto",
+    "inset:{v}",
+    "translate:{v}",
+    "transform:{v}",
+    "scale:{v}",
+    "clip:{v}",
+    "content-visibility:{v}",
     "text-indent:{v}",
     "overflow:{v};height:0",
     "overflow:hidden;height:{v}",
@@ -434,7 +442,6 @@ def test_any_variable_read_in_a_hiding_property_hides(declaration: str, read: st
         "background:var(--x)",
         "background-color:var(--x, #fff)",
         "padding:var(--x)",
-        "margin:var(--x)",
         "border-color:var(--x)",
         "line-height:var(--x)",
         "font-family:var(--x)",
@@ -736,3 +743,150 @@ def test_the_named_colour_table_is_complete() -> None:
 )
 def test_legacy_attribute_colours(value: str, expected: ColorValue) -> None:
     assert legacy_color(value) == expected
+
+
+def _direct(css: str) -> bool:
+    return evaluate(parse_declarations(css)[0]).direct
+
+
+@pytest.mark.parametrize(
+    ("css", "hides"),
+    [
+        ("left:-999px", False),
+        ("left:-1000px", True),
+        ("left:999px", False),
+        ("left:1000px", True),
+        ("left:-751pt", True),
+        ("left:-740pt", False),
+        ("left:-26.5cm", True),
+        ("left:-26cm", False),
+        ("left:-62em", False),
+        ("left:-63rem", True),
+        ("left:-312%", False),
+        ("left:-313%", True),
+        ("left:-312vw", False),
+        ("left:-313vh", True),
+        ("left:-313svmin", True),
+        ("left:-313foo", True),
+        ("left:-312foo", False),
+        ("left:auto", False),
+        ("left:0", False),
+        ("margin:0 auto", False),
+        ("margin:0 0 0 -1000px", True),
+        ("margin:1em 1000px", True),
+        ("inset:-1000px 0", True),
+        ("translate:0 -1000px", True),
+        ("text-indent:-1000px hanging", True),
+        ("left:calc(-312%)", False),
+        ("left:calc(-313%)", True),
+        ("left:calc(-100% - 1000px)", True),
+        ("left:calc(50% - 10px)", False),
+        ("left:calc(1000px)", True),
+        ("left:calc(999px)", False),
+        ("left:min(1000px, 1px)", False),
+        ("left:max(1000px, 1px)", True),
+        ("left:min(-1000px, 1px)", True),
+        ("left:calc(-99vw * 99)", True),
+        ("margin-left:calc(1px * infinity)", True),
+        ("mso-hide:screen", True),
+        ("mso-hide:none", False),
+        ("clip:auto", False),
+        ("clip:rect(0,0,0,0)", True),
+        ("clip-path:none", False),
+        ("clip-path:inset(0)", True),
+        ("clip-path:circle(50%)", True),
+        ("content-visibility:hidden", True),
+        ("content-visibility:auto", False),
+        ("transform:none", False),
+        ("transform:rotate(90deg) skewX(10deg) perspective(10px)", False),
+        ("transform:scale(0.083)", True),
+        ("transform:scale(0.09)", False),
+        ("transform:scale(-1)", False),
+        ("transform:scale(1, 0)", True),
+        ("transform:scale(0%)", True),
+        ("transform:scale(50%)", False),
+        ("transform:scale(1px)", True),
+        ("transform:translateZ(-9999px)", False),
+        ("transform:translateX(-1000px)", True),
+        ("transform:translate(-50%, -50%)", False),
+        ("transform:translate(0, calc(-100% - 1000px))", True),
+        ("transform:matrix(1,0,0,1,0,-1000)", True),
+        ("transform:matrix(1,0,0,1,0,-999)", False),
+        ("transform:matrix(0.5,0,0,0.5,0,0)", False),
+        ("transform:matrix(1,1,1,1,0,0)", True),
+        ("transform:matrix(1,0,0,1,0)", True),
+        ("transform:scale(var(--s))", True),
+        ("transform:made-up(1)", True),
+        ("-webkit-transform:scale(0)", True),
+        ("-ms-transform:translateX(-9999px)", True),
+        ("-moz-opacity:0", True),
+        ("scale:none", False),
+        ("scale:0.5 0.5", False),
+        ("scale:1 0", True),
+    ],
+)
+def test_offsets_transforms_and_clipping(css: str, hides: bool) -> None:
+    assert _direct(css) is hides
+
+
+@pytest.mark.parametrize(
+    ("css", "empty"),
+    [
+        ("height:0", True),
+        ("height:0%", True),
+        ("height:5%", False),
+        ("height:1px", True),
+        ("height:1pt", True),
+        ("height:1.5px", False),
+        ("height:0.05em", True),
+        ("height:0.1em", False),
+        ("height:calc(1px)", True),
+        ("height:calc(2px)", False),
+        ("block-size:0", True),
+        ("max-inline-size:0.5px", True),
+        ("width:auto", False),
+    ],
+)
+def test_a_box_under_one_point_is_empty(css: str, empty: bool) -> None:
+    assert evaluate(parse_declarations(css)[0]).empty is empty
+
+
+@pytest.mark.parametrize(
+    ("value", "clips"),
+    [
+        ("hidden", True),
+        ("clip", True),
+        ("scroll", True),
+        ("auto", True),
+        ("overlay", True),
+        ("inherit", True),
+        ("bogus", True),
+        ("visible hidden", True),
+        ("visible", False),
+        ("initial", False),
+        ("unset", False),
+    ],
+)
+def test_only_a_visible_overflow_does_not_clip(value: str, clips: bool) -> None:
+    assert evaluate(parse_declarations(f"overflow:{value}")[0]).clipped is clips
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0.05em", Flag.ON),
+        ("0.05rem", Flag.ON),
+        ("0.05ex", Flag.ON),
+        ("1%", Flag.ON),
+        ("0.01vw", Flag.ON),
+        ("0.05cqw", Flag.ON),
+        ("calc(0.05em)", Flag.ON),
+        ("0.1em", Flag.INHERIT),
+        ("80%", Flag.INHERIT),
+        ("1rem", Flag.INHERIT),
+        ("1vw", Flag.INHERIT),
+        ("1foo", Flag.INHERIT),
+    ],
+)
+def test_a_tiny_relative_font_size_hides(value: str, expected: Flag) -> None:
+    assert _tiny(f"font-size:{value}") is expected
