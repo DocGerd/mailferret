@@ -451,6 +451,13 @@ HIDDEN_VECTORS = {
     "translucent_background_over_url_fallback": (
         '<div style="background:rgba(0,0,0,0.5) url(x.png)"><b style="color:#7f7f7f">{c}</b></div>'
     ),
+    "image_adds_white": (
+        '<span style="background:url(x.png), linear-gradient(#000,#111);color:#fff">{c}</span>'
+    ),
+    "image_over_images_over_gradient": (
+        '<span style="background:url(a.png), url(b.png), linear-gradient(#000,#111);'
+        'color:#fff">{c}</span>'
+    ),
     "gradient_clear_over_url": (
         '<span style="background:linear-gradient(transparent,#000),url(x.png);'
         'color:#fff">{c}</span>'
@@ -958,6 +965,10 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<span style="background:linear-gradient(#000,#111), url(x.png);color:#fff">{c}</span>',
+        '<span style="background:linear-gradient(rgba(0,0,0,.5), rgba(0,0,0,.5)), url(hero.jpg);'
+        'color:#fff">{c}</span>',
+        '<span style="background:url(a.png), url(b.png) #000;color:#fff">{c}</span>',
         '<div style="margin-left:108pt"><div style="margin-left:36pt"><p>{c}</p></div></div>',
         '<p style="margin:0in 0in 0in 1.5in;margin-right:.5in">{c}</p>',
         '<blockquote style="margin-left:450pt">{c}</blockquote>',

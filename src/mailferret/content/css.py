@@ -1483,9 +1483,13 @@ def _background(name: str, value: str) -> tuple[ColorValue, list[Backdrop | None
 
 
 def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorValue:
-    """The backdrop a colour layer and the images above it together paint. A ``url()`` is never
-    fetched: it shows what is under it, or white when nothing is. A declared colour still counts
-    under a gradient, which is the c8a05be rule (the fallback is what shows without it)."""
+    """The backdrop a colour layer and the images above it together paint.
+
+    A ``url()`` is never fetched: it paints nothing, white, or what is under it, so it adds
+    white to the colours below it. Only a declared opaque colour directly under it is what
+    shows, and a colour under a gradient still counts (the c8a05be fallback rule). Nothing
+    below it at all leaves white alone.
+    """
     if color == UNKNOWN or images == UNKNOWN:
         return UNKNOWN
     if isinstance(color, str) and color != "transparent":
@@ -1494,11 +1498,17 @@ def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorVal
         return color
     bottom = _backdrop_of(color)
     painted = bottom
+    colour_only = True  # nothing but url() images above the declared colour so far
     for layer in images:
         if layer is not None:
             painted = over(layer, painted)
+            colour_only = False
         elif not painted.opaque and not painted.overlays:
             painted = Backdrop(opaque=frozenset({WHITE}))
+            colour_only = False
+        elif not (colour_only and bottom.opaque and not bottom.overlays and not bottom.clear):
+            painted = Backdrop(painted.opaque | {WHITE}, painted.overlays, painted.clear)
+            colour_only = False
     return _simplified(
         Backdrop(painted.opaque | bottom.opaque, painted.overlays | bottom.overlays, painted.clear)
     )
