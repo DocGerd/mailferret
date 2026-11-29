@@ -28,7 +28,7 @@ from mailferret.content.html import (
     strip_body_text,
 )
 from mailferret.content.invisible import strip_format, strip_invisible
-from mailferret.limits import Limits
+from mailferret.limits import MAX_VAR_CUSTOM_PROPERTIES, Limits
 from tests.fixtures import corpus
 from tests.unit.content.timing import assert_scales_linearly
 
@@ -288,7 +288,8 @@ HIDDEN_VECTORS = {
     "svg_translate_far": '<svg><text transform="translate(10000, 0)">{c}</text></svg>',
     "svg_translate_space": '<svg><text transform="translate(500)">{c}</text></svg>',
     "svg_scale_tiny": '<svg><text transform="scale(0.1)">{c}</text></svg>',
-    "svg_rotate_axis": '<svg><text transform="rotate(5 10 10)">{c}</text></svg>',
+    "svg_rotate_far_centre": '<svg><text transform="rotate(5 10000 0)">{c}</text></svg>',
+    "svg_rotate_unitless_centre_pair": '<svg><text transform="rotate(5 10)">{c}</text></svg>',
     "svg_text_node": "<svg>{c}</svg>",
     "svg_group_text": "<svg><g>{c}</g></svg>",
     "svg_gradient_text": "<svg><lineargradient>{c}</lineargradient></svg>",
@@ -508,11 +509,11 @@ HIDDEN_VECTORS = {
     "td_background_white_text": (
         '<td background="https://example.com/b.png" style="color:#fff">{c}</td>'
     ),
-    "margin_side_forward": '<div style="margin-left:150px">{c}</div>',
+    "margin_side_forward": '<div style="margin-left:601px">{c}</div>',
     "margin_side_viewport": '<div style="margin-left:100vw">{c}</div>',
     "indent_viewport": '<p style="text-indent:100vw">{c}</p>',
-    "margin_single_value": '<div style="margin:150px">{c}</div>',
-    "margin_horizontal_component": '<div style="margin:0 0 0 150px">{c}</div>',
+    "margin_single_value": '<div style="margin:601px">{c}</div>',
+    "margin_horizontal_component": '<div style="margin:0 0 0 601px">{c}</div>',
     "inset_percent": '<div style="position:absolute;right:100%">{c}</div>',
     "inset_viewport_width": '<div style="position:absolute;left:100vw">{c}</div>',
     "inset_viewport_height": '<div style="position:absolute;bottom:100vh">{c}</div>',
@@ -957,6 +958,11 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        '<div style="margin-left:108pt"><div style="margin-left:36pt"><p>{c}</p></div></div>',
+        '<p style="margin:0in 0in 0in 1.5in;margin-right:.5in">{c}</p>',
+        '<blockquote style="margin-left:450pt">{c}</blockquote>',
+        '<div style="transform:translateZ(0)">{c}</div>',
+        '<svg><text transform="rotate(5 10 10)">{c}</text></svg>',
         '<div style="background:#000"><span style="background:linear-gradient(transparent,'
         'transparent);color:#fff">{c}</span></div>',
         '<div style="background:#000"><span style="background:linear-gradient('
@@ -1432,6 +1438,43 @@ def test_variable_resolution_is_linear_at_the_part_limit(own: bool) -> None:
     started = time.perf_counter()
     convert(full)
     assert time.perf_counter() - started < 20  # the flood took minutes before the memo and caps
+
+
+def _custom_property_flood(properties: int) -> str:
+    """Many elements that each declare many custom properties and read one of them."""
+    declared = "".join(f"--p{i}:13px;" for i in range(400))
+    return f'<b style="{declared}font-size:var(--p0)">{CANARY}</b>' * (properties // 400)
+
+
+def test_tracking_custom_properties_is_linear_at_the_part_limit() -> None:
+    def convert(n: int) -> None:
+        html_to_text(_custom_property_flood(n))
+
+    full = Limits().max_part_bytes // len("--p0:13px;")
+    assert_scales_linearly(convert, full // 8, full // 2)
+    started = time.perf_counter()
+    convert(full)
+    assert time.perf_counter() - started < 20
+
+
+def test_past_the_custom_property_limit_no_variable_resolves() -> None:
+    within = _custom_property_flood(MAX_VAR_CUSTOM_PROPERTIES // 2)
+    past = _custom_property_flood(MAX_VAR_CUSTOM_PROPERTIES * 2)
+    assert html_to_text(within).text.count(CANARY) == len(within.split("</b>")) - 1
+    assert html_to_text(past).text.count(CANARY) < len(past.split("</b>")) - 1
+
+
+def test_a_deep_nest_of_scopes_resolves_in_linear_time() -> None:
+    def convert(n: int) -> None:
+        html_to_text('<div style="--a:13px">' * n + f'<b style="font-size:var(--a)">{CANARY}</b>')
+
+    assert (
+        html_to_text(
+            '<div style="--a:13px">' * 40 + f"<b style='font-size:var(--a)'>{CANARY}</b>"
+        ).text
+        == CANARY
+    )
+    assert_scales_linearly(convert, 100, 400)
 
 
 def test_the_flood_is_hidden_not_resolved() -> None:

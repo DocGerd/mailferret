@@ -436,7 +436,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         rule_normal, rule_important = walk.sheet.custom_for(tag, classes, ident)
         inline_normal, inline_important = custom_properties(declarations)
         scope = scope.child({**rule_normal, **inline_normal, **rule_important, **inline_important})
-    style = style.merge(walk.sheet.style_for(tag, classes, ident, scope))
+    style = style.merge(walk.sheet.style_for(tag, classes, ident))
     if declarations:
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
@@ -652,7 +652,7 @@ def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
     stack: list[tuple[int, Any, _State]] = [
-        (_ENTER, root, _State(scope=Scope.root(frozenset(sheet.blocked))))
+        (_ENTER, root, _State(scope=Scope.root(frozenset(sheet.blocked), sheet.tracked)))
     ]
     while stack and not walk.writer.full:
         kind, el, state = stack.pop()
@@ -668,7 +668,8 @@ def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
 def _collect_sheet(root: Any) -> Sheet:
     sheet = Sheet()
     for style in root.iter("style"):
-        sheet.update(parse_stylesheet(style.text or ""))
+        sheet.update(parse_stylesheet(style.text or "", resolve=False))
+    sheet.resolve()
     return sheet
 
 
