@@ -4,11 +4,15 @@ import tracemalloc
 
 import pytest
 
+from mailferret.content import css as css_module
 from mailferret.content.css import (
+    CURRENT,
+    UNKNOWN,
     ColorValue,
     Flag,
     Style,
     evaluate,
+    legacy_color,
     override,
     parse_declarations,
     parse_stylesheet,
@@ -526,3 +530,209 @@ def test_a_long_token_needs_no_regex_stack(name: str) -> None:
     finally:
         tracemalloc.stop()
     assert peak < 16 * len(css), (len(css), peak)
+
+
+def _text_color(value: str) -> ColorValue:
+    return evaluate(parse_declarations(f"color:{value}")[0]).color
+
+
+def _backdrop(value: str, name: str = "background") -> ColorValue:
+    return evaluate(parse_declarations(f"{name}:{value}")[0]).background
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("#fff", (255, 255, 255)),
+        ("#FFFF", (255, 255, 255)),
+        ("#ffffff00", "transparent"),
+        ("#fff0", "transparent"),
+        ("rgb(300,300,300)", (255, 255, 255)),
+        ("rgb(-5 0 0)", (0, 0, 0)),
+        ("rgb(50%,50%,50%)", (128, 128, 128)),
+        ("rgb(127.5 0 0)", (128, 0, 0)),
+        ("rgb(1e2 0 0)", (100, 0, 0)),
+        ("rgb(none 0 0)", (0, 0, 0)),
+        ("rgba(0,0,0,0.001)", "transparent"),
+        ("rgb(0 0 0 / 0.1%)", "transparent"),
+        ("rgb(0 0 0 / 0.5)", (0, 0, 0)),
+        ("hsl(0,0%,100%)", (255, 255, 255)),
+        ("hsl(0 0% 100% / 0)", "transparent"),
+        ("hsl(120deg 100% 50%)", (0, 255, 0)),
+        ("hsl(0.5turn 100% 50%)", (0, 255, 255)),
+        ("hsl(200grad 100% 50%)", (0, 255, 255)),
+        ("hsl(3.14159265rad 100% 50%)", (0, 255, 255)),
+        ("hsl(480 100% 50%)", (0, 255, 0)),
+        ("hsl(-240 100% 50%)", (0, 255, 0)),
+        ("hsl(0 100 50)", (255, 0, 0)),
+        ("hsl(0 -50% 50%)", (128, 128, 128)),
+        ("hsl(0 100% 150%)", (255, 255, 255)),
+        ("hsla(240,100%,50%,1)", (0, 0, 255)),
+        ("hwb(0 100% 0%)", (255, 255, 255)),
+        ("hwb(0 0% 100%)", (0, 0, 0)),
+        ("hwb(120 0% 0%)", (0, 255, 0)),
+        ("hwb(0 50% 50%)", (128, 128, 128)),
+        ("hwb(0 0% 0% / 0)", "transparent"),
+        ("navy", (0, 0, 128)),
+        ("rebeccapurple", (102, 51, 153)),
+        ("transparent", "transparent"),
+    ],
+)
+def test_color_values(value: str, expected: ColorValue) -> None:
+    assert _text_color(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "oklch(1 0 0)",
+        "oklab(1 0 0)",
+        "lab(100 0 0)",
+        "lch(100 0 0)",
+        "color(srgb 1 1 1)",
+        "color-mix(in srgb, white, black)",
+        "light-dark(#fff, #000)",
+        "rgb(from white r g b)",
+        "hsl(from white h s l)",
+        "canvas",
+        "canvastext",
+        "highlight",
+        "windowtext",
+        "-webkit-link",
+        "notacolor",
+        "#ff",
+        "#fffff",
+        "#fffffff",
+        "#ggg",
+        "rgb(1 2)",
+        "rgb(1 2 3 4)",
+        "rgb(1,2,3 / 0.5)",
+        "rgb(1 2 3 /)",
+        "rgb(,1,2,3)",
+        "rgb(1,2,3,)",
+        "rgb(calc(255) 0 0)",
+        "rgb(1px 2 3)",
+        "rgb(var(--r) 0 0)",
+        "hsl(0 0% 0% / 1 / 2)",
+        "hsl(1foo 0% 0%)",
+        "hsl(1e999 0% 0%)",
+        "hwb(0 0%)",
+        "var(--x)",
+        "env(x)",
+        "fff",
+        "red blue",
+    ],
+)
+def test_an_unevaluated_color_is_unknown_never_undeclared(value: str) -> None:
+    assert _text_color(value) == UNKNOWN
+    assert _backdrop(value, "background-color") == UNKNOWN
+
+
+@pytest.mark.parametrize("value", ["inherit", "initial", "unset", "revert", "revert-layer"])
+def test_reset_keywords_leave_the_color_undeclared(value: str) -> None:
+    assert _text_color(value) is None
+    assert _backdrop(value, "background-color") is None
+
+
+def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop() -> None:
+    assert _text_color("currentcolor") is None
+    assert _backdrop("currentcolor") == CURRENT
+    assert _backdrop("currentcolor", "background-color") == CURRENT
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("#fff url(x.png) no-repeat", (255, 255, 255)),
+        ("#000 url(x.png) no-repeat center / cover", (0, 0, 0)),
+        ("url(x.png) 0 0 / 100% auto repeat-x #123456", (0x12, 0x34, 0x56)),
+        ("url(a.png), url(b.png) #000", (0, 0, 0)),
+        ("url( 'a b.png' ) fixed border-box padding-box #000", (0, 0, 0)),
+        ("calc(1px + 2px) 50% #000", (0, 0, 0)),
+        ("none #000", (0, 0, 0)),
+        ("none", None),
+        ("initial", None),
+        ("inherit", None),
+        ("url(x.png)", "image"),
+        ("transparent", None),
+        ("oklch(0 0 0)", UNKNOWN),
+        ("#000 oklch(0 0 0)", UNKNOWN),
+        ("#000 foo", UNKNOWN),
+        ("#000 foo(1)", UNKNOWN),
+        ("url(x.png) var(--c)", UNKNOWN),
+        ("var(--b, #000)", UNKNOWN),
+        ("canvas", UNKNOWN),
+        ("linear-gradient(oklch(1 0 0), #fff)", UNKNOWN),
+        ("linear-gradient(var(--a), #fff)", UNKNOWN),
+        ("linear-gradient(currentcolor, #fff)", UNKNOWN),
+        ("linear-gradient(to right, #fff, #fff)", (255, 255, 255)),
+        ("-webkit-linear-gradient(top, #fff, #fff)", (255, 255, 255)),
+        ("linear-gradient(45deg, #fff 0%, #fff 100%)", (255, 255, 255)),
+        ("linear-gradient(#fff, transparent)", "image"),
+    ],
+)
+def test_background_shorthand_tokens(value: str, expected: ColorValue) -> None:
+    assert _backdrop(value) == expected
+
+
+def test_a_variable_in_a_colour_property_is_unknown() -> None:
+    assert evaluate(parse_declarations("--w:#fff;color:var(--w)")[0]).color == UNKNOWN
+    assert evaluate(parse_declarations("background:var(--b)")[0]).background == UNKNOWN
+    assert evaluate(parse_declarations("background-color:env(x, #000)")[0]).background == UNKNOWN
+
+
+def test_an_unknown_colour_replaces_an_earlier_known_one() -> None:
+    assert _text_color("#000;color:oklch(1 0 0)") == UNKNOWN
+    assert _text_color("oklch(1 0 0);color:#000") == (0, 0, 0)
+
+
+def test_the_named_colour_table_is_complete() -> None:
+    table = css_module._NAMED_COLORS
+    assert len(table) == 148
+    assert all(len(rgb) == 3 and all(0 <= c <= 255 for c in rgb) for rgb in table.values())
+    gray = [name for name in table if "gray" in name]
+    assert len(gray) == 7
+    for name in gray:
+        assert table[name] == table[name.replace("gray", "grey")]
+    assert table["aqua"] == table["cyan"]
+    assert table["fuchsia"] == table["magenta"]
+    for name, rgb in {
+        "black": (0, 0, 0),
+        "white": (255, 255, 255),
+        "red": (255, 0, 0),
+        "lime": (0, 255, 0),
+        "blue": (0, 0, 255),
+        "green": (0, 128, 0),
+        "gray": (128, 128, 128),
+        "silver": (192, 192, 192),
+        "orange": (255, 165, 0),
+        "rebeccapurple": (102, 51, 153),
+        "yellowgreen": (154, 205, 50),
+    }.items():
+        assert table[name] == rgb
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("ffffff", (255, 255, 255)),
+        ("#FFF", (255, 255, 255)),
+        ("  #ffffff  ", (255, 255, 255)),
+        ("NAVY", (0, 0, 128)),
+        ("chucknorris", (192, 0, 0)),
+        ("#abc", (170, 187, 204)),
+        ("#abcd", (0xAB, 0xCD, 0x00)),
+        ("abcdef", (0xAB, 0xCD, 0xEF)),
+        ("f", (15, 0, 0)),
+        ("#12345678", (0x12, 0x45, 0x78)),
+        ("zzz", (0, 0, 0)),
+        ("rgb(255,255,255)", (0, 80, 37)),
+        ("a\U0001f600", (10, 0, 0)),
+        ("transparent", None),
+        ("TRANSPARENT", None),
+        ("", None),
+        (" \t ", None),
+    ],
+)
+def test_legacy_attribute_colours(value: str, expected: ColorValue) -> None:
+    assert legacy_color(value) == expected
