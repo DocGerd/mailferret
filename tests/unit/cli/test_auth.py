@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from collections.abc import Callable
@@ -55,6 +56,7 @@ def test_two_different_entries_store_nothing(
         ({}, False),
         ({"CLAUDECODE": "1"}, True),
         ({"CLAUDE_CODE_CHILD_SESSION": "1"}, True),
+        ({"CLAUDE_CODE_CHILD_SESSION": ""}, True),
         ({"CLAUDECODE": "1", "CLAUDE_CODE_CHILD_SESSION": "1"}, True),
         ({"CLAUDECODE": "0"}, False),
     ],
@@ -124,12 +126,60 @@ def test_a_value_that_does_not_read_back_keeps_the_markers(env: Env, tty: Tty) -
     assert markers.blocked(KEY) == "rejected"
 
 
-def test_retry_clears_the_markers_and_asks_for_no_secret(env: Env) -> None:
+def test_retry_clears_the_markers_after_a_tty_confirmation(env: Env, tty: Tty) -> None:
+    tty(True)
     markers = AuthMarkers(env.data_dir)
     markers.record_rejected(KEY)
-    assert env.run("auth", "retry", "work").exit_code == 0
+    assert env.run("auth", "retry", "work", input="y\n").exit_code == 0
     assert markers.blocked(KEY) is None
     assert env.prompts == []
+
+
+def test_retry_declined_keeps_the_markers(env: Env, tty: Tty) -> None:
+    tty(True)
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    assert env.run("auth", "retry", "work", input="n\n").exit_code != 0
+    assert markers.blocked(KEY) == "rejected"
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"CLAUDECODE": "1"},
+        {"CLAUDE_CODE_CHILD_SESSION": "1"},
+        {"CLAUDE_CODE_CHILD_SESSION": ""},
+    ],
+)
+def test_retry_is_refused_under_the_agent_variables(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch, variables: dict[str, str]
+) -> None:
+    tty(True)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    assert env.run("auth", "retry", "work", input="y\n").exit_code != 0
+    assert markers.blocked(KEY) == "rejected"
+
+
+def test_retry_is_refused_without_a_tty(env: Env, tty: Tty) -> None:
+    tty(False)
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    assert env.run("auth", "retry", "work", input="y\n").exit_code != 0
+    assert markers.blocked(KEY) == "rejected"
+
+
+def test_retry_does_not_report_success_while_a_marker_stays(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(True)
+    monkeypatch.setattr(AuthMarkers, "clear", lambda self, key: None)
+    AuthMarkers(env.data_dir).record_rejected(KEY)
+    result = env.run("auth", "retry", "work", input="y\n")
+    assert result.exit_code != 0
+    assert "Cleared" not in result.output
 
 
 def test_an_unknown_account_is_refused_without_prompting(env: Env, tty: Tty) -> None:
@@ -154,11 +204,26 @@ def _command_config(get: str, set_: str | None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def test_a_command_account_without_set_is_refused_before_the_prompt(env: Env, tty: Tty) -> None:
-    tty(True)
-    env.config.write_text(_command_config("pass", None), encoding="utf-8")
-    assert env.run("auth", "set", "work", memory=False).exit_code != 0
+def test_a_get_only_command_account_is_bound_once_its_secret_reads(env: Env, tty: Tty) -> None:
+    tty(False)
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    result = env.run("auth", "set", "work", "--stdin", input="ignored\n", memory=False)
+    assert result.exit_code == 0, result.output
+    assert check_binding(env.data_dir, KEY)
+    assert markers.blocked(KEY) is None
     assert env.prompts == []
+
+
+def test_a_get_only_command_account_whose_secret_is_refused_stays_unbound(
+    env: Env, tty: Tty
+) -> None:
+    tty(False)
+    env.config.write_text(_command_config("", None), encoding="utf-8")
+    result = env.run("auth", "set", "work", "--stdin", input="x\n", memory=False)
+    assert result.exit_code != 0
+    assert not check_binding(env.data_dir, KEY)
 
 
 def test_a_command_account_writes_its_binding_and_round_trips(
@@ -186,3 +251,40 @@ def test_a_command_that_never_reads_stdin_is_not_counted_as_stored(env: Env, tty
     result = env.run("auth", "set", "work", "--stdin", input=PASSWORD, memory=False)
     assert result.exit_code != 0
     assert PASSWORD not in result.output
+    assert not check_binding(env.data_dir, KEY)
+
+
+@pytest.mark.parametrize("answer", ["", "a\x00b", "x" * 4096])
+def test_the_tty_path_refuses_what_a_get_would_refuse(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    tty(True)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": answer)
+    assert env.run("auth", "set", "work").exit_code != 0
+    assert env.backend._store == {}
+
+
+class _Recording(io.BytesIO):
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.asked: list[int] = []
+
+    def read(self, size: int | None = -1) -> bytes:
+        self.asked.append(-1 if size is None else size)
+        return super().read(size)
+
+
+def test_stdin_is_read_with_a_bound(env: Env, tty: Tty) -> None:
+    tty(False)
+    stream = _Recording(b"x" * 100_000)
+    result = env.run("auth", "set", "work", "--stdin", input=stream)
+    assert result.exit_code != 0
+    assert stream.asked and all(0 <= n <= 4097 for n in stream.asked)
+    assert stream.tell() <= 4097
+
+
+def test_stdin_at_the_l22_boundary(env: Env, tty: Tty) -> None:
+    tty(False)
+    assert env.run("auth", "set", "work", "--stdin", input=b"x" * 4096).exit_code != 0
+    assert env.backend._store == {}
+    assert env.run("auth", "set", "work", "--stdin", input=b"x" * 4095 + b"\n").exit_code == 0

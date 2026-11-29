@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import imaplib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -32,7 +32,40 @@ def fake(tls_material: TlsMaterial) -> Iterator[FakeImapServer]:
         yield srv
 
 
-def test_serve_refuses_to_connect_when_an_imaplib_hook_is_missing(
+HOOKS = ["_new_tag", "send", "_command", "read", "readline", "_command_complete", "_log"]
+
+
+def _reshaped(self: Any, extra: object) -> None:  # pragma: no cover - never called
+    raise AssertionError
+
+
+def _remove(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(imaplib.IMAP4, name)
+
+
+def _reshape(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(imaplib.IMAP4, name, _reshaped)
+
+
+def _maxline_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(imaplib, "_MAXLINE")
+
+
+def _maxline_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(imaplib, "_MAXLINE", "1")
+
+
+BREAKS = [
+    *[pytest.param(partial(_remove, n), id=f"remove-{n}") for n in HOOKS],
+    *[pytest.param(partial(_reshape, n), id=f"reshape-{n}") for n in HOOKS],
+    pytest.param(_maxline_missing, id="maxline-missing"),
+    pytest.param(_maxline_text, id="maxline-not-int"),
+]
+
+
+@pytest.mark.parametrize("break_hook", BREAKS)
+def test_serve_refuses_to_connect_when_a_hook_is_missing_or_reshaped(
+    break_hook: Callable[[pytest.MonkeyPatch], None],
     fake: FakeImapServer,
     tls_material: TlsMaterial,
     tmp_path: Path,
@@ -56,7 +89,7 @@ def test_serve_refuses_to_connect_when_an_imaplib_hook_is_missing(
             backend_factory=lambda *_: backend,
         ),
     )
-    monkeypatch.delattr(imaplib.IMAP4, "_new_tag")
+    break_hook(monkeypatch)
     outcome: list[tuple[bool, str]] = []
 
     class _Server:
@@ -77,5 +110,6 @@ def test_serve_refuses_to_connect_when_an_imaplib_hook_is_missing(
     result = CliRunner().invoke(main, ["serve", "--config", str(config)])
     assert result.exit_code == 0, result.output
     assert outcome and outcome[0][0]
+    assert "hooks are unavailable" in outcome[0][1]
     assert fake.connections == 0
     assert not any(c.verb in {"LOGIN", "AUTHENTICATE"} for c in fake.commands)
