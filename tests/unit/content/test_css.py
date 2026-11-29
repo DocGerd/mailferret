@@ -371,6 +371,107 @@ def test_opacity_and_offsets_accept_exponents_and_math() -> None:
         assert not evaluate(parse_declarations(css)[0]).hidden, css
 
 
+@pytest.mark.parametrize(
+    "css",
+    [
+        "left:-100cm",
+        "left:-11in",
+        "left:-63em",
+        "left:-100%",
+        "left:-100vw",
+        "left:-100dvh",
+        "left:-100vmin",
+        "left:-100cqw",
+        "left:-200ch",
+        "left:-200ex",
+        "left:-60lh",
+        "left:-9999",
+        "left:-1zz",
+        "left:1zz",
+        "left:calc(-100vw)",
+        "left:calc(-50% - 600px)",
+        "left:calc(0px 1px)",
+        "right:9999px",
+        "bottom:100vh",
+        "margin-top:-9999px",
+        "margin:-9999px 0 0 0",
+        "margin:0 -9999px",
+        "margin:0 0 0 -9999px",
+        "margin:0 0 0 0 -9999px",
+        "inset:-9999px",
+        "inset:0 9999px 0 0",
+        "inset-inline-start:9999px",
+        "margin-block-start:-9999px",
+        "text-indent:-9999px hanging",
+        "text-indent:each-line -100%",
+    ],
+)
+def test_offsets_in_any_unit_and_direction_hide(css: str) -> None:
+    assert _style(css).hidden
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        "left:-99%",
+        "left:-62em",
+        "left:1e9px",
+        "right:-9999px",
+        "top:9999px",
+        "margin:0 -9999px 0 0",
+        "margin:0 0 -9999px 0",
+        "margin:0 auto",
+        "inset:auto",
+        "text-indent:2em",
+        "left:calc(50% - 10px)",
+    ],
+)
+def test_ordinary_offsets_do_not_hide(css: str) -> None:
+    assert not _style(css).hidden
+
+
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ("font-size:0.01em", Flag.ON),
+        ("font-size:0.05rem", Flag.ON),
+        ("font-size:1%", Flag.ON),
+        ("font-size:0.1vw", Flag.ON),
+        ("font-size:0.1ch", Flag.ON),
+        ("font-size:0.5", Flag.ON),
+        ("font-size:calc(0.01em)", Flag.ON),
+        ("font-size:calc(1% + 0px)", Flag.ON),
+        ("font:0.01em a", Flag.ON),
+        ("font-size:0.1em", Flag.INHERIT),
+        ("font-size:50%", Flag.INHERIT),
+        ("font-size:1vw", Flag.INHERIT),
+        ("font-size:0.01zz", Flag.INHERIT),
+    ],
+)
+def test_tiny_relative_font_sizes_hide_but_never_clear(css: str, expected: Flag) -> None:
+    assert _tiny(css) is expected
+
+
+@pytest.mark.parametrize(
+    ("css", "hidden"),
+    [
+        ("overflow:hidden;height:1px", True),
+        ("overflow:hidden;max-height:0.05em", True),
+        ("overflow:hidden;width:0.1%", True),
+        ("overflow:hidden;height:1zz", True),
+        ("overflow:hidden;height:calc(1px 2px)", True),
+        ("overflow:hidden;text-indent:100%", True),
+        ("overflow:hidden;white-space:nowrap;text-indent:9999px", True),
+        ("overflow:hidden;height:2em", False),
+        ("overflow:hidden;height:auto", False),
+        ("height:1px", False),
+        ("text-indent:100%", False),
+    ],
+)
+def test_text_that_cannot_fit_a_clipping_box_hides(css: str, hidden: bool) -> None:
+    assert _style(css).hidden is hidden
+
+
 UNIMPLEMENTED = [
     "round(0.4px,1px)",
     "abs(0px)",
@@ -476,8 +577,8 @@ def test_non_finite_results_fail_closed_even_where_they_are_not_small() -> None:
 def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
     # min() with an unknown only bounds the value from above: later arithmetic must not treat
     # the bound as the value, or readable text is hidden.
-    assert _tiny("font-size:calc(min(0px, 1%) * -1)") is Flag.INHERIT
-    assert _tiny("font-size:calc(1px - min(0px, 1%))") is Flag.INHERIT
+    assert _tiny("font-size:calc(min(0px, 1zz) * -1)") is Flag.INHERIT
+    assert _tiny("font-size:calc(1px - min(0px, 1zz))") is Flag.INHERIT
     assert _tiny("font-size:calc(1em + 2px)") is Flag.INHERIT
     assert _tiny("font-size:calc(1em * 0 + 12px)") is Flag.INHERIT
 
@@ -514,6 +615,9 @@ HIDING_DECLARATIONS = [
     "clip-path:{v}",
     "left:{v}",
     "margin-left:{v}",
+    "margin:{v}",
+    "inset:{v}",
+    "right:{v}",
     "text-indent:{v}",
     "overflow:{v};height:0",
     "overflow:hidden;height:{v}",
@@ -540,7 +644,7 @@ def test_any_variable_read_in_a_hiding_property_hides(declaration: str, read: st
         "background:var(--x)",
         "background-color:var(--x, #fff)",
         "padding:var(--x)",
-        "margin:var(--x)",
+        "margin-right:var(--x)",
         "border-color:var(--x)",
         "line-height:var(--x)",
         "font-family:var(--x)",

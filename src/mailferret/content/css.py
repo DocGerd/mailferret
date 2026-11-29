@@ -6,6 +6,9 @@ understood: ``display``, ``visibility``, ``opacity``, font size, text and backgr
 clipping, off-screen positioning, plus single tag, class, id or ``tag.class`` rules from
 stylesheets. Everything else is ignored.
 
+Lengths in any unit are compared with the hiding thresholds at an assumed em and box size; an
+unknown unit or expression in a hiding property fails closed.
+
 Colours: hex, ``rgb()``, ``hsl()`` and ``hwb()`` in the legacy and modern syntax, the named and
 the common system colours, with alpha. Any other colour value is "unknown" and hides the text: a
 browser would drop it or paint a colour this module cannot compare.
@@ -32,6 +35,7 @@ from __future__ import annotations
 import enum
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -137,11 +141,37 @@ _ABSOLUTE_UNITS: Final = {
     "q": 96 / 101.6,
 }
 _TINY_PX: Final = 4 / 3  # one point
-_EM_PX: Final = 16.0  # an em, for the off-screen and zero-box checks only
+# Assumed sizes, so relative lengths can be compared with the thresholds: an em, and the box
+# (containing block or viewport) that percentages and viewport units divide.
+_EM_PX: Final = 16.0
+_BOX_PX: Final = 1000.0
+_FONT_UNITS: Final = {  # in em
+    **dict.fromkeys(("em", "rem", "ic", "ric"), 1.0),
+    **dict.fromkeys(("ex", "rex", "ch", "rch"), 0.5),
+    **dict.fromkeys(("cap", "rcap"), 0.7),
+    **dict.fromkeys(("lh", "rlh"), 1.2),
+}
+_BOX_UNIT: Final = re.compile(r"%|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max)")
 _ALPHA_STEP: Final = 1 / 255
-_OFFSET_PROPERTIES: Final = frozenset(
-    {"left", "right", "top", "bottom", "text-indent", "margin-left"}
-)
+# The side an offset moves the box off-screen to: -1 left or up, 1 right or down, 0 either
+# (logical properties depend on the writing mode). Content far right or down can be scrolled to.
+_OFFSETS: Final = {
+    **dict.fromkeys(("left", "top", "margin-left", "margin-top", "text-indent"), -1),
+    **dict.fromkeys(("right", "bottom"), 1),
+    **dict.fromkeys(
+        (
+            f"{kind}-{axis}{end}"
+            for kind in ("inset", "margin")
+            for axis in ("inline", "block")
+            for end in ("", "-start", "-end")
+        ),
+        0,
+    ),
+}
+# Shorthands: the side of each of top, right, bottom and left; None never moves the box.
+_SHORTHAND_OFFSETS: Final = {"margin": (-1, None, None, -1), "inset": (-1, 1, 1, -1)}
+_SHORTHAND_INDEX: Final = ((0, 0, 0, 0), (0, 1, 0, 1), (0, 1, 2, 1), (0, 1, 2, 3))
+_OFFSET_PROPERTIES: Final = frozenset({*_OFFSETS, *_SHORTHAND_OFFSETS})
 _SIZE_PROPERTIES: Final = frozenset({"height", "max-height", "width", "max-width"})
 _CLIPPING: Final = frozenset({"hidden", "clip"})
 
@@ -384,6 +414,29 @@ def _tiny(number: float, unit: str) -> bool:
     return number * _ABSOLUTE_UNITS[unit] <= _TINY_PX
 
 
+def _length_px(number: float, unit: str, percent: float = _BOX_PX / 100) -> float | None:
+    """A length in px, relative units at the assumed sizes; ``None`` for an unknown unit.
+
+    A bare number is px, as in quirks mode.
+    """
+    if unit == "" or unit in _ABSOLUTE_UNITS:
+        return number * _ABSOLUTE_UNITS.get(unit, 1.0)
+    if unit in _FONT_UNITS:
+        return number * _FONT_UNITS[unit] * _EM_PX
+    if _BOX_UNIT.fullmatch(unit):
+        return number * (percent if unit == "%" else _BOX_PX / 100)
+    return None
+
+
+def _font_px(number: float, unit: str) -> float | None:
+    """A font size in px; a percentage is of the parent's size."""
+    return _length_px(number, unit, _EM_PX / 100)
+
+
+def _opacity_unit(number: float, unit: str) -> float | None:
+    return number / 100 if unit == "%" else None
+
+
 def _with_alpha(rgb: tuple[int, int, int], alpha: float) -> Color | str:
     if not alpha >= _ALPHA_STEP:  # also NaN
         return "transparent"
@@ -595,6 +648,7 @@ _CONSTANTS: Final = {
 _MAX_MATH_DEPTH: Final = 24
 _DEEP: Final = float("-inf")  # fails closed: below every hiding threshold
 _Token = tuple[str, str, str]  # kind (num, fn, op, word), text, unit
+_Unit = Callable[[float, str], float | None]
 _Val = tuple[float | None, bool]  # a value or upper bound (None: unknown), and whether exact
 _UNKNOWN: Final[_Val] = (None, False)
 
@@ -645,16 +699,15 @@ def _nonfinite(value: _Val) -> bool:
 class _MathParser:
     """Evaluates ``calc()``, ``min()``, ``max()`` and ``clamp()`` over constants only.
 
-    ``%`` (unless ``percent`` gives its scale) and ``em``/``rem`` (unless ``em`` is given) are
-    unknown. ``min()`` and ``clamp()`` still give an upper bound, which is all the hiding checks
-    need. Any other function fails closed.
+    ``unit`` converts a dimension; one it does not know is unknown. ``min()`` and ``clamp()``
+    still give an upper bound, which is all the hiding checks need. Any other function fails
+    closed.
     """
 
-    def __init__(self, tokens: list[_Token], em: float | None, percent: float | None) -> None:
+    def __init__(self, tokens: list[_Token], unit: _Unit) -> None:
         self.tokens = tokens
         self.index = 0
-        self.em = em
-        self.percent = percent
+        self.unit = unit
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -742,12 +795,9 @@ class _MathParser:
             raise _Bail from None
         if unit == "":
             return number, True
-        if unit in _ABSOLUTE_UNITS:
-            return number * _ABSOLUTE_UNITS[unit], True
-        if unit in ("em", "rem") and self.em is not None:
-            return number * self.em, True
-        if unit == "%" and self.percent is not None:
-            return number * self.percent, True
+        converted = self.unit(number, unit)
+        if converted is not None:
+            return converted, True
         return (0.0, True) if number == 0 else _UNKNOWN
 
     def _call(self, name: str, depth: int) -> _Val:
@@ -778,7 +828,7 @@ class _MathParser:
         return _UNKNOWN
 
 
-def _math_value(value: str, em: float | None, percent: float | None = None) -> float | None:
+def _math_value(value: str, unit: _Unit) -> float | None:
     """The value (or an upper bound) of a constant math function, ``None`` if not understood.
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
@@ -792,7 +842,7 @@ def _math_value(value: str, em: float | None, percent: float | None = None) -> f
     tokens = _math_tokens(value)
     if tokens is None:
         return None
-    parser = _MathParser(tokens, em, percent)
+    parser = _MathParser(tokens, unit)
     try:
         result = parser.total(0)
     except _FailClosed:
@@ -809,7 +859,7 @@ _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+
 
 def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size."""
-    constant = _math_value(value, None)
+    constant = _math_value(value, _font_px)
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
     number = _number(value)
@@ -821,7 +871,8 @@ def _size_flag(value: str) -> Flag:
             if _tiny(size, unit):
                 return Flag.ON
             return Flag.OFF if _STRICT_LENGTH.fullmatch(value.lstrip("+")) else Flag.INHERIT
-        return Flag.INHERIT
+        px = _font_px(size, unit)
+        return Flag.ON if px is not None and px <= _TINY_PX else Flag.INHERIT
     return Flag.OFF if value in _SIZE_KEYWORDS else Flag.INHERIT
 
 
@@ -871,12 +922,38 @@ def _visibility(value: str) -> Flag:
     return Flag.OFF if value in ("visible", "initial") else Flag.INHERIT
 
 
-def _off_screen(value: str) -> bool:
-    parsed = _number(value)
-    if parsed is None:
-        constant = _math_value(value, _EM_PX)
-        return constant is not None and constant <= -_FAR
-    return parsed[0] <= -_FAR and parsed[1] in ("", "px", "pt", "em", "rem")
+def _length(value: str) -> float | None:
+    """One length token in px; NaN for a number or function not understood, ``None`` otherwise."""
+    number = _number(value)
+    if number is not None:
+        px = _length_px(*number)
+        return math.nan if px is None else px
+    if _function_name(value) is None:
+        return None
+    constant = _math_value(value, _length_px)
+    return constant if constant is not None and math.isfinite(constant) else math.nan
+
+
+def _beyond(px: float | None, side: int | None) -> bool:
+    """Whether an offset of ``px`` moves the box off-screen to ``side``; NaN fails closed."""
+    if px is None or side is None:
+        return False
+    if math.isnan(px):
+        return True
+    if side == 0:
+        return abs(px) >= _FAR
+    return px * side >= _FAR
+
+
+def _off_screen(name: str, value: str) -> bool:
+    tokens = _tokens(value)
+    if name not in _SHORTHAND_OFFSETS:
+        return any(_beyond(_length(token), _OFFSETS[name]) for token in tokens)
+    if len(tokens) > 4:
+        return any(_beyond(_length(token), 0) for token in tokens)
+    sides = _SHORTHAND_OFFSETS[name]
+    indices = _SHORTHAND_INDEX[len(tokens) - 1] if tokens else ()
+    return any(_beyond(_length(tokens[i]), side) for i, side in zip(indices, sides, strict=False))
 
 
 def _transparent(value: str) -> bool:
@@ -884,16 +961,14 @@ def _transparent(value: str) -> bool:
     number = _number(value)
     if number is not None:
         return number[0] / (100 if number[1] == "%" else 1) < _ALPHA_STEP
-    constant = _math_value(value, None, 0.01)
+    constant = _math_value(value, _opacity_unit)
     return constant is not None and constant < _ALPHA_STEP
 
 
 def _empty_size(value: str) -> bool:
-    number = _number(value)
-    if number is not None:
-        return number[0] <= 0
-    constant = _math_value(value, _EM_PX)
-    return constant is not None and constant <= 0
+    """Whether a box size is too small to show a line of text; NaN fails closed."""
+    px = _length(value)
+    return px is not None and not px > _TINY_PX
 
 
 def _hides(name: str, value: str) -> bool:
@@ -907,7 +982,7 @@ def _hides(name: str, value: str) -> bool:
     if name == "mso-hide":
         return value == "all"
     if name in _OFFSET_PROPERTIES:
-        return _off_screen(value)
+        return _off_screen(name, value)
     return name == "clip-path" and value.replace(" ", "").startswith("inset(100%")
 
 
@@ -1124,6 +1199,8 @@ def evaluate(declarations: Declarations) -> Style:
             )
         elif name in _SIZE_PROPERTIES:
             empty = empty or _empty_size(value)
+        if name == "text-indent":  # indented out of a clipping box (positive, so not off-screen)
+            empty = empty or any(_beyond(_length(token), 1) for token in _tokens(value))
     return Style(
         direct,
         clipped,
