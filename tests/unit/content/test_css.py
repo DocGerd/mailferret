@@ -831,6 +831,16 @@ OFFSET_PROPERTIES = [
 ]
 
 
+VERTICAL_MARGINS = [
+    "margin-top",
+    "margin-bottom",
+    "margin-block",
+    "margin-block-start",
+    "margin-block-end",
+]
+TIGHT_PROPERTIES = [n for n in OFFSET_PROPERTIES if n not in VERTICAL_MARGINS and n != "translate"]
+
+
 @pytest.mark.parametrize("name", OFFSET_PROPERTIES)
 @pytest.mark.parametrize("unit", ["px", "pt", "pc", "in", "cm", "mm", "q", "em", "rem"])
 @pytest.mark.parametrize("sign", ["-", ""])
@@ -842,7 +852,7 @@ def test_a_far_absolute_offset_hides_on_every_side_in_either_direction(
     assert _direct(f"{name}:{sign}1e-9px 1e9{unit}") or sign == "-"
 
 
-@pytest.mark.parametrize("name", [n for n in OFFSET_PROPERTIES if n.startswith("margin")])
+@pytest.mark.parametrize("name", VERTICAL_MARGINS)
 @pytest.mark.parametrize(
     ("value", "hides"),
     [
@@ -866,11 +876,11 @@ def test_a_far_absolute_offset_hides_on_every_side_in_either_direction(
         ("2000px 2001px", True),
     ],
 )
-def test_a_margin_is_kept_up_to_a_generous_cap(name: str, value: str, hides: bool) -> None:
+def test_a_vertical_margin_is_kept_up_to_a_generous_cap(name: str, value: str, hides: bool) -> None:
     assert _direct(f"{name}:{value}") is hides
 
 
-@pytest.mark.parametrize("name", [n for n in OFFSET_PROPERTIES if not n.startswith("margin")])
+@pytest.mark.parametrize("name", TIGHT_PROPERTIES)
 @pytest.mark.parametrize(
     ("value", "hides"),
     [
@@ -882,12 +892,100 @@ def test_a_margin_is_kept_up_to_a_generous_cap(name: str, value: str, hides: boo
         ("7em", True),
         ("-100px", False),
         ("-101px", True),
-        ("100%", False),
-        ("101%", True),
+        ("50%", False),
+        ("51%", True),
+        ("100%", True),
+        ("-1%", True),
+        ("0vw", False),
+        ("1vw", True),
+        ("100vw", True),
+        ("50vh", True),
+        ("1ch", True),
+        ("1ex", True),
+        ("1foo", True),
     ],
 )
-def test_an_inset_or_indent_keeps_the_tight_bounds(name: str, value: str, hides: bool) -> None:
+def test_an_inset_indent_or_side_margin_keeps_the_tight_bounds(
+    name: str, value: str, hides: bool
+) -> None:
     assert _direct(f"{name}:{value}") is hides
+
+
+@pytest.mark.parametrize("name", VERTICAL_MARGINS)
+@pytest.mark.parametrize(
+    ("value", "hides"),
+    [("100vw", False), ("101vw", True), ("100vh", False), ("100ch", False), ("-1vw", True)],
+)
+def test_a_vertical_margin_may_use_viewport_units_up_to_a_hundred(
+    name: str, value: str, hides: bool
+) -> None:
+    assert _direct(f"{name}:{value}") is hides
+
+
+@pytest.mark.parametrize(
+    ("value", "hides"),
+    [
+        ("150px", True),  # one value applies to every side
+        ("150px 10px", False),
+        ("10px 150px", True),
+        ("150px 10px 150px", False),
+        ("10px 10px 10px 150px", True),
+        ("150px 10px 150px 10px", False),
+        ("150px 10px 150px 150px", True),
+        ("2001px 10px", True),
+        ("0 100vw", True),
+        ("100vw 0", False),
+        ("0 auto", False),
+        ("1em 5%", False),
+        ("1em 51%", True),
+    ],
+)
+def test_a_margin_shorthand_is_generous_only_for_its_vertical_values(
+    value: str, hides: bool
+) -> None:
+    assert _direct(f"margin:{value}") is hides
+
+
+@pytest.mark.parametrize(
+    ("css", "hides"),
+    [
+        ("translate:-50%", False),
+        ("translate:50% -50%", False),
+        ("translate:-51%", True),
+        ("translate:51%", True),
+        ("translate:-50vw", True),
+        ("translate:0vw", False),
+        ("translate:100px", False),
+        ("translate:101px", True),
+        ("translate:-100px", False),
+        ("translate:6.25em 0", False),
+        ("translate:7em", True),
+        ("transform:translate(-50%)", False),
+        ("transform:translate(-50%, -50%)", False),
+        ("transform:translate(-51%)", True),
+        ("transform:translate(51%)", True),
+        ("transform:translateX(-50vw)", True),
+        ("transform:translateY(0vh)", False),
+        ("transform:translate(100px)", False),
+        ("transform:translate(101px)", True),
+        ("transform:translate(0, 101px)", True),
+        ("transform:translate(0, 100px)", False),
+        ("transform:translateX(100px)", False),
+        ("transform:translateX(101px)", True),
+        ("transform:translate(6.25em)", False),
+        ("transform:translate(6.26em)", True),
+        ("transform:translate(1px, 2px, 3px)", True),
+        ("transform:translate()", True),
+        ("transform:translate3d(0, 0, 0)", False),
+        ("transform:translate3d(10px, 0, 0px)", False),
+        ("transform:translate3d(0, 0, 1px)", True),
+        ("transform:translate3d(0, 101px, 0)", True),
+        ("transform:translate3d(0, 0)", True),
+        ("transform:translate3d(0, 0, 0) translate(0)", True),
+    ],
+)
+def test_translate_and_its_function_agree(css: str, hides: bool) -> None:
+    assert _direct(css) is hides
 
 
 @pytest.mark.parametrize("name", OFFSET_PROPERTIES)
@@ -897,18 +995,6 @@ def test_a_near_absolute_offset_is_kept(name: str, sign: str) -> None:
         assert not _direct(f"{name}:{sign}{value}"), (name, sign, value)
     assert not _direct(f"{name}:auto")
     assert not _direct(f"{name}:0 auto")
-
-
-@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
-@pytest.mark.parametrize("unit", ["%", "vw", "vh", "vmin", "vmax", "svw", "ch", "ex", "foo"])
-def test_a_relative_offset_hides_when_negative_or_over_a_hundred(name: str, unit: str) -> None:
-    assert _direct(f"{name}:-1{unit}")
-    assert _direct(f"{name}:-100{unit}")
-    assert _direct(f"{name}:101{unit}")
-    assert _direct(f"{name}:1e9{unit}")
-    assert not _direct(f"{name}:0{unit}")
-    assert not _direct(f"{name}:50{unit}")
-    assert not _direct(f"{name}:100{unit}")
 
 
 @pytest.mark.parametrize("name", OFFSET_PROPERTIES)
@@ -1007,7 +1093,6 @@ def test_an_offset_that_is_not_a_plain_length_hides(name: str, value: str) -> No
         ("transform:translateX(-100%)", True),
         ("transform:translate(0, calc(-100% - 1000px))", True),
         ("transform:translateZ(-9999px)", True),
-        ("transform:translate3d(0, 0, 0)", True),
         ("transform:scale3d(1, 1, 1)", True),
         ("transform:rotateX(90deg)", True),
         ("transform:rotateY(90deg)", True),
