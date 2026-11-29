@@ -16,7 +16,6 @@ from datetime import datetime
 from typing import Any, Final
 
 from mailferret.aliases import AliasRules
-from mailferret.content.headers import decode_header_value
 from mailferret.content.mime import (
     AttachmentListing,
     MimeTree,
@@ -29,6 +28,7 @@ from mailferret.content.mime import (
 )
 from mailferret.imap import LiteralItem, ReadOnlySession
 from mailferret.limits import Limits
+from mailferret.query.attachment_meta import AttachmentMeta, attachment_meta
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import batch_size, fetch_batched
 from mailferret.query.folders import OpenFolder, open_folder, resolve_folder
@@ -36,6 +36,7 @@ from mailferret.query.guarded import guarded_resolve_alias
 from mailferret.query.message_text import (
     Notes,
     header_addresses,
+    header_flags,
     header_text,
     render_part,
 )
@@ -65,18 +66,6 @@ class MessageHeaders:
     reply_to: tuple[str, ...] = ()
     date: str | None = None
     message_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class AttachmentMeta:
-    """Metadata of one attachment from BODYSTRUCTURE; ``size`` is the declared, encoded size."""
-
-    section: str
-    content_type: str
-    size: int | None
-    filename: str | None
-    disposition: str | None
-    content_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,14 +160,14 @@ def get_message(
     return MessageResult(
         info,
         uid,
-        _flags(summary.fields.get(b"FLAGS"), limits, notes),
+        header_flags(summary.fields.get(b"FLAGS"), limits, notes),
         _date(summary.fields.get(b"INTERNALDATE")),
         size,
         headers,
         body.text,
         body.content_type,
         body.truncated,
-        tuple(_meta(p) for p in listing.items) if listing else (),
+        tuple(attachment_meta(p, limits, notes) for p in listing.items) if listing else (),
         listing.total if listing else 0,
         resolution.alias.address if resolution is not None and resolution.alias else None,
         tuple(notes.items),
@@ -302,28 +291,5 @@ def _decoded(
     return body
 
 
-def _flags(raw: object, limits: Limits, notes: Notes) -> tuple[str, ...]:
-    if not isinstance(raw, tuple | list):
-        return ()
-    decoded = [decode_header_value(f, limits) for f in raw if isinstance(f, bytes | str)]
-    for flag in decoded:
-        if flag.truncated:
-            notes.add(Note("limit_exceeded", "L-04"))
-        if flag.stripped:
-            notes.add(Note("format_stripped"))
-    return tuple(flag.text for flag in decoded)
-
-
 def _date(raw: object) -> datetime | None:
     return raw if isinstance(raw, datetime) else None
-
-
-def _meta(part: PartInfo) -> AttachmentMeta:
-    return AttachmentMeta(
-        part.section,
-        part.content_type,
-        part.size,
-        part.filename,
-        part.disposition,
-        part.content_id,
-    )
