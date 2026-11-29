@@ -1,22 +1,26 @@
 """``get_thread``: the messages of one thread, by the server's THREAD or by their headers (R§3).
 
-Both branches start from the same candidates. The anchor's own, root and parent Message-IDs go to
-the server as header criteria, one UID window at a time (so no response line passes `L-20`), and
-whatever mentions them is a candidate. With ``THREAD=REFERENCES`` advertised the server then
-groups at most `L-16` candidates; otherwise, or if its answer is unusable, the candidates' own
-Message-ID, References and In-Reply-To headers are linked here. A header search matches
-substrings, so in that case a candidate that does not link to the anchor is dropped.
+Both branches start from the same candidates. Message-IDs go to the server as header criteria, a
+few at a time and one UID window at a time (so no response line passes `L-20`), and whatever
+mentions them is a candidate. The ids are those of the anchor and then, round by round, of every
+message already linked to it (its own id and each id it names), until a round finds no new id to
+ask for: a reply that names only an intermediate message is reached whichever message the call
+starts from. With ``THREAD=REFERENCES`` advertised the server then groups the candidates read
+(at most `L-16`); otherwise, or if its answer is unusable, their own Message-ID, References and
+In-Reply-To headers are linked here. A header search matches substrings, so in that case a
+candidate that does not link to the anchor is dropped.
 
 Everything from the server and the headers is untrusted. An id outside a strict shape is never
 sent or linked; a THREAD answer is walked without recursion and used only if every number in it
 is a distinct candidate; a header-derived parent is always an earlier UID, so no header makes a
-loop. A cap (`L-15`, `L-16`), the deadline or a message that could not be read sets ``truncated``.
+loop. A cap (`L-15`, `L-16`), the deadline, an id left unasked or a message that could not be
+read sets ``truncated``.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Container, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -48,6 +52,7 @@ ITEMS: Final = ["FLAGS", "INTERNALDATE", "RFC822.SIZE", header_item(THREAD_HEADE
 _TOKEN: Final = re.compile(r"<[^<>]*>")
 _SHAPE: Final = re.compile(r"<[A-Za-z0-9!#$%&'*+/=?^_`|~.@:\[\]-]+>")
 _ARRIVAL: Final = Order("arrival", True)
+_IDS_PER_SEARCH: Final = 3
 
 Block = dict[str, list[bytes]]
 
@@ -76,7 +81,8 @@ class ThreadMessage:
 
 @dataclass(frozen=True, slots=True)
 class ThreadResult:
-    """``messages`` are in UID order, at most `L-16`; ``total`` counts the candidates found.
+    """``messages`` are in UID order, at most `L-16`; ``candidates`` counts the UIDs the searches
+    named (with the anchor), not the thread's members.
 
     ``method`` is how they were grouped: by the server (``"thread"``) or by their ``"headers"``.
     """
@@ -84,7 +90,7 @@ class ThreadResult:
     folder: OpenFolder
     uid: int
     messages: tuple[ThreadMessage, ...]
-    total: int
+    candidates: int
     method: Literal["thread", "headers"]
     truncated: bool
     notes: tuple[Note, ...]
@@ -113,20 +119,6 @@ class _Drops:
             notes.add(Note("limit_exceeded", "L-30"))
 
 
-@dataclass(slots=True)
-class _Refs:
-    """What one message says about others. ``linked`` holds only ids a caller asked for."""
-
-    first: str | None = None
-    last: str | None = None
-    reply_to: str | None = None
-    linked: set[str] = field(default_factory=set)
-
-    @property
-    def parent(self) -> str | None:
-        return self.reply_to or self.last
-
-
 def _ids(values: list[bytes] | None, limits: Limits, drops: _Drops) -> Iterator[str]:
     """Each acceptable ``<...>`` of the values, lower-cased; any other is recorded in ``drops``."""
     wanted = values or []
@@ -144,24 +136,6 @@ def _ids(values: list[bytes] | None, limits: Limits, drops: _Drops) -> Iterator[
                 yield token.lower()
 
 
-def _own_id(block: Block, limits: Limits, drops: _Drops) -> str | None:
-    return next(_ids(block.get("message-id"), limits, drops), None)
-
-
-def _refs(block: Block, limits: Limits, drops: _Drops, known: Container[str] = ()) -> _Refs:
-    out = _Refs()
-    for token in _ids(block.get("references"), limits, drops):
-        out.first = out.first or token
-        out.last = token
-        if token in known:
-            out.linked.add(token)
-    for token in _ids(block.get("in-reply-to"), limits, drops):
-        out.reply_to = out.reply_to or token
-        if token in known:
-            out.linked.add(token)
-    return out
-
-
 def _any_header(terms: list[tuple[str, str]]) -> list[Any]:
     """``OR HEADER a x OR HEADER b y HEADER c z``: flat, so no literal ends a group."""
     out: list[Any] = []
@@ -172,11 +146,88 @@ def _any_header(terms: list[tuple[str, str]]) -> list[Any]:
     return out
 
 
-def _criteria(own: str | None, refs: _Refs) -> tuple[Any, ...]:
-    wanted = dict.fromkeys(i for i in (own, refs.first, refs.parent) if i)
+def _criteria(ids: list[str]) -> tuple[Any, ...]:
     return tuple(
-        _any_header([(n, i) for i in wanted for n in ("Message-ID", "References", "In-Reply-To")])
+        _any_header([(n, i) for i in ids for n in ("Message-ID", "References", "In-Reply-To")])
     )
+
+
+@dataclass(slots=True)
+class _Graph:
+    """Messages linked by the ids they name, built one message at a time.
+
+    Two messages are linked when one's References or In-Reply-To names the other's Message-ID
+    (union-find over UIDs, so a loop links once). A parent is the message the In-Reply-To, or the
+    last reference, names, and only if that arrived earlier.
+    """
+
+    limits: Limits
+    drops: _Drops
+    root: dict[int, int] = field(default_factory=dict)
+    owner: dict[str, list[int]] = field(default_factory=dict)
+    namers: dict[str, list[int]] = field(default_factory=dict)
+    parent_id: dict[int, str | None] = field(default_factory=dict)
+    ids: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    pool: dict[str, str] = field(default_factory=dict)
+
+    def find(self, uid: int) -> int:
+        while self.root[uid] != uid:
+            self.root[uid] = self.root[self.root[uid]]
+            uid = self.root[uid]
+        return uid
+
+    def _join(self, a: int, b: int) -> None:
+        self.root[self.find(a)] = self.find(b)
+
+    def _pooled(self, ids: Iterator[str]) -> Iterator[str]:
+        for token in ids:
+            yield self.pool.setdefault(token, token)
+
+    def add(self, uid: int, block: Block) -> None:
+        limits, drops = self.limits, self.drops
+        own = next(self._pooled(_ids(block.get("message-id"), limits, drops)), None)
+        named: dict[str, None] = {}
+        first = last = reply = None
+        for token in self._pooled(_ids(block.get("references"), limits, drops)):
+            first = first or token
+            last = token
+            named[token] = None
+        for token in self._pooled(_ids(block.get("in-reply-to"), limits, drops)):
+            reply = reply or token
+            named[token] = None
+        parent = reply or last
+        self.root[uid] = uid
+        self.parent_id[uid] = parent
+        self.ids[uid] = tuple(dict.fromkeys(t for t in (own, parent, first, *named) if t))
+        for token in named:
+            self.namers.setdefault(token, []).append(uid)
+            for other in self.owner.get(token, ()):
+                self._join(uid, other)
+        if own is not None:
+            for other in self.namers.get(own, ()):
+                self._join(uid, other)
+            self.owner.setdefault(own, []).append(uid)
+
+    def frontier(self, anchor: int, emitted: set[int], searched: set[str]) -> list[str]:
+        """Ids of the messages linked to ``anchor`` not seen before and not yet asked for."""
+        wanted = self.find(anchor)
+        fresh = sorted(
+            (u for u in self.root if u not in emitted and self.find(u) == wanted),
+            key=lambda u: (u != anchor, u),
+        )
+        emitted.update(fresh)
+        return list(dict.fromkeys(t for u in fresh for t in self.ids[u] if t not in searched))
+
+    def component(self, anchor: int) -> dict[int, int | None]:
+        """The messages linked to ``anchor`` with each one's parent."""
+        wanted = self.find(anchor)
+        return {
+            uid: min(
+                (u for u in self.owner.get(self.parent_id[uid] or "", ()) if u < uid), default=None
+            )
+            for uid in sorted(self.root)
+            if self.find(uid) == wanted
+        }
 
 
 def flatten(raw: object, allowed: set[int], anchor: int) -> dict[int, int | None] | None:
@@ -223,27 +274,29 @@ def flatten(raw: object, allowed: set[int], anchor: int) -> dict[int, int | None
     return found
 
 
-def _candidates(
+def _search(
     session: ReadOnlySession,
     info: OpenFolder,
-    keys: tuple[Any, ...],
+    ids: list[str],
+    found: set[int],
     limits: Limits,
     deadline: Deadline,
     notes: Notes,
-) -> tuple[set[int], bool]:
-    """UIDs of messages mentioning ``keys``, window by window; ``True`` if the scan was cut."""
-    found: set[int] = set()
+) -> bool:
+    """Add the UIDs mentioning ``ids`` to ``found``, window by window; ``False`` if cut."""
+    keys = _criteria(ids)
     span = window_span(limits)
     window = window_below(info.uidnext - 1, span)
     while window is not None:
         if deadline.near():
-            return found, True
+            return False
         found.update(window_uids(session, keys, None, window, _ARRIVAL, use_sort=False))
         if len(found) > limits.max_candidates:
             notes.add(Note("limit_exceeded", "L-15"))
-            return set(sorted(found)[: limits.max_candidates]), True
+            found.intersection_update(sorted(found)[: limits.max_candidates])
+            return False
         window = window_below(window[0] - 1, span)
-    return found, False
+    return True
 
 
 def _server_thread(
@@ -259,39 +312,6 @@ def _server_thread(
             raise
         return None
     return flatten(raw, set(uids), anchor)
-
-
-def _component(
-    blocks: dict[int, Block], anchor: int, limits: Limits, drops: _Drops
-) -> dict[int, int | None]:
-    """The messages linked to ``anchor`` through ids, with each one's parent.
-
-    Messages are linked when one's References or In-Reply-To names the other's Message-ID
-    (union-find over UIDs, so a loop links once). A parent is the message the last reference, or
-    In-Reply-To, names, and only if that arrived earlier.
-    """
-    owner: dict[str, list[int]] = {}
-    for uid in sorted(blocks):
-        token = _own_id(blocks[uid], limits, drops)
-        if token is not None:
-            owner.setdefault(token, []).append(uid)
-    root = {uid: uid for uid in blocks}
-
-    def find(uid: int) -> int:
-        while root[uid] != uid:
-            root[uid] = root[root[uid]]
-            uid = root[uid]
-        return uid
-
-    parents: dict[int, int | None] = {}
-    for uid, block in blocks.items():
-        refs = _refs(block, limits, drops, owner)
-        for token in refs.linked:
-            for other in owner[token]:
-                root[find(uid)] = find(other)
-        parents[uid] = next((u for u in owner.get(refs.parent or "", ()) if u < uid), None)
-    wanted = find(anchor)
-    return {uid: parents[uid] for uid in blocks if find(uid) == wanted}
 
 
 def _message(
@@ -358,6 +378,61 @@ def _anchor(
     return {uid: fields}, {uid: parse_header_block(block)}
 
 
+@dataclass(slots=True)
+class _Found:
+    """What discovery read: ``uids`` were fetched (readable or not), ``candidates`` were named."""
+
+    uids: set[int]
+    candidates: int
+    truncated: bool
+
+
+def _discover(
+    session: ReadOnlySession,
+    info: OpenFolder,
+    anchor: int,
+    graph: _Graph,
+    fields: dict[int, dict[bytes, Any]],
+    limits: Limits,
+    deadline: Deadline,
+    notes: Notes,
+) -> _Found:
+    """Ask for the ids of the messages linked to ``anchor``, read what that names, and repeat.
+
+    It stops when a round has no new id (complete) or at a cap or the deadline, then ``truncated``.
+    Messages are read at most `L-16` in all, so a candidate over that is left unread.
+    """
+    found = {anchor}
+    tried = {anchor}
+    emitted: set[int] = set()
+    searched: set[str] = set()
+    truncated = False
+
+    def read_new() -> bool:
+        """Read the candidates not read yet, up to `L-16` in all; ``False`` if some are left."""
+        nonlocal truncated
+        new = sorted(found - tried)
+        room = max(limits.max_thread_messages - len(tried), 0)
+        if len(new) > room:
+            notes.add(Note("limit_exceeded", "L-16"))
+        tried.update(new[:room])
+        more_fields, more_blocks, cut = _fetch(session, new[:room], limits, deadline, notes)
+        fields.update(more_fields)
+        for uid, block in more_blocks.items():
+            graph.add(uid, block)
+        truncated = truncated or cut
+        return len(new) <= room
+
+    while ids := graph.frontier(anchor, emitted, searched):
+        for start in range(0, len(ids), _IDS_PER_SEARCH):
+            chunk = ids[start : start + _IDS_PER_SEARCH]
+            whole = _search(session, info, chunk, found, limits, deadline, notes)
+            if not read_new() or not whole:
+                return _Found(tried, len(found), True)
+            searched.update(chunk)
+    return _Found(tried, len(found), truncated)
+
+
 def get_thread(
     session: ReadOnlySession,
     folder: str,
@@ -376,32 +451,18 @@ def get_thread(
     notes = Notes()
     fields, blocks = _anchor(session, uid, limits)
     drops = _Drops()
-    own = _own_id(blocks[uid], limits, drops)
-    keys = _criteria(own, _refs(blocks[uid], limits, drops))
-    truncated = False
-    candidates = {uid}
-    if keys:
-        found, truncated = _candidates(session, info, keys, limits, deadline, notes)
-        candidates |= found
-    ordered = sorted(candidates)
-    total = len(ordered)
-    if total > limits.max_thread_messages:
-        notes.add(Note("limit_exceeded", "L-16"))
-        truncated = True
-        rest = [u for u in ordered if u != uid][: limits.max_thread_messages - 1]
-        ordered = sorted([uid, *rest])
+    graph = _Graph(limits, drops)
+    graph.add(uid, blocks[uid])
+    read = _discover(session, info, uid, graph, fields, limits, deadline, notes)
+    ordered = sorted(read.uids)
     grouping = None
     if session.capabilities.thread_references and len(ordered) > 1:
         grouping = _server_thread(session, ordered, uid)
         if grouping is None:
             notes.add(Note("thread_fallback"))
-    others = [u for u in ordered if u != uid]
-    more_fields, more_blocks, cut = _fetch(session, others, limits, deadline, notes)
-    fields.update(more_fields)
-    blocks.update(more_blocks)
-    members = grouping if grouping is not None else _component(blocks, uid, limits, drops)
+    members = grouping if grouping is not None else graph.component(uid)
     drops.note(notes)
-    truncated = truncated or cut or bool(drops)
+    truncated = read.truncated or bool(drops)
     messages = tuple(
         _message(u, fields[u], members[u], limits, notes)
         if u in fields
@@ -412,7 +473,7 @@ def get_thread(
         info,
         uid,
         messages,
-        total,
+        read.candidates,
         "thread" if grouping is not None else "headers",
         truncated,
         tuple(notes.items),

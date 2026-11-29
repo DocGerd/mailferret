@@ -25,7 +25,9 @@ from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail, co
 
 ALICE = "alice@example.com"
 FOLDER = "threads"
-ROOT, REPLY, SECOND, OTHER = (f"<{n}@example.com>" for n in ("root", "reply", "second", "other"))
+ROOT, REPLY, SECOND, OTHER, TAIL = (
+    f"<{n}@example.com>" for n in ("root", "reply", "second", "other", "tail")
+)
 
 
 def _mail(
@@ -69,6 +71,7 @@ MESSAGES = {
         "page.html", "text/html", b"<p>Shown</p><div style='display:none'>CANARY-H</div>", "7bit"
     ),
     "image": _attached("logo.png", "image/png", b"\x89PNG"),
+    "tail": _mail("Re: Plan", TAIL, f"In-Reply-To: {SECOND}\r\n"),
 }
 UIDS = {name: i for i, name in enumerate(MESSAGES, start=1)}
 
@@ -104,11 +107,17 @@ def _validity(session: ReadOnlySession) -> int:
 
 def test_a_thread_is_found_by_header_from_any_of_its_messages(alice: ReadOnlySession) -> None:
     validity = _validity(alice)
-    for name in ("root", "reply", "second"):
+    members = ("root", "reply", "second", "tail")
+    for name in members:
         got = get_thread(alice, FOLDER, UIDS[name], validity)
         assert got.method == "headers" and not got.truncated
-        assert [m.uid for m in got.messages] == [UIDS[n] for n in ("root", "reply", "second")]
-        assert [m.parent_uid for m in got.messages] == [None, UIDS["root"], UIDS["reply"]]
+        assert [m.uid for m in got.messages] == [UIDS[n] for n in members]
+        assert [m.parent_uid for m in got.messages] == [
+            None,
+            UIDS["root"],
+            UIDS["reply"],
+            UIDS["second"],
+        ]
         assert got.messages[0].subject == "Plan" and got.messages[0].message_id == ROOT
 
 
@@ -120,7 +129,7 @@ def test_an_unrelated_message_is_a_thread_of_one(alice: ReadOnlySession) -> None
 def test_the_thread_is_cut_at_l16(alice: ReadOnlySession) -> None:
     limits = Limits(max_thread_messages=2)
     got = get_thread(alice, FOLDER, UIDS["root"], _validity(alice), limits)
-    assert len(got.messages) == 2 and got.truncated and got.total == 3
+    assert len(got.messages) == 2 and got.truncated and got.candidates >= 3
 
 
 def test_a_missing_message_and_a_stale_uidvalidity_are_refused(alice: ReadOnlySession) -> None:

@@ -32,11 +32,11 @@ def test_the_server_thread_groups_and_gives_the_parents(
     server_thread: FakeImapServer, run_thread: Run
 ) -> None:
     box = build_thread_box(*CHAIN)
-    box.answer = ["* THREAD (1 2 3)(4)\r\n", OK]
+    box.answer = ["* THREAD (1 2 3)\r\n", OK]
     got = run_thread(box)
     assert got.method == "thread"
     assert uids(got) == [1, 2, 3] and parents(got) == {1: None, 2: 1, 3: 2}
-    assert box.threads[0].split(" ", 1)[1] == "UID THREAD REFERENCES UTF-8 UID 1,2,3,4"
+    assert box.threads[0].split(" ", 1)[1] == "UID THREAD REFERENCES UTF-8 UID 1,2,3"
     assert_read_only(server_thread, box)
 
 
@@ -77,7 +77,7 @@ def test_a_thread_of_one_candidate_sends_no_thread_command(run_thread: Run) -> N
     box.matches = lambda uid, line: uid == 1
     box.answer = ["* THREAD (1)\r\n", OK]
     got = run_thread(box, 1)
-    assert uids(got) == [1] and got.method == "headers" and got.total == 1
+    assert uids(got) == [1] and got.method == "headers" and got.candidates == 1
     assert box.searches and box.threads == []
 
 
