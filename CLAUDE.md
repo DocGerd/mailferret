@@ -58,8 +58,10 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
   - `mf-docs-writer`: prose
 - Briefs give scope, a path allowlist, a definition of done, and ask for a concise summary.
 - Agents report in at most 5 lines (verdict, SHA/URL, blockers); details go in the PR body or thread replies.
-- One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session never relays review rounds. Shepherds run reviewers and fixers in the foreground; a subagent can't wait on its own background children and hands back early.
-- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits.
+- One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds. Shepherds run reviewers and fixers in the foreground; a subagent can't wait on its own background children and hands back early.
+- A child resumed via SendMessage reports to the main session, not to the shepherd: after resuming one, the shepherd polls the PR's reviews and the child's worktree (`git log`, `git status`) instead of waiting for a notification.
+- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR with both approvals on its head and green CI whose shepherd is idle gets merged by the main session.
+- New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
 - Isolated agent worktrees are auto-removed when the agent stops with no changes; before resuming such an agent, tell it to check/recreate its worktree, or create a named task worktree up front.
