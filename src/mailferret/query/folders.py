@@ -147,3 +147,21 @@ def _uidnext_from_status(session: ReadOnlySession, name: str) -> object:
     except CommandRejected:
         return None
     return data.get(b"UIDNEXT") if isinstance(data, dict) else None
+
+
+def open_message_folder(
+    session: ReadOnlySession, folder: str, uid: int, uidvalidity: int, limits: Limits
+) -> OpenFolder:
+    """EXAMINE ``folder`` for the message ``uid`` and check that its UIDVALIDITY is unchanged.
+
+    Bad ``uid`` or ``uidvalidity`` values are ``invalid_input`` before any command; so is a
+    folder whose UIDVALIDITY changed, as for a paging cursor.
+    """
+    if type(uid) is not int or not 1 <= uid <= MAX_UID:
+        raise QueryError("invalid_input", detail="uid")
+    if type(uidvalidity) is not int or not 1 <= uidvalidity <= MAX_UID:
+        raise QueryError("invalid_input", detail="uidvalidity")
+    info = open_folder(session, resolve_folder(session, folder, limits), limits)
+    if info.uidvalidity != uidvalidity:
+        raise QueryError("invalid_input", detail="message_ref no longer matches the mailbox")
+    return info

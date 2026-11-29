@@ -17,6 +17,7 @@ from mailferret.query.folders import (
 from mailferret.query.message import MessageHeaders, MessageResult, get_message
 from mailferret.query.scan import Order, SortKey
 from mailferret.query.search import Hit, SearchPage, SearchRequest, search
+from mailferret.query.thread import ThreadMessage, ThreadResult, get_thread
 from mailferret.query.windows import window_span
 
 __all__ = [
@@ -38,10 +39,13 @@ __all__ = [
     "SearchPage",
     "SearchRequest",
     "SortKey",
+    "ThreadMessage",
+    "ThreadResult",
     "batch_size",
     "build_criteria",
     "fetch_batched",
     "get_message",
+    "get_thread",
     "list_aliases",
     "list_folders",
     "open_folder",
