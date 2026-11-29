@@ -1,4 +1,4 @@
-"""scripts/plugin_versions.py on throwaway copies of the plugin, pyproject and lock (T-13)."""
+"""scripts/plugin_versions.py on throwaway repos built from the plugin and lock (T-13)."""
 
 from __future__ import annotations
 
@@ -29,10 +29,13 @@ class Case:
         self.repo = root / "repo"
         self.repo.mkdir()
         shutil.copytree(REPO / "plugin", self.repo / "plugin")
-        shutil.copytree(REPO / ".claude-plugin", self.repo / ".claude-plugin")
         for name in ("pyproject.toml", "uv.lock"):
             shutil.copy(REPO / name, self.repo / name)
+        marketplace = self.path(".claude-plugin/marketplace.json")
+        marketplace.parent.mkdir()
+        marketplace.write_text('{"name": "mailferret", "plugins": []}\n')
         self.git("init", "-q", "-b", "main")
+        assert self.script("generate").returncode == 0
         self.commit()
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
@@ -100,13 +103,12 @@ def test_repo_version_set_passes_pre_release(case: Case) -> None:
 
 
 def test_generate_restores_stale_constraints(case: Case) -> None:
+    generated = case.path("plugin/constraints.txt").read_bytes()
     case.path("plugin/constraints.txt").write_text("click==1.0\n")
     case.assert_fails("constraints.txt differs")
     assert case.script("generate").returncode == 0
     assert case.script("check").returncode == 0
-    assert case.path("plugin/constraints.txt").read_bytes() == (
-        (REPO / "plugin/constraints.txt").read_bytes()
-    )
+    assert case.path("plugin/constraints.txt").read_bytes() == generated
 
 
 def test_constraints_follow_the_working_tree_lock_pre_release(case: Case) -> None:
