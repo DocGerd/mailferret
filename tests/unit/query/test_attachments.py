@@ -4,6 +4,7 @@ and the read-only wire (T-05, T-06, T-08, T-09)."""
 from __future__ import annotations
 
 import base64
+import tracemalloc
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +12,7 @@ import pytest
 
 from mailferret.content.extractors import DEFAULT_EXTRACTORS
 from mailferret.content.mime import DecodedPart, PartInfo
+from mailferret.content.mime import Note as ContentNote
 from mailferret.imap import LimitBreach
 from mailferret.limits import Limits
 from mailferret.query import (
@@ -23,9 +25,10 @@ from mailferret.query import (
     list_attachments,
 )
 from tests.fixtures import generators
+from tests.fixtures import mime_generators as gen
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
-from tests.unit.query.message_box import MessageBox, Stored, build, plain
+from tests.unit.query.message_box import MessageBox, Stored, build, plain, wire
 
 BODY = plain(5)
 
@@ -427,3 +430,62 @@ def test_a_part_that_cannot_fit_the_response_total_is_not_asked_for(text_of: Tex
     got = text_of(box, limits=limits)
     assert got.text is None and "L-26" in limits_of(got)
     assert part_fetches(box) == []
+
+
+@pytest.mark.parametrize("count", [300, 10_000])
+def test_a_wide_structure_is_listed_within_l07_and_a_memory_budget(
+    listing: ListRun, count: int
+) -> None:
+    box = build(stored(wire(gen.wide_bodystructure(count)), {"1": b"x"}))
+    tracemalloc.start()
+    try:
+        try:
+            got = listing(box)
+        except LimitBreach:
+            return
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 1024 * 1024
+    assert len(got.items) <= Limits().max_attachments_listed and len(got.notes) <= 8
+    assert "L-07" in limits_of(got) or "unusable_structure" in kinds(got)
+
+
+@pytest.mark.parametrize("depth", [20, 1000])
+def test_a_deep_structure_is_bounded_by_l06(listing: ListRun, depth: int) -> None:
+    inner = '("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 1 1 NIL NIL NIL NIL)'
+    structure = "(" * depth + inner + ' "MIXED" ("BOUNDARY" "b") NIL NIL NIL)' * depth
+    got = listing(build(stored(structure, {"1": b"x"})))
+    assert "L-06" in limits_of(got) or "unusable_structure" in kinds(got)
+
+
+def test_a_deep_structure_gives_no_text_and_no_part_fetch(text_of: TextRun) -> None:
+    inner = '("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 1 1 NIL NIL NIL NIL)'
+    structure = "(" * 1000 + inner + ' "MIXED" ("BOUNDARY" "b") NIL NIL NIL)' * 1000
+    box = build(stored(structure, {"1": b"x"}))
+    with pytest.raises(QueryError):
+        text_of(box)
+    assert part_fetches(box) == []
+
+
+def test_a_declared_2_gib_attachment_is_refused_without_a_download(text_of: TextRun) -> None:
+    box = build(stored(wire(gen.declared_size_bodystructure(2**31)), {"1": b"x", "2": b"x"}))
+    got = text_of(box, "2")
+    assert got.text is None and "L-08" in limits_of(got)
+    assert part_fetches(box) == []
+
+
+def test_a_section_deeper_than_l06_is_refused(server: FakeImapServer, opener: Opener) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10))))
+    box.install(server)
+    limits = Limits(max_mime_depth=2)
+    session = opener(server, limits)
+    with pytest.raises(QueryError) as caught:
+        get_attachment_text(session, "INBOX", 1, box.uidvalidity, "1.1.1", limits)
+    assert caught.value.code == "invalid_input"
+
+
+def test_the_worker_note_that_a_memory_cap_is_missing_reaches_the_result() -> None:
+    from mailferret.query.message_text import content_note
+
+    assert content_note(ContentNote("memory_cap_unavailable")).kind == "memory_cap_unavailable"

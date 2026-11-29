@@ -91,6 +91,29 @@ class ThreadResult:
 
 
 @dataclass(slots=True)
+class _Drops:
+    """What the id scan left out: an id of a bad shape or over `L-23`, header values past `L-30`.
+
+    Any of these can hide a link, so the thread is then incomplete (``truncated``).
+    """
+
+    shape: bool = False
+    long: bool = False
+    values: bool = False
+
+    def __bool__(self) -> bool:
+        return self.shape or self.long or self.values
+
+    def note(self, notes: Notes) -> None:
+        if self.shape:
+            notes.add(Note("malformed"))
+        if self.long:
+            notes.add(Note("limit_exceeded", "L-23"))
+        if self.values:
+            notes.add(Note("limit_exceeded", "L-30"))
+
+
+@dataclass(slots=True)
 class _Refs:
     """What one message says about others. ``linked`` holds only ids a caller asked for."""
 
@@ -98,43 +121,41 @@ class _Refs:
     last: str | None = None
     reply_to: str | None = None
     linked: set[str] = field(default_factory=set)
-    malformed: bool = False
 
     @property
     def parent(self) -> str | None:
         return self.reply_to or self.last
 
 
-def _ids(values: list[bytes] | None, limits: Limits) -> Iterator[str | None]:
-    """Each ``<...>`` of the values, lower-cased; ``None`` for one of an unacceptable shape."""
-    for value in (values or [])[: limits.max_header_values]:
+def _ids(values: list[bytes] | None, limits: Limits, drops: _Drops) -> Iterator[str]:
+    """Each acceptable ``<...>`` of the values, lower-cased; any other is recorded in ``drops``."""
+    wanted = values or []
+    if len(wanted) > limits.max_header_values:
+        drops.values = True
+    for value in wanted[: limits.max_header_values]:
         text = value[: limits.max_header_bytes].decode("latin-1")
         for found in _TOKEN.finditer(text):
             token = found.group()
-            ok = len(token) <= limits.max_query_chars and _SHAPE.fullmatch(token)
-            yield token.lower() if ok else None
+            if len(token) > limits.max_query_chars:
+                drops.long = True
+            elif not _SHAPE.fullmatch(token):
+                drops.shape = True
+            else:
+                yield token.lower()
 
 
-def _own_id(block: Block, limits: Limits) -> tuple[str | None, bool]:
-    for token in _ids(block.get("message-id"), limits):
-        return token, token is None
-    return None, False
+def _own_id(block: Block, limits: Limits, drops: _Drops) -> str | None:
+    return next(_ids(block.get("message-id"), limits, drops), None)
 
 
-def _refs(block: Block, limits: Limits, known: Container[str] = ()) -> _Refs:
+def _refs(block: Block, limits: Limits, drops: _Drops, known: Container[str] = ()) -> _Refs:
     out = _Refs()
-    for token in _ids(block.get("references"), limits):
-        if token is None:
-            out.malformed = True
-            continue
+    for token in _ids(block.get("references"), limits, drops):
         out.first = out.first or token
         out.last = token
         if token in known:
             out.linked.add(token)
-    for token in _ids(block.get("in-reply-to"), limits):
-        if token is None:
-            out.malformed = True
-            continue
+    for token in _ids(block.get("in-reply-to"), limits, drops):
         out.reply_to = out.reply_to or token
         if token in known:
             out.linked.add(token)
@@ -162,24 +183,22 @@ def flatten(raw: object, allowed: set[int], anchor: int) -> dict[int, int | None
     """The thread of ``anchor`` in a THREAD answer as ``uid -> parent``, or ``None``.
 
     The walk keeps its own stack, so a deeply nested answer cannot exhaust the interpreter's, and
-    it visits at most twice as many lists as there are candidates (a list holds a number or a
+    it opens at most twice as many lists as there are candidates (a list holds a number or a
     nested list, never nothing). A number that is not a candidate, a repeat, or any other type
     makes the whole answer unusable.
     """
     if not isinstance(raw, tuple | list):
         return None
     seen: set[int] = set()
-    budget = 2 * len(allowed) + 1
+    budget = 2 * len(allowed)
     found: dict[int, int | None] | None = None
     for thread in raw:
         if not isinstance(thread, tuple | list):
             return None
         parents: dict[int, int | None] = {}
         stack: list[tuple[Iterator[Any], int | None]] = [(iter(thread), None)]
-        while stack:
-            budget -= 1
-            if budget < 0:
-                return None
+        budget -= 1
+        while stack and budget >= 0:
             nodes, parent = stack[-1]
             for item in nodes:
                 if type(item) is int:
@@ -191,11 +210,14 @@ def flatten(raw: object, allowed: set[int], anchor: int) -> dict[int, int | None
                     stack[-1] = (nodes, parent)
                 elif isinstance(item, tuple | list):
                     stack.append((iter(item), parent))
+                    budget -= 1
                     break
                 else:
                     return None
             else:
                 stack.pop()
+        if budget < 0:
+            return None
         if anchor in parents:
             found = parents
     return found
@@ -239,7 +261,9 @@ def _server_thread(
     return flatten(raw, set(uids), anchor)
 
 
-def _component(blocks: dict[int, Block], anchor: int, limits: Limits) -> dict[int, int | None]:
+def _component(
+    blocks: dict[int, Block], anchor: int, limits: Limits, drops: _Drops
+) -> dict[int, int | None]:
     """The messages linked to ``anchor`` through ids, with each one's parent.
 
     Messages are linked when one's References or In-Reply-To names the other's Message-ID
@@ -248,7 +272,7 @@ def _component(blocks: dict[int, Block], anchor: int, limits: Limits) -> dict[in
     """
     owner: dict[str, list[int]] = {}
     for uid in sorted(blocks):
-        token, _ = _own_id(blocks[uid], limits)
+        token = _own_id(blocks[uid], limits, drops)
         if token is not None:
             owner.setdefault(token, []).append(uid)
     root = {uid: uid for uid in blocks}
@@ -261,7 +285,7 @@ def _component(blocks: dict[int, Block], anchor: int, limits: Limits) -> dict[in
 
     parents: dict[int, int | None] = {}
     for uid, block in blocks.items():
-        refs = _refs(block, limits, owner)
+        refs = _refs(block, limits, drops, owner)
         for token in refs.linked:
             for other in owner[token]:
                 root[find(uid)] = find(other)
@@ -351,11 +375,9 @@ def get_thread(
         raise QueryError("limit_exceeded", "L-26")
     notes = Notes()
     fields, blocks = _anchor(session, uid, limits)
-    own, bad = _own_id(blocks[uid], limits)
-    refs = _refs(blocks[uid], limits)
-    if bad or refs.malformed:
-        notes.add(Note("malformed"))
-    keys = _criteria(own, refs)
+    drops = _Drops()
+    own = _own_id(blocks[uid], limits, drops)
+    keys = _criteria(own, _refs(blocks[uid], limits, drops))
     truncated = False
     candidates = {uid}
     if keys:
@@ -377,8 +399,9 @@ def get_thread(
     more_fields, more_blocks, cut = _fetch(session, others, limits, deadline, notes)
     fields.update(more_fields)
     blocks.update(more_blocks)
-    truncated = truncated or cut
-    members = grouping if grouping is not None else _component(blocks, uid, limits)
+    members = grouping if grouping is not None else _component(blocks, uid, limits, drops)
+    drops.note(notes)
+    truncated = truncated or cut or bool(drops)
     messages = tuple(
         _message(u, fields[u], members[u], limits, notes)
         if u in fields
