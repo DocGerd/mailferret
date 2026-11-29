@@ -965,6 +965,10 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        "<style>.a{{--/**/x:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        '<span style="--a/**/b:1;--x:16px;font-size:var(--x, 13px)">{c}</span>',
+        "<style>.a{{color:var(--y, #222)}}</style>"
+        "<b class=a style='--x:16px;font-size:var(--x)'>{c}</b>",
         "<style>.a{{font-size:var(--s, 13px)}}</style><b class=a>{c}</b>",
         "<style>.a{{font-size:0;font-size:var(--s, 13px)}}</style><b class=a>{c}</b>",
         "<style>.a{{color:var(--c, #222);margin-top:var(--m, 8px)}}</style><p class=a>{c}</p>",
@@ -1399,14 +1403,32 @@ def test_a_variable_that_resolves_to_something_visible_is_kept(html: str) -> Non
         "<style>.a{{font-size:var(--s)}}</style><b class=a style='--s:13px'>{c}</b>",
         "<style>.a{{color:var(--c)}}</style><b class=a style='--c:#000'>{c}</b>",
         "<style>.a{{--\\78:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
-        "<style>.a{{--/**/x:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
         "<style>.a{{--x/**/y:0px}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
-        '<span style="--a/**/b:1;--x:16px;font-size:var(--x, 13px)">{c}</span>',
         '<span style="--x\\:y:1;--z:16px;font-size:var(--z)">{c}</span>',
         "<style>.a{{font-size:var(--s, 13px)}}</style><b class=a style='--\\73:0px'>{c}</b>",
         "<style>.a{{font-size:var(--s, 13px)}}</style><b class=a style='\\2d\\2d s:0px'>{c}</b>",
         "<style>@media print{{.a{{--x\\:y:1}}}}</style>"
         "<span style='--z:16px;font-size:var(--z)'>{c}</span>",
+        '<style>.a{{content:"}}";--x:0px}}</style>'
+        '<p class=a style="font-size:var(--x, 16px)">{c}</p>',
+        "<style>.a{{content:'}}'; --d:none}}</style>"
+        '<p class=a style="display:var(--d, block)">{c}</p>',
+        "<style>.a{{background:url(a}}b.png);--x:0px}}</style>"
+        "<span style='font-size:var(--x, 16px)'>{c}</span>",
+        '<style>.a{{content:"{{";--x:0px}}</style>'
+        '<span style="font-size:var(--x, 16px)">{c}</span>',
+        "<style>.a{{--x /**/ :0px}}</style><span style='font-size:var(--x, 16px)'>{c}</span>",
+        "<style>.a{{color:red}}@PrOpErTy --q{{syntax:'*'}}</style>"
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>@media print{{@property --q{{syntax:'*'}}}}</style>"
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>@import url(a.css);@property --q{{syntax:'*'}}</style>"
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        '<style>@charset "utf-8";@property --q{{syntax:"*"}}</style>'
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>@layer a;@property --q{{syntax:'*'}}</style>"
+        "<span style='--x:16px;font-size:var(--x)'>{c}</span>",
+        "<style>.a{{width:100px\\9}}</style><span style='--x:16px;font-size:var(--x)'>{c}</span>",
         '<span style="--s:0px;font-size:var(--s)">{c}</span>',
         '<span style="font-size:var(--undeclared, 0px)">{c}</span>',
         '<span style="font-size:var(--undeclared)">{c}</span>',
