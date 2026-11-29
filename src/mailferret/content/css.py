@@ -1064,7 +1064,7 @@ _SIZE_KEYWORDS_BOX: Final = frozenset(
 )
 
 
-def _empty_size(value: str) -> bool:
+def empty_size(value: str) -> bool:
     """Whether a box dimension is under one point or not understood (a function, garbage).
 
     Only a keyword, a positive relative length, or a positive absolute one over a point is not.
@@ -1328,7 +1328,7 @@ def evaluate(declarations: Declarations) -> Style:
                 clipped or value == _FAILED or any(word not in _UNCLIPPED for word in value.split())
             )
         elif name in _SIZE_PROPERTIES:
-            empty = empty or _empty_size(value)
+            empty = empty or empty_size(value)
     return Style(
         direct,
         clipped,
@@ -1491,6 +1491,7 @@ __all__ = [
     "Props",
     "Sheet",
     "Style",
+    "empty_size",
     "evaluate",
     "first_color",
     "legacy_color",

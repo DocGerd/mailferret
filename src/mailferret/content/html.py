@@ -28,8 +28,10 @@ from mailferret.content.css import (
     Props,
     Sheet,
     Style,
+    empty_size,
     evaluate,
     legacy_color,
+    normalize,
     parse_declarations,
     parse_stylesheet,
 )
@@ -61,8 +63,8 @@ _CONTROLS: Final = dict.fromkeys(
 # Skipped with their subtree and noted as script/style/head removal.
 _STRUCTURAL: Final = frozenset({"head", "script", "style", "title", "meta", "link", "base"})
 # Skipped with their subtree and noted as hidden: what the user agent style sheet does not render,
-# fallback content of media, a closed dropdown's other options, and SVG that only others paint with.
-# ``noscript`` is not here: a mail client runs no script, so its content is shown.
+# fallback content of media, and SVG that only others paint with. ``noscript`` is hidden too: a
+# webmail page runs script, a mail client does not, and the same mail must not differ.
 _NEVER_SHOWN: Final = frozenset(
     {
         "template",
@@ -76,7 +78,7 @@ _NEVER_SHOWN: Final = frozenset(
         "datalist",
         "noframes",
         "rp",
-        "select",
+        "noscript",
         "audio",
         "video",
         "annotation",
@@ -91,6 +93,10 @@ _NEVER_SHOWN: Final = frozenset(
         "pattern",
     }
 )
+# In SVG only these elements draw character data; foreignObject holds HTML again.
+_SVG_TEXT: Final = frozenset({"text", "tspan", "textpath"})
+_SVG_PRESENTATION: Final = ("display", "visibility", "opacity", "font-size", "transform")
+_SVG_CONDITIONAL: Final = ("systemlanguage", "requiredfeatures", "requiredextensions")
 _BLOCK: Final = frozenset(
     {
         "address",
@@ -284,12 +290,15 @@ class _State:
     fill: ColorValue = None  # -webkit-text-fill-color
     tiny: bool = False
     invisible: bool = False
+    svg: bool = False  # inside <svg>, outside any foreignObject
+    svg_text: bool = False  # inside <text>: the only place SVG draws character data
 
     @property
     def soft_hidden(self) -> bool:
         return (
             self.tiny
             or self.invisible
+            or (self.svg and not self.svg_text)
             or _camouflaged(self.color, self.background)
             or (self.fill is not None and _camouflaged(self.fill, self.background))
         )
@@ -366,14 +375,22 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         return False, True, inherited
     classes = [c.lower() for c in attrs.get("class", "").split()]
     ident = attrs.get("id")
-    style = _attribute_style(el).merge(
-        walk.sheet.style_for(tag, classes, ident.lower() if ident else None)
-    )
+    in_svg = tag == "svg" or inherited.svg
+    style = _attribute_style(el)
+    if in_svg:
+        hidden = hidden or any(name in attrs for name in _SVG_CONDITIONAL)
+        presentation = [(n, normalize(attrs[n]), False) for n in _SVG_PRESENTATION if n in attrs]
+        style = style.merge(evaluate(presentation))
+        hidden = hidden or (
+            tag == "svg"
+            and any(empty_size(normalize(attrs[n])) for n in ("width", "height") if n in attrs)
+        )
+    style = style.merge(walk.sheet.style_for(tag, classes, ident.lower() if ident else None))
     if raw_style:
         declarations, unclosed = parse_declarations(raw_style)
         hidden = hidden or unclosed
         style = style.merge(evaluate(declarations))
-    hidden = hidden or style.hidden
+    hidden = hidden or style.hidden or (tag == "svg" and style.empty)
     background = inherited.background if style.background is None else style.background
     if isinstance(background, tuple) and len(background) == 4:
         base = _WHITE if inherited.background is None else inherited.background
@@ -384,26 +401,59 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
-    return False, hidden, _State(background, color, fill, tiny, invisible)
+    svg = in_svg and tag != "foreignobject"
+    svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
+    return False, hidden, _State(background, color, fill, tiny, invisible, svg, svg_text)
 
 
-def _collapse_details(el: Any, flags: _Flags) -> None:
-    """Drop what a closed ``<details>`` does not render: all but its first ``<summary>`` child.
-
-    Text before and after the children goes too, and ``remove`` takes a child's tail with it.
-    """
-    summary: Any = next((child for child in el if child.tag == "summary"), None)
+def _keep_only(el: Any, keep: Any, flags: _Flags) -> None:
+    """Drop all of ``el``'s content but the child ``keep``: its own text, the other children and
+    the text after each. ``remove`` takes a child's tail with it."""
     if (el.text or "").strip():
         flags.hidden = True
     el.text = None
     for child in list(el):
         tail = child.tail or ""
-        if child is summary:
+        if child is keep:
             child.tail = None
             flags.hidden = flags.hidden or bool(tail.strip())
         else:
             flags.hidden = flags.hidden or isinstance(child.tag, str) or bool(tail.strip())
             el.remove(child)
+
+
+def _collapse_details(el: Any, flags: _Flags) -> None:
+    """A closed ``<details>`` renders only its first ``<summary>`` child."""
+    _keep_only(el, next((child for child in el if child.tag == "summary"), None), flags)
+
+
+def _collapse_switch(el: Any, flags: _Flags) -> None:
+    """An SVG ``<switch>`` renders its first child without a condition; any with one is not
+    evaluated and does not render."""
+    unconditional = (
+        child
+        for child in el
+        if isinstance(child.tag, str) and not any(a in child.attrib for a in _SVG_CONDITIONAL)
+    )
+    _keep_only(el, next(unconditional, None), flags)
+
+
+def _collapse_select(el: Any, flags: _Flags) -> None:
+    """A closed dropdown shows its first ``selected`` option, else its first option."""
+    options = list(el.iter("option"))
+    keep: Any = next(
+        (o for o in options if "selected" in o.attrib), options[0] if options else None
+    )
+    for holder in (el, *el.iter("optgroup")):
+        flags.hidden = flags.hidden or bool((holder.text or "").strip())
+        holder.text = None
+    for option in options:
+        flags.hidden = flags.hidden or bool((option.tail or "").strip())
+        if option is keep:
+            option.tail = None
+        else:
+            flags.hidden = True
+            option.getparent().remove(option)
 
 
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
@@ -421,6 +471,10 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
     tag: str = el.tag
     if tag == "details" and "open" not in el.attrib:
         _collapse_details(el, walk.flags)
+    elif tag == "select":
+        _collapse_select(el, walk.flags)
+    elif tag == "switch" and state.svg:
+        _collapse_switch(el, walk.flags)
     writer = walk.writer
     if tag in _PARAGRAPH:
         writer.block(2)
