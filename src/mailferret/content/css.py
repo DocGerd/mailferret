@@ -3,17 +3,24 @@
 Pure and linear in the input: comments, strings and escapes are scanned once with regexes whose
 alternatives cannot overlap, and no value is skipped for being long. Only what hides text is
 understood: ``display``, ``visibility``, ``opacity``, font size, text and background colour,
-clipping, zero-size boxes, offsets a thousand pixels away in either direction (``left``,
-``margin``, ``inset``, ``translate``, ``transform``), plus single tag, class, id or ``tag.class``
-rules from stylesheets. Everything else is ignored.
+clipping, zero-size boxes, offsets (``left``, ``margin``, ``inset``, ``translate``), ``transform``
+and ``zoom``, plus single tag, class, id or ``tag.class`` rules from stylesheets. Everything else
+is ignored.
+
+Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale``, ``rotate`` and
+``zoom`` are an allowlist: a value is kept only when it is on a short list of benign forms (zero,
+a keyword, a length within a hundred pixels, a non-negative relative length up to 100, one plain
+rotation, a scale between half and double); anything else, functions and variables included, hides.
+Nothing estimates a box, a viewport or a composed transform.
 
 Cascade: for the inherited properties an ``!important`` declaration beats a normal one from any
 origin, otherwise the later wins; ``display`` and the other subtree-hiding properties are an OR,
 so a conflict hides. An unquoted ``url(`` is one token (CSS Syntax 4.3.6); a quote inside it, or an
 unclosed comment, or an escape inside a function name, makes the caller treat the element as
-hidden. Input is preprocessed first (CR, CRLF and FF become LF). A background image with a known
-fallback colour is compared by that colour; a gradient counts as a colour only when all its stops
-agree; otherwise the backdrop is unknown and text is kept.
+hidden. Input is preprocessed first (CR, CRLF and FF become LF). A background is the set of opaque
+colours it paints (the fallback colour, every gradient stop); text must differ from all of them. A
+``url()`` image without a fallback colour, a transparent or translucent stop, and any colour not
+evaluated make the backdrop ``UNKNOWN``, which hides.
 
 Hiding states inherit through a ``Flag`` allowlist: only a recognised value (an absolute size above
 one point, a size keyword, ``visible``, ``initial``) clears an inherited state. Relative sizes,
@@ -38,9 +45,10 @@ from typing import Final
 
 Color = tuple[int, int, int]
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
-# None: not declared. "transparent": fully transparent. "image": an image or gradient (unknown).
-# UNKNOWN: declared but not evaluated, so it fails closed. CURRENT: ``currentcolor``.
-ColorValue = Color | Translucent | str | None
+# None: not declared. "transparent": fully transparent. A frozenset: a backdrop that is any of
+# several opaque colours (gradient stops, a fallback). UNKNOWN: declared but not evaluated, or an
+# image without a fallback colour, so it fails closed. CURRENT: ``currentcolor``.
+ColorValue = Color | Translucent | frozenset[Color] | str | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 
@@ -116,7 +124,6 @@ _SYSTEM_COLORS: Final = {
 }
 # An 8-bit alpha within this many steps of opaque counts as opaque.
 _CAMOUFLAGE: Final = 3
-_FAR: Final = 1000.0
 # Absolute lengths in px. Every other unit (em, %, ex, ch, rem, vw, ...) is relative to something
 # that may itself be zero, so it can never clear an inherited tiny size.
 _ABSOLUTE_UNITS: Final = {
@@ -129,16 +136,14 @@ _ABSOLUTE_UNITS: Final = {
     "q": 96 / 101.6,
 }
 _TINY_PX: Final = 4 / 3  # one point
-_EM_PX: Final = 16.0  # an em, for the off-screen and zero-box checks only
-_RELATIVE_PX: Final = 3.2  # a percent or viewport unit: one hundredth of a 320 px screen
+_EM_PX: Final = 16.0  # an em, to compare em and rem with the absolute bounds below
 _ALPHA_STEP: Final = 1 / 255
-_MIN_SCALE: Final = _TINY_PX / _EM_PX  # a scale that leaves text under one point
-# Length units that are relative to something; their size is only estimated (upper bound).
-_RELATIVE_UNITS: Final = frozenset(
-    {"em", "rem", "ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh"}
-    | {f"{p}{u}" for p in ("", "s", "l", "d") for u in ("vw", "vh", "vi", "vb", "vmin", "vmax")}
-    | {f"cq{u}" for u in ("w", "h", "i", "b", "min", "max")}
-)
+# A font size under these (in its own unit) is tiny; any other relative unit is tiny under 1.
+_RELATIVE_FLOORS: Final = {"em": 0.1, "rem": 0.1, "%": 10.0, "ex": 0.2, "ch": 0.2}
+# An offset, margin or inset is visible only when it is within this many pixels of its place.
+_NEAR_PX: Final = 100.0
+_MIN_SCALE: Final = 0.5  # a transform scale that keeps text readable...
+_MAX_SCALE: Final = 2.0  # ... and that keeps it on screen
 _OFFSET_PROPERTIES: Final = frozenset(
     {
         "left",
@@ -251,14 +256,14 @@ class Style:
 
     @property
     def background(self) -> ColorValue:
-        """The fallback colour if one is known, else ``"image"`` for an image, else ``None``."""
+        """The backdrop colour if one is known, ``UNKNOWN`` for an image, else ``None``."""
         known = (
             self.normal.background
             if self.important.background is None
             else self.important.background
         )
         if known is None and (self.normal.image or self.important.image):
-            return "image"
+            return UNKNOWN
         return known
 
 
@@ -374,28 +379,6 @@ def _number(value: str) -> tuple[float, str] | None:
 
 def _tiny(number: float, unit: str) -> bool:
     return number * _ABSOLUTE_UNITS[unit] <= _TINY_PX
-
-
-def _upper_px(number: float, unit: str, *, percent: bool = True) -> float | None:
-    """An upper bound in px for a length, ``None`` when the unit is not understood.
-
-    Relative units are estimated against one em (16 px) and one percent against 16 px, so a small
-    value in them counts as tiny wherever it ends up.
-    """
-    if unit in _ABSOLUTE_UNITS:
-        return number * _ABSOLUTE_UNITS[unit]
-    if unit in _RELATIVE_UNITS:
-        return number * _EM_PX
-    return number * _EM_PX / 100 if unit == "%" and percent else None
-
-
-def _offset_px(number: float, unit: str) -> float:
-    """A lower bound in px for the size of an offset; an unknown unit counts as a relative one."""
-    if unit in _ABSOLUTE_UNITS:
-        return number * _ABSOLUTE_UNITS[unit]
-    if unit in ("em", "rem"):
-        return number * _EM_PX
-    return number if unit == "" else number * _RELATIVE_PX
 
 
 def _half_up(value: float) -> int:
@@ -742,20 +725,16 @@ def _nonfinite(value: _Val) -> bool:
 class _MathParser:
     """Evaluates ``calc()``, ``min()``, ``max()`` and ``clamp()`` over constants only.
 
-    ``%`` (unless ``percent`` gives its scale), ``em``/``rem`` (unless ``em`` is given) and every
-    other relative unit (unless ``other`` gives its scale) are unknown. ``min()`` and ``clamp()``
-    still give an upper bound, which is all the hiding checks need. Any other function fails
-    closed.
+    ``%`` (unless ``percent`` gives its scale) and ``em``/``rem`` (unless ``em`` is given) are
+    unknown. ``min()`` and ``clamp()`` still give an upper bound, which is all the hiding checks
+    need. Any other function fails closed.
     """
 
-    def __init__(
-        self, tokens: list[_Token], em: float | None, percent: float | None, other: float | None
-    ) -> None:
+    def __init__(self, tokens: list[_Token], em: float | None, percent: float | None) -> None:
         self.tokens = tokens
         self.index = 0
         self.em = em
         self.percent = percent
-        self.other = other
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -849,8 +828,6 @@ class _MathParser:
             return number * self.em, True
         if unit == "%" and self.percent is not None:
             return number * self.percent, True
-        if self.other is not None and unit not in ("em", "rem", "%"):
-            return number * self.other, True
         return (0.0, True) if number == 0 else _UNKNOWN
 
     def _call(self, name: str, depth: int) -> _Val:
@@ -881,39 +858,30 @@ class _MathParser:
         return _UNKNOWN
 
 
-def _math_result(
-    value: str, em: float | None, percent: float | None = None, other: float | None = None
-) -> tuple[float | None, bool]:
-    """The value (or an upper bound) of a constant math function and whether it is exact.
+def _math_value(value: str, em: float | None, percent: float | None = None) -> float | None:
+    """The value (or an upper bound) of a constant math function, ``None`` if not understood.
 
-    ``None``: not understood. A function that is not implemented (``var()`` and ``env()`` are
-    resolved before this), a non-finite result and nesting past the limit fail closed: ``-inf``,
-    under every threshold.
+    A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
+    non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
     """
     name = _function_name(value)
     if name is None:
-        return None, False
+        return None
     if name not in _MATH_FUNCTIONS:
-        return _DEEP, False
+        return _DEEP
     tokens = _math_tokens(value)
     if tokens is None:
-        return None, False
-    parser = _MathParser(tokens, em, percent, other)
+        return None
+    parser = _MathParser(tokens, em, percent)
     try:
         result = parser.total(0)
     except _FailClosed:
-        return _DEEP, False
+        return _DEEP
     except _Bail:
-        return None, False
+        return None
     if not parser.done() or result[0] is None:
-        return None, False
-    return (result[0], result[1]) if math.isfinite(result[0]) else (_DEEP, False)
-
-
-def _math_value(
-    value: str, em: float | None, percent: float | None = None, other: float | None = None
-) -> float | None:
-    return _math_result(value, em, percent, other)[0]
+        return None
+    return result[0] if math.isfinite(result[0]) else _DEEP
 
 
 _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+")
@@ -921,7 +889,7 @@ _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+
 
 def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size."""
-    constant = _math_value(value, _EM_PX, None, _EM_PX)
+    constant = _math_value(value, None)
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
     number = _number(value)
@@ -933,8 +901,7 @@ def _size_flag(value: str) -> Flag:
             if _tiny(size, unit):
                 return Flag.ON
             return Flag.OFF if _STRICT_LENGTH.fullmatch(value.lstrip("+")) else Flag.INHERIT
-        upper = _upper_px(size, unit)
-        return Flag.ON if upper is not None and upper <= _TINY_PX else Flag.INHERIT
+        return Flag.ON if size < _RELATIVE_FLOORS.get(unit, 1.0) else Flag.INHERIT
     return Flag.OFF if value in _SIZE_KEYWORDS else Flag.INHERIT
 
 
@@ -984,40 +951,39 @@ def _visibility(value: str) -> Flag:
     return Flag.OFF if value in ("visible", "initial") else Flag.INHERIT
 
 
-def _far(token: str) -> bool:
-    """Whether one offset is a thousand pixels or more from where it would be."""
+_OFFSET_KEYWORDS: Final = frozenset({"auto", "none", "hanging", "each-line", *_RESET_KEYWORDS})
+
+
+def _offset_benign(token: str, below: float = 0.0) -> bool:
+    """Whether one offset is near its place: a keyword, zero, a short absolute length, or a
+    relative one (percent, viewport...) from ``below`` up to 100. Anything else is far away."""
+    if token in _OFFSET_KEYWORDS:
+        return True
     number = _number(token)
-    if number is not None:
-        return abs(_offset_px(*number)) >= _FAR
-    value, exact = _math_result(token, _EM_PX, _RELATIVE_PX, _RELATIVE_PX)
-    return value is not None and (value <= -_FAR or (exact and value >= _FAR))
+    if number is None or not math.isfinite(number[0]):
+        return False
+    value, unit = number
+    if unit == "":
+        return value == 0
+    if unit in _ABSOLUTE_UNITS:
+        return abs(value * _ABSOLUTE_UNITS[unit]) <= _NEAR_PX
+    if unit in ("em", "rem"):
+        return abs(value * _EM_PX) <= _NEAR_PX
+    return below <= value <= 100.0
 
 
-def _off_screen(value: str) -> bool:
-    """Whether any offset in a value (``margin`` and ``inset`` take several) is far away."""
-    return any(_far(token) for token in _tokens(value))
-
-
-def _scalar(text: str) -> float | None:
-    """A unitless number or a percentage as a factor; ``None`` when not understood."""
+def _plain_scale(text: str) -> bool:
     number = _number(text)
-    if number is None:
-        return _math_value(text, None, 0.01)
-    if number[1] == "%":
-        return number[0] / 100
-    return number[0] if number[1] == "" else None
+    if number is None or number[1] not in ("", "%") or not math.isfinite(number[0]):
+        return False
+    return _MIN_SCALE <= abs(number[0] / (100 if number[1] == "%" else 1)) <= _MAX_SCALE
 
 
-def _scale_flat(text: str) -> bool:
-    """Whether a scale factor leaves text under one point; one not understood fails closed."""
-    value = _scalar(text)
-    return value is None or value == _DEEP or abs(value) <= _MIN_SCALE
-
-
-_BENIGN_TRANSFORMS: Final = frozenset(
-    {"rotate", "rotatex", "rotatey", "rotatez", "rotate3d", "skew", "skewx", "skewy", "perspective"}
-    | {"translatez"}
-)
+def _plain_angle(text: str) -> bool:
+    number = _number(text)
+    if number is None or not math.isfinite(number[0]):
+        return False
+    return number[1] in ("deg", "grad", "rad", "turn") or (number[1] == "" and number[0] == 0)
 
 
 def _calls(value: str) -> list[tuple[str, list[str]]]:
@@ -1035,39 +1001,52 @@ def _calls(value: str) -> list[tuple[str, list[str]]]:
     return calls
 
 
-def _matrix_hides(name: str, arguments: list[str]) -> bool:
-    """Whether a matrix is degenerate (text squashed flat) or moves text far away."""
-    numbers = [_scalar(argument) for argument in arguments]
-    if len(numbers) != (6 if name == "matrix" else 16):
-        return True
-    cells = (0, 1, 2, 3, 4, 5) if name == "matrix" else (0, 1, 4, 5, 12, 13)
-    chosen = [numbers[i] for i in cells]
-    if any(n is None or n == _DEEP for n in chosen):
-        return True
-    a, b, c, d, e, f = (n or 0.0 for n in chosen)
-    return (
-        math.hypot(a, b) <= _MIN_SCALE
-        or math.hypot(c, d) <= _MIN_SCALE
-        or abs(a * d - b * c) <= _MIN_SCALE**2
-        or abs(e) >= _FAR
-        or abs(f) >= _FAR
-    )
+def _transform_kind(name: str, arguments: list[str]) -> str | None:
+    """What a transform function is, when it is benign: a short translate, a scale between half
+    and double, or a rotation by a plain angle."""
+    if name in ("translate", "translatex", "translatey") and 1 <= len(arguments) <= (
+        2 if name == "translate" else 1
+    ):
+        return "translate" if all(_offset_benign(a, below=-50.0) for a in arguments) else None
+    if name in ("scale", "scalex", "scaley") and 1 <= len(arguments) <= (
+        2 if name == "scale" else 1
+    ):
+        return "scale" if all(map(_plain_scale, arguments)) else None
+    if name in ("rotate", "rotatez") and len(arguments) == 1:
+        return "rotate" if _plain_angle(arguments[0]) else None
+    return None
 
 
 def _transform_hides(value: str) -> bool:
-    """Whether a transform moves text off-screen or squashes it flat. An unknown function hides."""
-    for name, arguments in _calls(value):
-        if name in ("translate", "translatex", "translatey", "translate3d"):
-            hides = any(_far(a) for a in arguments[:2])
-        elif name in ("scale", "scalex", "scaley", "scale3d"):
-            hides = any(_scale_flat(a) for a in arguments[:2])
-        elif name in ("matrix", "matrix3d"):
-            hides = _matrix_hides(name, arguments)
-        else:
-            hides = name not in _BENIGN_TRANSFORMS
-        if hides:
-            return True
-    return False
+    """Whether a transform is anything but ``none`` or at most one benign function of each kind.
+
+    Matrices, skews, perspective, 3D functions and unknown functions are not benign; neither is
+    a second scale, which would compound.
+    """
+    if not value or value in _NO_EFFECT:
+        return False
+    calls = _calls(value)
+    kinds = [_transform_kind(name, arguments) for name, arguments in calls]
+    return not calls or None in kinds or len(set(kinds)) != len(kinds)
+
+
+def _scale_hides(value: str) -> bool:
+    tokens = value.split()
+    return (
+        bool(value)
+        and value not in _NO_EFFECT
+        and not (1 <= len(tokens) <= 2 and all(map(_plain_scale, tokens)))
+    )
+
+
+def _rotate_hides(value: str) -> bool:
+    tokens = value.split()
+    if not value or value in _NO_EFFECT:
+        return False
+    return not (
+        (len(tokens) == 1 and _plain_angle(tokens[0]))
+        or (len(tokens) == 2 and tokens[0] == "z" and _plain_angle(tokens[1]))
+    )
 
 
 def _transparent(value: str) -> bool:
@@ -1079,45 +1058,69 @@ def _transparent(value: str) -> bool:
     return constant is not None and constant < _ALPHA_STEP
 
 
-def _empty_size(value: str) -> bool:
-    """Whether a box dimension leaves under one point; a percentage only counts at zero."""
-    number = _number(value)
-    if number is not None:
-        upper = _upper_px(*number, percent=False)
-        return number[0] <= 0 or (upper is not None and upper <= _TINY_PX)
-    constant = _math_value(value, _EM_PX)
-    return constant is not None and constant <= _TINY_PX
-
-
-_NO_EFFECT: Final = frozenset({"none", *_RESET_KEYWORDS})
-# A value that cannot be read as visible hides these.
-_FAIL_CLOSED: Final = frozenset(
-    {"display", "mso-hide", "clip", "clip-path", "content-visibility", "transform", "scale"}
+_SIZE_KEYWORDS_BOX: Final = frozenset(
+    {"auto", "none", "normal", "stretch", "fit-content", "min-content", "max-content"}
+    | _RESET_KEYWORDS
 )
 
 
+def _empty_size(value: str) -> bool:
+    """Whether a box dimension is under one point or not understood (a function, garbage).
+
+    Only a keyword, a positive relative length, or a positive absolute one over a point is not.
+    """
+    if not value or value in _SIZE_KEYWORDS_BOX:
+        return False
+    number = _number(value)
+    if number is None or not math.isfinite(number[0]) or number[0] <= 0:
+        return True
+    size, unit = number
+    if unit in _ABSOLUTE_UNITS:
+        return size * _ABSOLUTE_UNITS[unit] <= _TINY_PX
+    return unit in ("em", "rem") and size * _EM_PX <= _TINY_PX
+
+
+_NO_EFFECT: Final = frozenset({"none", *_RESET_KEYWORDS})
+_CONTAIN_BENIGN: Final = frozenset({"none", "layout", "style", "inline-size", *_RESET_KEYWORDS})
+
+
+def _is_mask(name: str) -> bool:
+    name = name.removeprefix("-webkit-")
+    return name == "mask" or name.startswith("mask-")
+
+
 def _hides(name: str, value: str) -> bool:
-    """Whether one declaration removes the element and everything below it."""
-    if value == _FAILED and name in _FAIL_CLOSED:
+    """Whether one declaration removes the element and everything below it.
+
+    Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform`` and the like hide
+    unless the value is on a short list of benign forms.
+    """
+    if value == _FAILED and name == "display":
         return True
     if name == "display":
         return value == "none"
     if name == "opacity":
         return _transparent(value)
     if name == "mso-hide":
-        return value in ("all", "screen")
-    if name in _OFFSET_PROPERTIES:
-        return _off_screen(value)
-    if name == "clip-path":
         return bool(value) and value not in _NO_EFFECT
+    if name in _OFFSET_PROPERTIES:
+        return not all(_offset_benign(token) for token in _tokens(value))
     if name == "clip":
         return bool(value) and value != "auto" and value not in _NO_EFFECT
+    if name == "clip-path" or _is_mask(name):
+        return bool(value) and value not in _NO_EFFECT
     if name == "content-visibility":
-        return value == "hidden"
+        return bool(value) and value not in ("visible", "auto", *_NO_EFFECT)
+    if name == "contain":
+        return any(word not in _CONTAIN_BENIGN for word in value.split())
     if name == "transform":
         return _transform_hides(value)
     if name == "scale":
-        return value not in _NO_EFFECT and any(_scale_flat(t) for t in _tokens(value)[:2])
+        return _scale_hides(value)
+    if name == "rotate":
+        return _rotate_hides(value)
+    if name == "zoom":
+        return bool(value) and value not in ("normal", *_NO_EFFECT) and not _plain_scale(value)
     return False
 
 
@@ -1149,60 +1152,76 @@ def _arguments(text: str, start: int) -> tuple[list[str], int]:
     return arguments, len(text)
 
 
-def _gradient_color(value: str) -> ColorValue:
-    """The one colour every stop of every gradient has, else ``None``; any ``url(`` spoils it.
+def _gradient_stops(value: str) -> ColorValue:
+    """The opaque colours of every gradient stop, ``None`` without a gradient.
 
-    A stop that is not understood makes the backdrop ``UNKNOWN`` (fail closed); a transparent stop
-    or differing stops leave it unknown but kept.
+    A stop that is transparent, translucent or not understood makes the backdrop ``UNKNOWN``.
     """
-    if "url(" in value:
-        return None
     stops: set[Color] = set()
     position = 0
+    seen = False
     while True:
         match = _GRADIENT.search(value, position)
         if match is None:
-            return next(iter(stops)) if len(stops) == 1 else None
+            return frozenset(stops) if seen else None
+        seen = True
         arguments, position = _arguments(value, match.end())
         for argument in arguments:
             text = argument.strip()
             found = next((c for c in map(_color, _tokens(text)) if c is not None), None)
             if isinstance(found, tuple) and len(found) == 3:
                 stops.add(found)
-            elif found == "transparent" or isinstance(found, tuple):
-                return None
             elif found is not None or not _NON_STOP.fullmatch(text):
                 return UNKNOWN
 
 
-def _background(name: str, value: str) -> tuple[bool, ColorValue]:
-    """Return (has an image or gradient, the colour the backdrop is known to have).
+def _background(name: str, value: str) -> tuple[ColorValue, ColorValue, bool]:
+    """Return (the colour layer, the gradient stops, whether a ``url()`` image is painted).
 
-    A declared fallback colour counts even with an image present. Without one, a gradient whose
-    stops all share a colour is that colour; a ``url()`` or mixed gradient leaves it unknown. A
-    colour that is declared but not evaluated is ``UNKNOWN``.
+    The colour layer is the declared (fallback) colour; ``background-image`` has none.
     """
-    image = "url(" in value or "gradient(" in value
     if name == "background-image":
-        found: ColorValue = UNKNOWN if value == _FAILED else None
+        color: ColorValue = UNKNOWN if value == _FAILED else None
     elif name == "background":
-        found = first_color(value)
+        color = first_color(value)
     else:
-        found = _declared_color(value, backdrop=True)
-    if found == "transparent":
-        found = None
-    if found is None and image:
-        found = _gradient_color(value)
-    return image, found
+        color = _declared_color(value, backdrop=True)
+    if color == "transparent":
+        color = None
+    url = "url(" in value
+    return color, _gradient_stops(value) if "gradient(" in value else None, url
+
+
+def _combine(color: ColorValue, stops: ColorValue, url: bool) -> ColorValue:
+    """The backdrop a colour layer, gradient stops and an image together paint.
+
+    Every stop and the fallback must be an opaque colour; an image without a fallback colour, or
+    a translucent colour over one, is ``UNKNOWN``.
+    """
+    if color == UNKNOWN or stops == UNKNOWN:
+        return UNKNOWN
+    if isinstance(color, str):
+        return color
+    if isinstance(color, tuple) and len(color) == 4:
+        return UNKNOWN if url or stops else color
+    if url and color is None:
+        return UNKNOWN
+    colours = set(stops if isinstance(stops, frozenset) else ())
+    if isinstance(color, tuple):
+        colours.add(color)
+    if not colours:
+        return None
+    return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
 def _props(declarations: Declarations) -> Props:
     tiny: Flag | None = None
     invisible: Flag | None = None
     color: ColorValue = None
-    background: ColorValue = None
     fill: ColorValue = None
-    image = False
+    layer: ColorValue = None
+    stops: ColorValue = None
+    url = clip_text = image = False
     for name, value, _ in declarations:
         if name == "visibility" and value:
             invisible = override(invisible, _visibility(value))
@@ -1213,16 +1232,23 @@ def _props(declarations: Declarations) -> Props:
             declared = _declared_color(value, backdrop=False)
             color = color if declared is None else declared
         elif name in ("background", "background-color", "background-image"):
-            has_image, found = _background(name, value)
-            image = image or has_image
-            background = found or background
+            found, found_stops, found_url = _background(name, value)
+            if name == "background":
+                layer, stops, url = found, found_stops, found_url
+            elif name == "background-color":
+                layer = found or layer
+            else:
+                layer = found or layer
+                stops, url = found_stops or stops, found_url or url
+            image = image or found_url or found_stops is not None
         elif name == "-webkit-text-fill-color":
             declared = _declared_color(value, backdrop=False)
             fill = fill if declared is None else declared
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
         ):
-            background = UNKNOWN  # the text is painted with the background
+            clip_text = True  # the text is painted with the background
+    background = UNKNOWN if clip_text else _combine(layer, stops, url)
     return Props(tiny, invisible, color, background, image, fill)
 
 
@@ -1239,8 +1265,11 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "font",
         "clip",
         "content-visibility",
+        "contain",
         "transform",
         "scale",
+        "rotate",
+        "zoom",
         "color",
         "background",
         "background-color",
@@ -1266,7 +1295,7 @@ def _close_variables(declarations: Declarations) -> Declarations:
     """
     return [
         (name, _FAILED, important)
-        if name in _VARIABLE_PROPERTIES and ("var(" in value or "env(" in value)
+        if (name in _VARIABLE_PROPERTIES or _is_mask(name)) and ("var(" in value or "env(" in value)
         else (name, value, important)
         for name, value, important in declarations
     ]

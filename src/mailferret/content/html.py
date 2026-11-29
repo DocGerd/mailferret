@@ -22,7 +22,6 @@ from lxml import etree
 
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
-    CURRENT,
     UNKNOWN,
     ColorValue,
     Flag,
@@ -261,17 +260,18 @@ def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
     """Text colour equal to the background, an unset text colour being black and an unset
     background white.
 
-    Fails closed: a colour declared but not evaluated, a backdrop that is ``currentcolor`` or not
-    evaluated, and translucent text over a backdrop that is not a plain colour.
+    Fails closed: a colour declared but not evaluated, a backdrop that is ``currentcolor``, an
+    image without a fallback or otherwise not evaluated, and translucent text over anything but
+    a plain colour. Over several colours (gradient stops, a fallback) the text must differ from all.
     """
-    if background in (CURRENT, UNKNOWN) or color in ("transparent", UNKNOWN):
+    if isinstance(background, str) or color in ("transparent", UNKNOWN):
         return True
-    if isinstance(background, str):  # an image or gradient: opaque text over it is kept
-        return isinstance(color, tuple) and len(color) == 4
-    base = _WHITE if background is None else background
     text = _BLACK if color is None else color
     if not isinstance(text, tuple):
         return False
+    if isinstance(background, frozenset):
+        return len(text) == 4 or text in background
+    base = _WHITE if background is None else background
     return (_blend(text, base) if len(text) == 4 else text) == base
 
 
@@ -377,7 +377,9 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     background = inherited.background if style.background is None else style.background
     if isinstance(background, tuple) and len(background) == 4:
         base = _WHITE if inherited.background is None else inherited.background
-        background = _blend(background, base) if isinstance(base, tuple) else UNKNOWN
+        background = (
+            _blend(background, base) if isinstance(base, tuple) and len(base) == 3 else UNKNOWN
+        )
     color = inherited.color if style.color is None else style.color
     fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)

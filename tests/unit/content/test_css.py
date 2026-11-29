@@ -195,13 +195,29 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
             (255, 255, 255),
         ),
         ("background:radial-gradient(circle at 50% 50%,#000,#000)", (0, 0, 0)),
-        ("background:linear-gradient(#fff,#000)", "image"),
-        ("background:linear-gradient(#fff,transparent)", "image"),
-        ("background:linear-gradient(#fff,blue)", "image"),
-        ("background:linear-gradient(#fff,#fff),url(x.png)", "image"),
-        ("background:url(x.png)", "image"),
+        ("background:linear-gradient(#fff,#000)", frozenset({(255, 255, 255), (0, 0, 0)})),
+        ("background:linear-gradient(#fff,transparent)", UNKNOWN),
+        ("background:linear-gradient(#fff,blue)", frozenset({(255, 255, 255), (0, 0, 255)})),
+        ("background:linear-gradient(#fff,#fff),url(x.png)", UNKNOWN),
+        ("background:url(x.png)", UNKNOWN),
+        ("background-image:url(x.png)", UNKNOWN),
+        ("background-image:linear-gradient(#000,#111)", frozenset({(0, 0, 0), (17, 17, 17)})),
+        ("background-color:#fff;background-image:url(x.png)", (255, 255, 255)),
+        ("background-image:url(x.png);background-color:#fff", (255, 255, 255)),
+        (
+            "background-color:#fff;background-image:linear-gradient(#000,#000)",
+            frozenset({(255, 255, 255), (0, 0, 0)}),
+        ),
+        ("background:#fff;background-image:none", (255, 255, 255)),
+        ("background-color:rgba(0,0,0,.5);background-image:url(x.png)", UNKNOWN),
+        ("background-color:rgba(0,0,0,.5)", (0, 0, 0, 128)),
+        ("background-image:linear-gradient(rgba(0,0,0,.5),#000)", UNKNOWN),
+        ("background-image:linear-gradient(oklch(0 0 0),#000)", UNKNOWN),
         ("background:url(x.png) #123456", (0x12, 0x34, 0x56)),
-        ("background:linear-gradient(#000,#111) #fff", (255, 255, 255)),
+        (
+            "background:linear-gradient(#000,#111) #fff",
+            frozenset({(0, 0, 0), (17, 17, 17), (255, 255, 255)}),
+        ),
         ("background:transparent", None),
     ],
 )
@@ -354,7 +370,7 @@ def test_degenerate_opacity_and_offset_values_hide(css: str) -> None:
 
 @pytest.mark.parametrize(
     "css",
-    ["opacity:calc(0.5)", "opacity:calc(50%)", "opacity:min(50%,1)", "left:calc(1px - 99px)"],
+    ["opacity:calc(0.5)", "opacity:calc(50%)", "opacity:min(50%,1)"],
 )
 def test_ordinary_math_does_not_hide(css: str) -> None:
     assert not evaluate(parse_declarations(css)[0]).hidden
@@ -698,7 +714,7 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("none", None),
         ("initial", None),
         ("inherit", None),
-        ("url(x.png)", "image"),
+        ("url(x.png)", UNKNOWN),
         ("transparent", None),
         ("oklch(0 0 0)", UNKNOWN),
         ("#000 oklch(0 0 0)", UNKNOWN),
@@ -712,7 +728,7 @@ def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop(
         ("linear-gradient(to right, #fff, #fff)", (255, 255, 255)),
         ("-webkit-linear-gradient(top, #fff, #fff)", (255, 255, 255)),
         ("linear-gradient(45deg, #fff 0%, #fff 100%)", (255, 255, 255)),
-        ("linear-gradient(#fff, transparent)", "image"),
+        ("linear-gradient(#fff, transparent)", UNKNOWN),
     ],
 )
 def test_background_shorthand_tokens(value: str, expected: ColorValue) -> None:
@@ -786,83 +802,188 @@ def _direct(css: str) -> bool:
     return evaluate(parse_declarations(css)[0]).direct
 
 
+OFFSET_PROPERTIES = [
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "text-indent",
+    "margin",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "margin-bottom",
+    "margin-inline-start",
+    "margin-block-end",
+    "inset",
+    "inset-inline-start",
+    "inset-block-end",
+    "translate",
+]
+
+
+@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
+@pytest.mark.parametrize("unit", ["px", "pt", "pc", "in", "cm", "mm", "q", "em", "rem"])
+@pytest.mark.parametrize("sign", ["-", ""])
+def test_a_far_absolute_offset_hides_on_every_side_in_either_direction(
+    name: str, unit: str, sign: str
+) -> None:
+    for magnitude in ("1e3", "5000", "1e9", "1e308"):
+        assert _direct(f"{name}:{sign}{magnitude}{unit}"), (name, unit, sign, magnitude)
+    assert _direct(f"{name}:{sign}1e-9px 1e9{unit}")
+
+
+@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
+@pytest.mark.parametrize("sign", ["-", ""])
+def test_a_near_absolute_offset_is_kept(name: str, sign: str) -> None:
+    for value in ("0", "0px", "1px", "10px", "20pt", "5em", "0.5rem", "1in", "2cm"):
+        assert not _direct(f"{name}:{sign}{value}"), (name, sign, value)
+    assert not _direct(f"{name}:auto")
+    assert not _direct(f"{name}:0 auto")
+
+
+@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
+@pytest.mark.parametrize("unit", ["%", "vw", "vh", "vmin", "vmax", "svw", "ch", "ex", "foo"])
+def test_a_relative_offset_hides_when_negative_or_over_a_hundred(name: str, unit: str) -> None:
+    assert _direct(f"{name}:-1{unit}")
+    assert _direct(f"{name}:-100{unit}")
+    assert _direct(f"{name}:101{unit}")
+    assert _direct(f"{name}:1e9{unit}")
+    assert not _direct(f"{name}:0{unit}")
+    assert not _direct(f"{name}:50{unit}")
+    assert not _direct(f"{name}:100{unit}")
+
+
+@pytest.mark.parametrize("name", OFFSET_PROPERTIES)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "calc(0px)",
+        "calc(1px - 99px)",
+        "calc(50% - 10px)",
+        "calc(-9999px)",
+        "min(-5000px, 1px)",
+        "max(1px, 2px)",
+        "clamp(1px, 2px, 3px)",
+        "-webkit-calc(1px)",
+        "var(--x)",
+        "env(x)",
+        "1px bogus",
+        "bogus",
+        "0px calc(1px)",
+    ],
+)
+def test_an_offset_that_is_not_a_plain_length_hides(name: str, value: str) -> None:
+    assert _direct(f"{name}:{value}"), (name, value)
+
+
 @pytest.mark.parametrize(
     ("css", "hides"),
     [
-        ("left:-999px", False),
-        ("left:-1000px", True),
-        ("left:999px", False),
-        ("left:1000px", True),
-        ("left:-751pt", True),
-        ("left:-740pt", False),
-        ("left:-26.5cm", True),
-        ("left:-26cm", False),
-        ("left:-62em", False),
-        ("left:-63rem", True),
-        ("left:-312%", False),
-        ("left:-313%", True),
-        ("left:-312vw", False),
-        ("left:-313vh", True),
-        ("left:-313svmin", True),
-        ("left:-313foo", True),
-        ("left:-312foo", False),
-        ("left:auto", False),
-        ("left:0", False),
-        ("margin:0 auto", False),
-        ("margin:0 0 0 -1000px", True),
-        ("margin:1em 1000px", True),
-        ("inset:-1000px 0", True),
-        ("translate:0 -1000px", True),
-        ("text-indent:-1000px hanging", True),
-        ("left:calc(-312%)", False),
-        ("left:calc(-313%)", True),
-        ("left:calc(-100% - 1000px)", True),
-        ("left:calc(50% - 10px)", False),
-        ("left:calc(1000px)", True),
-        ("left:calc(999px)", False),
-        ("left:min(1000px, 1px)", False),
-        ("left:max(1000px, 1px)", True),
-        ("left:min(-1000px, 1px)", True),
-        ("left:calc(-99vw * 99)", True),
-        ("margin-left:calc(1px * infinity)", True),
         ("mso-hide:screen", True),
+        ("mso-hide:all", True),
+        ("mso-hide:bogus", True),
         ("mso-hide:none", False),
         ("clip:auto", False),
+        ("clip:initial", False),
         ("clip:rect(0,0,0,0)", True),
+        ("clip:rect(auto,auto,auto,auto)", True),
+        ("clip:bogus", True),
         ("clip-path:none", False),
+        ("clip-path:unset", False),
         ("clip-path:inset(0)", True),
         ("clip-path:circle(50%)", True),
+        ("clip-path:url(#c)", True),
+        ("clip-path:margin-box", True),
+        ("-webkit-clip-path:inset(0)", True),
+        ("mask:none", False),
+        ("mask:linear-gradient(transparent, transparent)", True),
+        ("mask-image:linear-gradient(transparent, transparent)", True),
+        ("-webkit-mask:url(m.png)", True),
+        ("-webkit-mask-image:url(m.png)", True),
+        ("mask-image:none", False),
+        ("mask-type:alpha", True),
+        ("mask:var(--m)", True),
         ("content-visibility:hidden", True),
+        ("content-visibility:bogus", True),
+        ("content-visibility:visible", False),
         ("content-visibility:auto", False),
+        ("contain:none", False),
+        ("contain:layout style", False),
+        ("contain:strict", True),
+        ("contain:size", True),
+        ("contain:paint", True),
+        ("contain:content", True),
+        ("contain:bogus", True),
+        ("zoom:normal", False),
+        ("zoom:1", False),
+        ("zoom:150%", False),
+        ("zoom:0.01", True),
+        ("zoom:1%", True),
+        ("zoom:0", True),
+        ("zoom:5", True),
+        ("zoom:var(--z)", True),
         ("transform:none", False),
-        ("transform:rotate(90deg) skewX(10deg) perspective(10px)", False),
-        ("transform:scale(0.083)", True),
-        ("transform:scale(0.09)", False),
-        ("transform:scale(-1)", False),
-        ("transform:scale(1, 0)", True),
-        ("transform:scale(0%)", True),
-        ("transform:scale(50%)", False),
-        ("transform:scale(1px)", True),
-        ("transform:translateZ(-9999px)", False),
-        ("transform:translateX(-1000px)", True),
+        ("transform:inherit", False),
+        ("transform:rotate(90deg)", False),
+        ("transform:rotate(0)", False),
+        ("transform:rotateZ(1turn)", False),
+        ("transform:rotate(1px)", True),
+        ("transform:rotate(45)", True),
+        ("transform:scale(1.5) translateX(10px)", False),
         ("transform:translate(-50%, -50%)", False),
+        ("transform:translate(10px, 20px) rotate(3deg) scale(0.5, 2)", False),
+        ("transform:scale(0.5)", False),
+        ("transform:scale(2)", False),
+        ("transform:scale(0.49)", True),
+        ("transform:scale(2.01)", True),
+        ("transform:scale(-1)", False),
+        ("transform:scale(50%)", False),
+        ("transform:scaleX(0)", True),
+        ("transform:scale(1px)", True),
+        ("transform:scale(calc(1))", True),
+        ("transform:scale(.2) scale(.2)", True),
+        ("transform:scale(.5) scale(.5)", True),
+        ("transform:translateX(-600px) translateX(-600px)", True),
+        ("transform:translateX(-100px)", False),
+        ("transform:translateX(-101px)", True),
+        ("transform:translateX(-100%)", True),
         ("transform:translate(0, calc(-100% - 1000px))", True),
-        ("transform:matrix(1,0,0,1,0,-1000)", True),
-        ("transform:matrix(1,0,0,1,0,-999)", False),
-        ("transform:matrix(0.5,0,0,0.5,0,0)", False),
-        ("transform:matrix(1,1,1,1,0,0)", True),
-        ("transform:matrix(1,0,0,1,0)", True),
-        ("transform:scale(var(--s))", True),
+        ("transform:translateZ(-9999px)", True),
+        ("transform:translate3d(0, 0, 0)", True),
+        ("transform:scale3d(1, 1, 1)", True),
+        ("transform:rotateX(90deg)", True),
+        ("transform:rotateY(90deg)", True),
+        ("transform:rotate3d(1, 0, 0, 90deg)", True),
+        ("transform:skewX(90deg)", True),
+        ("transform:skew(10deg)", True),
+        ("transform:perspective(1px) translateZ(-1000px)", True),
+        ("transform:perspective(10px)", True),
+        ("transform:matrix(1,0,0,1,0,0)", True),
+        ("transform:matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,100)", True),
         ("transform:made-up(1)", True),
+        ("transform:scale(var(--s))", True),
+        ("transform:garbage", True),
         ("-webkit-transform:scale(0)", True),
         ("-ms-transform:translateX(-9999px)", True),
         ("-moz-opacity:0", True),
+        ("dis-o-play:none", False),
+        ("x-webkit-transform:scale(0)", False),
+        ("-webkit-font-size:0", False),
         ("scale:none", False),
-        ("scale:0.5 0.5", False),
+        ("scale:0.5 2", False),
+        ("scale:0.5 0.5 0.5", True),
         ("scale:1 0", True),
+        ("scale:0", True),
+        ("rotate:none", False),
+        ("rotate:45deg", False),
+        ("rotate:z 45deg", False),
+        ("rotate:y 90deg", True),
+        ("rotate:1 0 0 90deg", True),
+        ("rotate:x 90deg", True),
     ],
 )
-def test_offsets_transforms_and_clipping(css: str, hides: bool) -> None:
+def test_clipping_transforms_and_their_allowlists(css: str, hides: bool) -> None:
     assert _direct(css) is hides
 
 
@@ -878,7 +999,16 @@ def test_offsets_transforms_and_clipping(css: str, hides: bool) -> None:
         ("height:0.05em", True),
         ("height:0.1em", False),
         ("height:calc(1px)", True),
-        ("height:calc(2px)", False),
+        ("height:calc(2px)", True),
+        ("height:var(--h)", True),
+        ("height:bogus", True),
+        ("height:auto", False),
+        ("height:fit-content", False),
+        ("height:50%", False),
+        ("height:2vh", False),
+        ("height:-1px", True),
+        ("height:2px", False),
+        ("height:1e999px", True),
         ("block-size:0", True),
         ("max-inline-size:0.5px", True),
         ("width:auto", False),
@@ -917,7 +1047,7 @@ def test_only_a_visible_overflow_does_not_clip(value: str, clips: bool) -> None:
         ("1%", Flag.ON),
         ("0.01vw", Flag.ON),
         ("0.05cqw", Flag.ON),
-        ("calc(0.05em)", Flag.ON),
+        ("calc(0.05em)", Flag.INHERIT),
         ("0.1em", Flag.INHERIT),
         ("80%", Flag.INHERIT),
         ("1rem", Flag.INHERIT),
