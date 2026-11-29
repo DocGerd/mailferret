@@ -23,12 +23,14 @@ from lxml import etree
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     UNKNOWN,
+    WHITE,
     ColorValue,
     Flag,
     Props,
     Sheet,
     Style,
     Variables,
+    blend,
     custom_properties,
     empty_size,
     evaluate,
@@ -251,15 +253,9 @@ def _safe_url(href: str) -> str | None:
 _ENTER, _EXIT, _TAIL = 0, 1, 2
 
 
-_WHITE: Final = (255, 255, 255)
 _BLACK: Final = (0, 0, 0)
-
-
-def _blend(top: tuple[int, ...], base: tuple[int, ...]) -> tuple[int, int, int]:
-    """A translucent colour (red, green, blue, alpha) over an opaque one."""
-    alpha = top[3] / 255
-    red, green, blue = (round(t * alpha + b * (1 - alpha)) for t, b in zip(top, base, strict=False))
-    return red, green, blue
+_LINK_TEXT: Final = (0, 0, 238)  # the colours a browser paints a link in without a rule
+_VISITED_TEXT: Final = (85, 26, 139)
 
 
 def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
@@ -275,10 +271,8 @@ def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
     text = _BLACK if color is None else color
     if not isinstance(text, tuple):
         return False
-    if isinstance(background, frozenset):
-        return len(text) == 4 or text in background
-    base = _WHITE if background is None else background
-    return (_blend(text, base) if len(text) == 4 else text) == base
+    bases = background if isinstance(background, frozenset) else {background or WHITE}
+    return any((blend(text, base) if len(text) == 4 else text) == base for base in bases)
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,15 +388,19 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations, walk.variables))
     hidden = hidden or style.hidden or (tag == "svg" and style.empty)
     background = inherited.background if style.background is None else style.background
-    if isinstance(background, tuple) and len(background) == 4:
-        base = _WHITE if inherited.background is None else inherited.background
-        background = (
-            _blend(background, base) if isinstance(base, tuple) and len(base) == 3 else UNKNOWN
-        )
+    if background == "transparent":
+        background = inherited.background  # nothing of its own: the parent's shows through
+    elif isinstance(background, tuple) and len(background) == 4:
+        base = WHITE if inherited.background is None else inherited.background
+        if isinstance(base, frozenset):
+            background = frozenset(blend(background, b) for b in base)
+        else:
+            background = blend(background, base) if isinstance(base, tuple) else UNKNOWN
     color = inherited.color if style.color is None else style.color
     if tag == "a" and "href" in attrs and style.color is None:
         # a link takes the body's link colours, whichever state it is in
-        color = next((c for c in walk.link_colors if c and _camouflaged(c, background)), color)
+        links = (*walk.link_colors, _LINK_TEXT, _VISITED_TEXT)
+        color = next((c for c in links if c and _camouflaged(c, background)), color)
     fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
