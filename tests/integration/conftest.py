@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from _pytest.nodeid import NodeId
 
 from mailferret.imap import build_context
 from tests.fixtures.corpus import Fixture, committed
@@ -29,12 +30,29 @@ READY_TIMEOUT = 90.0
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "integration: needs Docker and the GreenMail container")
+    config.addinivalue_line(
+        "markers", "xdist_group(name): run in one xdist worker; registered for -p no:xdist"
+    )
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    for item in items:
-        if Path(str(item.fspath)).parent == Path(__file__).parent:
-            item.add_marker(pytest.mark.integration)
+GREENMAIL_GROUP = "greenmail"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> Iterator[None]:
+    integration = [i for i in items if Path(str(i.fspath)).parent == Path(__file__).parent]
+    for item in integration:
+        item.add_marker(pytest.mark.integration)
+        # Fixed container ports: one xdist worker owns the container.
+        item.add_marker(pytest.mark.xdist_group(GREENMAIL_GROUP))
+    yield
+    if config.getoption("loadgroup", False):
+        # pytest 9.2 reads the node id from `_id`; xdist 3.8 writes the group suffix to `_nodeid`.
+        for item in integration:
+            if not item.nodeid.endswith(f"@{GREENMAIL_GROUP}"):
+                item._id = NodeId.parse(f"{item.nodeid}@{GREENMAIL_GROUP}")  # type: ignore[attr-defined]
 
 
 def _unavailable(reason: str) -> None:
