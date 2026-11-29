@@ -27,11 +27,11 @@ one point, a size keyword, ``visible``, ``initial``) clears an inherited state. 
 ``inherit``, functions, garbage and the whole ``font`` shorthand never do.
 
 A ``var()`` in a hiding property is resolved in the element's ``Scope``: the custom properties its
-own declarations and rules set, and its ancestors' (names are case-sensitive). An undeclared name
-takes the fallback; with none, or a name declared where the matcher cannot say which elements it
-reaches (an at-rule, a nested rule, a selector it does not read, ``@property``), a CSS-wide keyword
-value, a cycle, or past the depth, substitution and length limits (L-34 to L-36), the declaration
-fails closed (hidden), as does every ``env()``. Resolved names are remembered per scope.
+own inline style and a plain ``:root``, ``html`` or ``body`` rule set, and its ancestors' (names are
+case-sensitive, the nearest wins). An undeclared name takes the fallback. With none, a name
+declared anywhere else (another selector, an at-rule, a nested rule, ``@property``), a CSS-wide
+keyword value, a value or fallback that reads var() itself, or past the length and scan limits
+(L-34, L-35), the declaration fails closed (hidden), as does every ``env()``.
 
 Colours: ``rgb()``, ``hsl()``, ``hwb()``, hex and the named colours are evaluated. A colour that is
 declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, system colours,
@@ -44,10 +44,10 @@ import enum
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Final
 
-from mailferret.limits import MAX_VAR_DEPTH, MAX_VAR_SUBSTITUTIONS, MAX_VAR_VALUE_CHARS
+from mailferret.limits import MAX_VAR_SCAN_CHARS, MAX_VAR_VALUE_CHARS
 
 Color = tuple[int, int, int]
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
@@ -386,7 +386,13 @@ def parse_declarations(text: str) -> tuple[Declarations, bool]:
         name, sep, value = part.partition(":")
         if sep:
             cleaned, important = _split_important(normalize_declaration(value))
-            result.append((normalize_declaration(name), cleaned, important))
+            cname = normalize_declaration(name)
+            if cname.startswith("--"):
+                if "\\" in name:
+                    cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
+            elif "\\" in value and "var(" in cleaned:
+                cleaned = _FAILED  # the name in var() may be spelt with an escape
+            result.append((cname, cleaned, important))
     return result, unsafe
 
 
@@ -1458,35 +1464,34 @@ _FAILED: Final = "fail-closed()"
 
 
 class _Budget:
-    """The var() substitutions a part may still make (L-35)."""
+    """The characters of declaration values a part may still scan for var() (L-35)."""
 
     __slots__ = ("left",)
 
     def __init__(self, left: int) -> None:
         self.left = left
 
-    def spend(self) -> bool:
-        self.left -= 1
+    def spend(self, characters: int) -> bool:
+        self.left -= characters
         return self.left >= 0
 
 
 @dataclass(slots=True, eq=False)
 class Scope:
-    """The custom properties in effect at one element: its own and its ancestors'.
+    """The custom properties in effect at one element: its own and its ancestors' (the nearest
+    wins), from inline styles and plain ``:root``, ``html`` and ``body`` rules.
 
-    ``blocked`` names are declared where the matcher cannot say which elements they reach (an
-    at-rule, a nested rule, a selector it does not read, ``@property``) and never resolve.
+    ``blocked`` names are declared where no element is evaluated (any other selector, an
+    at-rule, a nested rule, ``@property``) and never resolve.
     """
 
     values: Mapping[str, str]
     blocked: frozenset[str]
     budget: _Budget
-    memo: dict[str, str | None] = field(default_factory=dict)
-    active: set[str] = field(default_factory=set)
 
     @classmethod
     def root(cls, blocked: frozenset[str] = frozenset()) -> Scope:
-        return cls({}, blocked, _Budget(MAX_VAR_SUBSTITUTIONS))
+        return cls({}, blocked, _Budget(MAX_VAR_SCAN_CHARS))
 
     def child(self, own: Mapping[str, str]) -> Scope:
         """The scope of an element that declares ``own``; its own when it declares none."""
@@ -1495,7 +1500,8 @@ class Scope:
         return Scope({**self.values, **own}, self.blocked, self.budget)
 
 
-_UNDECLARED: Final = object()
+# The value of a custom property whose name was written with an escape: it is never resolved.
+_ESCAPED_NAME: Final = "\x00"
 
 
 def _var_at(value: str, start: int) -> int:
@@ -1507,50 +1513,36 @@ def _var_at(value: str, start: int) -> int:
     return -1
 
 
-def _declared(name: str, scope: Scope, depth: int) -> object:
-    """The resolved value of a custom property, ``_UNDECLARED``, or ``None`` when it cannot be."""
-    if name in scope.blocked:
-        return None
-    if name not in scope.values:
-        return _UNDECLARED
-    if name in scope.memo:
-        return scope.memo[name]
-    if name in scope.active:
-        return None  # a cycle
-    scope.active.add(name)
-    try:
-        result = _expand(scope.values[name], scope, depth + 1)
-    finally:
-        scope.active.discard(name)
-    scope.memo[name] = result
-    return result
-
-
-def _expand(value: str, scope: Scope, depth: int) -> str | None:
+def _expand(value: str, scope: Scope) -> str | None:
     """``value`` with every ``var()`` replaced by the property's value in ``scope`` or else its
-    fallback; ``None`` when one cannot be (undeclared without a fallback, blocked, a CSS-wide
-    keyword, a cycle, past the depth, substitution or length limits)."""
-    if depth > MAX_VAR_DEPTH or "env(" in value:
+    fallback. ``None`` when one cannot be: the name is blocked, written with an escape or a
+    space, or holds a CSS-wide keyword; the value or fallback is long or reads var() or env()
+    itself (no chains); there is no fallback; or the part has scanned too much."""
+    if "env(" in value or not scope.budget.spend(len(value)):
         return None
     pieces: list[str] = []
     position = 0
     while (found := _var_at(value, position)) >= 0:
-        if not scope.budget.spend():
-            return None
         pieces.append(value[position:found])
         arguments, position = _arguments(value, found + 4)
         name = arguments[0].strip()
-        if not name.startswith("--"):
+        if not name.startswith("--") or "\\" in name or any(c.isspace() for c in name):
             return None
-        replacement = _declared(name, scope, depth)
-        if replacement is _UNDECLARED:
-            fallback = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
-            replacement = None if fallback is None else _expand(fallback, scope, depth + 1)
-        elif isinstance(replacement, str) and replacement.strip() in _RESET_KEYWORDS:
+        declared = scope.values.get(name)
+        if name in scope.blocked or declared == _ESCAPED_NAME:
             return None
-        if not isinstance(replacement, str):
+        if declared is None:
+            declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
+        elif declared.strip() in _RESET_KEYWORDS:
             return None
-        pieces.append(replacement)
+        if (
+            declared is None
+            or len(declared) > MAX_VAR_VALUE_CHARS
+            or "var(" in declared
+            or "env(" in declared
+        ):
+            return None
+        pieces.append(declared)
     pieces.append(value[position:])
     result = "".join(pieces)
     return result if len(result) <= MAX_VAR_VALUE_CHARS else None
@@ -1576,7 +1568,7 @@ def _close_variables(declarations: Declarations, scope: Scope | None) -> Declara
     closed: Declarations = []
     for name, value, important in declarations:
         if _uses_variable(name, value):
-            resolved = None if scope is None else _expand(value, scope, 0)
+            resolved = None if scope is None else _expand(value, scope)
             closed.append((name, _FAILED if resolved is None else resolved, important))
         else:
             closed.append((name, value, important))
@@ -1770,13 +1762,13 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
         return
     declarations, _ = parse_declarations(body)
     custom = [d for d in declarations if d[0].startswith("--")]
-    reading = [d for d in declarations if _uses_variable(d[0], d[1])]
-    style = evaluate([d for d in declarations if d not in reading])
+    # a rule that reads var() is evaluated whole, per element, never split
+    reading = any(_uses_variable(name, value) for name, value, _ in declarations)
+    style = Style() if reading else evaluate(declarations)
     if style == Style() and not reading and not custom:
         return
     position = sheet.count
     sheet.count += 1
-    deferred = reading
     for raw in prelude.split(","):
         selector = normalize(raw)
         match = _SIMPLE_SELECTOR.fullmatch("html" if selector == ":root" else selector)
@@ -1792,14 +1784,19 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             key = ("tc", f"{tag}.{name}")
         else:
             key = ("c", name)
+        # only a plain :root, html or body rule is read for the custom properties it sets
+        plain = selector in (":root", "html", "body")
+        if custom and not plain:
+            sheet.blocked.update(name for name, _, _ in custom)
         sheet.add(key, style, position)
-        sheet.add_variables(key, position, deferred, custom)
+        sheet.add_variables(key, position, declarations if reading else [], custom if plain else [])
 
 
 def parse_stylesheet(css: str) -> Sheet:
     """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
 
-    The custom properties they declare are blocked: they never resolve.
+    The custom properties they declare are blocked: they never resolve. So are those of any rule
+    but a plain ``:root``, ``html`` or ``body`` one.
     """
     sheet = Sheet()
     text, _ = strip_comments(css)

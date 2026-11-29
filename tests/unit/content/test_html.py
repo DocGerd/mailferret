@@ -939,15 +939,16 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="color:#fff;background:#000">{c}</span>',
         '<table bgcolor="#222222"><tr><td style="color:#fff">{c}</td></tr></table>',
         '<span style="font-size:12px">{c}</span>',
+        "<style>html{{--s:13px}}.a{{font-size:0;font-size:var(--s)}}</style><b class=a>{c}</b>",
+        '<div style="--s:0px"><p style="--s:13px"><b style="font-size:var(--s)">{c}</b></p></div>',
+        '<div style="--s:0px;font-size:0"><p style="--s:13px">'
+        '<b style="font-size:var(--s)">{c}</b></p></div>',
         '<div style="--s:13px"><span style="font-size:var(--s)">{c}</span></div>',
         '<div style="--x:16px;font-size:0"><span style="font-size:var(--x)">{c}</span></div>',
         '<span style="--X:16px;font-size:var(--X)">{c}</span>',
         "<style>html{{--c:#222}}</style><p style='color:var(--c)'><b>{c}</b></p>",
         "<style>:root{{--s:13px}}</style><div style='font-size:var(--s)'>{c}</div>",
         "<style>body{{--s:13px}}</style><div><p style='font-size:var(--s)'>{c}</p></div>",
-        "<style>.a{{--s:13px}}</style><div class=a><p style='font-size:var(--s)'>{c}</p></div>",
-        "<style>.a{{--s:13px !important}}</style>"
-        "<span class=a style='--s:0px;font-size:var(--s)'>{c}</span>",
         '<div style="background:#223 url(hero.jpg) center/cover">'
         '<div style="background:rgba(0,0,0,0.5)"><h1 style="color:#fff">{c}</h1></div></div>',
         '<div style="background:url(hero.jpg)"><div style="background:rgba(0,0,0,0.5)">'
@@ -1310,13 +1311,10 @@ def test_a_non_finite_colour_does_not_blank_the_mail(style: str) -> None:
         '<span style="color:var(--c, #000);background:#fff">{c}</span>',
         '<span style="--c:#000;color:var(--c);background:#fff">{c}</span>',
         '<span style="--bg:#fff;--fg:#000;color:var(--fg);background:var(--bg)">{c}</span>',
-        '<span style="--a:var(--b);--b:13px;font-size:var(--a)">{c}</span>',
-        '<span style="font-size:var(--u, var(--v, 14px))">{c}</span>',
         '<span style="position:absolute;left:var(--x, 10px)">{c}</span>',
         '<span style="margin:var(--m, 0) auto">{c}</span>',
         "<style>:root{{--c:#222;--m:8px}}</style>"
         '<p style="color:var(--c);margin-top:var(--m)"><b>{c}</b></p>',
-        "<style>.a{{--s:14px}}</style><span class=a style='font-size:var(--s)'>{c}</span>",
         '<span style="opacity:var(--o, 1)">{c}</span>',
         '<span style="--s:1px;font-size:12px">{c}</span>',
     ],
@@ -1328,6 +1326,28 @@ def test_a_variable_that_resolves_to_something_visible_is_kept(html: str) -> Non
 @pytest.mark.parametrize(
     "html",
     [
+        '<span style="--a:var(--b);--b:13px;font-size:var(--a)">{c}</span>',
+        '<span style="font-size:var(--u, var(--v, 14px))">{c}</span>',
+        '<span style="--a:1px;font-size:var(--u, var(--a))">{c}</span>',
+        "<style>.a{{--s:14px}}</style><span class=a style='font-size:var(--s)'>{c}</span>",
+        "<style>.a{{--s:13px}}</style><div class=a><p style='font-size:var(--s)'>{c}</p></div>",
+        "<style>.a{{--s:13px !important}}</style>"
+        "<span class=a style='--s:0px;font-size:var(--s)'>{c}</span>",
+        "<style>.a{{--x:0px}}</style>"
+        '<div style="--x:16px;font-size:0">'
+        '<span class=a style="font-size:var(--x)">{c}</span></div>',
+        "<style>#i{{--x:0px}}</style>"
+        '<div style="--x:16px;font-size:0"><span id=i style="font-size:var(--x)">{c}</span></div>',
+        "<style>div{{--x:0px}}</style><div style='--x:16px;font-size:0'>"
+        "<span style='font-size:var(--x)'>{c}</span></div>",
+        '<span style="--\\78:16px;font-size:var(--x, 13px)">{c}</span>',
+        '<span style="--x:16px;font-size:var(--\\78, 13px)">{c}</span>',
+        '<span style="--x:16px;font-size:v\\61r(--x)">{c}</span>',
+        '<span style="--x:' + "1" * 300 + 'px;font-size:var(--x, 13px)">{c}</span>',
+        '<span style="font-size:var(--x, ' + "1" * 300 + 'px)">{c}</span>',
+        "<style>html{{--s:13px}}.a{{font-size:var(--s);font-size:0}}</style><b class=a>{c}</b>",
+        "<style>html{{--s:13px}}.a{{font-size:0}}.a{{font-size:var(--s)}}.a{{font-size:0}}</style>"
+        "<b class=a>{c}</b>",
         '<span style="--s:0px;font-size:var(--s)">{c}</span>',
         '<span style="font-size:var(--undeclared, 0px)">{c}</span>',
         '<span style="font-size:var(--undeclared)">{c}</span>',
