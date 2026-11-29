@@ -1,4 +1,4 @@
-"""Read-only queries over a guarded session: folders and search (A§2.6, A§3)."""
+"""Read-only queries over a guarded session: folders, search and messages (A§2.6, A§3)."""
 
 from mailferret.query.aliases import AliasListing, list_aliases
 from mailferret.query.criteria import BuiltCriteria, SearchFilters, build_criteria
@@ -13,18 +13,22 @@ from mailferret.query.folders import (
     open_folder,
     resolve_folder,
 )
+from mailferret.query.message import AttachmentMeta, MessageHeaders, MessageResult, get_message
 from mailferret.query.scan import Order, SortKey
 from mailferret.query.search import Hit, SearchPage, SearchRequest, search
 from mailferret.query.windows import window_span
 
 __all__ = [
     "AliasListing",
+    "AttachmentMeta",
     "BuiltCriteria",
     "Deadline",
     "FetchResult",
     "Folder",
     "FolderList",
     "Hit",
+    "MessageHeaders",
+    "MessageResult",
     "Note",
     "OpenFolder",
     "Order",
@@ -36,6 +40,7 @@ __all__ = [
     "batch_size",
     "build_criteria",
     "fetch_batched",
+    "get_message",
     "list_aliases",
     "list_folders",
     "open_folder",
