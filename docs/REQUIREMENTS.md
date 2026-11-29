@@ -43,7 +43,7 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
   - `mailferret doctor`: checks config, credentials and which backend is in use, connectivity, TLS, and every visible registration's absolute launcher and constraints paths. It cannot observe the client's PATH; the plugin's `doctor` skill covers that by checking whether the mailferret tools are present in the session.
 
 ## 7. Platforms and credentials
-- Linux, WSL2, Windows native and macOS. CI runs tests on Linux, Windows and macOS.
+- Linux, WSL2, Windows native and macOS, on x86_64 and aarch64 where `cryptography` ships a wheel: Linux x86_64 and aarch64, macOS arm64, Windows x86_64. Unsupported: macOS x86_64 (Intel) and Windows arm64, which have no `cryptography` wheel (a transitive of `mcp`). CI runs tests on Linux, Windows and macOS.
 - Credentials go through `keyring` with the platform backend. WSL usually has no working backend: the default there is the `command` backend with the documented `pass`/GPG recipe, and Secret Service via `keyring` is used when `doctor` finds a working, unlocked one (decided at Checkpoint 1). Rejected: `keyrings.alt`, Windows interop, an encrypted file.
 - The **user** stores the password via `auth set`. Never ask anyone to paste a password into a chat.
 
