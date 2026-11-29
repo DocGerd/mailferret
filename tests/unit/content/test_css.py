@@ -15,10 +15,12 @@ from mailferret.content.css import (
     Flag,
     Scope,
     Style,
+    compose,
     custom_properties,
     declared_custom_names,
     evaluate,
     legacy_color,
+    over,
     override,
     parse_declarations,
     parse_stylesheet,
@@ -1568,16 +1570,52 @@ def test_a_sheet_rule_keeps_its_declarations_when_one_reads_a_variable() -> None
         ("@media screen{.a{--m:1}}", {"--m"}),
         (".b .c{--d:1}.e{.f{--n:1}}", {"--d", "--n"}),
         ("@property --p{syntax:'*'}", {"--p"}),
+        ("@PROPERTY --Q {syntax:'*'}", {"--Q"}),
         ("html{--r:1}:root{--q:1}body{--b:1}.ok{--fine:1}", {"--r", "--q", "--b", "--fine"}),
-        ("--Z:1px;--z : 2px", {"--Z", "--z"}),
-        ("--\\78:1", {ALL_NAMES, "--\\78"}),
-        ("color:red", set()),
-        ("/* --c:1 */", {"--c"}),
+        (".a{--x:1}/* .b{--y:2} */.c{color:red}", {"--x"}),
+        (".a{--\\78:1}", {ALL_NAMES, "--x"}),
+        (".a{--x\\:y:1}", {ALL_NAMES}),
+        (".a{--a/**/b:1}", {ALL_NAMES, "--a b"}),
+        (".a{--a/**/:1}", {"--a"}),
+        (".a{-/**/-b:1}", set()),
+        (".a{color:red}", set()),
     ],
 )
-def test_the_custom_properties_a_style_declares(text: str, names: set[str]) -> None:
-    assert declared_custom_names(text) >= names
-    assert declared_custom_names(text) - names <= {ALL_NAMES}
+def test_the_custom_properties_a_style_sheet_declares(text: str, names: set[str]) -> None:
+    found = declared_custom_names(text, sheet=True)
+    assert found >= names
+    if ALL_NAMES not in names:
+        assert found == names
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("--Z:1px;--z : 2px", {"--Z", "--z"}),
+        ("--\\78:1", {ALL_NAMES, "--x"}),
+        ("--a/**/b:1", {ALL_NAMES, "--a b"}),
+        ("--a/**/:1", {"--a"}),
+        ("\\2d\\2d x:1", {ALL_NAMES, "--x"}),
+        ("color:red", set()),
+        ("/* --c:1 */", set()),
+        ("--c:1;/*", {"--c"}),
+    ],
+)
+def test_the_custom_properties_a_style_attribute_declares(text: str, names: set[str]) -> None:
+    assert declared_custom_names(text) == names
+
+
+def test_two_translucent_layers_can_compose_to_an_opaque_colour() -> None:
+    assert compose((0, 0, 0, 230), (0, 0, 0, 230)) == (0, 0, 0)
+    assert compose((0, 0, 0, 128), (0, 0, 0, 128)) == (0, 0, 0, 192)
+    assert compose((255, 0, 0, 128), (0, 0, 255, 255)) == (128, 0, 127)
+    layers = Backdrop(overlays=frozenset({(0, 0, 0, 230)}))
+    stacked = over(layers, layers)
+    assert stacked.opaque == {(0, 0, 0)}
+    assert not stacked.overlays
+    gradient = "linear-gradient(rgba(0,0,0,.9),rgba(0,0,0,.9))"
+    css = f"background:{gradient},{gradient}"
+    assert evaluate(parse_declarations(css)[0]).background == (0, 0, 0)
 
 
 def test_a_part_tracks_a_bounded_number_of_custom_properties() -> None:
