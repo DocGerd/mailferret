@@ -1,0 +1,30 @@
+"""``mailferret serve`` over a real stdio pipe, with no config (A§2.3, T-20)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+from mcp import Client, StdioServerParameters
+
+from tests.unit.server.test_tools import READ_TOOLS
+
+
+def test_serve_lists_the_read_tools_and_answers_not_configured(tmp_path: Path) -> None:
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "mailferret", "serve"],
+        env={**os.environ, "MAILFERRET_CONFIG": str(tmp_path / "missing.toml")},
+    )
+
+    async def go() -> tuple[set[str], bool, str]:
+        async with Client(params) as client:
+            tools = {t.name for t in (await client.list_tools()).tools}
+            result = await client.call_tool("list_accounts", {})
+            return tools, bool(result.is_error), str(result.content[0].text)  # type: ignore[union-attr]
+
+    tools, is_error, text = asyncio.run(go())
+    assert tools == READ_TOOLS
+    assert is_error and text.startswith("[not_configured] ")

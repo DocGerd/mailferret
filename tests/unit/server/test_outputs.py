@@ -1,0 +1,93 @@
+"""T-04 as a class test: no output field carries a bare string unless it is made by the server
+or validated to a fixed shape."""
+
+from __future__ import annotations
+
+import types
+import typing
+from typing import Any
+
+from pydantic import BaseModel
+
+from mailferret.server import outputs
+from mailferret.server.envelope import Untrusted
+from mailferret.server.models import ResultNote
+from mailferret.server.outputs import OUTPUT_MODELS
+
+# Server-made or shape-validated: ids from the config, refs and cursors the server encodes, IMAP
+# system flags (a fixed pattern), a fixed set of special-use flags, MIME tokens (a fixed pattern),
+# BODYSTRUCTURE section numbers, the config's host and tls, the grouping method.
+PLAIN_STRINGS = {
+    "account",
+    "id",
+    "host",
+    "tls",
+    "message_ref",
+    "next_cursor",
+    "special_use",
+    "flags",
+    "section",
+    "content_type",
+    "disposition",
+    "body_type",
+    "method",
+}
+
+
+def _models() -> list[type[BaseModel]]:
+    found: dict[str, type[BaseModel]] = {}
+
+    def visit(model: type[BaseModel]) -> None:
+        if model.__name__ in found:
+            return
+        found[model.__name__] = model
+        for field in model.model_fields.values():
+            for arg in _leaves(field.annotation):
+                if isinstance(arg, type) and issubclass(arg, BaseModel) and arg is not Untrusted:
+                    visit(arg)
+
+    for model in OUTPUT_MODELS:
+        visit(model)
+    return list(found.values())
+
+
+def _leaves(annotation: Any) -> list[Any]:
+    args = typing.get_args(annotation)
+    if not args or isinstance(annotation, types.GenericAlias | types.UnionType):
+        origin = typing.get_origin(annotation)
+        if origin is None and not args:
+            return [annotation]
+    out: list[Any] = []
+    for arg in args:
+        out.extend(_leaves(arg))
+    return out
+
+
+def test_every_bare_string_field_is_a_known_server_made_one() -> None:
+    models = _models()
+    assert {m.__name__ for m in models} >= {"MessageOut", "AttachmentInfo", "HitInfo"}
+    for model in models:
+        if model is ResultNote:
+            continue
+        for name, field in model.model_fields.items():
+            if str in _leaves(field.annotation):
+                assert name in PLAIN_STRINGS, f"{model.__name__}.{name}"
+
+
+def test_mail_text_fields_are_untrusted_models() -> None:
+    expect = {
+        "HitInfo": {"subject", "sender", "to", "cc"},
+        "MessageOut": {"folder", "subject", "sender", "to", "cc", "reply_to", "sent", "body"},
+        "AttachmentInfo": {"filename", "content_id"},
+        "FolderInfo": {"name"},
+        "AliasInfo": {"address"},
+        "AttachmentTextOut": {"text"},
+    }
+    for model_name, names in expect.items():
+        model = getattr(outputs, model_name)
+        for name in names:
+            assert Untrusted in _leaves(model.model_fields[name].annotation), (model_name, name)
+
+
+def test_result_notes_hold_only_fixed_kinds_and_ids() -> None:
+    assert set(ResultNote.model_fields) == {"kind", "limit", "part"}
