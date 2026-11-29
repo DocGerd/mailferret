@@ -224,6 +224,37 @@ HIDDEN_VECTORS = {
     "relative_size_calc": '<span style="font-size:calc(0.01em)">{c}</span>',
     "relative_size_shorthand": '<span style="font:0.01em/1 a">{c}</span>',
     "mso_hide_screen": '<div style="mso-hide:screen">{c}</div>',
+    "noframes": "<noframes>{c}</noframes>",
+    "noframes_markup": "<noframes><p>{c}</p></noframes>",
+    "ruby_parenthesis": "<rp>{c}</rp>",
+    "select_option": "<select><option>{c}</option></select>",
+    "select_later_option": "<select><option>a</option><option>{c}</option></select>",
+    "audio_fallback": "<audio>{c}</audio>",
+    "video_fallback": "<video>{c}</video>",
+    "popover": "<div popover>{c}</div>",
+    "popover_manual": '<div popover="manual">{c}</div>',
+    "mathml_annotation": "<math><annotation>{c}</annotation></math>",
+    "mathml_annotation_xml": "<math><annotation-xml>{c}</annotation-xml></math>",
+    "svg_symbol": "<svg><symbol><text>{c}</text></symbol></svg>",
+    "svg_clip_path": "<svg><clipPath><text>{c}</text></clipPath></svg>",
+    "svg_mask": "<svg><mask><text>{c}</text></mask></svg>",
+    "svg_marker": "<svg><marker><text>{c}</text></marker></svg>",
+    "svg_pattern": "<svg><pattern><text>{c}</text></pattern></svg>",
+    "details_element": "<details><b>{c}</b></details>",
+    "details_text": "<details>{c}</details>",
+    "details_text_before_summary": "<details>{c}<summary></summary></details>",
+    "details_text_after_summary": "<details><summary></summary>{c}</details>",
+    "details_no_summary": "<details><p>{c}</p></details>",
+    "details_second_summary": "<details><summary></summary><summary>{c}</summary></details>",
+    "details_nested_summary": "<details><div><summary>{c}</summary></div></details>",
+    "details_nested_open": "<details><details open>{c}</details></details>",
+    "details_overridden_style": (
+        '<details><b style="visibility:visible;display:block">{c}</b></details>'
+    ),
+    "details_tail_of_element": "<details><summary></summary><b></b>{c}</details>",
+    "details_open_in_open_closed": (
+        "<details open><details><summary></summary>{c}</details></details>"
+    ),
     "offscreen": '<span style="position:absolute;left:-9999px">{c}</span>',
     "text_indent": '<p style="text-indent:-5000px">{c}</p>',
     "clipped_box": '<div style="max-height:0;overflow:hidden">{c}</div>',
@@ -761,6 +792,38 @@ def test_body_text_attribute_is_a_text_colour(body: str, shown: bool) -> None:
     result = _text(f"<html>{body.replace('{c}', CANARY)}</html>")
     assert (result == CANARY) is shown
     assert shown or result == ""
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<details><summary>S</summary>X<b>Y</b>Z</details>", "S"),
+        ("<details><summary>S</summary>X</details>after", "S\nafter"),
+        ("<details><summary><b>S</b> t</summary>X</details>", "S t"),
+        ("<details open><summary>S</summary>X<b>Y</b></details>", "S\nXY"),
+        ('<details open="false"><summary>S</summary>X</details>', "S\nX"),
+        ("<details><p>X</p><summary>S</summary><p>Y</p></details>", "S"),
+        ("<p>a</p><details><summary>S</summary>X</details><p>b</p>", "a\n\nS\n\nb"),
+    ],
+)
+def test_closed_details_shows_only_its_first_summary(html: str, expected: str) -> None:
+    result = html_to_text(html)
+    assert result.text == expected
+    assert (NOTE_HIDDEN in result.notes) == ("X" not in expected)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<noscript>{c}</noscript>",
+        "<noscript><p>{c}</p></noscript>",
+        "<div><noscript><span>{c}</span></noscript></div>",
+    ],
+)
+def test_noscript_content_is_shown(html: str) -> None:
+    result = html_to_text(html.replace("{c}", CANARY))
+    assert result.text == CANARY
+    assert result.notes == ()
 
 
 def test_hidden_removal_keeps_tail_text() -> None:
