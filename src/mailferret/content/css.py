@@ -9,8 +9,9 @@ is ignored.
 
 Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale``, ``rotate`` and
 ``zoom`` are an allowlist: a value is kept only when it is on a short list of benign forms (zero,
-a keyword, a length within a hundred pixels, a non-negative relative length up to 100, one plain
-rotation, a scale between half and double); anything else, functions and variables included, hides.
+a keyword, a length within a hundred pixels (a margin reaches further ahead), a relative length
+within its tier, one plain rotation, a scale between half and double); anything else, functions
+included, hides.
 Nothing estimates a box, a viewport or a composed transform.
 
 Cascade: for the inherited properties an ``!important`` declaration beats a normal one from any
@@ -35,8 +36,9 @@ fallback that reads var() itself, or past the length, scan and tracking limits (
 the declaration fails closed (hidden), as does every ``env()``.
 
 Colours: ``rgb()``, ``hsl()``, ``hwb()``, hex and the named colours are evaluated. A colour that is
-declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, system colours,
-garbage, variables) is ``UNKNOWN`` and fails closed; it is never read as undeclared.
+declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, the system colours not
+listed, garbage, a variable that does not resolve) is ``UNKNOWN`` and fails closed; it is never
+read as undeclared.
 """
 
 from __future__ import annotations
@@ -1649,18 +1651,31 @@ class Scope:
 
 # Blocks every name: a custom property was written with an escape, which can spell any name.
 ALL_NAMES: Final = "\x00*"
-_CUSTOM_DECLARATION: Final = re.compile(r"(--[^\s:;{}()]*+)\s*:")
-_ESCAPED_CUSTOM: Final = re.compile(r"--[^\s:;{}()\\]*+\\")
-_PROPERTY_RULE: Final = re.compile(r"@property\s+(--[^\s{]*+)", re.IGNORECASE)
 
 
-def declared_custom_names(text: str) -> set[str]:
-    """The custom properties a style sheet or style attribute declares (or registers with
-    ``@property``), wherever it does so. A name written with an escape blocks every name."""
-    names = set(_CUSTOM_DECLARATION.findall(text))
-    names.update(_PROPERTY_RULE.findall(text))
-    if _ESCAPED_CUSTOM.search(text):
-        names.add(ALL_NAMES)
+def declared_custom_names(text: str, *, sheet: bool = False) -> set[str]:
+    """The custom properties a style attribute or (``sheet``) style sheet declares, in any rule,
+    at-rule or nested block, or registers with ``@property``.
+
+    The names come from ``parse_declarations``, the tokenizer the cascade reads: comments are
+    stripped and escapes decoded first. A name that was written with an escape or holds a comment
+    blocks every name (``ALL_NAMES``), since it can spell any of them.
+    """
+    names: set[str] = set()
+    chunks = [text]
+    if sheet:
+        stripped, _ = strip_comments(text)
+        chunks = re.split(r"[{}]", stripped)
+    for chunk in chunks:
+        declarations, _ = parse_declarations(chunk)
+        for name, value, _ in declarations:
+            if name.startswith("--"):
+                names.add(name)
+                if value == _ESCAPED_NAME or any(c.isspace() for c in name):
+                    names.add(ALL_NAMES)
+        decoded = _ESCAPE.sub(_unescape_match, preprocess(chunk)).split()
+        if sheet and len(decoded) > 1 and decoded[0].lower() == "@property":
+            names.add(decoded[1])
     return names
 
 

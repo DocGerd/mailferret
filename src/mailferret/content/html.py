@@ -22,6 +22,7 @@ from lxml import etree
 
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
+    ALL_NAMES,
     UNKNOWN,
     WHITE,
     Backdrop,
@@ -669,11 +670,14 @@ def _custom_names(root: Any) -> tuple[frozenset[str], frozenset[str]]:
     """The custom properties declared in style sheets, and in sheets or style attributes."""
     sheets: set[str] = set()
     for style in root.iter("style"):
-        sheets |= declared_custom_names(style.text or "")
+        sheets |= declared_custom_names(style.text or "", sheet=True)
     inline: set[str] = set()
     for el in root.iter():
-        if isinstance(el.tag, str) and "--" in (el.get("style") or ""):
-            inline |= declared_custom_names(el.get("style"))
+        raw = el.get("style") if isinstance(el.tag, str) else None
+        if raw and len(raw) <= _MAX_STYLE_CHARS:
+            inline |= declared_custom_names(raw)
+    if ALL_NAMES in inline:  # a name that may spell any other blocks inline resolution too
+        sheets.add(ALL_NAMES)
     return frozenset(sheets), frozenset(sheets | inline)
 
 
