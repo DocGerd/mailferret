@@ -87,6 +87,7 @@ CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
         "credential_status_bytes": 16 * KIB,
         "max_header_values": 16,
         "max_header_addresses": 64,
+        "max_thread_ids": 64,
     }
 )
 
@@ -151,6 +152,7 @@ class Limits(BaseModel):
     credential_status_bytes: int = CEILINGS["credential_status_bytes"]
     max_header_values: int = CEILINGS["max_header_values"]
     max_header_addresses: int = CEILINGS["max_header_addresses"]
+    max_thread_ids: int = CEILINGS["max_thread_ids"]
     auth_pause_seconds: int = FLOORS["auth_pause_seconds"]
 
     @model_validator(mode="after")
