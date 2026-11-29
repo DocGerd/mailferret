@@ -16,8 +16,8 @@ from mailferret.content.css import (
     Scope,
     Style,
     compose,
+    custom_name_sets,
     custom_properties,
-    declared_custom_names,
     evaluate,
     legacy_color,
     over,
@@ -1565,44 +1565,67 @@ def test_a_sheet_rule_keeps_its_declarations_when_one_reads_a_variable() -> None
 
 
 @pytest.mark.parametrize(
-    ("text", "names"),
+    ("sheet", "names"),
     [
         ("@media screen{.a{--m:1}}", {"--m"}),
         (".b .c{--d:1}.e{.f{--n:1}}", {"--d", "--n"}),
-        ("@property --p{syntax:'*'}", {"--p"}),
-        ("@PROPERTY --Q {syntax:'*'}", {"--Q"}),
+        ('.a{content:"}";--x:0px}', {"--x"}),
+        (".a{content:'}'; --d:none}", {"--d"}),
+        (".a{background:url(a}b.png);--u:1}", {"--u"}),
+        ('.a{content:"{";--v:1}.b{--w:2}', {"--v", "--w"}),
+        (".a{--x/**/:1}", {"--x"}),
+        (".a{--x /**/ :1}", {"--x"}),
+        (".a{/* --c:1 */}", {"--c"}),
         ("html{--r:1}:root{--q:1}body{--b:1}.ok{--fine:1}", {"--r", "--q", "--b", "--fine"}),
-        (".a{--x:1}/* .b{--y:2} */.c{color:red}", {"--x"}),
-        (".a{--\\78:1}", {ALL_NAMES, "--x"}),
-        (".a{--x\\:y:1}", {ALL_NAMES}),
-        (".a{--a/**/b:1}", {ALL_NAMES, "--a b"}),
-        (".a{--a/**/:1}", {"--a"}),
-        (".a{-/**/-b:1}", set()),
+        (".a{--Z:1;--z:2}", {"--Z", "--z"}),
+        (".a{--x:1}.b{color:var(--y, red)}", {"--x"}),
+        (".a{color:var( --y , red)}", set()),
+        (".a{color:VAR(--y)}", set()),
         (".a{color:red}", set()),
     ],
 )
-def test_the_custom_properties_a_style_sheet_declares(text: str, names: set[str]) -> None:
-    found = declared_custom_names(text, sheet=True)
-    assert found >= names
-    if ALL_NAMES not in names:
-        assert found == names
+def test_the_custom_properties_a_sheet_mentions(sheet: str, names: set[str]) -> None:
+    in_sheets, anywhere = custom_name_sets([sheet], [])
+    assert in_sheets == names == anywhere
 
 
 @pytest.mark.parametrize(
-    ("text", "names"),
+    "sheet",
     [
-        ("--Z:1px;--z : 2px", {"--Z", "--z"}),
-        ("--\\78:1", {ALL_NAMES, "--x"}),
-        ("--a/**/b:1", {ALL_NAMES, "--a b"}),
-        ("--a/**/:1", {"--a"}),
-        ("\\2d\\2d x:1", {ALL_NAMES, "--x"}),
-        ("color:red", set()),
-        ("/* --c:1 */", set()),
-        ("--c:1;/*", {"--c"}),
+        ".a{--\\78:1}",
+        ".a{color:red\\9}",
+        '.a{content:"\\201C"}',
+        "@property --p{syntax:'*'}",
+        "@PROPERTY --p{syntax:'*'}",
+        ".a{color:red}@PrOpErTy --p{syntax:'*'}",
+        "@media print{@property --p{syntax:'*'}}",
+        "@import url(a.css);@property --p{syntax:'*'}",
+        '@charset "utf-8";@property --p{syntax:"*"}',
+        "@layer a;@property --p{syntax:'*'}",
+        ".a{color:red}\n@property\n--p{syntax:'*'}",
     ],
 )
-def test_the_custom_properties_a_style_attribute_declares(text: str, names: set[str]) -> None:
-    assert declared_custom_names(text) == names
+def test_an_escape_or_a_property_rule_blocks_every_name(sheet: str) -> None:
+    in_sheets, anywhere = custom_name_sets([sheet], [])
+    assert ALL_NAMES in in_sheets
+    assert ALL_NAMES in anywhere
+    assert ALL_NAMES in custom_name_sets([], [sheet])[1]
+
+
+@pytest.mark.parametrize(
+    ("inline", "names"),
+    [
+        ("--Z:1px;--z : 2px", {"--Z", "--z"}),
+        ("--a/**/:1", {"--a"}),
+        ("color:var(--c, red)", set()),
+        ("--c:1;/*", {"--c"}),
+        ("color:red", set()),
+    ],
+)
+def test_the_custom_properties_a_style_attribute_mentions(inline: str, names: set[str]) -> None:
+    in_sheets, anywhere = custom_name_sets([], [inline])
+    assert in_sheets == set()  # inline names do not block inline resolution
+    assert anywhere == names
 
 
 def test_two_translucent_layers_can_compose_to_an_opaque_colour() -> None:
