@@ -1,0 +1,429 @@
+"""``list_attachments`` and ``get_attachment_text``: sizes before download, sections, extraction
+and the read-only wire (T-05, T-06, T-08, T-09)."""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from mailferret.content.extractors import DEFAULT_EXTRACTORS
+from mailferret.content.mime import DecodedPart, PartInfo
+from mailferret.imap import LimitBreach
+from mailferret.limits import Limits
+from mailferret.query import (
+    AttachmentList,
+    AttachmentText,
+    Deadline,
+    QueryError,
+    get_attachment_text,
+    get_message,
+    list_attachments,
+)
+from tests.fixtures import generators
+from tests.support.imap_fake import FakeImapServer
+from tests.unit.query.conftest import Opener
+from tests.unit.query.message_box import MessageBox, Stored, build, plain
+
+BODY = plain(5)
+
+
+def leaf(
+    kind: str,
+    size: int,
+    name: str | None = "a.pdf",
+    encoding: str = "BASE64",
+    disposition: str | None = "ATTACHMENT",
+) -> str:
+    maintype, _, subtype = kind.partition("/")
+    params = f'("NAME" "{name}")' if name and maintype != "text" else "NIL"
+    if maintype == "text":
+        params = '("CHARSET" "UTF-8")'
+    disp = f'("{disposition}" ("FILENAME" "{name}"))' if disposition and name else "NIL"
+    lines = " 1" if maintype == "text" else ""
+    tail = f"{lines} NIL {disp} NIL NIL" if maintype == "text" else f" NIL {disp} NIL NIL"
+    return f'("{maintype.upper()}" "{subtype.upper()}" {params} NIL NIL "{encoding}" {size}{tail})'
+
+
+def mixed(*parts: str) -> str:
+    return f'({BODY}{"".join(parts)} "MIXED" ("BOUNDARY" "b") NIL NIL NIL)'
+
+
+def stored(structure: str, parts: dict[str, bytes] | None = None, **kw: Any) -> Stored:
+    return Stored(1, structure=structure, parts=parts or {}, **kw)
+
+
+def b64(data: bytes) -> bytes:
+    return base64.encodebytes(data)
+
+
+def kinds(result: AttachmentList | AttachmentText) -> set[str]:
+    return {n.kind for n in result.notes}
+
+
+def limits_of(result: AttachmentList | AttachmentText) -> set[str | None]:
+    return {n.limit for n in result.notes if n.kind == "limit_exceeded"}
+
+
+def part_fetches(box: MessageBox) -> list[str]:
+    return [line for line in box.fetch_lines if "BODY.PEEK[" in line]
+
+
+def assert_read_only(server: FakeImapServer, box: MessageBox) -> None:
+    for command in server.commands:
+        assert command.verb in {"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID", "LOGOUT", "NOOP"}
+        assert command.verb != "UID" or command.sub == "FETCH"
+    for line in box.fetch_lines:
+        assert "BODY[" not in line and "RFC822 " not in line + " " and "STORE" not in line
+
+
+ListRun = Callable[..., AttachmentList]
+TextRun = Callable[..., AttachmentText]
+
+
+@pytest.fixture
+def listing(server: FakeImapServer, opener: Opener) -> ListRun:
+    def run(box: MessageBox, uid: int = 1, limits: Limits | None = None) -> AttachmentList:
+        box.install(server)
+        return list_attachments(opener(server, limits), "INBOX", uid, box.uidvalidity, limits)
+
+    return run
+
+
+@pytest.fixture
+def text_of(server: FakeImapServer, opener: Opener) -> TextRun:
+    def run(
+        box: MessageBox,
+        section: str = "2",
+        limits: Limits | None = None,
+        uid: int = 1,
+        **kw: Any,
+    ) -> AttachmentText:
+        box.install(server)
+        session = opener(server, limits)
+        return get_attachment_text(session, "INBOX", uid, box.uidvalidity, section, limits, **kw)
+
+    return run
+
+
+def test_attachments_are_listed_from_the_structure_alone(
+    server: FakeImapServer, listing: ListRun
+) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 100))))
+    got = listing(box)
+    assert [(a.section, a.content_type, a.size, a.filename) for a in got.items] == [
+        ("2", "application/pdf", 100, "a.pdf")
+    ]
+    assert got.total == 1 and not got.truncated and got.notes == ()
+    assert got.items[0].disposition == "attachment"
+    assert part_fetches(box) == []
+    assert_read_only(server, box)
+
+
+def test_a_message_without_attachments_lists_none(listing: ListRun) -> None:
+    got = listing(build(stored(BODY)))
+    assert got.items == () and got.total == 0 and not got.truncated
+
+
+def test_the_listing_is_cut_at_l18_and_names_it(listing: ListRun) -> None:
+    box = build(stored(mixed(*[leaf("application/pdf", 10, f"f{i}.pdf") for i in range(30)])))
+    got = listing(box, limits=Limits(max_attachments_listed=10))
+    assert len(got.items) == 10 and got.total == 30 and got.truncated
+    assert "L-18" in limits_of(got)
+
+
+def test_sections_match_what_get_message_lists(server: FakeImapServer, opener: Opener) -> None:
+    pair = mixed(leaf("application/pdf", 10, "a.pdf"), leaf("image/png", 20, "b.png"))
+    box = build(stored(pair, {"1": b"Hello"}))
+    box.install(server)
+    session = opener(server)
+    message = get_message(session, "INBOX", 1, box.uidvalidity)
+    got = list_attachments(session, "INBOX", 1, box.uidvalidity)
+    assert got.items == message.attachments and got.total == message.attachments_total
+
+
+def _encoded(name: str) -> str:
+    return "=?utf-8?b?" + base64.b64encode(name.encode()).decode() + "?="
+
+
+@pytest.mark.parametrize(
+    ("declared", "shown"),
+    [
+        ("../../etc/passwd", "passwd"),
+        ("..\\..\\boot.ini", "boot.ini"),
+        (_encoded("invoice‮gpj.exe"), "invoicegpj.exe"),
+        (_encoded("a​b⁦c.txt"), "abc.txt"),
+        ("....", None),
+    ],
+)
+def test_a_filename_is_shown_as_a_bare_name_without_hidden_characters(
+    listing: ListRun, declared: str, shown: str | None
+) -> None:
+    got = listing(build(stored(mixed(leaf("application/octet-stream", 10, declared)))))
+    assert [a.filename for a in got.items] == [shown]
+
+
+def test_get_message_shows_the_same_bare_filename(server: FakeImapServer, opener: Opener) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10, "../../etc/passwd")), {"1": b"Hello"}))
+    box.install(server)
+    got = get_message(opener(server), "INBOX", 1, box.uidvalidity)
+    assert [a.filename for a in got.attachments] == ["passwd"]
+    assert any(n.kind == "malformed" and n.part == "2" for n in got.notes)
+
+
+def test_an_unusable_structure_lists_nothing_and_says_so(
+    server: FakeImapServer, listing: ListRun
+) -> None:
+    box = build(stored("(((("))
+    got = listing(box)
+    assert got.items == () and got.truncated and "unusable_structure" in kinds(got)
+
+
+def test_a_wide_structure_is_bounded_by_l07(listing: ListRun) -> None:
+    box = build(stored(mixed(*[leaf("application/pdf", 1, f"f{i}.pdf") for i in range(400)])))
+    got = listing(box)
+    assert len(got.items) <= Limits().max_mime_parts
+    assert "L-07" in limits_of(got)
+
+
+def test_a_missing_message_is_not_found(server: FakeImapServer, opener: Opener) -> None:
+    box = build(stored(BODY))
+    box.install(server)
+    with pytest.raises(QueryError) as caught:
+        list_attachments(opener(server), "INBOX", 9, box.uidvalidity)
+    assert caught.value.code == "not_found"
+
+
+def test_a_changed_uidvalidity_is_refused_before_any_fetch(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10))), uidvalidity=7)
+    box.install(server)
+    session = opener(server)
+    with pytest.raises(QueryError) as caught:
+        list_attachments(session, "INBOX", 1, 8)
+    assert caught.value.code == "invalid_input" and box.fetch_lines == []
+    with pytest.raises(QueryError) as caught:
+        get_attachment_text(session, "INBOX", 1, 8, "2")
+    assert caught.value.code == "invalid_input" and box.fetch_lines == []
+
+
+@pytest.mark.parametrize(("uid", "validity"), [(0, 7), (2**32, 7), (1, 0), (True, 7)])
+def test_bad_message_inputs_are_refused_before_any_command(
+    server: FakeImapServer, opener: Opener, uid: Any, validity: Any
+) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10))))
+    box.install(server)
+    session = opener(server)
+    before = len(server.commands)
+    for call in (
+        lambda: list_attachments(session, "INBOX", uid, validity),
+        lambda: get_attachment_text(session, "INBOX", uid, validity, "2"),
+    ):
+        with pytest.raises(QueryError) as caught:
+            call()
+        assert caught.value.code == "invalid_input"
+    assert len(server.commands) == before
+
+
+# --- text ---------------------------------------------------------------------------------
+
+
+def test_a_pdf_is_read_in_the_worker_by_one_peek_of_its_part(
+    server: FakeImapServer, text_of: TextRun
+) -> None:
+    pdf = generators.plain_pdf(text="Quarterly figures")
+    box = build(stored(mixed(leaf("application/pdf", 9000)), {"2": b64(pdf)}))
+    got = text_of(box)
+    assert got.text is not None and "Quarterly figures" in got.text
+    assert not got.truncated and got.attachment.filename == "a.pdf"
+    assert got.attachment.section == "2"
+    (fetch,) = part_fetches(box)
+    assert f"BODY.PEEK[2]<0.{Limits().max_attachment_bytes}>" in fetch
+    assert_read_only(server, box)
+
+
+def test_format_controls_in_pdf_text_are_removed_and_noted(text_of: TextRun) -> None:
+    pdf = generators.format_control_pdf()
+    got = text_of(build(stored(mixed(leaf("application/pdf", 9000)), {"2": b64(pdf)})))
+    assert got.text is not None and "‮" not in got.text and "​" not in got.text
+    assert "format_stripped" in kinds(got)
+
+
+def test_a_pdf_that_is_not_one_gives_no_text_and_a_note(text_of: TextRun) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 100)), {"2": b64(b"%PDF-1.4 not really")}))
+    got = text_of(box)
+    assert got.text is None and got.notes and got.attachment.filename == "a.pdf"
+
+
+def test_a_text_attachment_is_decoded_and_cleaned(text_of: TextRun) -> None:
+    body = "Grüße​ aus München".encode()
+    box = build(stored(mixed(leaf("text/plain", len(body), "n.txt", "7BIT")), {"2": body}))
+    got = text_of(box)
+    assert got.text == "Grüße aus München" and not got.truncated
+    assert "format_stripped" in kinds(got)
+
+
+def test_an_html_attachment_loses_its_hidden_content(text_of: TextRun) -> None:
+    page = b"<p>Shown</p><div style='display:none'>CANARY-HIDDEN</div><!-- CANARY-C -->"
+    box = build(stored(mixed(leaf("text/html", len(page), "p.html", "7BIT")), {"2": page}))
+    got = text_of(box)
+    assert got.text is not None and "Shown" in got.text and "CANARY" not in got.text
+    assert "hidden_content_removed" in kinds(got)
+
+
+def test_text_is_cut_at_max_chars_and_l03(text_of: TextRun) -> None:
+    body = b"word " * 100
+    box = build(stored(mixed(leaf("text/plain", len(body), "n.txt", "7BIT")), {"2": body}))
+    got = text_of(box, max_chars=50)
+    assert got.text is not None and len(got.text) == 50 and got.truncated
+    assert "L-03" in limits_of(got)
+    big = text_of(box, max_chars=10**9, limits=Limits(max_body_chars=20))
+    assert big.text is not None and len(big.text) == 20
+
+
+def test_a_type_without_an_extractor_is_not_downloaded(text_of: TextRun) -> None:
+    box = build(stored(mixed(leaf("image/png", 100, "b.png")), {"2": b"\x89PNG"}))
+    got = text_of(box)
+    assert got.text is None and "unsupported" in kinds(got)
+    assert part_fetches(box) == []
+
+
+def test_a_declared_size_over_l08_is_refused_without_a_download(text_of: TextRun) -> None:
+    limits = Limits(max_attachment_bytes=1000)
+    box = build(stored(mixed(leaf("application/pdf", 1001)), {"2": b64(generators.plain_pdf())}))
+    got = text_of(box, limits=limits)
+    assert got.text is None and "L-08" in limits_of(got)
+    assert part_fetches(box) == []
+
+
+def test_a_declared_size_at_l08_is_fetched(text_of: TextRun) -> None:
+    data = b"x" * 1000
+    limits = Limits(max_attachment_bytes=1000)
+    box = build(stored(mixed(leaf("text/plain", 1000, "n.txt", "7BIT")), {"2": data}))
+    got = text_of(box, limits=limits)
+    assert got.text == "x" * 1000 and "L-08" not in limits_of(got)
+
+
+def test_a_part_that_fills_the_cap_without_being_declared_so_is_over_l08(
+    text_of: TextRun,
+) -> None:
+    limits = Limits(max_attachment_bytes=1000)
+    box = build(stored(mixed(leaf("text/plain", 100, "n.txt", "7BIT")), {"2": b"x" * 5000}))
+    got = text_of(box, limits=limits)
+    assert got.text is None and "L-08" in limits_of(got)
+
+
+def test_a_lying_size_cannot_pull_more_than_l08(server: FakeImapServer, opener: Opener) -> None:
+    limits = Limits(max_attachment_bytes=1000)
+    box = build(
+        stored(
+            mixed(leaf("text/plain", 100, "n.txt", "7BIT")),
+            {"2": b"x" * 100_000},
+            ignore_range=True,
+        )
+    )
+    box.install(server)
+    with pytest.raises(LimitBreach):
+        get_attachment_text(opener(server, limits), "INBOX", 1, box.uidvalidity, "2", limits)
+
+
+def test_a_range_answer_imapclient_cannot_read_is_asked_again_whole(text_of: TextRun) -> None:
+    body = b"tight answer"
+    box = build(
+        stored(mixed(leaf("text/plain", len(body), "n.txt", "7BIT")), {"2": body}, tight=True)
+    )
+    got = text_of(box)
+    assert got.text == "tight answer"
+    assert any("BODY.PEEK[2]<" not in line and "BODY.PEEK[2]" in line for line in box.fetch_lines)
+
+
+MALFORMED = ["", "0", "-1", "1.", ".1", "1..2", "1.0", "01", "a", "1 BODY[]", "1)", " 2", "2\n"]
+MALFORMED += ["1]\r\nA STORE", "1." * 17 + "1", "9" * 7, "\u0662"]
+
+
+@pytest.mark.parametrize("section", MALFORMED)
+def test_a_malformed_section_is_refused_before_any_command(
+    server: FakeImapServer, opener: Opener, section: str
+) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10))))
+    box.install(server)
+    session = opener(server)
+    before = len(server.commands)
+    with pytest.raises(QueryError) as caught:
+        get_attachment_text(session, "INBOX", 1, box.uidvalidity, section)
+    assert caught.value.code == "invalid_input" and len(server.commands) == before
+
+
+def test_a_non_string_section_is_refused(server: FakeImapServer, opener: Opener) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10))))
+    box.install(server)
+    with pytest.raises(QueryError) as caught:
+        get_attachment_text(opener(server), "INBOX", 1, box.uidvalidity, 2)  # type: ignore[arg-type]
+    assert caught.value.code == "invalid_input"
+
+
+@pytest.mark.parametrize("section", ["1", "3", "2.1", "99"])
+def test_a_section_that_is_not_an_attachment_is_not_found_and_not_fetched(
+    text_of: TextRun, section: str
+) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10)), {"1": b"Hello", "2": b"x"}))
+    with pytest.raises(QueryError) as caught:
+        text_of(box, section)
+    assert caught.value.code == "not_found"
+    assert part_fetches(box) == []
+
+
+@pytest.mark.parametrize("max_chars", [0, -1, True, 1.5, "5"])
+def test_a_bad_max_chars_is_refused(text_of: TextRun, max_chars: Any) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 10))))
+    with pytest.raises(QueryError) as caught:
+        text_of(box, max_chars=max_chars)
+    assert caught.value.code == "invalid_input" and box.fetch_lines == []
+
+
+def test_a_structure_that_cannot_be_read_is_a_server_error(text_of: TextRun) -> None:
+    with pytest.raises(QueryError) as caught:
+        text_of(build(stored("((((")))
+    assert caught.value.code == "server_error"
+
+
+def test_a_failing_extractor_costs_only_that_text(text_of: TextRun) -> None:
+    def explode(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
+        raise RuntimeError("hostile bytes")
+
+    box = build(stored(mixed(leaf("application/pdf", 100)), {"2": b64(b"%PDF")}))
+    got = text_of(box, extractors={**DEFAULT_EXTRACTORS, "application/pdf": explode})
+    assert got.text is None and "part_failed" in kinds(got)
+    assert got.attachment.filename == "a.pdf"
+
+
+def test_a_failing_html_render_costs_only_that_text(
+    text_of: TextRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mailferret.query.attachments as module
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("hostile bytes")
+
+    monkeypatch.setattr(module, "render_part", explode)
+    box = build(stored(mixed(leaf("text/html", 10, "p.html", "7BIT")), {"2": b"<p>x</p>"}))
+    got = text_of(box)
+    assert got.text is None and "part_failed" in kinds(got)
+
+
+def test_an_expired_deadline_stops_before_the_download(text_of: TextRun) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 100)), {"2": b64(generators.plain_pdf())}))
+    got = text_of(box, deadline=Deadline(0.0))
+    assert got.text is None and "L-13" in limits_of(got)
+    assert part_fetches(box) == []
+
+
+def test_a_part_that_cannot_fit_the_response_total_is_not_asked_for(text_of: TextRun) -> None:
+    limits = Limits(max_command_response_bytes=3 * 1024 * 1024)
+    box = build(stored(mixed(leaf("text/plain", 10, "n.txt", "7BIT")), {"2": b"x" * 10}))
+    got = text_of(box, limits=limits)
+    assert got.text is None and "L-26" in limits_of(got)
+    assert part_fetches(box) == []

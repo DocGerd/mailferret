@@ -2,6 +2,12 @@
 
 from mailferret.query.aliases import AliasListing, list_aliases
 from mailferret.query.attachment_meta import AttachmentMeta
+from mailferret.query.attachments import (
+    AttachmentList,
+    AttachmentText,
+    get_attachment_text,
+    list_attachments,
+)
 from mailferret.query.criteria import BuiltCriteria, SearchFilters, build_criteria
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
@@ -22,7 +28,9 @@ from mailferret.query.windows import window_span
 
 __all__ = [
     "AliasListing",
+    "AttachmentList",
     "AttachmentMeta",
+    "AttachmentText",
     "BuiltCriteria",
     "Deadline",
     "FetchResult",
@@ -44,9 +52,11 @@ __all__ = [
     "batch_size",
     "build_criteria",
     "fetch_batched",
+    "get_attachment_text",
     "get_message",
     "get_thread",
     "list_aliases",
+    "list_attachments",
     "list_folders",
     "open_folder",
     "resolve_folder",
