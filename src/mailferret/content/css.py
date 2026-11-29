@@ -3,8 +3,9 @@
 Pure and linear in the input: comments, strings and escapes are scanned once with regexes whose
 alternatives cannot overlap, and no value is skipped for being long. Only what hides text is
 understood: ``display``, ``visibility``, ``opacity``, font size, text and background colour,
-clipping, off-screen positioning, plus single tag, class, id or ``tag.class`` rules from
-stylesheets. Everything else is ignored.
+clipping, zero-size boxes, offsets a thousand pixels away in either direction (``left``,
+``margin``, ``inset``, ``translate``, ``transform``), plus single tag, class, id or ``tag.class``
+rules from stylesheets. Everything else is ignored.
 
 Cascade: for the inherited properties an ``!important`` declaration beats a normal one from any
 origin, otherwise the later wins; ``display`` and the other subtree-hiding properties are an OR,
@@ -114,12 +115,34 @@ _ABSOLUTE_UNITS: Final = {
 }
 _TINY_PX: Final = 4 / 3  # one point
 _EM_PX: Final = 16.0  # an em, for the off-screen and zero-box checks only
+_RELATIVE_PX: Final = 3.2  # a percent or viewport unit: one hundredth of a 320 px screen
 _ALPHA_STEP: Final = 1 / 255
-_OFFSET_PROPERTIES: Final = frozenset(
-    {"left", "right", "top", "bottom", "text-indent", "margin-left"}
+_MIN_SCALE: Final = _TINY_PX / _EM_PX  # a scale that leaves text under one point
+# Length units that are relative to something; their size is only estimated (upper bound).
+_RELATIVE_UNITS: Final = frozenset(
+    {"em", "rem", "ex", "rex", "ch", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh"}
+    | {f"{p}{u}" for p in ("", "s", "l", "d") for u in ("vw", "vh", "vi", "vb", "vmin", "vmax")}
+    | {f"cq{u}" for u in ("w", "h", "i", "b", "min", "max")}
 )
-_SIZE_PROPERTIES: Final = frozenset({"height", "max-height", "width", "max-width"})
-_CLIPPING: Final = frozenset({"hidden", "clip"})
+_OFFSET_PROPERTIES: Final = frozenset(
+    {
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "text-indent",
+        "translate",
+        *(f"margin{side}" for side in ("", "-left", "-right", "-top", "-bottom")),
+        *(f"margin-{axis}{end}" for axis in ("inline", "block") for end in ("", "-start", "-end")),
+        *(f"inset{side}" for side in ("", "-inline", "-block")),
+        *(f"inset-{axis}-{end}" for axis in ("inline", "block") for end in ("start", "end")),
+    }
+)
+_SIZE_PROPERTIES: Final = frozenset(
+    {"height", "max-height", "width", "max-width"}
+    | {f"{prefix}{axis}-size" for prefix in ("", "max-") for axis in ("block", "inline")}
+)
+_UNCLIPPED: Final = frozenset({"visible", "initial", "unset", "revert", "revert-layer"})
 
 Declarations = list[tuple[str, str, bool]]  # name, value, !important
 
@@ -330,6 +353,28 @@ def _number(value: str) -> tuple[float, str] | None:
 
 def _tiny(number: float, unit: str) -> bool:
     return number * _ABSOLUTE_UNITS[unit] <= _TINY_PX
+
+
+def _upper_px(number: float, unit: str, *, percent: bool = True) -> float | None:
+    """An upper bound in px for a length, ``None`` when the unit is not understood.
+
+    Relative units are estimated against one em (16 px) and one percent against 16 px, so a small
+    value in them counts as tiny wherever it ends up.
+    """
+    if unit in _ABSOLUTE_UNITS:
+        return number * _ABSOLUTE_UNITS[unit]
+    if unit in _RELATIVE_UNITS:
+        return number * _EM_PX
+    return number * _EM_PX / 100 if unit == "%" and percent else None
+
+
+def _offset_px(number: float, unit: str) -> float:
+    """A lower bound in px for the size of an offset; an unknown unit counts as a relative one."""
+    if unit in _ABSOLUTE_UNITS:
+        return number * _ABSOLUTE_UNITS[unit]
+    if unit in ("em", "rem"):
+        return number * _EM_PX
+    return number if unit == "" else number * _RELATIVE_PX
 
 
 def _half_up(value: float) -> int:
@@ -647,16 +692,20 @@ def _nonfinite(value: _Val) -> bool:
 class _MathParser:
     """Evaluates ``calc()``, ``min()``, ``max()`` and ``clamp()`` over constants only.
 
-    ``%`` (unless ``percent`` gives its scale) and ``em``/``rem`` (unless ``em`` is given) are
-    unknown. ``min()`` and ``clamp()`` still give an upper bound, which is all the hiding checks
-    need. Any other function fails closed.
+    ``%`` (unless ``percent`` gives its scale), ``em``/``rem`` (unless ``em`` is given) and every
+    other relative unit (unless ``other`` gives its scale) are unknown. ``min()`` and ``clamp()``
+    still give an upper bound, which is all the hiding checks need. Any other function fails
+    closed.
     """
 
-    def __init__(self, tokens: list[_Token], em: float | None, percent: float | None) -> None:
+    def __init__(
+        self, tokens: list[_Token], em: float | None, percent: float | None, other: float | None
+    ) -> None:
         self.tokens = tokens
         self.index = 0
         self.em = em
         self.percent = percent
+        self.other = other
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -750,6 +799,8 @@ class _MathParser:
             return number * self.em, True
         if unit == "%" and self.percent is not None:
             return number * self.percent, True
+        if self.other is not None and unit not in ("em", "rem", "%"):
+            return number * self.other, True
         return (0.0, True) if number == 0 else _UNKNOWN
 
     def _call(self, name: str, depth: int) -> _Val:
@@ -780,30 +831,39 @@ class _MathParser:
         return _UNKNOWN
 
 
-def _math_value(value: str, em: float | None, percent: float | None = None) -> float | None:
-    """The value (or an upper bound) of a constant math function, ``None`` if not understood.
+def _math_result(
+    value: str, em: float | None, percent: float | None = None, other: float | None = None
+) -> tuple[float | None, bool]:
+    """The value (or an upper bound) of a constant math function and whether it is exact.
 
-    A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
-    non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
+    ``None``: not understood. A function that is not implemented (``var()`` and ``env()`` are
+    resolved before this), a non-finite result and nesting past the limit fail closed: ``-inf``,
+    under every threshold.
     """
     name = _function_name(value)
     if name is None:
-        return None
+        return None, False
     if name not in _MATH_FUNCTIONS:
-        return _DEEP
+        return _DEEP, False
     tokens = _math_tokens(value)
     if tokens is None:
-        return None
-    parser = _MathParser(tokens, em, percent)
+        return None, False
+    parser = _MathParser(tokens, em, percent, other)
     try:
         result = parser.total(0)
     except _FailClosed:
-        return _DEEP
+        return _DEEP, False
     except _Bail:
-        return None
+        return None, False
     if not parser.done() or result[0] is None:
-        return None
-    return result[0] if math.isfinite(result[0]) else _DEEP
+        return None, False
+    return (result[0], result[1]) if math.isfinite(result[0]) else (_DEEP, False)
+
+
+def _math_value(
+    value: str, em: float | None, percent: float | None = None, other: float | None = None
+) -> float | None:
+    return _math_result(value, em, percent, other)[0]
 
 
 _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+")
@@ -811,7 +871,7 @@ _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+
 
 def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size."""
-    constant = _math_value(value, None)
+    constant = _math_value(value, _EM_PX, None, _EM_PX)
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
     number = _number(value)
@@ -823,7 +883,8 @@ def _size_flag(value: str) -> Flag:
             if _tiny(size, unit):
                 return Flag.ON
             return Flag.OFF if _STRICT_LENGTH.fullmatch(value.lstrip("+")) else Flag.INHERIT
-        return Flag.INHERIT
+        upper = _upper_px(size, unit)
+        return Flag.ON if upper is not None and upper <= _TINY_PX else Flag.INHERIT
     return Flag.OFF if value in _SIZE_KEYWORDS else Flag.INHERIT
 
 
@@ -873,12 +934,90 @@ def _visibility(value: str) -> Flag:
     return Flag.OFF if value in ("visible", "initial") else Flag.INHERIT
 
 
+def _far(token: str) -> bool:
+    """Whether one offset is a thousand pixels or more from where it would be."""
+    number = _number(token)
+    if number is not None:
+        return abs(_offset_px(*number)) >= _FAR
+    value, exact = _math_result(token, _EM_PX, _RELATIVE_PX, _RELATIVE_PX)
+    return value is not None and (value <= -_FAR or (exact and value >= _FAR))
+
+
 def _off_screen(value: str) -> bool:
-    parsed = _number(value)
-    if parsed is None:
-        constant = _math_value(value, _EM_PX)
-        return constant is not None and constant <= -_FAR
-    return parsed[0] <= -_FAR and parsed[1] in ("", "px", "pt", "em", "rem")
+    """Whether any offset in a value (``margin`` and ``inset`` take several) is far away."""
+    return any(_far(token) for token in _tokens(value))
+
+
+def _scalar(text: str) -> float | None:
+    """A unitless number or a percentage as a factor; ``None`` when not understood."""
+    number = _number(text)
+    if number is None:
+        return _math_value(text, None, 0.01)
+    if number[1] == "%":
+        return number[0] / 100
+    return number[0] if number[1] == "" else None
+
+
+def _scale_flat(text: str) -> bool:
+    """Whether a scale factor leaves text under one point; one not understood fails closed."""
+    value = _scalar(text)
+    return value is None or value == _DEEP or abs(value) <= _MIN_SCALE
+
+
+_BENIGN_TRANSFORMS: Final = frozenset(
+    {"rotate", "rotatex", "rotatey", "rotatez", "rotate3d", "skew", "skewx", "skewy", "perspective"}
+    | {"translatez"}
+)
+
+
+def _calls(value: str) -> list[tuple[str, list[str]]]:
+    """Every outermost function call in a value, name and arguments, in one pass."""
+    calls: list[tuple[str, list[str]]] = []
+    position = 0
+    while (opening := value.find("(", position)) >= 0:
+        start = opening
+        while start > position and (
+            (value[start - 1].isascii() and value[start - 1].isalnum()) or value[start - 1] == "-"
+        ):
+            start -= 1
+        arguments, position = _arguments(value, opening + 1)
+        calls.append((_canonical(value[start:opening]), [a.strip() for a in arguments]))
+    return calls
+
+
+def _matrix_hides(name: str, arguments: list[str]) -> bool:
+    """Whether a matrix is degenerate (text squashed flat) or moves text far away."""
+    numbers = [_scalar(argument) for argument in arguments]
+    if len(numbers) != (6 if name == "matrix" else 16):
+        return True
+    cells = (0, 1, 2, 3, 4, 5) if name == "matrix" else (0, 1, 4, 5, 12, 13)
+    chosen = [numbers[i] for i in cells]
+    if any(n is None or n == _DEEP for n in chosen):
+        return True
+    a, b, c, d, e, f = (n or 0.0 for n in chosen)
+    return (
+        math.hypot(a, b) <= _MIN_SCALE
+        or math.hypot(c, d) <= _MIN_SCALE
+        or abs(a * d - b * c) <= _MIN_SCALE**2
+        or abs(e) >= _FAR
+        or abs(f) >= _FAR
+    )
+
+
+def _transform_hides(value: str) -> bool:
+    """Whether a transform moves text off-screen or squashes it flat. An unknown function hides."""
+    for name, arguments in _calls(value):
+        if name in ("translate", "translatex", "translatey", "translate3d"):
+            hides = any(_far(a) for a in arguments[:2])
+        elif name in ("scale", "scalex", "scaley", "scale3d"):
+            hides = any(_scale_flat(a) for a in arguments[:2])
+        elif name in ("matrix", "matrix3d"):
+            hides = _matrix_hides(name, arguments)
+        else:
+            hides = name not in _BENIGN_TRANSFORMS
+        if hides:
+            return True
+    return False
 
 
 def _transparent(value: str) -> bool:
@@ -891,26 +1030,45 @@ def _transparent(value: str) -> bool:
 
 
 def _empty_size(value: str) -> bool:
+    """Whether a box dimension leaves under one point; a percentage only counts at zero."""
     number = _number(value)
     if number is not None:
-        return number[0] <= 0
+        upper = _upper_px(*number, percent=False)
+        return number[0] <= 0 or (upper is not None and upper <= _TINY_PX)
     constant = _math_value(value, _EM_PX)
-    return constant is not None and constant <= 0
+    return constant is not None and constant <= _TINY_PX
+
+
+_NO_EFFECT: Final = frozenset({"none", *_RESET_KEYWORDS})
+# A value that cannot be read as visible hides these.
+_FAIL_CLOSED: Final = frozenset(
+    {"display", "mso-hide", "clip", "clip-path", "content-visibility", "transform", "scale"}
+)
 
 
 def _hides(name: str, value: str) -> bool:
     """Whether one declaration removes the element and everything below it."""
-    if value == _FAILED and name in ("display", "mso-hide", "clip-path"):
+    if value == _FAILED and name in _FAIL_CLOSED:
         return True
     if name == "display":
         return value == "none"
     if name == "opacity":
         return _transparent(value)
     if name == "mso-hide":
-        return value == "all"
+        return value in ("all", "screen")
     if name in _OFFSET_PROPERTIES:
         return _off_screen(value)
-    return name == "clip-path" and value.replace(" ", "").startswith("inset(100%")
+    if name == "clip-path":
+        return bool(value) and value not in _NO_EFFECT
+    if name == "clip":
+        return bool(value) and value != "auto" and value not in _NO_EFFECT
+    if name == "content-visibility":
+        return value == "hidden"
+    if name == "transform":
+        return _transform_hides(value)
+    if name == "scale":
+        return value not in _NO_EFFECT and any(_scale_flat(t) for t in _tokens(value)[:2])
+    return False
 
 
 _GRADIENT: Final = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(")
@@ -1021,6 +1179,10 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "clip-path",
         "font-size",
         "font",
+        "clip",
+        "content-visibility",
+        "transform",
+        "scale",
         "color",
         "background",
         "background-color",
@@ -1048,16 +1210,24 @@ def _close_variables(declarations: Declarations) -> Declarations:
     ]
 
 
+_VENDOR_PREFIX: Final = re.compile(r"-(?:webkit|moz|ms|o|khtml)-")
+
+
 def evaluate(declarations: Declarations) -> Style:
-    """Reduce declarations to a ``Style``; later declarations of a property win per importance."""
-    declarations = _close_variables(declarations)
+    """Reduce declarations to a ``Style``; later declarations of a property win per importance.
+
+    A vendor-prefixed property is read as the standard one.
+    """
+    declarations = _close_variables(
+        [(_VENDOR_PREFIX.sub("", name, count=1), value, imp) for name, value, imp in declarations]
+    )
     direct = clipped = empty = False
     for name, value, _ in declarations:
         if _hides(name, value):
             direct = True
         elif name in ("overflow", "overflow-x", "overflow-y"):
             clipped = (
-                clipped or value == _FAILED or any(word in _CLIPPING for word in value.split())
+                clipped or value == _FAILED or any(word not in _UNCLIPPED for word in value.split())
             )
         elif name in _SIZE_PROPERTIES:
             empty = empty or _empty_size(value)
