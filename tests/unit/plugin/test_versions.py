@@ -139,6 +139,31 @@ def test_inexact_pins_fail(case: Case, pin: str) -> None:
     case.assert_fails("plugin/.mcp.json: pin mailferret")
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "Mailferret==0.0.9",
+        "MAILFERRET == 0.0.9",
+        "mailferret[cli]==0.0.9",
+        "mailferret @ https://example.com/mailferret.whl",
+        "mailferret@git+https://example.com/mailferret",
+    ],
+)
+def test_every_pin_spelling_is_checked(case: Case, spelling: str) -> None:
+    case.path("plugin/README.md").write_text(f"uvx --from {spelling} mailferret serve\n")
+    case.assert_fails("plugin/README.md: pin ")
+
+
+def test_plugin_id_is_not_a_pin(case: Case) -> None:
+    case.path("plugin/README.md").write_text("claude plugin disable mailferret@example\n")
+    res = case.script("check")
+    assert res.returncode == 0, res.stderr
+
+
+def test_generated_constraints_carry_no_hashes(case: Case) -> None:
+    assert "--hash" not in case.path("plugin/constraints.txt").read_text(encoding="utf-8")
+
+
 def test_mcp_json_without_pin_fails(case: Case) -> None:
     case.edit("plugin/.mcp.json", f"mailferret=={VERSION}", "mailferret")
     case.assert_fails("plugin/.mcp.json: no mailferret pin")

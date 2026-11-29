@@ -47,10 +47,12 @@ def test_marketplace_sources_the_plugin_dir() -> None:
 
 
 def test_constraints_pin_exactly_without_hashes() -> None:
-    lines = (PLUGIN / "constraints.txt").read_text(encoding="utf-8").splitlines()
+    text = (PLUGIN / "constraints.txt").read_text(encoding="utf-8")
+    assert "--hash" not in text
+    lines = text.splitlines()
     reqs = [line.split(";")[0].strip() for line in lines if line and not line[0].isspace()]
     reqs = [r for r in reqs if not r.startswith("#")]
     assert reqs
-    assert all("==" in r and "--hash" not in r for r in reqs)
+    assert all("==" in r for r in reqs)
     names = {r.split("==")[0] for r in reqs}
     assert "mailferret" not in names
