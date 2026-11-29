@@ -27,15 +27,13 @@ FETCH_LINE_ALLOWANCE_BYTES: Final = 32 * KIB
 # Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.
 MARKER_MAX_BYTES: Final = 4 * KIB
 
-# Proposed L-34 to L-36, pending user confirmation. Not [limits] keys: they only bound the
-# resolution of CSS var() in one HTML part (T-04, L-13). A part that needs more is not resolved:
-# the declaration reads as unresolvable and its text is hidden.
-# L-34: nesting depth of var() through custom properties and fallbacks.
-MAX_VAR_DEPTH: Final = 8
-# L-35: var() substitutions in one part, however many declarations use them.
-MAX_VAR_SUBSTITUTIONS: Final = 20_000
-# L-36: characters of a resolved value (resolved values are parsed once per declaration).
+# Proposed L-34 and L-35, pending user confirmation. Not [limits] keys: they only bound the
+# resolution of CSS var() in one HTML part (T-04, L-13). Past either, a declaration reads as
+# unresolvable and its text is hidden.
+# L-34: characters of a custom property's value, a fallback or a resolved value.
 MAX_VAR_VALUE_CHARS: Final = 256
+# L-35: characters of declaration values scanned for var() in one part.
+MAX_VAR_SCAN_CHARS: Final = MIB
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
