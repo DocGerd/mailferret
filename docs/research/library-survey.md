@@ -47,9 +47,9 @@ Policy: significant downloads (≥1M/month for core runtime deps), regular patch
 | pywin32-ctypes (keyring, Windows) | BORDERLINE (BSD-3, ~8M downloads/month, no OSV advisories, last release 2024-08) | accept as a keyring transitive; re-check with keyring |
 | jaraco.classes, jaraco.functools, importlib-metadata (<3.12) (keyring) | PASS (MIT / Apache-2.0, >150M downloads/month, no OSV advisories) | adopt as keyring transitives (importlib-metadata not in the lock since the 3.13 floor) |
 | jaraco.context (keyring) | PASS with a floor: two OSV entries (GHSA-58pv-8j8x-9vj2 / PYSEC-2026-1469, path traversal) affect 5.2.0 to <6.1.0; 6.1.2 is current | the lock must resolve `>=6.1.0`; the dependency audit enforces it |
-| cryptography (secretstorage, Linux only; also mcp via pyjwt[crypto]; runtime) | PASS (Apache-2.0 OR BSD-3-Clause on PyPI; pyca; ~1.4B downloads/month, no advisories on the resolved version; compiled wheels: Linux manylinux/musllinux x86_64 and aarch64 for cp311-abi3 through cp315, macOS arm64 and Windows amd64 only) | adopt as a secretstorage transitive; installed through keyring on Linux only (`sys_platform == "linux"`); first brought into the lock by keyring (B4), mcp will reuse it (see the mcp note below) |
-| cffi (cryptography, runtime) | PASS (MIT-0 on PyPI; ~1.3B downloads/month, no advisories; wheels for cp310 to cp315 incl. free-threaded on Linux, macOS and Windows) | adopt as a cryptography transitive |
-| pycparser (cffi, runtime) | PASS (BSD-3-Clause on PyPI; pure-Python wheel; ~1.2B downloads/month, no advisories) | adopt as a cffi transitive |
+| cryptography (mcp via pyjwt[crypto], every OS; also secretstorage on Linux; runtime) | PASS (Apache-2.0 OR BSD-3-Clause on PyPI; pyca; ~1.4B downloads/month, no advisories on the resolved version; compiled wheels: Linux manylinux/musllinux x86_64 and aarch64 for cp311-abi3 through cp315, macOS arm64 and Windows amd64 only) | adopt as a transitive of mcp (every OS) and of secretstorage (Linux). Verified with `uv pip install --dry-run --only-binary=:all:` on the locked set (3.13): resolves wheel-only on Linux x86_64 and aarch64, macOS arm64 and Windows x86_64; **no wheel on macOS x86_64 or Windows arm64**, where it needs a Rust source build (requirements question) |
+| cffi (cryptography, every OS; runtime) | PASS (MIT-0 on PyPI; ~1.3B downloads/month, no advisories; wheels for cp310 to cp315 incl. free-threaded on Linux, macOS and Windows) | adopt as a cryptography transitive |
+| pycparser (cffi, every OS; runtime) | PASS (BSD-3-Clause on PyPI; pure-Python wheel; ~1.2B downloads/month, no advisories) | adopt as a cffi transitive |
 | more-itertools (jaraco.classes, jaraco.functools, runtime) | PASS (MIT on PyPI; pure-Python wheel; ~256M downloads/month, no advisories) | adopt as a keyring transitive |
 | zipp (importlib-metadata, runtime, Python <3.12 only) | PASS (MIT on PyPI; jaraco; pure-Python wheel; ~398M downloads/month, no advisories) | adopt as a keyring transitive; installed on 3.11 only (not in the lock since the 3.13 floor) |
 | lazy-importer (importlib-metadata >=10.2, runtime, Python 3.11 only via keyring) | BORDERLINE (Apache-2.0 on PyPI; sole maintainer pganssle (CPython core developer); single release; no advisories; Trusted Publishing and PyPI attestations from github.com/pganssle/lazy_importer; PEP 810 backport, pure Python, no dependencies) | accept as a keyring transitive on 3.11 only (pulled solely by importlib-metadata 10.2, marker-gated `python_version < "3.12"` by keyring); re-check when a second release exists (not in the lock since the 3.13 floor) |
@@ -63,8 +63,24 @@ Policy: significant downloads (≥1M/month for core runtime deps), regular patch
 | typing-inspection (pydantic, runtime) | PASS (MIT on PyPI; pydantic project, 0.4.5 released 2026-11-04, 11 releases since 2025-02; ~1,054M downloads/month, no OSV advisories) | adopt as a pydantic transitive |
 | typing-extensions (pydantic, pydantic-core, typing-inspection, runtime; mypy, dev) | PASS (PSF-2.0 on PyPI; CPython typing team, 4.16.0 released 2026-07-02, 52 releases since 2017; ~1,827M downloads/month, no OSV advisories) | adopt as a runtime transitive of pydantic; also pulled in by mypy |
 | Dev-only indirect packages of vetted tools, listed only: mypy-extensions, pathspec (MPL-2.0), pluggy, iniconfig, packaging, pygments (mypy, pytest), sortedcontainers (hypothesis; Apache-2.0, mature, last release 2021-05, no OSV advisories) | accepted on the strength of `uv.lock` plus the `uv audit` CI job; licenses checked on PyPI (MIT, MPL-2.0, Apache-2.0 OR BSD-2-Clause, BSD-2-Clause, Apache-2.0) | dev-only, never shipped; any new indirect package needs vetting before it is accepted |
-| Windows job objects (T-06, T-17) | no package: own stdlib `ctypes` code | pywin32 not adopted |
+| anyio (mcp, httpx2, starlette, runtime) | PASS (MIT on PyPI; 4.16.0) | adopt as an mcp transitive |
+| attrs (jsonschema, referencing, runtime) | PASS (MIT on PyPI; 26.1.0) | adopt as an mcp transitive |
+| idna (anyio, httpx2, runtime) | PASS (BSD-3-Clause on PyPI; 3.20) | adopt as an mcp transitive |
+| h11 (httpcore2, runtime; not on emscripten) | BORDERLINE (MIT on PyPI; 0.16.0; low release cadence, pure Python) | accept as an mcp transitive; re-check with mcp |
+| httpcore2, httpx2 (mcp, runtime) | PASS (BSD-3-Clause on PyPI; 2.16.2; Pydantic-maintained fork of httpx/httpcore, young) | adopt as mcp transitives; re-check cadence with mcp |
+| httpx2-jsfetch (httpx2, runtime, emscripten only) | BORDERLINE (1.0; never installed on a desktop platform, present in `uv.lock` only for the marker) | accept as listed; re-check with httpx2 |
+| truststore (httpx2, httpcore2, runtime; not on emscripten) | PASS (MIT on PyPI; 0.10.5) | adopt as an mcp transitive |
+| jsonschema (mcp, runtime) | PASS (MIT on PyPI; 4.26.0) | adopt as an mcp transitive |
+| jsonschema-specifications, referencing (jsonschema, runtime) | BORDERLINE (MIT on PyPI; 2025.9.1 and 0.37.0; same maintainer as jsonschema, small pure-Python packages) | accept as mcp transitives; re-check with jsonschema |
+| rpds-py (jsonschema, referencing, runtime) | PASS (MIT on PyPI; 2026.9.1; compiled Rust wheels) | adopt as an mcp transitive |
+| mcp-types (mcp, runtime) | PASS (MIT on PyPI; 2.3.0; same release line as mcp) | adopt as an mcp transitive |
+| opentelemetry-api (mcp, runtime) | PASS (Apache-2.0 on PyPI; 1.45.2) | adopt as an mcp transitive |
+| pyjwt (mcp, runtime; extra `crypto` pulls cryptography) | PASS (MIT on PyPI; 2.15.1) | adopt as an mcp transitive |
+| python-multipart (mcp, runtime) | PASS (Apache-2.0 on PyPI; 0.0.34) | adopt as an mcp transitive |
+| starlette, uvicorn, sse-starlette (mcp, runtime) | PASS (BSD-3-Clause on PyPI; 1.10.0, 0.55.0, 3.7.1; uvicorn not on emscripten) | adopt as mcp transitives; `mcp.server` imports starlette at top level, uvicorn lazily (HTTP transports only) |
+| pywin32 (mcp, runtime, Windows only) | PASS (PSF-2.0 on PyPI; 312) | accept as an mcp transitive on Windows only |
+| Windows job objects (T-06, T-17) | no package: own stdlib `ctypes` code | pywin32 not adopted as a direct dependency (mcp pulls it transitively on Windows only) |
 
 Transitive dependencies worth tracking:
-- `mcp` pulls starlette, uvicorn, sse-starlette, httpx2, pyjwt[crypto] (cryptography), jsonschema and opentelemetry-api, even for stdio. That cost is accepted, so budget for CVE churn and pin `mcp>=2.3,<3`.
+- `mcp` pulls starlette, uvicorn, sse-starlette, httpx2, pyjwt[crypto] (cryptography on every OS), jsonschema and opentelemetry-api, even for stdio (each now has a row above). That cost is accepted, so budget for CVE churn and pin `mcp>=2.3,<3`.
 - `lxml` has no runtime dependencies. `inscriptis` is not adopted (it pulls `requests` and four more packages, unused).
