@@ -201,8 +201,49 @@ def test_a_header_block_over_l05_aborts_without_being_read(
 def test_a_huge_references_header_is_scanned_within_the_limits(run_headers: Run) -> None:
     refs = " ".join(f"<r{i}@example.com>" for i in range(5000))
     box = build_thread_box(mail(1, A, refs=refs), mail(2, B, refs=A))
-    got = run_headers(box, 1, Limits(max_header_values=4), deadline=deadline_after(6))
+    got = run_headers(box, 1, Limits(max_header_values=4, max_thread_ids=9))
     assert uids(got) == [1, 2]
+    assert got.truncated and any(n.limit == "L-37" for n in got.notes)
+
+
+def _asked(server: FakeImapServer) -> list[str]:
+    return [w.split(">", 1)[1].lower() for w in server.wire if w.startswith("<literal ")]
+
+
+@pytest.mark.parametrize("anchor", [1, 3])
+def test_junk_ids_do_not_hide_a_real_reply_and_the_cap_is_named(
+    server: FakeImapServer, run_headers: Run, anchor: int
+) -> None:
+    junk = " ".join(f"<x{i}@example.com>" for i in range(2000))
+    limits = Limits(max_header_values=4, max_thread_ids=12)
+    box = build_thread_box(
+        mail(1, A),
+        mail(2, "<hostile@example.com>", refs=f"{A} {junk}"),
+        mail(3, B, reply=A),
+        mail(4, C, reply=B),
+    )
+    got = run_headers(box, anchor, limits)
+    assert uids(got) == [1, 2, 3, 4]
+    assert got.truncated
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-37" for n in got.notes)
+    assert len(set(_asked(server))) <= limits.max_thread_ids
+
+
+def test_own_parent_and_root_ids_are_asked_before_any_other_id(
+    server: FakeImapServer, run_headers: Run
+) -> None:
+    junk = " ".join(f"<x{i}@example.com>" for i in range(30))
+    box = build_thread_box(mail(1, A, refs=f"<root@example.com> {junk} {B}", reply=B))
+    got = run_headers(box, 1, Limits(max_thread_ids=3))
+    assert set(_asked(server)) == {A.lower(), B.lower(), "<root@example.com>"}
+    assert got.truncated and any(n.limit == "L-37" for n in got.notes)
+
+
+def test_a_lowered_l37_is_honoured_and_a_thread_within_it_is_whole(run_headers: Run) -> None:
+    box = build_thread_box(*_reply_chain(3))
+    assert not run_headers(box, 1, Limits(max_thread_ids=3)).truncated
+    got = run_headers(box, 1, Limits(max_thread_ids=1))
+    assert got.truncated and any(n.limit == "L-37" for n in got.notes)
 
 
 def test_a_missing_message_is_not_found(server: FakeImapServer, opener: Opener) -> None:
@@ -257,6 +298,25 @@ def test_headers_of_every_message_at_l05_stay_within_a_memory_budget(run_headers
         tracemalloc.stop()
     assert peak < 64 * 1024 * 1024
     assert len(got.messages) == 39
+
+
+def test_distinct_ids_on_every_message_stay_within_a_memory_budget(run_headers: Run) -> None:
+    def refs(u: int) -> str:
+        tokens = (f"<{u}x{i}@example.com>" for i in range(40_000))
+        return " ".join(tokens)[: Limits().max_header_bytes - 1000]
+
+    box = build_thread_box(
+        mail(1, A), *[mail(u, f"<m{u}@example.com>", refs=f"{A} {refs(u)}") for u in range(2, 21)]
+    )
+    tracemalloc.start()
+    try:
+        got = run_headers(box, 1, Limits(max_thread_ids=12))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 24 * 1024 * 1024
+    assert got.truncated and any(n.limit == "L-37" for n in got.notes)
+    assert len(got.messages) == 20
 
 
 def _with_header(stored: Stored, extra: bytes) -> Stored:

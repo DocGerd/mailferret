@@ -47,6 +47,7 @@ SECURITY_TABLE = {
     "L-30": {"max_header_values": 16},
     "L-31": {"max_header_addresses": 64},
     "L-32": {"max_response_line_bytes": 5 * MIB // 2},
+    "L-37": {"max_thread_ids": 64},
 }
 FLOOR_TABLE = {"L-33": {"auth_pause_seconds": 300}}
 EXPECTED = {k: v for row in SECURITY_TABLE.values() for k, v in row.items()}

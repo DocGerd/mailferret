@@ -5,16 +5,19 @@ few at a time and one UID window at a time (so no response line passes `L-20`), 
 mentions them is a candidate. The ids are those of the anchor and then, round by round, of every
 message already linked to it (its own id and each id it names), until a round finds no new id to
 ask for: a reply that names only an intermediate message is reached whichever message the call
-starts from. With ``THREAD=REFERENCES`` advertised the server then groups the candidates read
-(at most `L-16`); otherwise, or if its answer is unusable, their own Message-ID, References and
-In-Reply-To headers are linked here. A header search matches substrings, so in that case a
+starts from. A message's own, parent and first id are asked before any other id it names, and at
+most `L-37` ids are asked in all. Besides each message's own, parent, first and last id, at most
+`L-37` more are kept, so junk ids neither starve the real ones nor fill memory. With
+``THREAD=REFERENCES`` advertised the server then groups the candidates read (at most `L-16`);
+otherwise, or if its answer is unusable, their own Message-ID, References and In-Reply-To headers
+are linked here. A header search matches substrings, so in that case a
 candidate that does not link to the anchor is dropped.
 
 Everything from the server and the headers is untrusted. An id outside a strict shape is never
 sent or linked; a THREAD answer is walked without recursion and used only if every number in it
 is a distinct candidate; a header-derived parent is always an earlier UID, so no header makes a
-loop. A cap (`L-15`, `L-16`), the deadline, an id left unasked or a message that could not be
-read sets ``truncated``.
+loop. A cap (`L-15`, `L-16`, `L-37`), the deadline, an id left unasked or a message that could
+not be read sets ``truncated``.
 """
 
 from __future__ import annotations
@@ -98,7 +101,8 @@ class ThreadResult:
 
 @dataclass(slots=True)
 class _Drops:
-    """What the id scan left out: an id of a bad shape or over `L-23`, header values past `L-30`.
+    """What the id scan left out: an id of a bad shape or over `L-23`, header values past `L-30`,
+    ids past `L-37`.
 
     Any of these can hide a link, so the thread is then incomplete (``truncated``).
     """
@@ -106,9 +110,10 @@ class _Drops:
     shape: bool = False
     long: bool = False
     values: bool = False
+    ids: bool = False
 
     def __bool__(self) -> bool:
-        return self.shape or self.long or self.values
+        return self.shape or self.long or self.values or self.ids
 
     def note(self, notes: Notes) -> None:
         if self.shape:
@@ -117,6 +122,8 @@ class _Drops:
             notes.add(Note("limit_exceeded", "L-23"))
         if self.values:
             notes.add(Note("limit_exceeded", "L-30"))
+        if self.ids:
+            notes.add(Note("limit_exceeded", "L-37"))
 
 
 def _ids(values: list[bytes] | None, limits: Limits, drops: _Drops) -> Iterator[str]:
@@ -169,7 +176,9 @@ class _Graph:
     namer: dict[str, int] = field(default_factory=dict)
     parent_id: dict[int, str | None] = field(default_factory=dict)
     ids: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    named_ids: dict[int, tuple[str, ...]] = field(default_factory=dict)
     pool: dict[str, str] = field(default_factory=dict)
+    extra: int = 0
 
     def find(self, uid: int) -> int:
         while self.root[uid] != uid:
@@ -180,26 +189,50 @@ class _Graph:
     def _join(self, a: int, b: int) -> None:
         self.root[self.find(a)] = self.find(b)
 
-    def _pooled(self, ids: Iterator[str]) -> Iterator[str]:
-        for token in ids:
-            yield self.pool.setdefault(token, token)
+    def _keep(self, token: str, core: bool) -> str | None:
+        """The interned ``token``, or ``None`` if it is not kept: only the ids that link a message
+        (``core``) are always kept, any other only while fewer than `L-37` of those are held."""
+        kept = self.pool.get(token)
+        if kept is None:
+            if not core:
+                if self.extra >= self.limits.max_thread_ids:
+                    self.drops.ids = True
+                    return None
+                self.extra += 1
+            kept = self.pool[token] = token
+        return kept
 
     def add(self, uid: int, block: Block) -> None:
         limits, drops = self.limits, self.drops
-        own = next(self._pooled(_ids(block.get("message-id"), limits, drops)), None)
+        own = next(
+            (k for t in _ids(block.get("message-id"), limits, drops) if (k := self._keep(t, True))),
+            None,
+        )
         named: dict[str, None] = {}
-        first = last = reply = None
-        for token in self._pooled(_ids(block.get("references"), limits, drops)):
-            first = first or token
-            last = token
-            named[token] = None
-        for token in self._pooled(_ids(block.get("in-reply-to"), limits, drops)):
-            reply = reply or token
-            named[token] = None
+        first: str | None = None
+        last: str | None = None
+        reply: str | None = None
+        end: str | None = None
+        for token in _ids(block.get("references"), limits, drops):
+            if first is None:
+                first = self._keep(token, True)
+            elif kept := self._keep(token, False):
+                named[kept] = None
+            end = token
+        if end is not None:
+            last = self._keep(end, True)
+        for token in _ids(block.get("in-reply-to"), limits, drops):
+            if kept := self._keep(token, reply is None):
+                reply = reply or kept
+                named[kept] = None
+        for ref in (first, last):
+            if ref:
+                named[ref] = None
         parent = reply or last
         self.root[uid] = uid
         self.parent_id[uid] = parent
-        self.ids[uid] = tuple(dict.fromkeys(t for t in (own, parent, first, *named) if t))
+        self.ids[uid] = tuple(dict.fromkeys(t for t in (own, parent, first) if t))
+        self.named_ids[uid] = tuple(named)
         for token in named:
             self._join(uid, self.namer.setdefault(token, uid))
             for other in self.owner.get(token, ()):
@@ -209,15 +242,19 @@ class _Graph:
                 self._join(uid, self.namer[own])
             self.owner.setdefault(own, []).append(uid)
 
-    def frontier(self, anchor: int, emitted: set[int], searched: set[str]) -> list[str]:
-        """Ids of the messages linked to ``anchor`` not seen before and not yet asked for."""
+    def frontier(self, anchor: int, emitted: set[int]) -> tuple[list[str], list[str]]:
+        """The ids of the messages linked to ``anchor`` not seen before: each one's own, parent
+        and first id (the ones a reply is likely to name), and every other id it names."""
         wanted = self.find(anchor)
         fresh = sorted(
             (u for u in self.root if u not in emitted and self.find(u) == wanted),
             key=lambda u: (u != anchor, u),
         )
         emitted.update(fresh)
-        return list(dict.fromkeys(t for u in fresh for t in self.ids[u] if t not in searched))
+        return (
+            list(dict.fromkeys(t for u in fresh for t in self.ids[u])),
+            list(dict.fromkeys(t for u in fresh for t in self.named_ids[u])),
+        )
 
     def component(self, anchor: int) -> dict[int, int | None]:
         """The messages linked to ``anchor`` with each one's parent."""
@@ -400,13 +437,17 @@ def _discover(
 ) -> _Found:
     """Ask for the ids of the messages linked to ``anchor``, read what that names, and repeat.
 
-    It stops when a round has no new id (complete) or at a cap or the deadline, then ``truncated``.
+    It stops when no id is left to ask (complete) or at a cap or the deadline, then ``truncated``.
+    Ids a message is likely to be answered by go first, across rounds, then the others; at most
+    `L-37` are asked.
     Messages are read at most `L-16` in all, so a candidate over that is left unread.
     """
     found = {anchor}
     tried = {anchor}
     emitted: set[int] = set()
     searched: set[str] = set()
+    core: dict[str, None] = {}
+    other: dict[str, None] = {}
     truncated = False
 
     def read_new() -> bool:
@@ -424,13 +465,29 @@ def _discover(
         truncated = truncated or cut
         return len(new) <= room
 
-    while ids := graph.frontier(anchor, emitted, searched):
-        for start in range(0, len(ids), _IDS_PER_SEARCH):
-            chunk = ids[start : start + _IDS_PER_SEARCH]
-            whole = _search(session, info, chunk, found, limits, deadline, notes)
-            if not read_new() or not whole:
-                return _Found(tried, len(found), True)
-            searched.update(chunk)
+    while True:
+        fresh_core, fresh_other = graph.frontier(anchor, emitted)
+        for token in fresh_core:
+            if token not in searched:
+                core[token] = None
+                other.pop(token, None)
+        for token in fresh_other:
+            if token not in searched and token not in core:
+                other[token] = None
+        queue = core or other
+        if not queue:
+            break
+        room = limits.max_thread_ids - len(searched)
+        if room <= 0:
+            notes.add(Note("limit_exceeded", "L-37"))
+            return _Found(tried, len(found), True)
+        chunk = list(queue)[: min(_IDS_PER_SEARCH, room)]
+        for token in chunk:
+            del queue[token]
+        whole = _search(session, info, chunk, found, limits, deadline, notes)
+        if not read_new() or not whole:
+            return _Found(tried, len(found), True)
+        searched.update(chunk)
     return _Found(tried, len(found), truncated)
 
 
