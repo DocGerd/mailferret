@@ -24,7 +24,11 @@ from mailferret.content.css import (
     svg_transform,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
-from mailferret.limits import MAX_VAR_SCAN_CHARS, MAX_VAR_VALUE_CHARS
+from mailferret.limits import (
+    MAX_VAR_CUSTOM_PROPERTIES,
+    MAX_VAR_SCAN_CHARS,
+    MAX_VAR_VALUE_CHARS,
+)
 from tests.unit.content.timing import assert_scales_linearly
 
 CR, LF, FF, NUL, REPLACEMENT = chr(13), chr(10), chr(12), chr(0), chr(0xFFFD)
@@ -886,7 +890,10 @@ VERTICAL_MARGINS = [
     "margin-block-start",
     "margin-block-end",
 ]
-TIGHT_PROPERTIES = [n for n in OFFSET_PROPERTIES if n not in VERTICAL_MARGINS and n != "translate"]
+SIDE_MARGINS = ["margin", "margin-left", "margin-right", "margin-inline-start"]
+TIGHT_PROPERTIES = [
+    n for n in OFFSET_PROPERTIES if n not in VERTICAL_MARGINS + SIDE_MARGINS and n != "translate"
+]
 
 
 @pytest.mark.parametrize("name", OFFSET_PROPERTIES)
@@ -965,6 +972,37 @@ def test_an_inset_indent_or_side_margin_keeps_the_tight_bounds(
     assert _direct(f"{name}:{value}") is hides
 
 
+@pytest.mark.parametrize("name", SIDE_MARGINS)
+@pytest.mark.parametrize(
+    ("value", "hides"),
+    [
+        ("108pt", False),  # Word indents a nested quote by 36 pt a level
+        ("216pt", False),
+        ("450pt", False),
+        ("451pt", True),
+        ("600px", False),
+        ("601px", True),
+        ("40em", False),
+        ("41em", True),
+        ("75ex", False),
+        ("76ex", True),
+        ("50%", False),
+        ("51%", True),
+        ("-100px", False),
+        ("-101px", True),
+        ("-6.25em", False),
+        ("-1%", True),
+        ("1vw", True),
+        ("0vw", False),
+        ("calc(10px)", True),
+    ],
+)
+def test_a_side_margin_reaches_far_enough_for_nested_indents(
+    name: str, value: str, hides: bool
+) -> None:
+    assert _direct(f"{name}:{value}") is hides
+
+
 @pytest.mark.parametrize("name", VERTICAL_MARGINS)
 @pytest.mark.parametrize(
     ("value", "hides"),
@@ -987,15 +1025,20 @@ def test_a_vertical_margin_may_use_viewport_units_up_to_a_hundred(
 @pytest.mark.parametrize(
     ("value", "hides"),
     [
-        ("150px", True),  # one value applies to every side
+        ("150px", False),  # one value applies to every side
+        ("601px", True),
         ("150px 10px", False),
-        ("10px 150px", True),
+        ("10px 150px", False),
+        ("10px 601px", True),
         ("150px 10px 150px", False),
-        ("10px 10px 10px 150px", True),
+        ("10px 10px 10px 150px", False),
+        ("10px 10px 10px 601px", True),
         ("150px 10px 150px 10px", False),
         ("0 0 0 0.8ex", False),
-        ("0 0 0 13ch", True),
-        ("150px 10px 150px 150px", True),
+        ("0 0 0 13ch", False),
+        ("0 0 0 76ch", True),
+        ("150px 10px 150px 150px", False),
+        ("150px 601px 150px 10px", True),
         ("2001px 10px", True),
         ("0 100vw", True),
         ("100vw 0", False),
@@ -1041,6 +1084,15 @@ def test_a_margin_shorthand_is_generous_only_for_its_vertical_values(
         ("transform:translate(1px, 2px, 3px)", True),
         ("transform:translate()", True),
         ("transform:translate3d(0, 0, 0)", False),
+        ("transform:translateZ(0)", False),
+        ("transform:translateZ(0px)", False),
+        ("transform:translateZ(1px)", True),
+        ("transform:translateZ(0) translate(10px)", True),
+        ("transform:translateZ()", True),
+        ("transform:rotate(5deg, 10px, 10px)", False),
+        ("transform:rotate(5deg, 10000px, 0px)", True),
+        ("transform:rotate(5deg, 10px)", True),
+        ("transform:rotate(5px, 10px, 10px)", True),
         ("transform:translate3d(10px, 0, 0px)", False),
         ("transform:translate3d(0, 0, 1px)", True),
         ("transform:translate3d(0, 101px, 0)", True),
@@ -1461,14 +1513,79 @@ def test_a_name_written_with_an_escape_never_resolves() -> None:
     assert evaluate(parse_declarations("font-size:var(--x /**/y, 13px)")[0], plain).tiny is Flag.ON
 
 
-def test_a_rule_that_reads_var_is_evaluated_whole_in_its_scope() -> None:
+def test_a_rule_that_reads_var_is_evaluated_whole_once_the_sheet_is_resolved() -> None:
     sheet = parse_stylesheet("html{--s:13px}.a{font-size:0;font-size:var(--s);color:red}")
-    scope = Scope.root().child(sheet.custom_for("html", [], None)[0])
-    style = sheet.style_for("b", ["a"], None, scope)
+    style = sheet.style_for("b", ["a"], None)
     assert style.tiny is Flag.OFF  # the later declaration, read in the scope of html
     assert style.color == (255, 0, 0)
-    assert sheet.style_for("b", ["a"], None).tiny is Flag.ON  # without a scope it is unresolvable
-    assert sheet.style_for("b", ["a"], None).color == (255, 0, 0)
+    unresolved = parse_stylesheet(".a{font-size:0;font-size:var(--s);color:red}")
+    assert unresolved.style_for("b", ["a"], None).tiny is Flag.ON  # --s is declared nowhere
+    assert unresolved.style_for("b", ["a"], None).color == (255, 0, 0)
+
+
+def test_a_rule_resolved_late_keeps_its_place_in_the_cascade() -> None:
+    before = parse_stylesheet("html{--s:13px}.a{font-size:var(--s)}.a{font-size:0}")
+    after = parse_stylesheet("html{--s:13px}.a{font-size:0}.a{font-size:var(--s)}")
+    assert before.style_for("b", ["a"], None).tiny is Flag.ON
+    assert after.style_for("b", ["a"], None).tiny is Flag.OFF
+    alone = parse_stylesheet(".a{font-size:var(--s)}.a{font-size:0}")
+    assert alone.style_for("b", ["a"], None).tiny is Flag.ON
+
+
+def test_sheets_are_resolved_together_and_a_rule_reads_html_and_body() -> None:
+    first = parse_stylesheet(".a{font-size:var(--s)}.b{font-size:var(--t)}", resolve=False)
+    second = parse_stylesheet("html{--s:13px}body{--t:13px}", resolve=False)
+    merged = parse_stylesheet("", resolve=False)
+    merged.update(first)
+    merged.update(second)
+    assert merged.style_for("b", ["a"], None).tiny is None  # nothing is resolved yet
+    merged.resolve()
+    assert merged.style_for("b", ["a"], None).tiny is Flag.OFF
+    assert merged.style_for("b", ["b"], None).tiny is Flag.OFF
+    html_only = parse_stylesheet("html{font-size:var(--t)}html{--s:1px}body{--t:13px}")
+    assert html_only.style_for("html", [], None).tiny is Flag.ON  # body's property is not html's
+
+
+def test_a_part_tracks_a_bounded_number_of_custom_properties() -> None:
+    scope = Scope.root()
+    for index in range(MAX_VAR_CUSTOM_PROPERTIES - 1):
+        scope = scope.child({f"--p{index}": "13px"})
+    declaration = parse_declarations("font-size:var(--p0)")[0]
+    assert not scope.budget.exhausted
+    assert evaluate(declaration, scope).tiny is Flag.OFF
+    scope = scope.child({"--last": "1px", "--over": "1px"})
+    assert scope.budget.exhausted
+    assert evaluate(declaration, scope).tiny is Flag.ON
+    many = "".join(f"--p{i}:1;" for i in range(MAX_VAR_CUSTOM_PROPERTIES + 1))
+    full = parse_stylesheet("html{" + many + "}")
+    assert Scope.root(tracked=full.tracked).budget.exhausted
+
+
+def test_a_scope_links_to_its_parent_and_does_not_copy_it() -> None:
+    root = Scope.root().child({"--a": "1px", "--b": "2px"})
+    child = root.child({"--b": "3px"})
+    assert child.parent is root
+    assert child.own == {"--b": "3px"}
+    assert (child.get("--a"), child.get("--b"), root.get("--b"), child.get("--c")) == (
+        "1px",
+        "3px",
+        "2px",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("css", "values"),
+    [
+        ("font-size:var(--a)", {"--a": "var(--b)", "--b": "13px"}),
+        ("font-size:var(--a, var(--b))", {"--b": "13px"}),
+        ("font-size:var(--a)", {"--a": "calc(var(--b))", "--b": "13px"}),
+        ("font-size:var(--a)", {"--a": "env(safe-area-inset-top)"}),
+        ("font-size:var(--a, env(safe-area-inset-top))", {}),
+    ],
+)
+def test_variables_are_not_chained(css: str, values: dict[str, str]) -> None:
+    assert _tiny_in(css, values) is Flag.ON
 
 
 def test_a_sheet_collects_blocked_names_from_every_rule_but_a_plain_root_one() -> None:
@@ -1516,7 +1633,7 @@ def test_an_important_custom_property_is_kept_apart() -> None:
         ("translate(10px,20px)", "translate(10px, 20px)"),
         ("rotate(45)", "rotate(45deg)"),
         ("rotate(45deg)", "rotate(45deg)"),
-        ("rotate(45 10 10)", "rotate(45deg, 10, 10)"),
+        ("rotate(45 10 10)", "rotate(45deg, 10px, 10px)"),
         ("scale(2 3)", "scale(2, 3)"),
         ("matrix(1 0 0 1 5 5)", "matrix(1, 0, 0, 1, 5, 5)"),
         ("skewx(10)", "skewx(10deg)"),

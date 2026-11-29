@@ -30,8 +30,10 @@ A ``var()`` in a hiding property is resolved in the element's ``Scope``: the cus
 own inline style and a plain ``:root``, ``html`` or ``body`` rule set, and its ancestors' (names are
 case-sensitive, the nearest wins). An undeclared name takes the fallback. With none, a name
 declared anywhere else (another selector, an at-rule, a nested rule, ``@property``), a CSS-wide
-keyword value, a value or fallback that reads var() itself, or past the length and scan limits
-(L-34, L-35), the declaration fails closed (hidden), as does every ``env()``.
+keyword value, a value or fallback that reads var() itself, or past the length, scan and tracking
+limits (L-34 to L-36), the declaration fails closed (hidden), as does every ``env()``. A rule
+reads only the ``html`` and ``body`` rules' properties (it is evaluated once, whole), never an
+element's inline ones.
 
 Colours: ``rgb()``, ``hsl()``, ``hwb()``, hex and the named colours are evaluated. A colour that is
 declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, system colours,
@@ -47,7 +49,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from mailferret.limits import MAX_VAR_SCAN_CHARS, MAX_VAR_VALUE_CHARS
+from mailferret.limits import (
+    MAX_VAR_CUSTOM_PROPERTIES,
+    MAX_VAR_SCAN_CHARS,
+    MAX_VAR_VALUE_CHARS,
+)
 
 Color = tuple[int, int, int]
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
@@ -797,15 +803,14 @@ def _nonfinite(value: _Val) -> bool:
 class _MathParser:
     """Evaluates ``calc()``, ``min()``, ``max()`` and ``clamp()`` over constants only.
 
-    ``%`` (unless ``percent`` gives its scale) and ``em``/``rem`` (unless ``em`` is given) are
-    unknown. ``min()`` and ``clamp()`` still give an upper bound, which is all the hiding checks
+    ``%`` (unless ``percent`` gives its scale), ``em`` and ``rem`` are unknown. ``min()`` and
+    ``clamp()`` still give an upper bound, which is all the hiding checks
     need. Any other function fails closed.
     """
 
-    def __init__(self, tokens: list[_Token], em: float | None, percent: float | None) -> None:
+    def __init__(self, tokens: list[_Token], percent: float | None) -> None:
         self.tokens = tokens
         self.index = 0
-        self.em = em
         self.percent = percent
 
     def _peek(self, kind: str, *texts: str) -> bool:
@@ -896,8 +901,6 @@ class _MathParser:
             return number, True
         if unit in _ABSOLUTE_UNITS:
             return number * _ABSOLUTE_UNITS[unit], True
-        if unit in ("em", "rem") and self.em is not None:
-            return number * self.em, True
         if unit == "%" and self.percent is not None:
             return number * self.percent, True
         return (0.0, True) if number == 0 else _UNKNOWN
@@ -930,7 +933,7 @@ class _MathParser:
         return _UNKNOWN
 
 
-def _math_value(value: str, em: float | None, percent: float | None = None) -> float | None:
+def _math_value(value: str, percent: float | None = None) -> float | None:
     """The value (or an upper bound) of a constant math function, ``None`` if not understood.
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
@@ -944,7 +947,7 @@ def _math_value(value: str, em: float | None, percent: float | None = None) -> f
     tokens = _math_tokens(value)
     if tokens is None:
         return None
-    parser = _MathParser(tokens, em, percent)
+    parser = _MathParser(tokens, percent)
     try:
         result = parser.total(0)
     except _FailClosed:
@@ -964,7 +967,7 @@ def _size_flag(value: str) -> Flag:
 
     A function that cannot be evaluated is tiny.
     """
-    constant = _math_value(value, None)
+    constant = _math_value(value)
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
     if _function_name(value) is not None:
@@ -1061,6 +1064,12 @@ _FONT_UNIT_PX: Final = {
     "lh": 19.2,
     "rlh": 19.2,
 }
+# A horizontal margin reaches further ahead than the other sideways offsets: Word and Outlook
+# indent a nested quote by 36 pt a level (or 0.5 in), and a margin is not positioning.
+_SIDE_MARGIN: Final = _Reach(600.0, 40.0, 0.0, 50.0, 0.0)
+_HORIZONTAL_MARGINS: Final = frozenset(
+    {"margin-left", "margin-right", "margin-inline", "margin-inline-start", "margin-inline-end"}
+)
 _VERTICAL_MARGINS: Final = frozenset(
     {"margin-top", "margin-bottom", "margin-block", "margin-block-start", "margin-block-end"}
 )
@@ -1072,8 +1081,10 @@ def _reach(name: str, index: int) -> _Reach:
         return _GENEROUS
     if name == "translate":
         return _CENTERING
+    if name in _HORIZONTAL_MARGINS:
+        return _SIDE_MARGIN
     if name == "margin":  # top, right, bottom, left: the values with an even index are vertical
-        return _GENEROUS if index in (0, 2) else _TIGHT
+        return _GENEROUS if index in (0, 2) else _SIDE_MARGIN
     return _TIGHT
 
 
@@ -1105,7 +1116,7 @@ def _offsets_benign(name: str, value: str) -> bool:
     tokens = _tokens(value)
     # a single margin value applies to every side, the horizontal ones included
     if name == "margin" and len(tokens) == 1:
-        return _offset_benign(tokens[0], _TIGHT)
+        return _offset_benign(tokens[0], _SIDE_MARGIN)
     return all(_offset_benign(token, _reach(name, index)) for index, token in enumerate(tokens))
 
 
@@ -1146,6 +1157,8 @@ def _zero_length(text: str) -> bool:
 def _transform_kind(name: str, arguments: list[str]) -> str | None:
     """What a transform function is, when it is benign: a short translate, a scale between half
     and double, or a rotation by a plain angle."""
+    if name == "translatez":
+        return "translate" if len(arguments) == 1 and _zero_length(arguments[0]) else None
     if name in ("translate", "translatex", "translatey", "translate3d"):
         count = {"translate": (1, 2), "translate3d": (3, 3)}.get(name, (1, 1))
         if not count[0] <= len(arguments) <= count[1]:
@@ -1159,6 +1172,9 @@ def _transform_kind(name: str, arguments: list[str]) -> str | None:
         return "scale" if all(map(_plain_scale, arguments)) else None
     if name in ("rotate", "rotatez") and len(arguments) == 1:
         return "rotate" if _plain_angle(arguments[0]) else None
+    if name == "rotate" and len(arguments) == 3:  # about a point, as SVG writes it
+        about = all(_offset_benign(a, _CENTERING) for a in arguments[1:])
+        return "rotate" if _plain_angle(arguments[0]) and about else None
     return None
 
 
@@ -1179,6 +1195,8 @@ def svg_transform(value: str) -> str:
         for index, number in enumerate(numbers):
             if unit and _bare_number(number) and (unit == "px" or index == 0):
                 numbers[index] = number + unit
+            elif name == "rotate" and index > 0 and _bare_number(number):
+                numbers[index] = number + "px"  # the centre of the rotation
         parts.append(f"{name}({', '.join(numbers)})")
     return " ".join(parts)
 
@@ -1225,7 +1243,7 @@ def _transparent(value: str) -> bool:
     number = _number(value)
     if number is not None:
         return number[0] / (100 if number[1] == "%" else 1) < _ALPHA_STEP
-    constant = _math_value(value, None, 0.01)
+    constant = _math_value(value, 0.01)
     return constant is not None and constant < _ALPHA_STEP
 
 
@@ -1563,16 +1581,24 @@ _FAILED: Final = "fail-closed()"
 
 
 class _Budget:
-    """The characters of declaration values a part may still scan for var() (L-35)."""
+    """What one part may still spend on var(): characters scanned (L-35) and custom properties
+    tracked (L-36). Past either, no var() resolves."""
 
-    __slots__ = ("left",)
+    __slots__ = ("customs", "exhausted", "left")
 
-    def __init__(self, left: int) -> None:
+    def __init__(self, left: int, customs: int) -> None:
         self.left = left
+        self.customs = customs
+        self.exhausted = customs < 0
 
     def spend(self, characters: int) -> bool:
         self.left -= characters
         return self.left >= 0
+
+    def track(self, customs: int) -> None:
+        self.customs -= customs
+        if self.customs < 0:
+            self.exhausted = True
 
 
 @dataclass(slots=True, eq=False)
@@ -1580,23 +1606,38 @@ class Scope:
     """The custom properties in effect at one element: its own and its ancestors' (the nearest
     wins), from inline styles and plain ``:root``, ``html`` and ``body`` rules.
 
-    ``blocked`` names are declared where no element is evaluated (any other selector, an
-    at-rule, a nested rule, ``@property``) and never resolve.
+    A scope links to its parent instead of copying it. ``blocked`` names are declared where no
+    element is evaluated (any other selector, an at-rule, a nested rule, ``@property``) and
+    never resolve.
     """
 
-    values: Mapping[str, str]
+    own: Mapping[str, str]
+    parent: Scope | None
     blocked: frozenset[str]
     budget: _Budget
 
     @classmethod
-    def root(cls, blocked: frozenset[str] = frozenset()) -> Scope:
-        return cls({}, blocked, _Budget(MAX_VAR_SCAN_CHARS))
+    def root(cls, blocked: frozenset[str] = frozenset(), tracked: int = 0) -> Scope:
+        """The scope above every element; ``tracked`` properties are already in the sheets."""
+        return cls(
+            {}, None, blocked, _Budget(MAX_VAR_SCAN_CHARS, MAX_VAR_CUSTOM_PROPERTIES - tracked)
+        )
 
     def child(self, own: Mapping[str, str]) -> Scope:
-        """The scope of an element that declares ``own``; its own when it declares none."""
+        """The scope of an element that declares ``own``; its parent's when it declares none."""
         if not own:
             return self
-        return Scope({**self.values, **own}, self.blocked, self.budget)
+        self.budget.track(len(own))
+        return Scope(own, self, self.blocked, self.budget)
+
+    def get(self, name: str) -> str | None:
+        """The nearest declaration of a custom property, or ``None``."""
+        scope: Scope | None = self
+        while scope is not None:
+            if name in scope.own:
+                return scope.own[name]
+            scope = scope.parent
+        return None
 
 
 # The value of a custom property whose name was written with an escape: it is never resolved.
@@ -1617,7 +1658,7 @@ def _expand(value: str, scope: Scope) -> str | None:
     fallback. ``None`` when one cannot be: the name is blocked, written with an escape or a
     space, or holds a CSS-wide keyword; the value or fallback is long or reads var() or env()
     itself (no chains); there is no fallback; or the part has scanned too much."""
-    if "env(" in value or not scope.budget.spend(len(value)):
+    if scope.budget.exhausted or "env(" in value or not scope.budget.spend(len(value)):
         return None
     pieces: list[str] = []
     position = 0
@@ -1627,7 +1668,7 @@ def _expand(value: str, scope: Scope) -> str | None:
         name = arguments[0].strip()
         if not name.startswith("--") or "\\" in name or any(c.isspace() for c in name):
             return None
-        declared = scope.values.get(name)
+        declared = scope.get(name)
         if name in scope.blocked or declared == _ESCAPED_NAME:
             return None
         if declared is None:
@@ -1750,9 +1791,10 @@ class Sheet:
     def __init__(self) -> None:
         self._flags: dict[_Key, Style] = {}
         self._entries: dict[_Key, _Entries] = {}
-        # Rules that read var() are evaluated per element, in its scope; so are custom properties.
-        self._deferred: dict[_Key, list[tuple[int, Declarations]]] = {}
+        # A rule that reads var() waits, whole, until every sheet is read (see ``resolve``).
+        self._pending: list[tuple[int, list[_Key], Declarations]] = []
         self._custom: dict[_Key, list[tuple[int, str, str, bool]]] = {}
+        self.tracked = 0  # custom properties set by the rules (L-36)
         self.blocked: set[str] = set()  # custom properties declared where no element is matched
         self.count = 0  # rules seen: the position of the next one
 
@@ -1763,22 +1805,43 @@ class Sheet:
         for important, props in ((False, style.normal), (True, style.important)):
             for name, single in _single_properties(props):
                 previous = entries.get((important, name))
-                merged = single if previous is None else previous[1].merge(single)
-                entries[(important, name)] = (position, merged)
+                if previous is None:
+                    entries[(important, name)] = (position, single)
+                elif position >= previous[0]:
+                    entries[(important, name)] = (position, previous[1].merge(single))
+                else:  # a rule resolved late keeps its place in the cascade
+                    entries[(important, name)] = (previous[0], single.merge(previous[1]))
 
-    def add_variables(
-        self, key: _Key, position: int, deferred: Declarations, custom: Declarations
-    ) -> None:
-        if deferred:
-            self._deferred.setdefault(key, []).append((position, deferred))
+    def add_variables(self, key: _Key, position: int, custom: Declarations) -> None:
         for name, value, important in custom:
             self._custom.setdefault(key, []).append((position, name, value, important))
+        self.tracked += len(custom)
+
+    def defer(self, position: int, keys: list[_Key], declarations: Declarations) -> None:
+        self._pending.append((position, keys, declarations))
+
+    def resolve(self) -> None:
+        """Evaluate each rule that reads var(), once and whole, in the scope of the ``:root``,
+        ``html`` and ``body`` rules; an inline custom property does not reach a sheet rule."""
+        html, body = (self.custom_for(tag, [], None) for tag in ("html", "body"))
+        html_values = {**html[0], **html[1]}
+        scopes = {
+            True: Scope.root(frozenset(self.blocked), self.tracked).child(html_values),
+            False: Scope.root(frozenset(self.blocked), self.tracked).child(
+                {**html_values, **body[0], **body[1]}
+            ),
+        }
+        for position, keys, declarations in self._pending:
+            style = evaluate(declarations, scopes[keys == [("t", "html")]])
+            for key in keys:
+                self.add(key, style, position)
+        self._pending.clear()
 
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
         self.blocked |= other.blocked
-        for key, rules in other._deferred.items():
-            self._deferred.setdefault(key, []).extend((p + self.count, d) for p, d in rules)
+        self.tracked += other.tracked
+        self._pending.extend((p + self.count, k, d) for p, k, d in other._pending)
         for key, declared in other._custom.items():
             self._custom.setdefault(key, []).extend(
                 (p + self.count, n, v, i) for p, n, v, i in declared
@@ -1817,11 +1880,8 @@ class Sheet:
             {name: value for _, _, name, value, important in declared if important},
         )
 
-    def style_for(
-        self, tag: str, classes: list[str], ident: str | None, scope: Scope | None = None
-    ) -> Style:
-        """Merge the matching rules; classes and ids are lower-case, as the sheet is. A rule that
-        reads var() is evaluated here, in ``scope``."""
+    def style_for(self, tag: str, classes: list[str], ident: str | None) -> Style:
+        """Merge the matching rules; classes and ids are lower-case, as the sheet is."""
         flags = Style()
         applicable: list[tuple[int, int, bool, Props]] = []
         for key in self._keys(tag, classes, ident):
@@ -1829,11 +1889,6 @@ class Sheet:
                 flags = flags.merge(self._flags[key])
                 for (important, _), (position, props) in self._entries[key].items():
                     applicable.append((_SPECIFICITY[key[0]], position, important, props))
-            for position, declarations in self._deferred.get(key, ()):
-                rule = evaluate(declarations, scope)
-                flags = flags.merge(Style(rule.direct, rule.clipped, rule.empty))
-                applicable.append((_SPECIFICITY[key[0]], position, False, rule.normal))
-                applicable.append((_SPECIFICITY[key[0]], position, True, rule.important))
         applicable.sort(key=lambda entry: entry[:2])
         normal = important_props = Props()
         for _, _, important, props in applicable:
@@ -1868,6 +1923,7 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
         return
     position = sheet.count
     sheet.count += 1
+    keys: list[_Key] = []
     for raw in prelude.split(","):
         selector = normalize(raw)
         match = _SIMPLE_SELECTOR.fullmatch("html" if selector == ":root" else selector)
@@ -1887,15 +1943,20 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
         plain = selector in (":root", "html", "body")
         if custom and not plain:
             sheet.blocked.update(name for name, _, _ in custom)
+        keys.append(key)
         sheet.add(key, style, position)
-        sheet.add_variables(key, position, declarations if reading else [], custom if plain else [])
+        sheet.add_variables(key, position, custom if plain else [])
+    if reading:
+        sheet.defer(position, keys, declarations)
+    return None
 
 
-def parse_stylesheet(css: str) -> Sheet:
+def parse_stylesheet(css: str, *, resolve: bool = True) -> Sheet:
     """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
 
     The custom properties they declare are blocked: they never resolve. So are those of any rule
-    but a plain ``:root``, ``html`` or ``body`` one.
+    but a plain ``:root``, ``html`` or ``body`` one. A rule that reads var() is evaluated whole
+    when the sheet is resolved: at once, or (``resolve=False``) after more sheets are merged.
     """
     sheet = Sheet()
     text, _ = strip_comments(css)
@@ -1924,6 +1985,8 @@ def parse_stylesheet(css: str) -> Sheet:
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
+    if resolve:
+        sheet.resolve()
     return sheet
 
 
