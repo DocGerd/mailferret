@@ -6,6 +6,7 @@ import pytest
 
 from mailferret.content import css as css_module
 from mailferret.content.css import (
+    ALL_NAMES,
     CURRENT,
     UNKNOWN,
     WHITE,
@@ -15,6 +16,7 @@ from mailferret.content.css import (
     Scope,
     Style,
     custom_properties,
+    declared_custom_names,
     evaluate,
     legacy_color,
     override,
@@ -1529,37 +1531,53 @@ def test_a_name_written_with_an_escape_never_resolves() -> None:
     assert evaluate(parse_declarations("font-size:var(--x /**/y, 13px)")[0], plain).tiny is Flag.ON
 
 
-def test_a_rule_that_reads_var_is_evaluated_whole_once_the_sheet_is_resolved() -> None:
-    sheet = parse_stylesheet("html{--s:13px}.a{font-size:0;font-size:var(--s);color:red}")
+@pytest.mark.parametrize(
+    ("rule", "blocked", "expected"),
+    [
+        (".a{font-size:var(--s, 13px)}", (), Flag.OFF),
+        (".a{font-size:var(--s, 0px)}", (), Flag.ON),
+        (".a{font-size:var(--s)}", (), Flag.ON),
+        (".a{font-size:var(--s, var(--t, 13px))}", (), Flag.ON),
+        (".a{font-size:var(--s, env(x, 13px))}", (), Flag.ON),
+        (".a{font-size:var(--s, 13px)}", ("--s",), Flag.ON),
+        (".a{font-size:var(--s, 13px)}", ("--t",), Flag.OFF),
+        (".a{font-size:var(--s, 13px)}", (ALL_NAMES,), Flag.ON),
+        (".a{font-size:0;font-size:var(--s, 13px)}", (), Flag.OFF),
+        (".a{font-size:var(--s, 13px);font-size:0}", (), Flag.ON),
+        ("html{--s:13px}.a{font-size:var(--s)}", (), Flag.ON),
+        ("html{--s:13px}.a{font-size:var(--s, 0px)}", (), Flag.ON),
+    ],
+)
+def test_a_sheet_rule_never_reads_a_custom_property(
+    rule: str, blocked: tuple[str, ...], expected: Flag
+) -> None:
+    sheet = parse_stylesheet(rule, Scope.root(frozenset(blocked)))
+    assert sheet.style_for("b", ["a"], None).tiny is expected
+
+
+def test_a_sheet_rule_keeps_its_declarations_when_one_reads_a_variable() -> None:
+    sheet = parse_stylesheet(".a{font-size:var(--s);color:red}")
     style = sheet.style_for("b", ["a"], None)
-    assert style.tiny is Flag.OFF  # the later declaration, read in the scope of html
+    assert style.tiny is Flag.ON
     assert style.color == (255, 0, 0)
-    unresolved = parse_stylesheet(".a{font-size:0;font-size:var(--s);color:red}")
-    assert unresolved.style_for("b", ["a"], None).tiny is Flag.ON  # --s is declared nowhere
-    assert unresolved.style_for("b", ["a"], None).color == (255, 0, 0)
 
 
-def test_a_rule_resolved_late_keeps_its_place_in_the_cascade() -> None:
-    before = parse_stylesheet("html{--s:13px}.a{font-size:var(--s)}.a{font-size:0}")
-    after = parse_stylesheet("html{--s:13px}.a{font-size:0}.a{font-size:var(--s)}")
-    assert before.style_for("b", ["a"], None).tiny is Flag.ON
-    assert after.style_for("b", ["a"], None).tiny is Flag.OFF
-    alone = parse_stylesheet(".a{font-size:var(--s)}.a{font-size:0}")
-    assert alone.style_for("b", ["a"], None).tiny is Flag.ON
-
-
-def test_sheets_are_resolved_together_and_a_rule_reads_html_and_body() -> None:
-    first = parse_stylesheet(".a{font-size:var(--s)}.b{font-size:var(--t)}", resolve=False)
-    second = parse_stylesheet("html{--s:13px}body{--t:13px}", resolve=False)
-    merged = parse_stylesheet("", resolve=False)
-    merged.update(first)
-    merged.update(second)
-    assert merged.style_for("b", ["a"], None).tiny is None  # nothing is resolved yet
-    merged.resolve()
-    assert merged.style_for("b", ["a"], None).tiny is Flag.OFF
-    assert merged.style_for("b", ["b"], None).tiny is Flag.OFF
-    html_only = parse_stylesheet("html{font-size:var(--t)}html{--s:1px}body{--t:13px}")
-    assert html_only.style_for("html", [], None).tiny is Flag.ON  # body's property is not html's
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("@media screen{.a{--m:1}}", {"--m"}),
+        (".b .c{--d:1}.e{.f{--n:1}}", {"--d", "--n"}),
+        ("@property --p{syntax:'*'}", {"--p"}),
+        ("html{--r:1}:root{--q:1}body{--b:1}.ok{--fine:1}", {"--r", "--q", "--b", "--fine"}),
+        ("--Z:1px;--z : 2px", {"--Z", "--z"}),
+        ("--\\78:1", {ALL_NAMES, "--\\78"}),
+        ("color:red", set()),
+        ("/* --c:1 */", {"--c"}),
+    ],
+)
+def test_the_custom_properties_a_style_declares(text: str, names: set[str]) -> None:
+    assert declared_custom_names(text) >= names
+    assert declared_custom_names(text) - names <= {ALL_NAMES}
 
 
 def test_a_part_tracks_a_bounded_number_of_custom_properties() -> None:
@@ -1572,9 +1590,6 @@ def test_a_part_tracks_a_bounded_number_of_custom_properties() -> None:
     scope = scope.child({"--last": "1px", "--over": "1px"})
     assert scope.budget.exhausted
     assert evaluate(declaration, scope).tiny is Flag.ON
-    many = "".join(f"--p{i}:1;" for i in range(MAX_VAR_CUSTOM_PROPERTIES + 1))
-    full = parse_stylesheet("html{" + many + "}")
-    assert Scope.root(tracked=full.tracked).budget.exhausted
 
 
 def test_a_scope_links_to_its_parent_and_does_not_copy_it() -> None:
@@ -1604,37 +1619,7 @@ def test_variables_are_not_chained(css: str, values: dict[str, str]) -> None:
     assert _tiny_in(css, values) is Flag.ON
 
 
-def test_a_sheet_collects_blocked_names_from_every_rule_but_a_plain_root_one() -> None:
-    sheet = parse_stylesheet(
-        "@media screen{.a{--m:1}}.b .c{--d:1}.e{.f{--n:1}}@property --p{syntax:'*'}.g,.h .i{--k:1}"
-        ".ok{--fine:1}#i{--j:1}div{--t:1}html.dark{--h:1}*{--s:1}html{--r:1}:root{--q:1}body{--b:1}"
-    )
-    assert sheet.blocked == {
-        "--m",
-        "--d",
-        "--n",
-        "--p",
-        "--k",
-        "--fine",
-        "--j",
-        "--t",
-        "--h",
-        "--s",
-    }
-    assert sheet.custom_for("html", [], None) == ({"--r": "1", "--q": "1"}, {})
-    assert sheet.custom_for("body", [], None) == ({"--b": "1"}, {})
-    assert sheet.custom_for("b", ["ok"], None) == ({}, {})
-
-
-def test_root_is_read_as_the_html_element() -> None:
-    sheet = parse_stylesheet(":root{--c:#222}")
-    assert sheet.custom_for("html", [], None) == ({"--c": "#222"}, {})
-    assert sheet.blocked == set()
-
-
 def test_an_important_custom_property_is_kept_apart() -> None:
-    sheet = parse_stylesheet("html{--z:1 !important}html{--y:2}")
-    assert sheet.custom_for("html", [], None) == ({"--y": "2"}, {"--z": "1"})
     assert custom_properties(parse_declarations("--a:1;--a:2 !important;--b:3")[0]) == (
         {"--a": "1", "--b": "3"},
         {"--a": "2"},

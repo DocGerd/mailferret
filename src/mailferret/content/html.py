@@ -34,6 +34,7 @@ from mailferret.content.css import (
     Style,
     blend,
     custom_properties,
+    declared_custom_names,
     empty_size,
     evaluate,
     legacy_color,
@@ -433,9 +434,8 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         hidden = hidden or unclosed
     scope = inherited.scope
     if scope is not None:
-        rule_normal, rule_important = walk.sheet.custom_for(tag, classes, ident)
-        inline_normal, inline_important = custom_properties(declarations)
-        scope = scope.child({**rule_normal, **inline_normal, **rule_important, **inline_important})
+        normal, important = custom_properties(declarations)
+        scope = scope.child({**normal, **important})
     style = style.merge(walk.sheet.style_for(tag, classes, ident))
     if declarations:
         style = style.merge(evaluate(declarations, scope))
@@ -639,7 +639,9 @@ def _exit(el: Any, walk: _Walk) -> None:
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
 
-def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
+def _walk(
+    root: Any, sheet: Sheet, blocked: frozenset[str], budget: int
+) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
         tuple(
@@ -651,9 +653,7 @@ def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
         else ()
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
-    stack: list[tuple[int, Any, _State]] = [
-        (_ENTER, root, _State(scope=Scope.root(frozenset(sheet.blocked), sheet.tracked)))
-    ]
+    stack: list[tuple[int, Any, _State]] = [(_ENTER, root, _State(scope=Scope.root(blocked)))]
     while stack and not walk.writer.full:
         kind, el, state = stack.pop()
         if kind == _ENTER:
@@ -665,11 +665,22 @@ def _walk(root: Any, sheet: Sheet, budget: int) -> tuple[str, _Flags, bool]:
     return "".join(walk.writer.parts), walk.flags, walk.writer.full
 
 
-def _collect_sheet(root: Any) -> Sheet:
-    sheet = Sheet()
+def _custom_names(root: Any) -> tuple[frozenset[str], frozenset[str]]:
+    """The custom properties declared in style sheets, and in sheets or style attributes."""
+    sheets: set[str] = set()
     for style in root.iter("style"):
-        sheet.update(parse_stylesheet(style.text or "", resolve=False))
-    sheet.resolve()
+        sheets |= declared_custom_names(style.text or "")
+    inline: set[str] = set()
+    for el in root.iter():
+        if isinstance(el.tag, str) and "--" in (el.get("style") or ""):
+            inline |= declared_custom_names(el.get("style"))
+    return frozenset(sheets), frozenset(sheets | inline)
+
+
+def _collect_sheet(root: Any, blocked: frozenset[str]) -> Sheet:
+    sheet = Sheet(Scope.root(blocked))
+    for style in root.iter("style"):
+        sheet.update(parse_stylesheet(style.text or "", sheet.scope))
     return sheet
 
 
@@ -756,6 +767,7 @@ def _extract(source: str, budget: int) -> tuple[str, _Flags, bool]:
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
-    text, flags, full = _walk(root, _collect_sheet(root), budget)
+    in_sheets, declared = _custom_names(root)
+    text, flags, full = _walk(root, _collect_sheet(root, declared), in_sheets, budget)
     flags.nesting = limited
     return text, flags, full

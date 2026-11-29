@@ -53,8 +53,7 @@ MAX_VAR_SUBSTITUTIONS: Final = 20_000
 MAX_VAR_VALUE_CHARS: Final = 256
 # L-35: characters of declaration values scanned for var() in one part.
 MAX_VAR_SCAN_CHARS: Final = MIB
-# L-36: custom properties tracked in one part (inline styles and :root, html and body rules); past
-# it no var() resolves.
+# L-36: custom properties tracked in one part (those of inline styles); past it no var() resolves.
 MAX_VAR_CUSTOM_PROPERTIES: Final = 4096
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would

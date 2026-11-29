@@ -26,14 +26,13 @@ Hiding states inherit through a ``Flag`` allowlist: only a recognised value (an 
 one point, a size keyword, ``visible``, ``initial``) clears an inherited state. Relative sizes,
 ``inherit``, functions, garbage and the whole ``font`` shorthand never do.
 
-A ``var()`` in a hiding property is resolved in the element's ``Scope``: the custom properties its
-own inline style and a plain ``:root``, ``html`` or ``body`` rule set, and its ancestors' (names are
-case-sensitive, the nearest wins). An undeclared name takes the fallback. With none, a name
-declared anywhere else (another selector, an at-rule, a nested rule, ``@property``), a CSS-wide
-keyword value, a value or fallback that reads var() itself, or past the length, scan and tracking
-limits (L-34 to L-36), the declaration fails closed (hidden), as does every ``env()``. A rule
-reads only the ``html`` and ``body`` rules' properties (it is evaluated once, whole), never an
-element's inline ones.
+A ``var()`` in an inline style resolves from the custom properties set in inline styles on the
+element and its ancestors (names are case-sensitive, the nearest wins); one in a style sheet rule
+never reads a custom property. Either takes its fallback when the name is undeclared (a name
+declared anywhere in a style sheet, or in any inline style for a sheet rule, is not). With no
+fallback, a name that is blocked or written with an escape, a CSS-wide keyword value, a value or
+fallback that reads var() itself, or past the length, scan and tracking limits (L-34 to L-36),
+the declaration fails closed (hidden), as does every ``env()``.
 
 Colours: ``rgb()``, ``hsl()``, ``hwb()``, hex and the named colours are evaluated. A colour that is
 declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, system colours,
@@ -1614,11 +1613,11 @@ class _Budget:
 @dataclass(slots=True, eq=False)
 class Scope:
     """The custom properties in effect at one element: its own and its ancestors' (the nearest
-    wins), from inline styles and plain ``:root``, ``html`` and ``body`` rules.
+    wins), from inline styles only.
 
-    A scope links to its parent instead of copying it. ``blocked`` names are declared where no
-    element is evaluated (any other selector, an at-rule, a nested rule, ``@property``) and
-    never resolve.
+    A scope links to its parent instead of copying it. ``blocked`` names are declared in a style
+    sheet (any rule, at-rule or ``@property``), where the matcher does not say which element they
+    reach, so they never resolve; ``ALL_NAMES`` blocks every name.
     """
 
     own: Mapping[str, str]
@@ -1627,11 +1626,9 @@ class Scope:
     budget: _Budget
 
     @classmethod
-    def root(cls, blocked: frozenset[str] = frozenset(), tracked: int = 0) -> Scope:
-        """The scope above every element; ``tracked`` properties are already in the sheets."""
-        return cls(
-            {}, None, blocked, _Budget(MAX_VAR_SCAN_CHARS, MAX_VAR_CUSTOM_PROPERTIES - tracked)
-        )
+    def root(cls, blocked: frozenset[str] = frozenset()) -> Scope:
+        """The scope above every element."""
+        return cls({}, None, blocked, _Budget(MAX_VAR_SCAN_CHARS, MAX_VAR_CUSTOM_PROPERTIES))
 
     def child(self, own: Mapping[str, str]) -> Scope:
         """The scope of an element that declares ``own``; its parent's when it declares none."""
@@ -1648,6 +1645,23 @@ class Scope:
                 return scope.own[name]
             scope = scope.parent
         return None
+
+
+# Blocks every name: a custom property was written with an escape, which can spell any name.
+ALL_NAMES: Final = "\x00*"
+_CUSTOM_DECLARATION: Final = re.compile(r"(--[^\s:;{}()]*+)\s*:")
+_ESCAPED_CUSTOM: Final = re.compile(r"--[^\s:;{}()\\]*+\\")
+_PROPERTY_RULE: Final = re.compile(r"@property\s+(--[^\s{]*+)", re.IGNORECASE)
+
+
+def declared_custom_names(text: str) -> set[str]:
+    """The custom properties a style sheet or style attribute declares (or registers with
+    ``@property``), wherever it does so. A name written with an escape blocks every name."""
+    names = set(_CUSTOM_DECLARATION.findall(text))
+    names.update(_PROPERTY_RULE.findall(text))
+    if _ESCAPED_CUSTOM.search(text):
+        names.add(ALL_NAMES)
+    return names
 
 
 # The value of a custom property whose name was written with an escape: it is never resolved.
@@ -1679,7 +1693,7 @@ def _expand(value: str, scope: Scope) -> str | None:
         if not name.startswith("--") or "\\" in name or any(c.isspace() for c in name):
             return None
         declared = scope.get(name)
-        if name in scope.blocked or declared == _ESCAPED_NAME:
+        if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
             return None
         if declared is None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
@@ -1798,14 +1812,11 @@ class Sheet:
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, scope: Scope | None = None) -> None:
         self._flags: dict[_Key, Style] = {}
         self._entries: dict[_Key, _Entries] = {}
-        # A rule that reads var() waits, whole, until every sheet is read (see ``resolve``).
-        self._pending: list[tuple[int, list[_Key], Declarations]] = []
-        self._custom: dict[_Key, list[tuple[int, str, str, bool]]] = {}
-        self.tracked = 0  # custom properties set by the rules (L-36)
-        self.blocked: set[str] = set()  # custom properties declared where no element is matched
+        # A var() in a rule never reads a custom property: it takes its fallback, or hides.
+        self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
 
     def add(self, key: _Key, style: Style, position: int) -> None:
@@ -1817,45 +1828,11 @@ class Sheet:
                 previous = entries.get((important, name))
                 if previous is None:
                     entries[(important, name)] = (position, single)
-                elif position >= previous[0]:
+                else:
                     entries[(important, name)] = (position, previous[1].merge(single))
-                else:  # a rule resolved late keeps its place in the cascade
-                    entries[(important, name)] = (previous[0], single.merge(previous[1]))
-
-    def add_variables(self, key: _Key, position: int, custom: Declarations) -> None:
-        for name, value, important in custom:
-            self._custom.setdefault(key, []).append((position, name, value, important))
-        self.tracked += len(custom)
-
-    def defer(self, position: int, keys: list[_Key], declarations: Declarations) -> None:
-        self._pending.append((position, keys, declarations))
-
-    def resolve(self) -> None:
-        """Evaluate each rule that reads var(), once and whole, in the scope of the ``:root``,
-        ``html`` and ``body`` rules; an inline custom property does not reach a sheet rule."""
-        html, body = (self.custom_for(tag, [], None) for tag in ("html", "body"))
-        html_values = {**html[0], **html[1]}
-        scopes = {
-            True: Scope.root(frozenset(self.blocked), self.tracked).child(html_values),
-            False: Scope.root(frozenset(self.blocked), self.tracked).child(
-                {**html_values, **body[0], **body[1]}
-            ),
-        }
-        for position, keys, declarations in self._pending:
-            style = evaluate(declarations, scopes[keys == [("t", "html")]])
-            for key in keys:
-                self.add(key, style, position)
-        self._pending.clear()
 
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
-        self.blocked |= other.blocked
-        self.tracked += other.tracked
-        self._pending.extend((p + self.count, k, d) for p, k, d in other._pending)
-        for key, declared in other._custom.items():
-            self._custom.setdefault(key, []).extend(
-                (p + self.count, n, v, i) for p, n, v, i in declared
-            )
         for key, flags in other._flags.items():
             self._flags[key] = self._flags.get(key, Style()).merge(flags)
         for key, entries in other._entries.items():
@@ -1874,21 +1851,6 @@ class Sheet:
         if ident:
             keys += [("i", ident), ("ti", f"{tag}#{ident}")]
         return list(dict.fromkeys(keys))
-
-    def custom_for(
-        self, tag: str, classes: list[str], ident: str | None
-    ) -> tuple[dict[str, str], dict[str, str]]:
-        """The custom properties the matching rules declare on an element, in cascade order:
-        (normal, ``!important``)."""
-        declared: list[tuple[int, int, str, str, bool]] = []
-        for key in self._keys(tag, classes, ident):
-            for position, name, value, important in self._custom.get(key, ()):
-                declared.append((_SPECIFICITY[key[0]], position, name, value, important))
-        declared.sort(key=lambda entry: entry[:2])
-        return (
-            {name: value for _, _, name, value, important in declared if not important},
-            {name: value for _, _, name, value, important in declared if important},
-        )
 
     def style_for(self, tag: str, classes: list[str], ident: str | None) -> Style:
         """Merge the matching rules; classes and ids are lower-case, as the sheet is."""
@@ -1909,66 +1871,38 @@ class Sheet:
         return Style(flags.direct, flags.clipped, flags.empty, normal, important_props)
 
 
-_CUSTOM_DECLARATION: Final = re.compile(r"(--[^\s:;{}()]*+)\s*:")
-_PROPERTY_RULE: Final = re.compile(r"@property\s+(--[^\s{]*+)", re.IGNORECASE)
-
-
 def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     prelude = prelude.strip()
-    if not prelude:
-        return
-    if prelude.startswith("@") or "{" in body:
-        # not matched to elements: whatever custom property it declares cannot be resolved
-        sheet.blocked.update(_CUSTOM_DECLARATION.findall(body))
-        defined = _PROPERTY_RULE.match(prelude)
-        if defined:
-            sheet.blocked.add(defined.group(1))
+    if not prelude or prelude.startswith("@") or "{" in body:
         return
     declarations, _ = parse_declarations(body)
-    custom = [d for d in declarations if d[0].startswith("--")]
-    # a rule that reads var() is evaluated whole, per element, never split
-    reading = any(_uses_variable(name, value) for name, value, _ in declarations)
-    style = Style() if reading else evaluate(declarations)
-    if style == Style() and not reading and not custom:
+    style = evaluate(declarations, sheet.scope)
+    if style == Style():
         return
     position = sheet.count
     sheet.count += 1
-    keys: list[_Key] = []
     for raw in prelude.split(","):
-        selector = normalize(raw)
-        match = _SIMPLE_SELECTOR.fullmatch("html" if selector == ":root" else selector)
+        match = _SIMPLE_SELECTOR.fullmatch(normalize(raw))
         if match is None or not match.group():
-            sheet.blocked.update(name for name, _, _ in custom)
             continue
         tag, kind, name = match.groups()
         if kind is None:
-            key: _Key = ("t", str(tag))
+            sheet.add(("t", str(tag)), style, position)
         elif kind == "#":
-            key = ("ti", f"{tag}#{name}") if tag else ("i", name)
+            sheet.add(("ti", f"{tag}#{name}") if tag else ("i", name), style, position)
         elif tag:
-            key = ("tc", f"{tag}.{name}")
+            sheet.add(("tc", f"{tag}.{name}"), style, position)
         else:
-            key = ("c", name)
-        # only a plain :root, html or body rule is read for the custom properties it sets
-        plain = selector in (":root", "html", "body")
-        if custom and not plain:
-            sheet.blocked.update(name for name, _, _ in custom)
-        keys.append(key)
-        sheet.add(key, style, position)
-        sheet.add_variables(key, position, custom if plain else [])
-    if reading:
-        sheet.defer(position, keys, declarations)
-    return None
+            sheet.add(("c", name), style, position)
 
 
-def parse_stylesheet(css: str, *, resolve: bool = True) -> Sheet:
+def parse_stylesheet(css: str, scope: Scope | None = None) -> Sheet:
     """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
 
-    The custom properties they declare are blocked: they never resolve. So are those of any rule
-    but a plain ``:root``, ``html`` or ``body`` one. A rule that reads var() is evaluated whole
-    when the sheet is resolved: at once, or (``resolve=False``) after more sheets are merged.
+    A var() in a rule never reads a custom property: it takes its fallback (unless that reads
+    var() too, or the name is blocked in ``scope``), else the declaration hides.
     """
-    sheet = Sheet()
+    sheet = Sheet(scope)
     text, _ = strip_comments(css)
     text = text.replace("<!--", " ").replace("-->", " ")
     parens = block = start = body_start = 0
@@ -1995,8 +1929,6 @@ def parse_stylesheet(css: str, *, resolve: bool = True) -> Sheet:
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
-    if resolve:
-        sheet.resolve()
     return sheet
 
 
