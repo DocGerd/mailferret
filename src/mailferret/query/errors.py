@@ -31,13 +31,24 @@ NoteKind = Literal[
     "unreadable",
     "headers_truncated",
     "sort_unavailable",
+    "malformed",
+    "part_failed",
+    "charset_fallback",
+    "unsupported",
+    "extra_text",
+    "format_stripped",
+    "hidden_content_removed",
+    "html_structure_removed",
+    "html_comments_removed",
+    "html_nesting_limit",
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class Note:
-    """A fact about a result; ``limit`` is an L-table ID, ``uid`` the message concerned."""
+    """A fact about a result: ``limit`` an L-table ID, ``uid`` a message, ``part`` a section."""
 
     kind: NoteKind
     limit: str | None = None
     uid: int | None = None
+    part: str | None = None
