@@ -386,6 +386,16 @@ def _tiny(number: float, unit: str) -> bool:
     return number * _ABSOLUTE_UNITS[unit] <= _TINY_PX
 
 
+WHITE: Final = (255, 255, 255)
+
+
+def blend(top: tuple[int, ...], base: tuple[int, ...]) -> Color:
+    """A translucent colour (red, green, blue, alpha) over an opaque one."""
+    alpha = top[3] / 255
+    red, green, blue = (round(t * alpha + b * (1 - alpha)) for t, b in zip(top, base, strict=False))
+    return red, green, blue
+
+
 def _half_up(value: float) -> int:
     return min(max(math.floor(value + 0.5), 0), 255)
 
@@ -525,11 +535,14 @@ _RESET_KEYWORDS: Final = frozenset({"inherit", "initial", "unset", "revert", "re
 def _declared_color(value: str, *, backdrop: bool) -> ColorValue:
     """The colour a ``color`` or ``background-color`` value declares.
 
-    A reset keyword (and ``currentcolor`` for text) leaves it undeclared; any other value that is
-    not evaluated is ``UNKNOWN``, never undeclared.
+    A reset keyword for a backdrop is ``"transparent"`` (the parent shows through), for text
+    (and ``currentcolor`` for text) it leaves the colour undeclared; any other value that is not
+    evaluated is ``UNKNOWN``, never undeclared.
     """
-    if not value or value in _RESET_KEYWORDS:
+    if not value:
         return None
+    if value in _RESET_KEYWORDS:
+        return "transparent" if backdrop else None  # no backdrop of its own: the parent shows
     found = _color(value)
     if found is None:
         return UNKNOWN
@@ -582,16 +595,31 @@ _BACKGROUND_WORDS: Final = frozenset(
         *_RESET_KEYWORDS,
     }
 )
-_BACKGROUND_FUNCTIONS: Final = frozenset(
-    {"url", "image-set", "cross-fade", "element", "paint", "image", "calc", "min", "max", "clamp"}
-)
+_BACKGROUND_FUNCTIONS: Final = frozenset({"url", "calc", "min", "max", "clamp"})
+# Only the gradients ``_gradient_stops`` reads are known images; ``-webkit-gradient()``,
+# ``image()``, ``element()``, ``paint()``, ``cross-fade()`` and ``image-set()`` paint unknown
+# colours.
+_GRADIENT_NAME: Final = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient")
 
 
 def _background_token(token: str) -> bool:
     if token in _BACKGROUND_WORDS or _number(token) is not None:
         return True
     name = _function_name(token)
-    return name is not None and (name in _BACKGROUND_FUNCTIONS or name.endswith("gradient"))
+    return name is not None and (
+        name in _BACKGROUND_FUNCTIONS or bool(_GRADIENT_NAME.fullmatch(name))
+    )
+
+
+def _images_known(value: str) -> bool:
+    """Whether every layer of a ``background-image`` is ``none``, a url or a known gradient."""
+    for layer in _tokens(value, ","):
+        name = _function_name(layer.strip())
+        if layer.strip() not in ("none", *_RESET_KEYWORDS) and not (
+            name == "url" or (name is not None and _GRADIENT_NAME.fullmatch(name))
+        ):
+            return False
+    return True
 
 
 def first_color(value: str) -> ColorValue:
@@ -1234,7 +1262,8 @@ def _arguments(text: str, start: int) -> tuple[list[str], int]:
 def _gradient_stops(value: str) -> ColorValue:
     """The opaque colours of every gradient stop, ``None`` without a gradient.
 
-    A stop that is transparent, translucent or not understood makes the backdrop ``UNKNOWN``.
+    A translucent stop is read over white and a transparent one as white; a stop that is not
+    understood makes the backdrop ``UNKNOWN``.
     """
     stops: set[Color] = set()
     position = 0
@@ -1248,8 +1277,10 @@ def _gradient_stops(value: str) -> ColorValue:
         for argument in arguments:
             text = argument.strip()
             found = next((c for c in map(_color, _tokens(text)) if c is not None), None)
-            if isinstance(found, tuple) and len(found) == 3:
-                stops.add(found)
+            if isinstance(found, tuple):
+                stops.add(found if len(found) == 3 else blend(found, WHITE))
+            elif found == "transparent":
+                stops.add(WHITE)  # nothing painted: the backdrop shows, blocked images being white
             elif found is not None or not _NON_STOP.fullmatch(text):
                 return UNKNOWN
 
@@ -1257,16 +1288,15 @@ def _gradient_stops(value: str) -> ColorValue:
 def _background(name: str, value: str) -> tuple[ColorValue, ColorValue, bool]:
     """Return (the colour layer, the gradient stops, whether a ``url()`` image is painted).
 
-    The colour layer is the declared (fallback) colour; ``background-image`` has none.
+    The colour layer is the declared (fallback) colour, ``"transparent"`` when the declaration
+    sets none; ``background-image`` has none.
     """
     if name == "background-image":
-        color: ColorValue = UNKNOWN if value == _FAILED else None
+        color: ColorValue = UNKNOWN if value == _FAILED or not _images_known(value) else None
     elif name == "background":
-        color = first_color(value)
+        color = first_color(value) or "transparent"
     else:
         color = _declared_color(value, backdrop=True)
-    if color == "transparent":
-        color = None
     url = "url(" in value
     return color, _gradient_stops(value) if "gradient(" in value else None, url
 
@@ -1274,23 +1304,31 @@ def _background(name: str, value: str) -> tuple[ColorValue, ColorValue, bool]:
 def _combine(color: ColorValue, stops: ColorValue, url: bool) -> ColorValue:
     """The backdrop a colour layer, gradient stops and an image together paint.
 
-    Every stop and the fallback must be an opaque colour; a translucent colour over an image is
-    ``UNKNOWN``, and an image without a fallback colour counts as white.
+    Every stop and the fallback must be an evaluated colour. An image without a fallback colour
+    counts as white (the image is not fetched), and a translucent colour over an image or a
+    gradient is read over each of its stops and over white.
     """
     if color == UNKNOWN or stops == UNKNOWN:
         return UNKNOWN
+    image = url or isinstance(stops, frozenset)
+    if color == "transparent":
+        if not image:
+            return color
+        color = None
     if isinstance(color, str):
         return color
+    layers: set[Color] = set(stops) if isinstance(stops, frozenset) else set()
+    if url and not (isinstance(color, tuple) and len(color) == 3):
+        layers.add(WHITE)
     if isinstance(color, tuple) and len(color) == 4:
-        return UNKNOWN if url or stops else color
-    colours = set(stops if isinstance(stops, frozenset) else ())
-    if isinstance(color, tuple):
-        colours.add(color)
-    elif url:
-        colours.add((255, 255, 255))  # an image with no fallback colour: read it as white
-    if not colours:
+        if not image:
+            return color
+        layers = {blend(color, base) for base in layers | {WHITE}}
+    elif isinstance(color, tuple):
+        layers.add(color)
+    if not layers:
         return None
-    return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
+    return next(iter(layers)) if len(layers) == 1 else frozenset(layers)
 
 
 def _props(declarations: Declarations) -> Props:
@@ -1624,6 +1662,7 @@ def parse_stylesheet(
 __all__ = [
     "CURRENT",
     "UNKNOWN",
+    "WHITE",
     "Color",
     "ColorValue",
     "Declarations",
@@ -1632,6 +1671,7 @@ __all__ = [
     "Sheet",
     "Style",
     "Variables",
+    "blend",
     "custom_properties",
     "empty_size",
     "evaluate",
