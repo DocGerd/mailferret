@@ -40,6 +40,7 @@ _PARTS: Final[dict[str, NoteKind]] = {
     "unsupported": "unsupported",
     "extra_text": "extra_text",
     "format_stripped": "format_stripped",
+    "memory_cap_unavailable": "memory_cap_unavailable",
 }
 _HTML: Final[dict[str, NoteKind]] = {
     NOTE_HIDDEN: "hidden_content_removed",
@@ -203,3 +204,16 @@ def _format(name: str, address: str, limits: Limits, notes: Notes) -> str:
         )
     decoded = decode_header_value(address, limits)
     return _cleaned(decoded.text, decoded.truncated, decoded.stripped, notes)
+
+
+def header_flags(raw: object, limits: Limits, notes: Notes) -> tuple[str, ...]:
+    """The decoded flag names; a cut or a removal of format characters is noted."""
+    if not isinstance(raw, tuple | list):
+        return ()
+    decoded = [decode_header_value(f, limits) for f in raw if isinstance(f, bytes | str)]
+    for flag in decoded:
+        if flag.truncated:
+            notes.add(Note("limit_exceeded", "L-04"))
+        if flag.stripped:
+            notes.add(Note("format_stripped"))
+    return tuple(flag.text for flag in decoded)
