@@ -169,6 +169,12 @@ HIDDEN_VECTORS = {
     "font_zero_shorthand": '<span style="font:0/0 a">{c}</span>',
     "font_small_shorthand": '<span style="font:italic bold 0px serif">{c}</span>',
     "dialog": "<dialog>{c}</dialog>",
+    "details_closed": "<details>{c}</details>",
+    "details_closed_child": "<details><summary></summary><div>{c}</div></details>",
+    "details_summary_tail": "<details><summary></summary>{c}</details>",
+    "details_second_summary": "<details><summary></summary><summary>{c}</summary></details>",
+    "noframes": "<noframes>{c}</noframes>",
+    "noscript": "<noscript>{c}</noscript>",
     "datalist": "<datalist><option>{c}</option></datalist>",
     "svg_desc": "<svg><desc>{c}</desc></svg>",
     "svg_defs": "<svg><defs><text>{c}</text></defs></svg>",
@@ -627,6 +633,18 @@ def test_body_text_attribute_sets_the_text_colour() -> None:
     result = html_to_text(f'<body text="#ffffff"><p>{CANARY}</p></body>')
     assert CANARY not in result.text
     assert NOTE_HIDDEN in result.notes
+
+
+def test_a_closed_details_shows_only_its_first_summary() -> None:
+    closed = html_to_text(
+        f"<details>{CANARY}<summary>Title <b>bold</b></summary><p>{CANARY}</p>{CANARY}"
+        f"<summary>{CANARY}</summary></details>after"
+    )
+    assert closed.text == "Title bold\nafter"
+    assert NOTE_HIDDEN in closed.notes
+    shown = html_to_text(f"<details open><summary>Title</summary><p>{CANARY}</p></details>")
+    assert shown.text == f"Title\n\n{CANARY}"
+    assert shown.notes == ()
 
 
 def test_hidden_removal_keeps_tail_text() -> None:

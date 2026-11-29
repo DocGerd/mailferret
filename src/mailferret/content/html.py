@@ -71,6 +71,8 @@ _NEVER_SHOWN: Final = frozenset(
         "applet",
         "canvas",
         "noembed",
+        "noframes",
+        "noscript",
         "frameset",
         "datalist",
         "desc",
@@ -262,18 +264,24 @@ def _camouflaged(text: ColorValue, background: ColorValue) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _State:
-    """Inherited presentation: a child can override colour, size and visibility."""
+    """Inherited presentation: a child can override colour, size and visibility.
+
+    ``collapsed`` (a closed ``<details>``) is not inherited: it hides the element's own text and
+    the tails of its children.
+    """
 
     background: ColorValue = None
     color: ColorValue = None
     fill: ColorValue = None
     tiny: bool = False
     invisible: bool = False
+    collapsed: bool = False
 
     @property
     def soft_hidden(self) -> bool:
         text = self.color if self.fill is None else self.fill
-        return self.tiny or self.invisible or _camouflaged(text, self.background)
+        hidden = self.tiny or self.invisible or self.collapsed
+        return hidden or _camouflaged(text, self.background)
 
 
 @dataclass(slots=True)
@@ -374,6 +382,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
             fill=None if fill == "currentcolor" else fill,
             tiny=_resolve(style.tiny, inherited.tiny),
             invisible=_resolve(style.invisible, inherited.invisible),
+            collapsed=tag == "details" and "open" not in attrs,
         ),
     )
 
@@ -428,8 +437,14 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
             walk.text(f" [image: {alt}] ", soft)
     walk.text(el.text or "", soft)
     stack.append((_EXIT, el, state))
+    # A closed <details> shows only its first <summary>.
+    summary = next((c for c in el if c.tag == "summary"), None) if state.collapsed else None
     for child in reversed(el):
-        stack.append((_ENTER, child, state))
+        if state.collapsed and child is not summary:
+            walk.flags.hidden = walk.flags.hidden or isinstance(child.tag, str)
+            stack.append((_TAIL, child, state))
+        else:
+            stack.append((_ENTER, child, state))
 
 
 def _exit(el: Any, walk: _Walk) -> None:
