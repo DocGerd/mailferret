@@ -46,7 +46,7 @@ from __future__ import annotations
 import enum
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
@@ -1653,30 +1653,29 @@ class Scope:
 ALL_NAMES: Final = "\x00*"
 
 
-def declared_custom_names(text: str, *, sheet: bool = False) -> set[str]:
-    """The custom properties a style attribute or (``sheet``) style sheet declares, in any rule,
-    at-rule or nested block, or registers with ``@property``.
+_NAME_TOKEN: Final = re.compile(r"--[\w-]*+")
+_VAR_USE: Final = re.compile(r"var\(\s*+--[\w-]*+", re.IGNORECASE)
 
-    The names come from ``parse_declarations``, the tokenizer the cascade reads: comments are
-    stripped and escapes decoded first. A name that was written with an escape or holds a comment
-    blocks every name (``ALL_NAMES``), since it can spell any of them.
+
+def custom_name_sets(
+    sheets: Iterable[str], inline: Iterable[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The custom property names that a var() must not resolve, from the raw text: (those a style
+    sheet mentions, those a style sheet or a style attribute mentions).
+
+    A name counts when its text appears anywhere, a ``var()`` call's own name excepted; nothing is
+    tokenized, so nothing is out-parsed (a brace in a string, a comment, a nested rule). A backslash
+    anywhere, or any ``@property``, blocks every name (``ALL_NAMES``): it may spell any of them.
     """
-    names: set[str] = set()
-    chunks = [text]
-    if sheet:
-        stripped, _ = strip_comments(text)
-        chunks = re.split(r"[{}]", stripped)
-    for chunk in chunks:
-        declarations, _ = parse_declarations(chunk)
-        for name, value, _ in declarations:
-            if name.startswith("--"):
-                names.add(name)
-                if value == _ESCAPED_NAME or any(c.isspace() for c in name):
-                    names.add(ALL_NAMES)
-        decoded = _ESCAPE.sub(_unescape_match, preprocess(chunk)).split()
-        if sheet and len(decoded) > 1 and decoded[0].lower() == "@property":
-            names.add(decoded[1])
-    return names
+    sheet_text, inline_text = "\n".join(sheets), "\n".join(inline)
+    everything = "\\" in sheet_text or "\\" in inline_text
+    everything = everything or "@property" in (sheet_text + inline_text).lower()
+    in_sheets = set(_NAME_TOKEN.findall(_VAR_USE.sub("var(", sheet_text)))
+    anywhere = in_sheets | set(_NAME_TOKEN.findall(_VAR_USE.sub("var(", inline_text)))
+    if everything:
+        in_sheets.add(ALL_NAMES)
+        anywhere.add(ALL_NAMES)
+    return frozenset(in_sheets), frozenset(anywhere)
 
 
 # The value of a custom property whose name was written with an escape: it is never resolved.
