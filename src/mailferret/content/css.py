@@ -54,7 +54,19 @@ Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha b
 # None: not declared. "transparent": fully transparent. A frozenset: a backdrop that is any of
 # several opaque colours (gradient stops, a fallback). UNKNOWN: declared but not evaluated, or an
 # image without a fallback colour, so it fails closed. CURRENT: ``currentcolor``.
-ColorValue = Color | Translucent | frozenset[Color] | str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Backdrop:
+    """What a background paints, as alternatives: any of the ``opaque`` colours, any of the
+    ``overlays`` over whatever is behind the element, or (``clear``) that backdrop itself."""
+
+    opaque: frozenset[Color] = frozenset()
+    overlays: frozenset[Translucent] = frozenset()
+    clear: bool = False
+
+
+ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 
@@ -1330,76 +1342,148 @@ def _arguments(text: str, start: int) -> tuple[list[str], int]:
     return arguments, len(text)
 
 
-def _gradient_stops(value: str) -> ColorValue:
-    """The opaque colours of every gradient stop, ``None`` without a gradient.
+def compose(top: Translucent, bottom: Translucent) -> ColorValue:
+    """A translucent colour over another, as one colour."""
+    above, below = top[3] / 255, bottom[3] / 255
+    alpha = above + below * (1 - above)
+    if alpha <= 0:
+        return "transparent"
+    red, green, blue = (
+        _half_up((t * above + b * below * (1 - above)) / alpha)
+        for t, b in zip(top[:3], bottom[:3], strict=True)
+    )
+    return _with_alpha((red, green, blue), alpha)
 
-    A translucent stop is read over white and a transparent one as white; a stop that is not
-    understood makes the backdrop ``UNKNOWN``.
-    """
-    stops: set[Color] = set()
-    position = 0
-    seen = False
-    while True:
-        match = _GRADIENT.search(value, position)
-        if match is None:
-            return frozenset(stops) if seen else None
-        seen = True
-        arguments, position = _arguments(value, match.end())
-        for argument in arguments:
-            text = argument.strip()
-            found = next((c for c in map(_color, _tokens(text)) if c is not None), None)
-            if isinstance(found, tuple):
-                stops.add(found if len(found) == 3 else blend(found, WHITE))
-            elif found == "transparent":
-                stops.add(WHITE)  # nothing painted: the backdrop shows, blocked images being white
-            elif found is not None or not _NON_STOP.fullmatch(text):
+
+def _backdrop_of(value: ColorValue) -> Backdrop:
+    """A colour layer as a ``Backdrop``; an undeclared or transparent one shows what is behind."""
+    if isinstance(value, Backdrop):
+        return value
+    if isinstance(value, frozenset):
+        return Backdrop(opaque=value)
+    if isinstance(value, tuple) and len(value) == 3:
+        return Backdrop(opaque=frozenset({(value[0], value[1], value[2])}))
+    if isinstance(value, tuple):
+        return Backdrop(overlays=frozenset({(value[0], value[1], value[2], value[3])}))
+    return Backdrop(clear=True)
+
+
+def over(top: Backdrop, bottom: Backdrop) -> Backdrop:
+    """``top`` painted over ``bottom``: the colours it leaves open take ``bottom``'s."""
+    opaque = set(top.opaque)
+    overlays: set[Translucent] = set()
+    clear = bottom.clear and top.clear
+    for overlay in top.overlays:
+        opaque.update(blend(overlay, base) for base in bottom.opaque)
+        if bottom.clear:
+            overlays.add(overlay)
+        for under in bottom.overlays:
+            mixed = compose(overlay, under)
+            if isinstance(mixed, tuple) and len(mixed) == 3:
+                opaque.add((mixed[0], mixed[1], mixed[2]))
+            elif isinstance(mixed, tuple):
+                overlays.add((mixed[0], mixed[1], mixed[2], mixed[3]))
+            else:
+                clear = True
+    if top.clear:
+        opaque |= bottom.opaque
+        overlays |= bottom.overlays
+    return Backdrop(frozenset(opaque), frozenset(overlays), clear)
+
+
+def _simplified(backdrop: Backdrop) -> ColorValue:
+    """The shortest value for a ``Backdrop``."""
+    if not backdrop.overlays and not backdrop.clear:
+        if len(backdrop.opaque) <= 1:
+            return next(iter(backdrop.opaque), None)
+        return backdrop.opaque
+    if not backdrop.opaque and not backdrop.clear and len(backdrop.overlays) == 1:
+        return next(iter(backdrop.overlays))
+    if not backdrop.opaque and not backdrop.overlays:
+        return "transparent"
+    return backdrop
+
+
+def _gradient_backdrop(token: str) -> Backdrop | str:
+    """What one gradient paints: its stops. A stop that is not understood makes it ``UNKNOWN``."""
+    match = _GRADIENT.search(token)
+    if match is None:
+        return UNKNOWN
+    arguments, _ = _arguments(token, match.end())
+    opaque: set[Color] = set()
+    overlays: set[Translucent] = set()
+    clear = False
+    for argument in arguments:
+        text = argument.strip()
+        found = next((c for c in map(_color, _tokens(text)) if c is not None), None)
+        if found is None:
+            if not _NON_STOP.fullmatch(text):
                 return UNKNOWN
+        elif found == "transparent":
+            clear = True
+        elif isinstance(found, tuple) and len(found) == 3:
+            opaque.add((found[0], found[1], found[2]))
+        elif isinstance(found, tuple):
+            overlays.add((found[0], found[1], found[2], found[3]))
+        else:
+            return UNKNOWN  # currentcolor
+    if not (opaque or overlays or clear):
+        return UNKNOWN
+    return Backdrop(frozenset(opaque), frozenset(overlays), clear)
 
 
-def _background(name: str, value: str) -> tuple[ColorValue, ColorValue, bool]:
-    """Return (the colour layer, the gradient stops, whether a ``url()`` image is painted).
+def _image_layers(value: str) -> list[Backdrop | None] | str:
+    """The images of a ``background`` or ``background-image``, bottom layer first: a gradient's
+    ``Backdrop``, or ``None`` for a ``url()`` (never fetched). ``UNKNOWN`` if one is not read."""
+    layers: list[Backdrop | None] = []
+    for layer in reversed(_tokens(value, ",")):
+        for token in _tokens(layer, " /"):
+            name = _function_name(token)
+            if name == "url":
+                layers.append(None)
+            elif name is not None and _GRADIENT_NAME.fullmatch(name):
+                found = _gradient_backdrop(token)
+                if isinstance(found, str):
+                    return found
+                layers.append(found)
+    return layers
 
-    The colour layer is the declared (fallback) colour, ``"transparent"`` when the declaration
-    sets none; ``background-image`` has none.
+
+def _background(name: str, value: str) -> tuple[ColorValue, list[Backdrop | None] | str]:
+    """Return (the colour layer, the image layers above it).
+
+    The colour layer is the declared (fallback) colour, ``"transparent"`` when a shorthand sets
+    none; ``background-image`` has none.
     """
+    images = [] if value == _FAILED else _image_layers(value)
     if name == "background-image":
         color: ColorValue = UNKNOWN if value == _FAILED or not _images_known(value) else None
-    elif name == "background":
-        color = first_color(value) or "transparent"
-    else:
-        color = _declared_color(value, backdrop=True)
-    url = "url(" in value
-    return color, _gradient_stops(value) if "gradient(" in value else None, url
+        return color, images
+    if name == "background":
+        return first_color(value) or "transparent", images
+    return _declared_color(value, backdrop=True), []
 
 
-def _combine(color: ColorValue, stops: ColorValue, url: bool) -> ColorValue:
-    """The backdrop a colour layer, gradient stops and an image together paint.
-
-    Every stop and the fallback must be an evaluated colour. An image without a fallback colour
-    counts as white (the image is not fetched), and a translucent colour over an image or a
-    gradient is read over each of its stops and over white.
-    """
-    if color == UNKNOWN or stops == UNKNOWN:
+def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorValue:
+    """The backdrop a colour layer and the images above it together paint. A ``url()`` is never
+    fetched: it shows what is under it, or white when nothing is. A declared colour still counts
+    under a gradient, which is the c8a05be rule (the fallback is what shows without it)."""
+    if color == UNKNOWN or images == UNKNOWN:
         return UNKNOWN
-    image = url or isinstance(stops, frozenset)
-    if color == "transparent":
-        if not image:
-            return color
-        color = None
-    if isinstance(color, str):
+    if isinstance(color, str) and color != "transparent":
+        return color  # currentcolor
+    if isinstance(images, str) or not images:
         return color
-    layers: set[Color] = set(stops) if isinstance(stops, frozenset) else set()
-    if url and not (isinstance(color, tuple) and len(color) == 3):
-        layers.add(WHITE)
-    if isinstance(color, tuple) and len(color) == 4:
-        if not image:
-            return color
-        layers = {blend(color, base) for base in layers | {WHITE}}
-    elif isinstance(color, tuple):
-        layers.add(color)
-    if not layers:
-        return None
-    return next(iter(layers)) if len(layers) == 1 else frozenset(layers)
+    bottom = _backdrop_of(color)
+    painted = bottom
+    for layer in images:
+        if layer is not None:
+            painted = over(layer, painted)
+        elif not painted.opaque and not painted.overlays:
+            painted = Backdrop(opaque=frozenset({WHITE}))
+    return _simplified(
+        Backdrop(painted.opaque | bottom.opaque, painted.overlays | bottom.overlays, painted.clear)
+    )
 
 
 def _props(declarations: Declarations) -> Props:
@@ -1408,8 +1492,8 @@ def _props(declarations: Declarations) -> Props:
     color: ColorValue = None
     fill: ColorValue = None
     layer: ColorValue = None
-    stops: ColorValue = None
-    url = clip_text = image = False
+    images: list[Backdrop | None] | str = []
+    clip_text = image = False
     for name, value, _ in declarations:
         if name == "visibility" and value:
             invisible = override(invisible, _visibility(value))
@@ -1420,15 +1504,14 @@ def _props(declarations: Declarations) -> Props:
             declared = _declared_color(value, backdrop=False)
             color = color if declared is None else declared
         elif name in ("background", "background-color", "background-image"):
-            found, found_stops, found_url = _background(name, value)
+            found, found_images = _background(name, value)
             if name == "background":
-                layer, stops, url = found, found_stops, found_url
+                layer, images = found, found_images
             elif name == "background-color":
                 layer = found or layer
             else:
-                layer = found or layer
-                stops, url = found_stops or stops, found_url or url
-            image = image or found_url or found_stops is not None
+                layer, images = found or layer, found_images
+            image = image or bool(found_images)
         elif name in ("-webkit-text-fill-color", "fill"):
             declared = _declared_color(value, backdrop=False)
             fill = fill if declared is None else declared
@@ -1436,7 +1519,7 @@ def _props(declarations: Declarations) -> Props:
             value == _FAILED or "text" in value.split()
         ):
             clip_text = True  # the text is painted with the background
-    background = UNKNOWN if clip_text else _combine(layer, stops, url)
+    background = UNKNOWN if clip_text else _flatten(layer, images)
     return Props(tiny, invisible, color, background, image, fill)
 
 
@@ -1848,6 +1931,7 @@ __all__ = [
     "CURRENT",
     "UNKNOWN",
     "WHITE",
+    "Backdrop",
     "Color",
     "ColorValue",
     "Declarations",
@@ -1857,6 +1941,7 @@ __all__ = [
     "Sheet",
     "Style",
     "blend",
+    "compose",
     "custom_properties",
     "empty_size",
     "evaluate",
@@ -1864,6 +1949,7 @@ __all__ = [
     "legacy_color",
     "normalize",
     "normalize_declaration",
+    "over",
     "override",
     "parse_declarations",
     "parse_stylesheet",
