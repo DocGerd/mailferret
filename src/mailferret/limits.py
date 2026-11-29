@@ -27,8 +27,8 @@ FETCH_LINE_ALLOWANCE_BYTES: Final = 32 * KIB
 # Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.
 MARKER_MAX_BYTES: Final = 4 * KIB
 
-# Proposed L-34 to L-36, pending user confirmation. Not [limits] keys: they only bound the
-# resolution of CSS var() in one HTML part (T-04, L-13). Past either, a declaration reads as
+# L-34 to L-36 (L-36 proposed, pending user confirmation). Not [limits] keys: they only bound
+# the resolution of CSS var() in one HTML part (T-04, L-13). Past one, a declaration reads as
 # unresolvable and its text is hidden.
 # L-34: characters of a custom property's value, a fallback or a resolved value.
 MAX_VAR_VALUE_CHARS: Final = 256
