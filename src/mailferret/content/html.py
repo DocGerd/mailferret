@@ -21,14 +21,16 @@ from lxml import etree
 
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
+    Color,
     ColorValue,
     Flag,
     Props,
     Sheet,
     Style,
+    alpha,
+    blend,
     evaluate,
-    first_color,
-    normalize,
+    legacy_color,
     parse_declarations,
     parse_stylesheet,
 )
@@ -230,13 +232,32 @@ def _safe_url(href: str) -> str | None:
 _ENTER, _EXIT, _TAIL = 0, 1, 2
 
 
-def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
-    """Text colour equal to the background; white on an unset background counts as white."""
-    if color == "transparent":
+_WHITE: Final = (255, 255, 255)  # the canvas when no background is declared
+_BLACK: Final = (0, 0, 0)  # the text colour when none is declared
+_LINK: Final = (0, 0, 238)
+_CAMOUFLAGE: Final = 16  # per channel: closer text cannot be told from its backdrop
+
+
+def _over(top: Color, base: ColorValue) -> ColorValue:
+    """``top`` painted over the backdrop ``base``; over an unknown backdrop, it stays unknown."""
+    if alpha(top) == 255:
+        return top
+    if base is None:
+        base = _WHITE
+    return blend(top, base) if isinstance(base, tuple) else base
+
+
+def _camouflaged(text: ColorValue, background: ColorValue) -> bool:
+    """Text colour within ``_CAMOUFLAGE`` of the backdrop; an unknown colour fails closed."""
+    if background == "image":
+        return text in ("transparent", "unknown")
+    painted = _over(text, background) if isinstance(text, tuple) else text
+    if painted is None:
+        painted = _BLACK
+    back = _WHITE if background is None else background
+    if not isinstance(painted, tuple) or not isinstance(back, tuple):
         return True
-    if not isinstance(color, tuple):
-        return False
-    return color == (255, 255, 255) if background is None else color == background
+    return max(abs(a - b) for a, b in zip(painted[:3], back[:3], strict=True)) <= _CAMOUFLAGE
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,12 +266,14 @@ class _State:
 
     background: ColorValue = None
     color: ColorValue = None
+    fill: ColorValue = None
     tiny: bool = False
     invisible: bool = False
 
     @property
     def soft_hidden(self) -> bool:
-        return self.tiny or self.invisible or _camouflaged(self.color, self.background)
+        text = self.color if self.fill is None else self.fill
+        return self.tiny or self.invisible or _camouflaged(text, self.background)
 
 
 @dataclass(slots=True)
@@ -284,17 +307,19 @@ class _Walk:
 
 
 def _attribute_style(el: Any) -> Style:
-    """Presentation attributes (``bgcolor``, ``<font color>``), weaker than any CSS."""
+    """Presentation attributes and link colour, weaker than any CSS."""
     attrs = el.attrib
-    background = first_color(normalize(attrs.get("bgcolor", ""))) if "bgcolor" in attrs else None
-    color = None
-    if el.tag == "font" and "color" in attrs:
-        color = first_color(normalize(attrs.get("color", "")))
-    return Style(
-        normal=Props(
-            color=color, background=background, image=bool(attrs.get("background", "").strip())
-        )
-    )
+    tag = el.tag
+    background = legacy_color(attrs["bgcolor"]) if "bgcolor" in attrs else None
+    color: Color | None = None
+    if tag == "font" and "color" in attrs:
+        color = legacy_color(attrs["color"])
+    elif tag == "body" and "text" in attrs:
+        color = legacy_color(attrs["text"])
+    elif tag == "a" and "href" in attrs:
+        color = _LINK
+    image = True if attrs.get("background", "").strip() else None
+    return Style(normal=Props(color=color, background=background, image=image))
 
 
 def _resolve(declared: Flag | None, inherited: bool) -> bool:
@@ -329,11 +354,28 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         hidden = hidden or unclosed
         style = style.merge(evaluate(declarations))
     hidden = hidden or style.hidden
-    background = inherited.background if style.background is None else style.background
     color = inherited.color if style.color is None else style.color
-    tiny = _resolve(style.tiny, inherited.tiny)
-    invisible = _resolve(style.invisible, inherited.invisible)
-    return False, hidden, _State(background, color, tiny, invisible)
+    fill = inherited.fill if style.fill is None else style.fill
+    declared = style.background
+    if declared == "currentcolor":
+        declared = _BLACK if color is None else color
+    if isinstance(declared, tuple):
+        background = _over(declared, inherited.background)
+    elif declared is None or declared == "transparent":
+        background = inherited.background
+    else:
+        background = declared
+    return (
+        False,
+        hidden,
+        _State(
+            background=background,
+            color=color,
+            fill=None if fill == "currentcolor" else fill,
+            tiny=_resolve(style.tiny, inherited.tiny),
+            invisible=_resolve(style.invisible, inherited.invisible),
+        ),
+    )
 
 
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:

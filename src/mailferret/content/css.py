@@ -6,6 +6,10 @@ understood: ``display``, ``visibility``, ``opacity``, font size, text and backgr
 clipping, off-screen positioning, plus single tag, class, id or ``tag.class`` rules from
 stylesheets. Everything else is ignored.
 
+Colours: hex, ``rgb()``, ``hsl()`` and ``hwb()`` in the legacy and modern syntax, the named and
+the common system colours, with alpha. Any other colour value is "unknown" and hides the text: a
+browser would drop it or paint a colour this module cannot compare.
+
 Cascade: for the inherited properties an ``!important`` declaration beats a normal one from any
 origin, otherwise the later wins; ``display`` and the other subtree-hiding properties are an OR,
 so a conflict hides. An unquoted ``url(`` is one token (CSS Syntax 4.3.6); a quote inside it, or an
@@ -31,8 +35,9 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
-Color = tuple[int, int, int]
-# None: not declared. "transparent": fully transparent. "image": an image or gradient (unknown).
+Color = tuple[int, int, int] | tuple[int, int, int, int]  # RGB, or RGB and an alpha of 1-254
+# None: not declared. Strings: "transparent"; "inherit" (the parent's value); "currentcolor";
+# "unknown" (declared but not understood, so it fails closed); "image" (an unknown backdrop).
 ColorValue = Color | str | None
 
 _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
@@ -53,18 +58,72 @@ _COMMENT_SCAN: Final = re.compile(_SKIPPED + r"|/\*", re.DOTALL)
 _STRUCTURE: Final = re.compile(_SKIPPED + r"|[(){};]", re.DOTALL)
 _NUMBER: Final = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)")
 _SIMPLE_SELECTOR: Final = re.compile(r"([a-z][a-z0-9]*)?(?:([.#])([a-z_][\w-]*))?")
-_HEX_COLOR: Final = re.compile(r"#([0-9a-f]{3,8})")
-_RGB_COLOR: Final = re.compile(
-    r"rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)(?:[\s,/]+([\d.]+%?))?\s*\)"
-)
+_NAMED_COLOR_TABLE: Final = """
+aliceblue:f0f8ff antiquewhite:faebd7 aqua:00ffff aquamarine:7fffd4 azure:f0ffff beige:f5f5dc
+bisque:ffe4c4 black:000000 blanchedalmond:ffebcd blue:0000ff blueviolet:8a2be2 brown:a52a2a
+burlywood:deb887 cadetblue:5f9ea0 chartreuse:7fff00 chocolate:d2691e coral:ff7f50
+cornflowerblue:6495ed cornsilk:fff8dc crimson:dc143c cyan:00ffff darkblue:00008b darkcyan:008b8b
+darkgoldenrod:b8860b darkgray:a9a9a9 darkgreen:006400 darkgrey:a9a9a9 darkkhaki:bdb76b
+darkmagenta:8b008b darkolivegreen:556b2f darkorange:ff8c00 darkorchid:9932cc darkred:8b0000
+darksalmon:e9967a darkseagreen:8fbc8f darkslateblue:483d8b darkslategray:2f4f4f
+darkslategrey:2f4f4f darkturquoise:00ced1 darkviolet:9400d3 deeppink:ff1493 deepskyblue:00bfff
+dimgray:696969 dimgrey:696969 dodgerblue:1e90ff firebrick:b22222 floralwhite:fffaf0
+forestgreen:228b22 fuchsia:ff00ff gainsboro:dcdcdc ghostwhite:f8f8ff gold:ffd700 goldenrod:daa520
+gray:808080 green:008000 greenyellow:adff2f grey:808080 honeydew:f0fff0 hotpink:ff69b4
+indianred:cd5c5c indigo:4b0082 ivory:fffff0 khaki:f0e68c lavender:e6e6fa lavenderblush:fff0f5
+lawngreen:7cfc00 lemonchiffon:fffacd lightblue:add8e6 lightcoral:f08080 lightcyan:e0ffff
+lightgoldenrodyellow:fafad2 lightgray:d3d3d3 lightgreen:90ee90 lightgrey:d3d3d3 lightpink:ffb6c1
+lightsalmon:ffa07a lightseagreen:20b2aa lightskyblue:87cefa lightslategray:778899
+lightslategrey:778899 lightsteelblue:b0c4de lightyellow:ffffe0 lime:00ff00 limegreen:32cd32
+linen:faf0e6 magenta:ff00ff maroon:800000 mediumaquamarine:66cdaa mediumblue:0000cd
+mediumorchid:ba55d3 mediumpurple:9370db mediumseagreen:3cb371 mediumslateblue:7b68ee
+mediumspringgreen:00fa9a mediumturquoise:48d1cc mediumvioletred:c71585 midnightblue:191970
+mintcream:f5fffa mistyrose:ffe4e1 moccasin:ffe4b5 navajowhite:ffdead navy:000080 oldlace:fdf5e6
+olive:808000 olivedrab:6b8e23 orange:ffa500 orangered:ff4500 orchid:da70d6 palegoldenrod:eee8aa
+palegreen:98fb98 paleturquoise:afeeee palevioletred:db7093 papayawhip:ffefd5 peachpuff:ffdab9
+peru:cd853f pink:ffc0cb plum:dda0dd powderblue:b0e0e6 purple:800080 rebeccapurple:663399
+red:ff0000 rosybrown:bc8f8f royalblue:4169e1 saddlebrown:8b4513 salmon:fa8072 sandybrown:f4a460
+seagreen:2e8b57 seashell:fff5ee sienna:a0522d silver:c0c0c0 skyblue:87ceeb slateblue:6a5acd
+slategray:708090 slategrey:708090 snow:fffafa springgreen:00ff7f steelblue:4682b4 tan:d2b48c
+teal:008080 thistle:d8bfd8 tomato:ff6347 turquoise:40e0d0 violet:ee82ee wheat:f5deb3
+white:ffffff whitesmoke:f5f5f5 yellow:ffff00 yellowgreen:9acd32
+"""
 _NAMED_COLORS: Final = {
-    "white": (255, 255, 255),
-    "black": (0, 0, 0),
-    "red": (255, 0, 0),
-    "yellow": (255, 255, 0),
-    "silver": (192, 192, 192),
-    "gray": (128, 128, 128),
+    name: (int(hexa[0:2], 16), int(hexa[2:4], 16), int(hexa[4:6], 16))
+    for name, hexa in (entry.split(":") for entry in _NAMED_COLOR_TABLE.split())
 }
+# Light-scheme defaults; any other system colour is unknown.
+_SYSTEM_COLORS: Final = {
+    **dict.fromkeys(("canvas", "window", "field", "highlighttext"), (255, 255, 255)),
+    **dict.fromkeys(
+        (
+            "canvastext",
+            "windowtext",
+            "fieldtext",
+            "buttontext",
+            "menutext",
+            "captiontext",
+            "infotext",
+            "marktext",
+        ),
+        (0, 0, 0),
+    ),
+    **dict.fromkeys(("buttonface", "threedface", "menu"), (240, 240, 240)),
+    "graytext": (128, 128, 128),
+    "linktext": (0, 0, 238),
+    "visitedtext": (85, 26, 139),
+    "activetext": (255, 0, 0),
+    "mark": (255, 255, 0),
+    "highlight": (0, 120, 215),
+    "infobackground": (255, 255, 225),
+}
+_HEX_DIGITS: Final = frozenset("0123456789abcdefABCDEF")
+_COLOR_FUNCTIONS: Final = frozenset({"rgb", "rgba", "hsl", "hsla", "hwb"})
+_COLOR_ARG: Final = re.compile(
+    r"([+-]?(?:\d++(?:\.\d++)?|\.\d++)(?:e[+-]?\d++)?)(%|deg|grad|rad|turn)?"
+)
+_HUE_DEGREES: Final = {"": 1.0, "deg": 1.0, "grad": 0.9, "rad": 180 / math.pi, "turn": 360.0}
+_RESETS: Final = frozenset({"inherit", "unset", "revert", "revert-layer"})
 _FAR: Final = 1000.0
 # Absolute lengths in px. Every other unit (em, %, ex, ch, rem, vw, ...) is relative to something
 # that may itself be zero, so it can never clear an inherited tiny size.
@@ -110,6 +169,17 @@ def override(base: Flag | None, top: Flag | None) -> Flag | None:
     return top
 
 
+Image = Color | bool | None  # a gradient of one colour, any other image, or none (False)
+
+
+def _later(earlier: ColorValue, later: ColorValue) -> ColorValue:
+    return earlier if later is None else later
+
+
+def _later_image(earlier: Image, later: Image) -> Image:
+    return earlier if later is None else later
+
+
 @dataclass(frozen=True, slots=True)
 class Props:
     """Inherited properties of one importance level; ``None`` means not declared."""
@@ -117,16 +187,18 @@ class Props:
     tiny: Flag | None = None  # the text is too small to read
     invisible: Flag | None = None  # visibility is hidden or collapse
     color: ColorValue = None  # text colour
-    background: ColorValue = None  # the known (fallback) colour, never "transparent"
-    image: bool = False  # a background image or gradient
+    background: ColorValue = None  # background colour
+    image: Image = None  # background image
+    fill: ColorValue = None  # -webkit-text-fill-color, painted instead of the text colour
 
     def merge(self, later: Props) -> Props:
         return Props(
             override(self.tiny, later.tiny),
             override(self.invisible, later.invisible),
-            self.color if later.color is None else later.color,
-            self.background if later.background is None else later.background,
-            self.image or later.image,
+            _later(self.color, later.color),
+            _later(self.background, later.background),
+            _later_image(self.image, later.image),
+            _later(self.fill, later.fill),
         )
 
 
@@ -140,7 +212,7 @@ class Style:
 
     direct: bool = False  # display, opacity, off-screen, ...: the subtree is gone
     clipped: bool = False  # overflow clips
-    empty: bool = False  # a zero-size box
+    empty: bool = False  # nothing fits: a tiny box, or text indented out of it
     normal: Props = Props()
     important: Props = Props()
 
@@ -168,19 +240,34 @@ class Style:
 
     @property
     def color(self) -> ColorValue:
-        return self.normal.color if self.important.color is None else self.important.color
+        """The text colour; ``None``: the parent's."""
+        color = _later(self.normal.color, self.important.color)
+        return None if color == "inherit" else color
+
+    @property
+    def fill(self) -> ColorValue:
+        """The fill colour; ``None``: the parent's, ``"currentcolor"``: the text colour."""
+        fill = _later(self.normal.fill, self.important.fill)
+        return None if fill == "inherit" else fill
 
     @property
     def background(self) -> ColorValue:
-        """The fallback colour if one is known, else ``"image"`` for an image, else ``None``."""
-        known = (
-            self.normal.background
-            if self.important.background is None
-            else self.important.background
-        )
-        if known is None and (self.normal.image or self.important.image):
+        """The backdrop the element paints; ``None``: the parent's shows through.
+
+        A one-colour gradient paints over the background colour. Any other image counts as its
+        fallback colour if one is declared, else it is ``"image"``.
+        """
+        color = _later(self.normal.background, self.important.background)
+        image = _later_image(self.normal.image, self.important.image)
+        if color == "transparent":
+            color = None
+        if isinstance(image, tuple):
+            if color is None or alpha(image) == 255:
+                return image
+            return blend(image, color) if isinstance(color, tuple) else "unknown"
+        if color is None and image is True:
             return "image"
-        return known
+        return color
 
 
 def _unescape_match(match: re.Match[str]) -> str:
@@ -297,42 +384,157 @@ def _tiny(number: float, unit: str) -> bool:
     return number * _ABSOLUTE_UNITS[unit] <= _TINY_PX
 
 
-def _channel(token: str) -> int | None:
-    try:
-        return round(float(token[:-1]) * 2.55) if token.endswith("%") else round(float(token))
-    except (ValueError, OverflowError):
+def _with_alpha(rgb: tuple[int, int, int], alpha: float) -> Color | str:
+    if not alpha >= _ALPHA_STEP:  # also NaN
+        return "transparent"
+    level = round(min(alpha, 1.0) * 255)
+    return rgb if level >= 255 else (*rgb, level)
+
+
+def alpha(color: Color) -> int:
+    return next(iter(color[3:]), 255)
+
+
+def blend(top: Color, bottom: Color) -> Color:
+    """``top`` composited over ``bottom``."""
+    over = alpha(top) / 255
+    if over >= 1:
+        return top
+    under = alpha(bottom) / 255 * (1 - over)
+    total = over + under
+    red, green, blue = (round((top[i] * over + bottom[i] * under) / total) for i in range(3))
+    level = round(total * 255)
+    return (red, green, blue) if level >= 255 else (red, green, blue, level)
+
+
+def _hex_color(digits: str) -> Color | str | None:
+    if len(digits) not in (3, 4, 6, 8) or not _HEX_DIGITS.issuperset(digits):
         return None
+    if len(digits) < 6:
+        digits = "".join(c * 2 for c in digits)
+    rgb = int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
+    return _with_alpha(rgb, int(digits[6:8], 16) / 255 if len(digits) == 8 else 1.0)
 
 
-def _color(value: str) -> ColorValue:
+def _color_args(name: str, body: str) -> tuple[list[str], str | None] | None:
+    """The three channel tokens and the alpha token, in the legacy comma or the modern syntax."""
+    if "," in body:
+        parts = [part.strip() for part in body.split(",")]
+        if name == "hwb" or "/" in body or len(parts) not in (3, 4):
+            return None
+        if any(not part or " " in part or part == "none" for part in parts):
+            return None
+        return parts[:3], parts[3] if len(parts) == 4 else None
+    head, slash, tail = body.partition("/")
+    channels, alpha_tokens = head.split(), tail.split()
+    if len(channels) != 3 or (slash and len(alpha_tokens) != 1) or "/" in tail:
+        return None
+    return channels, alpha_tokens[0] if slash else None
+
+
+def _color_arg(text: str) -> tuple[float, str] | None:
+    if text == "none":
+        return 0.0, "none"
+    match = _COLOR_ARG.fullmatch(text)
+    if match is None:
+        return None
+    number = float(match.group(1))
+    return (number, match.group(2) or "") if math.isfinite(number) else None
+
+
+def _hsl(hue: float, saturation: float, lightness: float) -> list[float]:
+    saturation, lightness = min(max(saturation, 0.0), 1.0), min(max(lightness, 0.0), 1.0)
+    chroma = saturation * min(lightness, 1 - lightness)
+
+    def channel(n: int) -> float:
+        k = (n + hue / 30) % 12
+        return 255 * (lightness - chroma * max(-1.0, min(k - 3, 9 - k, 1.0)))
+
+    return [channel(0), channel(8), channel(4)]
+
+
+def _hwb(hue: float, white: float, black: float) -> list[float]:
+    white, black = min(max(white, 0.0), 1.0), min(max(black, 0.0), 1.0)
+    if white + black >= 1:
+        return [255 * white / (white + black)] * 3
+    return [c * (1 - white - black) + 255 * white for c in _hsl(hue, 1.0, 0.5)]
+
+
+def _color_function(name: str, body: str) -> Color | str | None:
+    """``rgb()``, ``rgba()``, ``hsl()``, ``hsla()`` or ``hwb()``; ``None`` if not valid CSS.
+
+    Strict on purpose: a browser drops an invalid colour and shows the inherited one.
+    """
+    args = _color_args(name, body)
+    if args is None:
+        return None
+    tokens, alpha_token = args
+    parsed = [_color_arg(token) for token in tokens]
+    opacity = _color_arg(alpha_token) if alpha_token is not None else (1.0, "")
+    if opacity is None or opacity[1] not in ("", "%", "none"):
+        return None
+    first, second, third = parsed
+    if first is None or second is None or third is None:
+        return None
+    legacy = "," in body
+    if name.startswith("rgb"):
+        units = {first[1], second[1], third[1]}
+        if not units <= {"", "%", "none"} or (legacy and len(units) != 1):
+            return None
+        channels = [v * 2.55 if unit == "%" else v for v, unit in (first, second, third)]
+    else:
+        if first[1] == "%" or not {second[1], third[1]} <= {"", "%", "none"}:
+            return None
+        if legacy and (second[1], third[1]) != ("%", "%"):
+            return None
+        hue = 0.0 if first[1] == "none" else first[0] * _HUE_DEGREES[first[1]]
+        convert = _hsl if name.startswith("hsl") else _hwb
+        channels = convert(hue % 360, second[0] / 100, third[0] / 100)
+    red, green, blue = (min(max(round(c), 0), 255) for c in channels)
+    return _with_alpha((red, green, blue), opacity[0] / (100 if opacity[1] == "%" else 1))
+
+
+def _color(value: str) -> Color | str | None:
+    """A colour, ``"transparent"``, or ``None`` when ``value`` is not a colour this module reads."""
     if value == "transparent":
         return "transparent"
-    if value in _NAMED_COLORS:
-        return _NAMED_COLORS[value]
-    hexa = _HEX_COLOR.fullmatch(value)
-    if hexa:
-        digits = hexa.group(1)
-        if len(digits) in (3, 4):
-            digits = "".join(c * 2 for c in digits)
-        if len(digits) not in (6, 8):
-            return None
-        if len(digits) == 8 and digits[6:] == "00":
-            return "transparent"
-        return int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16)
-    rgb = _RGB_COLOR.fullmatch(value)
-    if rgb:
-        red, green, blue = (_channel(rgb.group(i)) for i in (1, 2, 3))
-        if red is None or green is None or blue is None:
-            return None
-        alpha = _number(rgb.group(4)) if rgb.group(4) else None
-        if alpha is not None and alpha[0] <= 0:
-            return "transparent"
-        return red, green, blue
+    named = _NAMED_COLORS.get(value) or _SYSTEM_COLORS.get(value)
+    if named is not None:
+        return named
+    if value.startswith("#"):
+        return _hex_color(value[1:])
+    name, paren, rest = value.partition("(")
+    if paren and rest.endswith(")") and name in _COLOR_FUNCTIONS:
+        return _color_function(name, rest[:-1])
     return None
 
 
-def _tokens(value: str) -> list[str]:
-    """Split on whitespace outside parentheses in one pass."""
+def legacy_color(value: str) -> Color | None:
+    """An HTML colour attribute (``bgcolor``, ``<font color>``): the HTML legacy colour rules.
+
+    Every string but an empty one and ``transparent`` is some colour, as in a browser.
+    """
+    text = value.strip(" \t\n\f\r")
+    if not text or text.lower() == "transparent":
+        return None
+    named = _NAMED_COLORS.get(text.lower())
+    if named is not None:
+        return named
+    if len(text) == 4 and text[0] == "#" and _HEX_DIGITS.issuperset(text[1:]):
+        return int(text[1], 16) * 17, int(text[2], 16) * 17, int(text[3], 16) * 17
+    text = "".join("00" if ord(c) > 0xFFFF else c for c in text[:128])[:128].removeprefix("#")
+    text = "".join(c if c in _HEX_DIGITS else "0" for c in text) or "0"
+    text += "0" * (-len(text) % 3)
+    length = len(text) // 3
+    parts = [text[i * length : (i + 1) * length][-8:] for i in range(3)]
+    while len(parts[0]) > 2 and all(part[0] == "0" for part in parts):
+        parts = [part[1:] for part in parts]
+    red, green, blue = (int(part[:2], 16) for part in parts)
+    return red, green, blue
+
+
+def _tokens(value: str, separators: str = " ") -> list[str]:
+    """Split on ``separators`` outside parentheses in one pass."""
     tokens: list[str] = []
     depth = start = 0
     for index, char in enumerate(value):
@@ -340,7 +542,7 @@ def _tokens(value: str) -> list[str]:
             depth += 1
         elif char == ")":
             depth = max(depth - 1, 0)
-        elif char == " " and depth == 0:
+        elif char in separators and depth == 0:
             if index > start:
                 tokens.append(value[start:index])
             start = index + 1
@@ -349,12 +551,16 @@ def _tokens(value: str) -> list[str]:
     return tokens
 
 
-def first_color(value: str) -> ColorValue:
-    for token in _tokens(value):
-        found = _color(token)
-        if found is not None:
-            return found
-    return None
+def _text_color(value: str, *, fill: bool) -> ColorValue:
+    """``color`` (or with ``fill``, ``-webkit-text-fill-color``, whose default is the colour)."""
+    if not value:
+        return None
+    if value in _RESETS or (value == "currentcolor" and not fill):
+        return "inherit"
+    if value in ("currentcolor", "initial"):
+        return "currentcolor" if fill else (0, 0, 0)
+    found = _color(value)
+    return "unknown" if found is None else found
 
 
 _SIZE_KEYWORDS: Final = frozenset(
@@ -706,8 +912,32 @@ def _hides(name: str, value: str) -> bool:
 
 
 _GRADIENT: Final = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(")
-_NON_STOP: Final = re.compile(
-    r"[+-]?[\d.]+[a-z%]*|(?:to|circle|ellipse|at|closest|farthest|from|in)\b.*"
+# Words of a gradient argument that is not a colour stop: direction, shape, size, position and
+# interpolation colour space.
+_GRADIENT_WORDS: Final = frozenset(
+    {
+        *("to", "at", "from", "in", "circle", "ellipse", "center"),
+        *("left", "right", "top", "bottom"),
+        *("closest-side", "closest-corner", "farthest-side", "farthest-corner"),
+        *("shorter", "longer", "increasing", "decreasing", "hue"),
+        *("srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020"),
+        *("lab", "oklab", "lch", "oklch", "hsl", "hwb", "xyz", "xyz-d50", "xyz-d65"),
+    }
+)
+_BACKGROUND_WORDS: Final = frozenset(
+    {
+        *("repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"),
+        *("scroll", "fixed", "local", "top", "bottom", "left", "right", "center"),
+        *("border-box", "padding-box", "content-box", "text", "auto", "cover", "contain", "none"),
+    }
+)
+_IMAGE_FUNCTIONS: Final = frozenset(
+    {
+        "url",
+        *("linear-gradient", "radial-gradient", "conic-gradient"),
+        *("repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient"),
+        *("image-set", "cross-fade", "image", "element"),
+    }
 )
 
 
@@ -732,47 +962,101 @@ def _arguments(text: str, start: int) -> tuple[list[str], int]:
     return arguments, len(text)
 
 
-def _gradient_color(value: str) -> ColorValue:
-    """The one colour every stop of every gradient has, else ``None``; any ``url(`` spoils it."""
-    if "url(" in value:
-        return None
+def _stop_color(argument: str) -> Color | str | None:
+    """The colour of a stop, ``None`` for any other argument, ``"unknown"`` if not understood."""
+    colors: list[Color | str] = []
+    for token in _tokens(argument.strip()):
+        found = _color(token)
+        if found is not None:
+            colors.append(found)
+        elif token not in _GRADIENT_WORDS and _number(token) is None:
+            return "unknown"
+    if len(colors) > 1:
+        return "unknown"
+    return colors[0] if colors else None
+
+
+def _gradient_color(value: str) -> Color | str | None:
+    """The one colour every stop of every gradient has, else ``None``; any ``url(`` spoils it.
+
+    A stop colour that is not understood makes it ``"unknown"``.
+    """
     stops: set[Color] = set()
+    unclear = "url(" in value
     position = 0
     while True:
         match = _GRADIENT.search(value, position)
         if match is None:
-            return next(iter(stops)) if len(stops) == 1 else None
+            break
         arguments, position = _arguments(value, match.end())
         for argument in arguments:
-            text = argument.strip()
-            found = first_color(text)
+            found = _stop_color(argument)
+            if found == "unknown":
+                return "unknown"
             if isinstance(found, tuple):
                 stops.add(found)
-            elif found is not None or not _NON_STOP.fullmatch(text):
-                return None  # a transparent or unrecognised stop: the backdrop is unknown
+            elif found is not None:
+                unclear = True  # a transparent stop: the backdrop shows through
+    return next(iter(stops)) if len(stops) == 1 and not unclear else None
 
 
-def _background(name: str, value: str) -> tuple[bool, ColorValue]:
-    """Return (has an image or gradient, the colour the backdrop is known to have).
+def _background_color(value: str) -> ColorValue:
+    if not value:
+        return None
+    if value in _RESETS or value == "initial":
+        return "transparent"
+    if value == "currentcolor":
+        return "currentcolor"
+    found = _color(value)
+    return "unknown" if found is None else found
 
-    A declared fallback colour counts even with an image present. Without one, a gradient whose
-    stops all share a colour is that colour; a ``url()`` or mixed gradient leaves it unknown.
-    """
-    image = "url(" in value or "gradient(" in value
-    found = None if name == "background-image" else first_color(value)
-    if found == "transparent":
-        found = None
-    if found is None and image:
-        found = _gradient_color(value)
-    return image, found
+
+def _image(value: str) -> tuple[ColorValue, Image]:
+    uniform = _gradient_color(value)
+    if uniform == "unknown":
+        return "unknown", True
+    return None, uniform if isinstance(uniform, tuple) else True
+
+
+def _background_shorthand(value: str) -> tuple[ColorValue, Image]:
+    """The shorthand resets the colour and image it omits; an unrecognised token is unknown."""
+    if not value:
+        return None, None
+    if value in _RESETS or value == "initial":
+        return "transparent", False
+    colors: list[ColorValue] = []
+    unknown = has_image = False
+    for part in _tokens(value, " ,/"):
+        found = "currentcolor" if part == "currentcolor" else _color(part)
+        name = _function_name(part)
+        if found is not None:
+            colors.append(found)
+        elif name in _IMAGE_FUNCTIONS:
+            has_image = True
+        elif part not in _BACKGROUND_WORDS and _number(part) is None:
+            unknown = unknown or name not in _MATH_FUNCTIONS
+    color: ColorValue = "unknown" if unknown or len(colors) > 1 else next(iter(colors), None)
+    if not has_image:
+        return color or "transparent", False
+    image_color, image = _image(value)
+    return image_color or color or "transparent", image
+
+
+def _background_image(value: str) -> tuple[ColorValue, Image]:
+    if not value:
+        return None, None
+    if any(_function_name(token) is not None for token in _tokens(value, " ,")):
+        return _image(value)
+    return None, False if value in _RESETS or value in ("initial", "none") else None
 
 
 def _props(declarations: Declarations) -> Props:
     tiny: Flag | None = None
     invisible: Flag | None = None
     color: ColorValue = None
+    fill: ColorValue = None
     background: ColorValue = None
-    image = False
+    image: Image = None
     for name, value, _ in declarations:
         if name == "visibility" and value:
             invisible = override(invisible, _visibility(value))
@@ -780,12 +1064,16 @@ def _props(declarations: Declarations) -> Props:
             size = _font_size(value) if name == "font-size" else _shorthand_size(value)
             tiny = override(tiny, size)
         elif name == "color":
-            color = _color(value) or color
-        elif name in ("background", "background-color", "background-image"):
-            has_image, found = _background(name, value)
-            image = image or has_image
-            background = found or background
-    return Props(tiny, invisible, color, background, image)
+            color = _later(color, _text_color(value, fill=False))
+        elif name == "-webkit-text-fill-color":
+            fill = _later(fill, _text_color(value, fill=True))
+        elif name == "background-color":
+            background = _later(background, _background_color(value))
+        elif name in ("background", "background-image"):
+            parse = _background_shorthand if name == "background" else _background_image
+            found, layer = parse(value)
+            background, image = _later(background, found), _later_image(image, layer)
+    return Props(tiny, invisible, color, background, image, fill)
 
 
 # --- variables ---------------------------------------------------------------------------------
@@ -865,8 +1153,10 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
         singles.append(("color", Props(color=props.color)))
     if props.background is not None:
         singles.append(("background", Props(background=props.background)))
-    if props.image:
-        singles.append(("image", Props(image=True)))
+    if props.image is not None:
+        singles.append(("image", Props(image=props.image)))
+    if props.fill is not None:
+        singles.append(("fill", Props(fill=props.fill)))
     return singles
 
 
@@ -994,8 +1284,10 @@ __all__ = [
     "Props",
     "Sheet",
     "Style",
+    "alpha",
+    "blend",
     "evaluate",
-    "first_color",
+    "legacy_color",
     "normalize",
     "override",
     "parse_declarations",

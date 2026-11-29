@@ -81,6 +81,41 @@ HIDDEN_VECTORS = {
     "transparent": '<span style="color:transparent">{c}</span>',
     "alpha_zero": '<span style="color:rgba(0,0,0,0)">{c}</span>',
     "font_attr": '<table bgcolor="#fff"><tr><td><font color="#FFFFFF">{c}</font></td></tr></table>',
+    "hsl_white": '<span style="color:hsl(0,0%,100%)">{c}</span>',
+    "hsl_modern_alpha": '<span style="color:hsl(0 0% 100% / 1)">{c}</span>',
+    "hwb_white": '<span style="color:hwb(0 100% 0%)">{c}</span>',
+    "rgb_clamped": '<span style="color:rgb(300,300,300)">{c}</span>',
+    "named_on_named": '<div style="background:snow"><span style="color:snow">{c}</span></div>',
+    "unknown_color_function": '<span style="color:oklch(1 0 0)">{c}</span>',
+    "invalid_color_over_white": (
+        '<div style="color:#fff"><span style="color:rgb(0 0 0, 1)">{c}</span></div>'
+    ),
+    "color_variable": '<span style="color:var(--x)">{c}</span>',
+    "background_variable": '<span style="background:var(--b, #000);color:#000">{c}</span>',
+    "unknown_background": '<span style="background:#000 bogus;color:#fff">{c}</span>',
+    "near_white": '<span style="color:#fefefe">{c}</span>',
+    "translucent_text": '<span style="color:rgba(0,0,0,0.02)">{c}</span>',
+    "translucent_backdrop": '<span style="background:rgba(0,0,0,0.01);color:#fff">{c}</span>',
+    "legacy_hashless_font": '<font color="ffffff">{c}</font>',
+    "legacy_named": '<table bgcolor="snow"><tr><td><font color="snow">{c}</font></td></tr></table>',
+    "default_text_on_dark": '<table bgcolor="#000"><tr><td>{c}</td></tr></table>',
+    "background_reset": (
+        '<div style="background:#fff">'
+        '<span style="background:#000;background:transparent;color:#fff">{c}</span></div>'
+    ),
+    "shorthand_resets_color": '<span style="background:#000;background:none;color:#fff">{c}</span>',
+    "color_inherit_reset": (
+        '<div style="color:#fff"><span style="color:#000;color:inherit">{c}</span></div>'
+    ),
+    "text_fill": '<span style="-webkit-text-fill-color:#fff">{c}</span>',
+    "text_fill_inherited": (
+        '<div style="-webkit-text-fill-color:transparent"><b style="color:#000">{c}</b></div>'
+    ),
+    "currentcolor_backdrop": '<span style="color:#123;background-color:currentcolor">{c}</span>',
+    "gradient_over_color": (
+        '<span style="background-image:linear-gradient(#fff,#fff);background-color:#000;'
+        'color:#fff">{c}</span>'
+    ),
     "offscreen": '<span style="position:absolute;left:-9999px">{c}</span>',
     "text_indent": '<p style="text-indent:-5000px">{c}</p>',
     "clipped_box": '<div style="max-height:0;overflow:hidden">{c}</div>',
@@ -475,9 +510,7 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:calc(12px)">{c}</span>',
         '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
         '<span style="font-size:calc(min(0px, 1%) * -1)">{c}</span>',
-        '<span style="color:var(--x)">{c}</span>',
         '<span style="padding:var(--x);margin:var(--m)">{c}</span>',
-        '<span style="background:var(--b, #000);color:#000">{c}</span>',
         '<span style="--font-size:0;--opacity:0;font-size:12px">{c}</span>',
         '<span style="padding-left:env(safe-area-inset-left)">{c}</span>',
         '<span style="font-size:calc(1em+2px)">{c}</span>',
@@ -549,11 +582,35 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="background:url(x.png) #000;color:#fff">{c}</span>',
         "<style>.h{{background:#000 !important}}</style>"
         "<b class=h style='background:#fff;color:#fff'>{c}</b>",
+        '<span style="color:windowtext">{c}</span>',
+        '<span style="color:hsl(0 0% 0%);background:hwb(0 100% 0%)">{c}</span>',
+        '<span style="color:rgb(0 0 0 / 50%)">{c}</span>',
+        '<span style="color:#eee">{c}</span>',
+        '<span style="background:rgba(0,0,0,0.5);color:#fff">{c}</span>',
+        '<span style="background:url(x.png) center / cover no-repeat;color:#fff">{c}</span>',
+        '<span style="background:radial-gradient(50px 50px at center,#000,#000);color:#fff">'
+        "{c}</span>",
+        '<body bgcolor="black" text="white">{c}</body>',
+        '<div style="-webkit-text-fill-color:#fff"><b style="-webkit-text-fill-color:initial">'
+        "{c}</b></div>",
+        '<span style="color:#fff;-webkit-text-fill-color:currentcolor;background:#000">{c}</span>',
     ],
 )
 def test_visible_content_is_kept(visible: str) -> None:
     html = visible.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY)
     assert _text(html) == CANARY
+
+
+def test_links_keep_their_own_default_colour_on_a_dark_backdrop() -> None:
+    link = f'<a href="https://example.com/">{CANARY}</a>'
+    assert CANARY in _text(f'<table bgcolor="#000"><tr><td>{link}</td></tr></table>')
+    assert CANARY not in _text(f'<table bgcolor="#0000ee"><tr><td>{link}</td></tr></table>')
+
+
+def test_body_text_attribute_sets_the_text_colour() -> None:
+    result = html_to_text(f'<body text="#ffffff"><p>{CANARY}</p></body>')
+    assert CANARY not in result.text
+    assert NOTE_HIDDEN in result.notes
 
 
 def test_hidden_removal_keeps_tail_text() -> None:
@@ -1343,6 +1400,10 @@ ADVERSARIAL_CSS: dict[str, tuple[Callable[[int], str], int]] = {
     "close_parens": (lambda n: "background:" + ") " * n, 400_000),
     "spaces_in_parens": (lambda n: "background:#fff " + "( " * n + "red", 300_000),
     "rgb_digits": (lambda n: "color:rgb(" + "1," * n + ")", 300_000),
+    "hsl_spaces": (lambda n: "color:hsl(" + "1 " * n + ")", 300_000),
+    "long_channel": (lambda n: "color:rgb(" + "1" * n + "x 0 0)", 1_000_000),
+    "background_tokens": (lambda n: "background:" + "#fff " * n, 200_000),
+    "gradient_stops": (lambda n: "background:linear-gradient(" + "#fff 1%," * n + "#fff)", 100_000),
     "escapes": (lambda n: "color:" + "\\" * n, 500_000),
     "semicolons": (lambda n: ";" * n, 1_000_000),
     "colons": (lambda n: ":" * n, 1_000_000),

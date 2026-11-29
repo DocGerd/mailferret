@@ -9,6 +9,7 @@ from mailferret.content.css import (
     Flag,
     Style,
     evaluate,
+    legacy_color,
     override,
     parse_declarations,
     parse_stylesheet,
@@ -199,10 +200,119 @@ def test_visibility_allowlist(value: str, expected: Flag) -> None:
         ("background:url(x.png) #123456", (0x12, 0x34, 0x56)),
         ("background:linear-gradient(#000,#111) #fff", (255, 255, 255)),
         ("background:transparent", None),
+        ("background-color:hsl(0 0% 100%)", (255, 255, 255)),
+        ("background:#000;background:transparent", None),
+        ("background-color:#000;background-color:initial", None),
+        ("background:#000;background:url(x.png)", "image"),
+        ("background:url(x.png);background:none", None),
+        ("background:url(x.png) center / cover no-repeat", "image"),
+        ("background:radial-gradient(50px 50px at center,#fff,#fff)", (255, 255, 255)),
+        ("background-image:linear-gradient(#fff,#fff);background-color:#000", (255, 255, 255)),
+        ("background:rgba(0,0,0,50%)", (0, 0, 0, 128)),
+        ("background-color:currentcolor", "currentcolor"),
+        ("background:oklch(0 0 0)", "unknown"),
+        ("background:var(--b, #000)", "unknown"),
+        ("background:#fff bogus", "unknown"),
+        ("background:#fff #000", "unknown"),
+        ("background:linear-gradient(oklch(1 0 0),oklch(1 0 0))", "unknown"),
+        ("background-image:bogus", None),
     ],
 )
 def test_backdrop_of_gradients_and_fallbacks(css: str, expected: ColorValue) -> None:
     assert evaluate(parse_declarations(css)[0]).background == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("hsl(0,0%,100%)", (255, 255, 255)),
+        ("hsla(120,100%,25%,1)", (0, 128, 0)),
+        ("hsl(0 0% 100% / 1)", (255, 255, 255)),
+        ("hsl(0.5turn 100 50)", (0, 255, 255)),
+        ("hsl(200grad 100% 50%)", (0, 255, 255)),
+        ("hwb(0 100% 0%)", (255, 255, 255)),
+        ("hwb(0 0% 0%)", (255, 0, 0)),
+        ("hwb(0 60% 60%)", (128, 128, 128)),
+        ("rgb(255 255 255)", (255, 255, 255)),
+        ("rgb(300,300,300)", (255, 255, 255)),
+        ("rgb(101%,101%,101%)", (255, 255, 255)),
+        ("rgb(-5,0,0)", (0, 0, 0)),
+        ("rgb(none 0 0)", (0, 0, 0)),
+        ("rgb(1e2 0 0)", (100, 0, 0)),
+        ("rgba(0,0,0,50%)", (0, 0, 0, 128)),
+        ("rgb(0 0 0 / 0.001)", "transparent"),
+        ("#ffffff80", (255, 255, 255, 128)),
+        ("#0000", "transparent"),
+        ("papayawhip", (255, 239, 213)),
+        ("lightgoldenrodyellow", (250, 250, 210)),
+        ("rebeccapurple", (102, 51, 153)),
+        ("windowtext", (0, 0, 0)),
+        ("canvas", (255, 255, 255)),
+        ("initial", (0, 0, 0)),
+        ("currentcolor", None),
+        ("inherit", None),
+        ("unset", None),
+        ("oklch(1 0 0)", "unknown"),
+        ("lab(100 0 0)", "unknown"),
+        ("color-mix(in srgb,#fff,#fff)", "unknown"),
+        ("light-dark(#fff,#000)", "unknown"),
+        ("rgb(from #fff r g b)", "unknown"),
+        ("rgb(0 0 0, 1)", "unknown"),
+        ("rgb(0,0%,0)", "unknown"),
+        ("rgb(0,0,0,)", "unknown"),
+        ("rgb(1 2)", "unknown"),
+        ("rgb(1e999 0 0)", "unknown"),
+        ("rgb(calc(255) 0 0)", "unknown"),
+        ("rgb(1.,2,3)", "unknown"),
+        ("rgb(1,2,3", "unknown"),
+        ("hsl(0,0,100)", "unknown"),
+        ("hsl(0% 0% 100%)", "unknown"),
+        ("hwb(0,100%,0%)", "unknown"),
+        ("#fffff", "unknown"),
+        ("fff", "unknown"),
+        ("var(--x)", "unknown"),
+        ("bogus", "unknown"),
+        ("buttonborder", "unknown"),
+    ],
+)
+def test_color_syntaxes(value: str, expected: ColorValue) -> None:
+    assert evaluate(parse_declarations(f"color:{value}")[0]).color == expected
+
+
+def test_a_later_color_declaration_replaces_an_earlier_one() -> None:
+    assert evaluate(parse_declarations("color:#000;color:inherit")[0]).color is None
+    assert evaluate(parse_declarations("color:#000;color:bogus")[0]).color == "unknown"
+    assert evaluate(parse_declarations("color:bogus;color:#000")[0]).color == (0, 0, 0)
+    fill = evaluate(parse_declarations("-webkit-text-fill-color:#fff;color:#000")[0])
+    assert (fill.fill, fill.color) == ((255, 255, 255), (0, 0, 0))
+    assert evaluate(parse_declarations("-webkit-text-fill-color:initial")[0]).fill == (
+        "currentcolor"
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("#fff", (255, 255, 255)),
+        ("#ABC", (170, 187, 204)),
+        ("ffffff", (255, 255, 255)),
+        ("fff", (15, 15, 15)),
+        ("snow", (255, 250, 250)),
+        (" White ", (255, 255, 255)),
+        ("chucknorris", (192, 0, 0)),
+        ("rgb(255,255,255)", (0x00, 0x50, 0x25)),
+        ("#1234567890abcdef1234", (0x12, 0x89, 0xEF)),
+        ("#123456789012345678901234567890", (0x34, 0x34, 0x34)),
+        ("0000000001ff0000000001", (0x00, 0x1F, 0x00)),
+        ("#", (0, 0, 0)),
+        (chr(0x1F600), (0, 0, 0)),
+        ("transparent", None),
+        ("", None),
+        ("  ", None),
+    ],
+)
+def test_legacy_color_attributes(value: str, expected: ColorValue) -> None:
+    assert legacy_color(value) == expected
 
 
 def test_exponents_parse_and_em_is_not_an_exponent() -> None:
