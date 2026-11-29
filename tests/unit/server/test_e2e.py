@@ -59,6 +59,7 @@ def test_list_accounts_names_the_account_without_secrets(make: Make, fake: FakeI
     assert data["accounts"] == [
         {
             "id": "one",
+            "usable": True,
             "host": "127.0.0.1",
             "port": fake.port,
             "tls": "implicit",
@@ -143,7 +144,7 @@ def test_list_attachments_and_a_missing_attachment(make: Make, fake: FakeImapSer
     assert data["total"] == 1
     item = data["attachments"][0]
     assert item["filename"]["kind"] == "attachment_name" and item["filename"]["text"] == "a.pdf"
-    assert item["content_type"] == "application/pdf"
+    assert item["content_type"]["text"] == "application/pdf"
     assert item["disposition"] == "attachment"
     missing = harness.text("get_attachment_text", {"message_ref": ref, "section": "9"})
     assert missing.startswith("[not_found] ")
