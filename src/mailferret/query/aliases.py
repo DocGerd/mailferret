@@ -17,6 +17,7 @@ from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import fetch_batched
 from mailferret.query.folders import open_folder, resolve_folder
+from mailferret.query.guarded import guarded_resolve_alias
 from mailferret.query.postfilter import fields_block, header_item, parse_header_block
 from mailferret.query.scan import Order, window_uids
 from mailferret.query.windows import window_below, window_span
@@ -73,12 +74,21 @@ def list_aliases(
         limits,
         deadline,
     )
-    messages = []
+    messages: list[tuple[int, dict[str, list[bytes]]]] = []
     for uid in wanted:
         block = fields_block(got.data[uid]) if uid in got.data else None
         if block is not None:
-            messages.append(parse_header_block(block))
-    aggregation = aggregate_aliases(messages, rules, limits)
-    notes = tuple(Note("unreadable", uid=u) for u in sorted(got.failed))
+            messages.append((uid, parse_header_block(block)))
+    notes = [Note("unreadable", uid=u) for u in sorted(got.failed)]
+    try:
+        aggregation = aggregate_aliases((m for _, m in messages), rules, limits)
+    except Exception:  # a header value the parser cannot take costs only its own message
+        good = []
+        for uid, headers in messages:
+            if guarded_resolve_alias(headers, rules, limits) is None:
+                notes.append(Note("malformed", uid=uid))
+            else:
+                good.append(headers)
+        aggregation = aggregate_aliases(good, rules, limits)
     truncated = cut or aggregation.truncated or bool(got.skipped or got.failed)
-    return AliasListing(tuple(aggregation.aliases), aggregation.scanned, truncated, notes)
+    return AliasListing(tuple(aggregation.aliases), aggregation.scanned, truncated, tuple(notes))
