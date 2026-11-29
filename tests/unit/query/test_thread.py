@@ -18,9 +18,11 @@ from tests.unit.query.thread_box import (
     A,
     B,
     C,
+    D,
     Run,
     assert_read_only,
     build_thread_box,
+    deadline_after,
     kinds,
     mail,
     parents,
@@ -28,7 +30,7 @@ from tests.unit.query.thread_box import (
 )
 
 
-def test_the_header_branch_links_the_chain_and_drops_the_unrelated(
+def test_the_header_branch_links_the_chain_and_leaves_out_the_unrelated(
     server: FakeImapServer, run_headers: Run
 ) -> None:
     box = build_thread_box(*CHAIN)
@@ -36,7 +38,7 @@ def test_the_header_branch_links_the_chain_and_drops_the_unrelated(
     assert got.method == "headers"
     assert uids(got) == [1, 2, 3]
     assert parents(got) == {1: None, 2: 1, 3: 2}
-    assert got.total == 4 and not got.truncated and got.notes == ()
+    assert got.candidates == 3 and not got.truncated and got.notes == ()
     assert got.folder.uidvalidity == box.uidvalidity
     first = got.messages[0]
     assert first.subject == "Topic" and first.sender == ("Alice <alice@example.com>",)
@@ -62,7 +64,7 @@ def test_ids_go_to_the_server_as_literals_with_a_uid_window(
 def test_a_message_without_any_id_is_a_thread_of_one_and_searches_nothing(run_headers: Run) -> None:
     box = build_thread_box(mail(1), mail(2, B, refs=A))
     got = run_headers(box, 1)
-    assert uids(got) == [1] and got.total == 1
+    assert uids(got) == [1] and got.candidates == 1
     assert box.searches == []
 
 
@@ -138,7 +140,7 @@ def test_a_cap_on_candidates_sets_truncated_and_names_l15(run_headers: Run) -> N
     )
     got = run_headers(box, 1, Limits(max_candidates=10))
     assert got.truncated and any(n.limit == "L-15" for n in got.notes)
-    assert got.total <= 11 and 1 in uids(got)
+    assert got.candidates <= 11 and 1 in uids(got)
 
 
 def test_the_thread_is_cut_at_l16_and_names_it(run_headers: Run) -> None:
@@ -147,7 +149,7 @@ def test_the_thread_is_cut_at_l16_and_names_it(run_headers: Run) -> None:
     )
     got = run_headers(box, 70)
     assert len(got.messages) <= Limits().max_thread_messages and 70 in uids(got)
-    assert got.truncated and got.total == 130
+    assert got.truncated and got.candidates == 130
     assert any(n.kind == "limit_exceeded" and n.limit == "L-16" for n in got.notes)
 
 
@@ -199,7 +201,7 @@ def test_a_header_block_over_l05_aborts_without_being_read(
 def test_a_huge_references_header_is_scanned_within_the_limits(run_headers: Run) -> None:
     refs = " ".join(f"<r{i}@example.com>" for i in range(5000))
     box = build_thread_box(mail(1, A, refs=refs), mail(2, B, refs=A))
-    got = run_headers(box, 1, Limits(max_header_values=4))
+    got = run_headers(box, 1, Limits(max_header_values=4), deadline=deadline_after(6))
     assert uids(got) == [1, 2]
 
 
@@ -249,7 +251,7 @@ def test_headers_of_every_message_at_l05_stay_within_a_memory_budget(run_headers
     box = build_thread_box(mail(1, A), *messages)
     tracemalloc.start()
     try:
-        got = run_headers(box, 1)
+        got = run_headers(box, 1, deadline=deadline_after(6))
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -273,14 +275,102 @@ def test_an_id_over_l23_on_a_message_other_than_the_anchor_is_noted_and_truncate
 
 
 def test_an_id_of_a_bad_shape_on_another_message_is_noted_and_truncates(run_headers: Run) -> None:
-    box = build_thread_box(mail(1, A), mail(2, B, refs=A), mail(3, C, refs='<q"r@example.com>'))
+    box = build_thread_box(
+        mail(1, A), mail(2, B, refs=A), mail(3, C, refs='<q"r@example.com>', reply=A)
+    )
     got = run_headers(box, 1)
-    assert uids(got) == [1, 2] and got.truncated and "malformed" in kinds(got)
+    assert uids(got) == [1, 2, 3] and got.truncated and "malformed" in kinds(got)
 
 
 def test_header_values_past_l30_are_noted_and_truncate(run_headers: Run) -> None:
     lines = "".join(f"References: <v{i}@example.com>\r\n" for i in range(20)).encode()
     box = build_thread_box(mail(1, A), _with_header(mail(2, B, refs=A), lines))
     got = run_headers(box, 1, Limits(max_header_values=16))
+    assert uids(got) == [1] and got.candidates == 2
     assert got.truncated
     assert any(n.kind == "limit_exceeded" and n.limit == "L-30" for n in got.notes)
+
+
+def _ids(n: int) -> list[str]:
+    return [f"<m{i}@example.com>" for i in range(1, n + 1)]
+
+
+def _reply_chain(n: int) -> list[Stored]:
+    ids = _ids(n)
+    return [mail(i + 1, ids[i], reply=ids[i - 1] if i else None) for i in range(n)]
+
+
+@pytest.mark.parametrize("anchor", [1, 3, 6])
+def test_a_chain_of_in_reply_to_only_is_whole_from_every_anchor(
+    run_headers: Run, anchor: int
+) -> None:
+    got = run_headers(build_thread_box(*_reply_chain(6)), anchor)
+    assert uids(got) == [1, 2, 3, 4, 5, 6] and not got.truncated and got.notes == ()
+    assert parents(got) == {1: None, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}
+
+
+@pytest.mark.parametrize("anchor", [1, 3, 5])
+def test_references_trimmed_to_the_parent_are_whole_from_every_anchor(
+    run_headers: Run, anchor: int
+) -> None:
+    ids = _ids(5)
+    box = build_thread_box(*[mail(i + 1, ids[i], refs=ids[i - 1] if i else None) for i in range(5)])
+    got = run_headers(box, anchor)
+    assert uids(got) == [1, 2, 3, 4, 5] and not got.truncated
+
+
+@pytest.mark.parametrize("anchor", [2, 4])
+def test_a_message_naming_only_a_middle_id_is_found_from_either_side(
+    run_headers: Run, anchor: int
+) -> None:
+    gone1, gone2 = "<gone1@example.com>", "<gone2@example.com>"
+    box = build_thread_box(
+        mail(2, B), mail(4, D, refs=f"{gone1} {B} {gone2}", reply=gone2), mail(5, C, refs=gone1)
+    )
+    got = run_headers(box, anchor)
+    assert uids(got) == [2, 4] and not got.truncated
+
+
+def test_each_id_is_asked_for_once(server: FakeImapServer, run_headers: Run) -> None:
+    run_headers(build_thread_box(*_reply_chain(5)), 3)
+    asked = [w for w in server.wire if w.startswith("<literal ")]
+    assert len(asked) == len(set(asked)) * 3 and len(asked) == 5 * 3
+
+
+def test_the_server_branch_discovers_the_same_candidates(run_thread: Run) -> None:
+    box = build_thread_box(*_reply_chain(4))
+    box.answer = ["* THREAD (1 (2 (3 (4))))\r\n", "{tag} OK done\r\n"]
+    got = run_thread(box, 1)
+    assert got.method == "thread" and uids(got) == [1, 2, 3, 4] and not got.truncated
+    assert box.threads[0].endswith("UID 1,2,3,4")
+
+
+def test_l16_bounds_the_messages_read_over_all_rounds(run_headers: Run) -> None:
+    box = build_thread_box(*_reply_chain(9))
+    got = run_headers(box, 1, Limits(max_thread_messages=4))
+    assert len(got.messages) <= 4 and got.truncated
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-16" for n in got.notes)
+    read = {
+        int(u)
+        for line in box.fetch_lines
+        for u in line.split(" UID FETCH ")[1].split(" ")[0].split(",")
+    }
+    assert len(read) <= 4
+
+
+def test_l15_bounds_the_candidates_over_all_rounds(run_headers: Run) -> None:
+    got = run_headers(build_thread_box(*_reply_chain(9)), 1, Limits(max_candidates=3))
+    assert got.truncated and got.candidates <= 3
+    assert any(n.limit == "L-15" for n in got.notes)
+
+
+def test_a_deadline_in_a_later_round_keeps_what_was_found_and_says_so(run_headers: Run) -> None:
+    got = run_headers(build_thread_box(*_reply_chain(9)), 1, deadline=deadline_after(3))
+    assert got.truncated and 1 in uids(got) and 1 < len(got.messages) < 9
+
+
+def test_an_id_left_unasked_is_never_reported_as_a_whole_thread(run_headers: Run) -> None:
+    box = build_thread_box(*_reply_chain(5))
+    for deadline in (deadline_after(n) for n in (1, 2, 4, 6)):
+        got = run_headers(box, 3, deadline=deadline)
+        assert got.truncated or uids(got) == [1, 2, 3, 4, 5]
