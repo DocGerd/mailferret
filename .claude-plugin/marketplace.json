@@ -1,0 +1,6 @@
+{
+  "name": "mailferret",
+  "owner": {"name": "mailferret contributors"},
+  "metadata": {"description": "The mailferret plugin: read-only IMAP mail access for Claude Code"},
+  "plugins": []
+}
