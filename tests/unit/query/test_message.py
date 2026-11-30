@@ -321,7 +321,7 @@ def test_a_message_over_l01_returns_headers_and_a_note_without_a_body_fetch(
     assert not any("BODY.PEEK[]" in line for line in box.fetch_lines)
 
 
-def test_a_missing_size_is_treated_as_over_l01(fetch: Fetch) -> None:
+def test_a_missing_size_is_not_fetched_and_is_not_an_l01_breach(fetch: Fetch) -> None:
     box = build(Stored(1, structure=SHORT_LEAF, raw=_raw()))
     head = (
         f"* 1 FETCH (UID 1 FLAGS () BODYSTRUCTURE {SHORT_LEAF} BODY[HEADER] {{{len(HEADER)}}}\r\n"
@@ -329,7 +329,8 @@ def test_a_missing_size_is_treated_as_over_l01(fetch: Fetch) -> None:
     reply: list[Part] = [head.encode() + HEADER + b")\r\n", "{tag} OK done\r\n"]
     box.hook = lambda c: reply if "RFC822.SIZE" in c.line else None
     got = fetch(box)
-    assert got.body is None and "L-01" in _limits(got)
+    assert got.body is None and "unreadable" in _kinds(got)
+    assert "L-01" not in _limits(got)
     assert not any("BODY.PEEK[]" in line for line in box.fetch_lines)
 
 
