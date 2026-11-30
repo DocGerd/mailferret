@@ -161,8 +161,13 @@ def connect(
     the logging pin and the timeouts were checked first. DNS resolution is not bounded by
     ``L-11``, and neither is the TCP connect to each address. From the TLS handshake on,
     ``handle.shutdown()`` (the caller's `L-13` deadline) interrupts this call. A ``handle`` that
-    no socket was registered with means the ``_create_socket`` hook did not run.
+    no socket was registered with means the ``_create_socket`` hook did not run. ``mode`` is
+    matched by value and anything else raises ``ValueError`` before a socket exists.
     """
+    try:
+        mode = TlsMode(mode)
+    except ValueError:
+        raise ValueError("unknown TLS mode") from None
     check_hooks()
     pin_imapclient_logging()
     apply_line_cap(limits)

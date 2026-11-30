@@ -348,6 +348,30 @@ def test_removing_peek_alone_fails_exactly_where_there_is_no_other_buffer(
         assert "STARTTLS" not in _verbs(fake_imap_tls)
 
 
+@pytest.mark.parametrize(
+    ("value", "implicit"), [("implicit", True), ("starttls", False), (TlsMode.IMPLICIT, True)]
+)
+def test_a_tls_mode_is_matched_by_value_not_identity(
+    tls_material: TlsMaterial, value: Any, implicit: bool
+) -> None:
+    with FakeImapServer(tls=tls_material, implicit_tls=implicit) as server:
+        conn = connect(HOST, server.port, value, ca_file=tls_material.cert_file)
+        try:
+            assert isinstance(conn._imap.sock, ssl.SSLSocket)
+        finally:
+            conn.close()
+        _no_credentials(server)
+
+
+@pytest.mark.parametrize("value", ["plain", "", "IMPLICIT", "none", None, 0, b"starttls", ["x"]])
+def test_an_unknown_tls_mode_raises_before_any_socket(
+    tls_material: TlsMaterial, value: Any
+) -> None:
+    with FakeImapServer(tls=tls_material) as server, pytest.raises(ValueError, match="TLS mode"):
+        connect(HOST, server.port, value, ca_file=tls_material.cert_file)
+    assert server.connections == 0
+
+
 def test_connection_refused() -> None:
     with socket.create_server((HOST, 0)) as probe:
         port = probe.getsockname()[1]
