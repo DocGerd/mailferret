@@ -28,9 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from imapclient.imapclient import literal  # type: ignore[import-untyped]
-
-from mailferret.imap import CommandRejected, LiteralItem, ReadOnlySession, ServerError
+from mailferret.imap import CommandRejected, LiteralItem, ReadOnlySession, ServerError, literal
 from mailferret.limits import Limits
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError

@@ -12,8 +12,6 @@ from dataclasses import dataclass, fields
 from datetime import date, datetime
 from typing import Any, Final
 
-from imapclient.imapclient import literal  # type: ignore[import-untyped]
-
 from mailferret.aliases import (
     AliasRules,
     Pattern,
@@ -21,6 +19,7 @@ from mailferret.aliases import (
     compile_pattern,
     prefilter_fragment,
 )
+from mailferret.imap import literal
 from mailferret.limits import Limits
 from mailferret.query.errors import QueryError
 
