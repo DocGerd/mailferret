@@ -20,6 +20,9 @@ def test_plugin_manifest() -> None:
     assert manifest["name"] == "mailferret"
     assert isinstance(manifest["version"], str)
     assert "userConfig" not in manifest
+    assert manifest["homepage"] == "https://github.com/DocGerd/mailferret"
+    assert manifest["repository"] == manifest["homepage"]
+    assert manifest["license"] == "MIT"
 
 
 def test_mcp_json_is_the_a9_2_launch() -> None:
