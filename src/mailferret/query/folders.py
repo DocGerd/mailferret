@@ -31,6 +31,23 @@ def display_name(name: str) -> tuple[str, bool]:
     return strip_format(name)
 
 
+def _asked(name: str) -> str:
+    """The key a caller's name asks for: ``INBOX`` in any ASCII case, else the name itself."""
+    return "INBOX" if name.isascii() and name.upper() == "INBOX" else name
+
+
+def _key(listed: str) -> str | None:
+    """The key a LIST name answers to, one rule for listing and resolving.
+
+    Only the server's own ``INBOX`` answers to ``INBOX``: a name that cleans to a case or format
+    variant of it answers to nothing, so no variant can stand in for it or open it.
+    """
+    shown = display_name(listed)[0]
+    if _asked(shown) == "INBOX":
+        return "INBOX" if listed == "INBOX" else None
+    return shown
+
+
 @dataclass(frozen=True, slots=True)
 class Folder:
     """``name`` is the display form (untrusted); counts are ``None`` when not asked or unreadable.
@@ -99,7 +116,11 @@ def _count(value: object) -> int | None:
 
 def _ambiguous(entries: list[tuple[frozenset[str], str | None, str]]) -> frozenset[str]:
     """Cleaned forms that more than one openable folder has: none of them may be opened."""
-    seen = Counter(display_name(name)[0] for flags, _, name in entries if not flags & _UNSELECTABLE)
+    seen = Counter(
+        key
+        for flags, _, name in entries
+        if not flags & _UNSELECTABLE and (key := _key(name)) is not None
+    )
     return frozenset(form for form, count in seen.items() if count > 1)
 
 
@@ -144,7 +165,9 @@ def list_folders(
         shown, cut = _cut_name(shown)
         control = bool(_CONTROL.search(name))
         server_ok = not flags & _UNSELECTABLE
-        openable = server_ok and not (control or cut or not shown or shown in ambiguous)
+        key = _key(name)
+        openable = server_ok and not (control or cut or not shown or key is None)
+        openable = openable and key not in ambiguous
         use = next(iter(sorted(flags & _SPECIAL_USE)), None)
         total = unseen = None
         if counts and server_ok and not (control or cut):
@@ -171,18 +194,19 @@ def resolve_folder(session: ReadOnlySession, name: str, limits: Limits | None = 
 
     Nothing else reaches EXAMINE. Exact match over every LIST entry (`L-21` caps what
     ``list_folders`` shows, not what can be opened) on the cleaned form, except that ``INBOX`` is
-    case-insensitive (RFC 3501). A name with a control character, one over `L-41` and one that
-    two folders share once cleaned are not found.
+    case-insensitive in ASCII (RFC 3501) and only the server's own ``INBOX`` answers to it. A name
+    with a control character, one over `L-41`, one that two folders share once cleaned and an
+    ``INBOX`` variant are not found.
     """
     if not isinstance(name, str) or not name or _CONTROL.search(name):
         raise QueryError("not_found")
     if len(name.encode("utf-8", "replace")) > MAX_FOLDER_NAME_BYTES:
         raise QueryError("not_found")
-    wanted = "INBOX" if name.upper() == "INBOX" else name
+    wanted = _asked(name)
     found = {
         listed
         for flags, _, listed in _entries(session.list_folders())
-        if not flags & _UNSELECTABLE and display_name(listed)[0] == wanted
+        if not flags & _UNSELECTABLE and _key(listed) == wanted
     }
     if len(found) != 1:
         raise QueryError("not_found")

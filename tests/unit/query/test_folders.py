@@ -247,7 +247,6 @@ def test_a_name_that_still_carries_a_format_control_is_not_a_key(
     [
         ("Archive", "Arc​hive"),
         ("Arc​hive", "Archi‮ve"),
-        ("INBOX", "INBOX​"),
     ],
 )
 def test_two_folders_with_one_cleaned_form_cannot_be_opened(
@@ -294,3 +293,34 @@ def test_a_name_at_l41_is_not_cut(server: FakeImapServer, opener: Opener) -> Non
     session = opener(server)
     assert not list_folders(session, counts=False).folders[0].cut
     assert resolve_folder(session, name) == name
+
+
+@pytest.mark.parametrize("variant", ["Inbox\u200b", "inbox\u200b", "IN\u200dBOX", "INBOX\u200b"])
+def test_a_name_that_cleans_to_an_inbox_variant_never_opens_inbox_and_inbox_stays_open(
+    server: FakeImapServer, opener: Opener, variant: str
+) -> None:
+    _install(server, "INBOX", variant)
+    session = opener(server)
+    listing = list_folders(session, counts=False)
+    assert [f.selectable for f in listing.folders] == [True, False]
+    for asked in ("INBOX", "inbox", "Inbox"):
+        assert resolve_folder(session, asked) == "INBOX"
+
+
+def test_an_inbox_variant_alone_is_not_found(server: FakeImapServer, opener: Opener) -> None:
+    _install(server, "Inbox\u200b", "Other")
+    session = opener(server)
+    assert [f.selectable for f in list_folders(session, counts=False).folders] == [False, True]
+    with pytest.raises(QueryError):
+        resolve_folder(session, "Inbox")
+
+
+@pytest.mark.parametrize("name", ["\u0131nbox", "\u0131nbox\u200b"])
+def test_a_dotless_i_name_is_its_own_folder_and_never_folds_to_inbox(
+    server: FakeImapServer, opener: Opener, name: str
+) -> None:
+    _install(server, "INBOX", name)
+    session = opener(server)
+    assert [f.selectable for f in list_folders(session, counts=False).folders] == [True, True]
+    assert resolve_folder(session, "\u0131nbox") == name
+    assert resolve_folder(session, "inbox") == "INBOX"

@@ -102,7 +102,7 @@ Every string that originates from a message or the server (subject, addresses an
 
 Before wrapping, `content/` removes bidi overrides and isolates, zero-width characters and other `Cf` controls, plus HTML hidden content (`display:none`, `visibility:hidden`, `hidden`, zero font size, comments, `<head>`, `<script>`, `<style>`), and records what it removed in `notes`.
 
-A folder name is the round-trip key, so it has a display form: the name without `Cf` controls, noted in `notes` when anything went. Every emitted name, and the folder in a `message_ref`, is that form; `resolve_folder` matches it against every LIST entry, refuses a name two folders share once cleaned, and the server's own spelling only ever goes to the server. A name over `L-41` is listed cut and cannot be opened.
+A folder name is the round-trip key, so it has a display form: the name without `Cf` controls, noted in `notes` when anything went. Every emitted name, and the folder in a `message_ref`, is that form; `resolve_folder` matches it against every LIST entry, refuses a name two folders share once cleaned and any variant of `INBOX` (only the server's own `INBOX` answers to it, folded in ASCII case only), and the server's own spelling only ever goes to the server. A name over `L-41` is listed cut and cannot be opened.
 
 ### 2.5 Write and SMTP: prepared, disabled
 
