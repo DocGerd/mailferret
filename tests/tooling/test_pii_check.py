@@ -263,8 +263,9 @@ class Subdir(RepoCase):
             (self.repo / "ld").symlink_to("sub", target_is_directory=True)
         except OSError:
             self.skipTest("symlinks unsupported")
-        self.assertEqual(self.scan("ld/").returncode, 3)
-        self.assertEqual(self.scan("sub/").returncode, 3)
+        for given in ("ld/", "ld/.", "./ld/.", "sub/../ld/.", f"{self.repo}/ld/.", "sub/", "."):
+            with self.subTest(path=given):
+                self.assertEqual(self.scan(given).returncode, 3)
         self.assertEqual(self.scan("ld").returncode, 0)  # a link is scanned as its target string
 
     def test_literal_pathspecs_for_odd_file_names(self) -> None:
