@@ -6,21 +6,44 @@ with no further connection attempt. The deadline mark and the check before a soc
 share one lock, and a connect in progress is shut down through its ``ConnectHandle``, so the
 deadline holds from the TLS handshake on. DNS and the TCP connect before the first socket exists
 cannot be interrupted: a socket they open after the deadline is closed unused, nothing sent.
+
+A session unused for `L-44` is logged out and closed by a daemon timer, or at the start of the
+next call if the timer is late. The timer takes the call lock without waiting, so it never races a
+running command; the call re-arms it when it ends. The next call is a fresh connect and login.
 """
 
 from __future__ import annotations
 
+import functools
+import logging
 import threading
 import time
 from collections.abc import Callable
-from typing import TypeVar
+from typing import Final, Protocol, TypeVar
 
 from mailferret.imap.errors import ConnectionDropped, DeadlineExceeded, ServerError, SessionError
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.session import ReadOnlySession
 from mailferret.limits import Limits
+from mailferret.logging import event, get_logger
 
 T = TypeVar("T")
+_LOG: Final = get_logger("imap")
+
+
+class IdleTimer(Protocol):
+    def start(self) -> None: ...
+
+    def cancel(self) -> None: ...
+
+
+TimerFactory = Callable[[float, Callable[[], None]], IdleTimer]
+
+
+def _daemon_timer(interval: float, function: Callable[[], None]) -> IdleTimer:
+    timer = threading.Timer(interval, function)
+    timer.daemon = True
+    return timer
 
 
 class AccountSession:
@@ -31,7 +54,15 @@ class AccountSession:
         connect: Callable[[ConnectHandle], ReadOnlySession],
         authenticate: Callable[[ReadOnlySession], None],
         limits: Limits,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        timer_factory: TimerFactory = _daemon_timer,
     ) -> None:
+        self._clock = clock
+        self._timer_factory = timer_factory
+        self._idle_timer: IdleTimer | None = None
+        self._idle_token = 0
+        self._idle_since: float | None = None
         self._connect = connect
         self._authenticate = authenticate
         self._limits = limits
@@ -52,6 +83,8 @@ class AccountSession:
         if not self._call.acquire(timeout=self._limits.tool_deadline_seconds):
             raise DeadlineExceeded
         try:
+            self._disarm_idle()
+            self._close_if_idle()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DeadlineExceeded
@@ -64,6 +97,7 @@ class AccountSession:
             finally:
                 timer.cancel()
                 self._end()
+                self._arm_idle()
         finally:
             self._call.release()
 
@@ -81,9 +115,63 @@ class AccountSession:
             connecting.shutdown()
 
     def close(self) -> None:
+        self._disarm_idle()
         with self._state:
             session, self._session = self._session, None
         if session is not None:
+            session.close()
+
+    def _disarm_idle(self) -> None:
+        with self._state:
+            self._idle_token += 1
+            timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_idle(self) -> None:
+        """Called with the call lock held, after every call."""
+        with self._state:
+            if self._session is None:
+                return
+            self._idle_since = self._clock()
+            self._idle_token += 1
+            timer = self._timer_factory(
+                self._limits.idle_timeout_seconds, functools.partial(self._idle, self._idle_token)
+            )
+            self._idle_timer = timer
+        timer.start()
+
+    def _idle(self, token: int) -> None:
+        """The idle timer: a call in progress or since arming makes it a no-op."""
+        if not self._call.acquire(blocking=False):
+            return
+        try:
+            with self._state:
+                if token != self._idle_token:
+                    return
+            self._close_if_idle()
+        finally:
+            self._call.release()
+
+    def _close_if_idle(self) -> None:
+        with self._state:
+            since = self._idle_since
+            session = self._session
+            if (
+                session is None
+                or since is None
+                or self._clock() - since < self._limits.idle_timeout_seconds
+            ):
+                return
+            self._session = None
+            self._idle_since = None
+        try:
+            session.logout()
+        except Exception:
+            event(_LOG, logging.WARNING, "idle_logout_failed")
+        else:
+            event(_LOG, logging.INFO, "idle_closed")
+        finally:
             session.close()
 
     def _begin(self) -> int:
