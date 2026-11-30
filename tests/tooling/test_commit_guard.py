@@ -206,7 +206,7 @@ class Selection(Guard):
                 self.assertEqual(guard.targets(paths, self.repo / "tests" / "unit"), expected)
 
     def test_staged_docs_skip_the_tests_one_package_runs_its_own(self) -> None:
-        self.stage("docs/a.md", "README.md")
+        self.stage("docs/a.md", "CHANGELOG.md")
         self.assertIsNone(self.argv("git commit -m x"))
         self.stage("src/mailferret/query/a.py")
         self.assertEqual(self.argv("git commit -m x"), self.CMD + "tests/unit/query")
