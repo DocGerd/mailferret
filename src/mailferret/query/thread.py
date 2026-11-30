@@ -28,10 +28,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from imapclient.imapclient import literal  # type: ignore[import-untyped]
-
 from mailferret.imap import CommandRejected, LiteralItem, ReadOnlySession, ServerError
 from mailferret.limits import Limits
+from mailferret.query.criteria import any_header
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import FetchResult, batch_size, fetch_batched
@@ -143,19 +142,15 @@ def _ids(values: list[bytes] | None, limits: Limits, drops: _Drops) -> Iterator[
                 yield token.lower()
 
 
-def _any_header(terms: list[tuple[str, str]]) -> list[Any]:
-    """``OR HEADER a x OR HEADER b y HEADER c z``: flat, so no literal ends a group."""
-    out: list[Any] = []
-    for index, (name, value) in enumerate(terms):
-        if index < len(terms) - 1:
-            out.append("OR")
-        out.extend(["HEADER", name, literal(value.encode("ascii"))])
-    return out
-
-
 def _criteria(ids: list[str]) -> tuple[Any, ...]:
     return tuple(
-        _any_header([(n, i) for i in ids for n in ("Message-ID", "References", "In-Reply-To")])
+        any_header(
+            [
+                (name, value.encode("ascii"))
+                for value in ids
+                for name in ("Message-ID", "References", "In-Reply-To")
+            ]
+        )
     )
 
 

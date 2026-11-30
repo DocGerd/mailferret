@@ -8,6 +8,7 @@ and header names are fixed or validated.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from datetime import date, datetime
 from typing import Any, Final
@@ -80,13 +81,13 @@ def _day(value: date) -> date:
     return value.date() if isinstance(value, datetime) else value
 
 
-def _any_header(names: tuple[str, ...], fragment: bytes) -> list[Any]:
-    """``OR HEADER a x OR HEADER b x HEADER c x``: flat, so no literal ends a group."""
+def any_header(terms: Sequence[tuple[str, bytes]]) -> list[Any]:
+    """``OR HEADER a x OR HEADER b y HEADER c z``: flat, so no literal ends a group."""
     out: list[Any] = []
-    for index, name in enumerate(names):
-        if index < len(names) - 1:
+    for index, (name, value) in enumerate(terms):
+        if index < len(terms) - 1:
             out.append("OR")
-        out.extend(["HEADER", name, literal(fragment)])
+        out.extend(["HEADER", name, literal(value)])
     return out
 
 
@@ -98,7 +99,8 @@ def _prefilter(pattern: Pattern, rules: AliasRules, limits: Limits) -> list[Any]
         return []
     if len(fragment) > limits.max_query_chars:
         raise QueryError("limit_exceeded", "L-23")
-    return _any_header(rules.header_priority, fragment.encode("ascii"))
+    value = fragment.encode("ascii")
+    return any_header([(name, value) for name in rules.header_priority])
 
 
 def build_criteria(
