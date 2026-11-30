@@ -23,6 +23,7 @@ from mailferret.registration import (
     files,
     merge_server,
 )
+from tests.unit.registration.support import unprivileged
 
 ENTRY: dict[str, Any] = {
     "command": "/opt/x/uvx",
@@ -386,3 +387,62 @@ def test_windows_absolute_command_accepted(tmp_path: Path) -> None:
     entry = {"command": "C:\\Windows\\System32\\wsl.exe", "args": ["--exec", "/x"]}
     merge_server(cfg, "mailferret", entry)
     assert json.loads(cfg.read_text())["mcpServers"]["mailferret"] == entry
+
+
+def test_backup_names_exhausted_is_a_registration_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "c.json"
+    cfg.write_text("{}")
+    monkeypatch.setattr(files, "_BACKUP_ATTEMPTS", 2)
+    stamp = datetime(2030, 1, 1, tzinfo=UTC)
+    backup_file(cfg, now=stamp)
+    backup_file(cfg, now=stamp)
+    with pytest.raises(RegistrationError, match="no free backup name"):
+        backup_file(cfg, now=stamp)
+    assert len(_backups(cfg)) == 2
+
+
+def test_backup_of_a_directory_is_a_registration_error(tmp_path: Path) -> None:
+    folder = tmp_path / "c.json"
+    folder.mkdir()
+    with pytest.raises(RegistrationError, match="cannot back up"):
+        backup_file(folder)
+    assert _backups(folder) == []
+
+
+@unprivileged
+def test_backup_of_an_unreadable_file_is_a_registration_error(tmp_path: Path) -> None:
+    cfg = tmp_path / "c.json"
+    cfg.write_text("{}")
+    cfg.chmod(0)
+    with pytest.raises(RegistrationError, match="cannot back up"):
+        backup_file(cfg)
+    assert _backups(cfg) == []
+
+
+def test_a_failed_copy_leaves_no_partial_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "c.json"
+    cfg.write_text("{}")
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(files.shutil, "copyfileobj", boom)
+    with pytest.raises(RegistrationError, match="cannot back up"):
+        backup_file(cfg)
+    assert _backups(cfg) == []
+
+
+def test_a_deeply_nested_config_is_a_registration_error_and_stays_unchanged(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "c.json"
+    deep = "[" * 200_000
+    cfg.write_text(deep)
+    with pytest.raises(RegistrationError, match="not readable JSON"):
+        merge_server(cfg, "mailferret", ENTRY)
+    assert cfg.read_text() == deep
+    assert _backups(cfg) == []

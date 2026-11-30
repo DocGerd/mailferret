@@ -92,12 +92,19 @@ def install_constraints(target: Path) -> Path | None:
     text = packaged_constraints()
     if target.is_symlink():
         raise RegistrationError(f"{target.name} is a symlink; not writing it")
-    if not target.exists():
+    try:
+        present = target.exists()
+        if present and not target.is_file():
+            raise RegistrationError(f"{target.name} is not a regular file; not writing it")
+        current = target.read_text("utf-8") if present else None
+        before = target.stat() if present else None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RegistrationError(f"cannot read {target.name}: {type(exc).__name__}") from None
+    if before is None:
         atomic_write_text(target, text, mode=_PRIVATE_FILE, exclusive=True)
         return None
-    if target.read_text("utf-8") == text:
+    if current == text:
         return None
-    before = target.stat()
     backup = backup_file(target)
     atomic_write_text(target, text, mode=_PRIVATE_FILE, expect=before)
     return backup

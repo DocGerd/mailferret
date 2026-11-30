@@ -24,6 +24,7 @@ from tests.unit.registration.support import (
     script,
     services,
     tools_of,
+    unprivileged,
 )
 
 pytestmark = posix_only
@@ -238,4 +239,41 @@ def test_no_launcher_refuses_before_anything_is_written(tmp_path: Path) -> None:
     with pytest.raises(LaunchError):
         register_claude_code(s, scope="user")
     assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "claude.log").exists()
+
+
+def test_a_scope_file_that_is_a_directory_is_a_registration_error(tmp_path: Path) -> None:
+    claude = fake_claude(tmp_path)
+    (tmp_path / "home" / ".claude.json").mkdir()
+    with pytest.raises(RegistrationError, match="cannot back up"):
+        register_claude_code(_s(tmp_path, claude), scope="user")
+    assert not (tmp_path / "claude.log").exists()
+
+
+@unprivileged
+def test_an_unreadable_scope_file_is_a_registration_error(tmp_path: Path) -> None:
+    claude = fake_claude(tmp_path)
+    scope_file = tmp_path / "home" / ".claude.json"
+    scope_file.write_text("{}", encoding="utf-8")
+    scope_file.chmod(0)
+    try:
+        with pytest.raises(RegistrationError, match="cannot back up"):
+            register_claude_code(_s(tmp_path, claude), scope="user")
+    finally:
+        scope_file.chmod(0o600)
+    assert scope_file.read_text("utf-8") == "{}"
+    assert not (tmp_path / "claude.log").exists()
+
+
+@unprivileged
+def test_an_uninspectable_scope_file_is_a_registration_error(tmp_path: Path) -> None:
+    claude = fake_claude(tmp_path)
+    s = _s(tmp_path, claude)
+    (tmp_path / "home" / ".claude.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "home").chmod(0o600)
+    try:
+        with pytest.raises(RegistrationError, match="cannot inspect"):
+            register_claude_code(s, scope="user")
+    finally:
+        (tmp_path / "home").chmod(0o700)
     assert not (tmp_path / "claude.log").exists()

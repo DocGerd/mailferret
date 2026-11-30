@@ -3,7 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from mailferret.registration.plugin import PluginInstall, describe, detect_plugins
+from mailferret.registration.plugin import (
+    PluginInstall,
+    _from_list,
+    _from_record,
+    describe,
+    detect_plugins,
+)
 from tests.unit.registration.support import fake_claude, posix_only, services
 
 LISTED = json.dumps(
@@ -86,3 +92,19 @@ def test_ids_are_quoted_and_control_characters_masked() -> None:
     text = "\n".join(describe([nasty]))
     assert "\x1b" not in text
     assert "'mailferret@a b?[31m'" in text
+
+
+def test_a_deeply_nested_document_is_no_listing_and_no_record(tmp_path: Path) -> None:
+    deep = "[" * 200_000
+    assert _from_list(deep) is None
+    record = tmp_path / "installed_plugins.json"
+    record.write_text(deep, encoding="utf-8")
+    assert _from_record(record) == []
+
+
+@posix_only
+def test_a_deeply_nested_cli_listing_falls_back_to_the_record(tmp_path: Path) -> None:
+    s = services(tmp_path)
+    _record(s.home, {"plugins": {"mailferret@m": [{"scope": "user"}]}})
+    claude = fake_claude(tmp_path, plugins="[" * 200_000)
+    assert [i.id for i in detect_plugins(str(claude), s)] == ["mailferret@m"]

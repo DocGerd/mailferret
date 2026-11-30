@@ -84,7 +84,14 @@ def register_claude_code(
             shown,
         )
     scope_file = claude_code_scope_file(scope, s.home, s.cwd)
-    if scope_file.exists():
+    try:
+        scope_file.stat()
+        present = True
+    except FileNotFoundError:
+        present = False
+    except OSError as exc:
+        raise RegistrationError(f"cannot inspect {scope_file.name}: {type(exc).__name__}") from None
+    if present:
         out.append(f"Backup: {backup_file(scope_file)}")
     result = s.run(argv, s.cwd)
     if result.returncode != 0:

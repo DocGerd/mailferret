@@ -12,6 +12,9 @@ from mailferret.registration.runtime import Services
 
 VERSION = "9.9.9"
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX shell and modes")
+unprivileged = pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="modes do not bind root"
+)
 
 
 def script(path: Path, body: str) -> Path:
