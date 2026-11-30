@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Generate plugin/constraints.txt and check the plugin version set (A§9.4). Stdlib only.
+"""Generate the constraints files and check the plugin version set (A§9.4). Stdlib only.
 
   check     every mailferret pin under plugin/ equals plugin.json `version`, which is
             <= the pyproject version; plugin/.mcp.json args are the A§9.2 launch, with the
             `--python` range from the release's requires-python floor to its newest CI
             test-matrix minor + 1; plugin/constraints.txt equals the export of the lock
-  generate  write plugin/constraints.txt from that lock
+            src/mailferret/registration/constraints.txt (the wheel's copy) equals the export of the
+            working-tree lock
+  generate  write both constraints files
 
 The lock (with pyproject.toml and ci.yml) is the one at tag v<plugin version>. Pre-release (a full clone with no v* tag
 at all) the working-tree lock is used instead, and the marketplace must list no plugin.
@@ -92,6 +94,18 @@ def plugin_version(repo: Path) -> str:
 
 
 CI = ".github/workflows/ci.yml"
+# The wheel's own copy (A§9.4): always the export of the working-tree lock, not the plugin tag's.
+PACKAGED = "src/mailferret/registration/constraints.txt"
+
+
+def working_export(repo: Path) -> str:
+    try:
+        return export(
+            (repo / "pyproject.toml").read_text(encoding="utf-8"),
+            (repo / "uv.lock").read_text(encoding="utf-8"),
+        )
+    except OSError as exc:
+        raise CannotCheck(str(exc)) from exc
 
 
 def lock_source(repo: Path, version: str) -> tuple[str, str, str, str]:
@@ -232,6 +246,12 @@ def check(repo: Path) -> list[str]:
             f"plugin/constraints.txt differs from the export of the {label}; "
             "run scripts/plugin_versions.py generate"
         )
+    packaged = repo / PACKAGED
+    if (packaged.read_bytes() if packaged.is_file() else b"") != working_export(repo).encode():
+        errors.append(
+            f"{PACKAGED} differs from the export of the working-tree uv.lock; "
+            "run scripts/plugin_versions.py generate"
+        )
     print(f"lock source: {label}")
     return errors
 
@@ -241,6 +261,10 @@ def generate(repo: Path) -> None:
     out = repo / "plugin" / "constraints.txt"
     out.write_text(export(lock_pyproject, lock), encoding="utf-8", newline="\n")
     print(f"wrote {out.relative_to(repo).as_posix()} from the {label}")
+    packaged = repo / PACKAGED
+    packaged.parent.mkdir(parents=True, exist_ok=True)
+    packaged.write_text(working_export(repo), encoding="utf-8", newline="\n")
+    print(f"wrote {PACKAGED} from the working-tree uv.lock")
 
 
 def main(argv: list[str] | None = None) -> int:
