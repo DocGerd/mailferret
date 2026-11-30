@@ -8,7 +8,8 @@ import pytest
 
 from mailferret.registration import RegistrationError
 from mailferret.registration.claude_code import PluginPresentError, register_claude_code
-from mailferret.registration.launch import LaunchError
+from mailferret.registration.desktop import launcher_text, register_claude_desktop
+from mailferret.registration.launch import Launch, LaunchError, select_launch
 from mailferret.registration.runtime import Services
 from tests.unit.registration.support import VERSION, fake_claude, posix_only, services, tools_of
 
@@ -46,6 +47,27 @@ def test_backup_exists_before_claude_runs_and_entry_is_the_launch(tmp_path: Path
     constraints = tmp_path / "data" / f"constraints-{VERSION}.txt"
     assert entry["args"][entry["args"].index("--constraints") + 1] == str(constraints)
     assert constraints.is_file()
+
+
+def test_entry_argv_is_the_documented_launch_shared_with_desktop_and_the_script(
+    tmp_path: Path,
+) -> None:
+    claude = fake_claude(tmp_path)
+    s = _s(tmp_path, claude)
+    register_claude_code(s, scope="user")
+    entry = json.loads(_logged(tmp_path)[6])
+    argv = [entry["command"], *entry["args"]]
+    assert argv == select_launch(s, print_only=False).argv
+    assert entry["args"][:3] == ["--no-build", "--python", ">=3.13,<3.16"]
+    assert entry["args"][-4:] == ["--from", f"mailferret=={VERSION}", "mailferret", "serve"]
+    assert shlex.split(launcher_text(Launch(argv[0], tuple(argv[1:]))).splitlines()[1]) == [
+        "exec",
+        *argv,
+    ]
+    desktop = tmp_path / "desktop" / "claude_desktop_config.json"
+    register_claude_desktop(s, desktop_config=desktop)
+    server = json.loads(desktop.read_text("utf-8"))["mcpServers"]["mailferret"]
+    assert [server["command"], *server["args"]] == argv
 
 
 def test_project_scope_backs_up_the_project_file(tmp_path: Path) -> None:
