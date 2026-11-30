@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -48,7 +49,7 @@ def server(tls_material: TlsMaterial) -> Iterator[FakeImapServer]:
 
 
 def write_config(env: Env, server: FakeImapServer, extra: str = "", ca: Path | None = None) -> None:
-    ca_line = f'ca_file = "{ca}"\n' if ca else ""
+    ca_line = f"ca_file = {json.dumps(str(ca))}\n" if ca else ""
     env.config.write_text(
         "schema_version = 1\n[accounts.work]\n"
         f'host = "127.0.0.1"\nport = {server.port}\ntls = "implicit"\nlogin = "{LOGIN}"\n'
@@ -206,7 +207,7 @@ def test_ca_file_and_the_credential_argv_are_reported(env: Env, server: FakeImap
         server,
         extra=(
             'credential_backend = "command"\n'
-            f'[accounts.work.credential_command]\nget = ["{tool}", "show", "it"]\n'
+            f'[accounts.work.credential_command]\nget = [{json.dumps(str(tool))}, "show", "it"]\n'
         ),
         ca=env.config.parent / "ca.pem",
     )
@@ -229,7 +230,7 @@ def test_a_relative_credential_executable_fails(env: Env, server: FakeImapServer
     result = run(env)
     assert result.exit_code != 0
     assert "not an absolute path" in result.output
-    assert "`pass` recipe applies" in result.output
+    assert ("`pass` recipe applies" in result.output) == (os.name == "posix")
 
 
 def test_gpg_options_outside_the_allowlist_fail_without_echoing_them(
@@ -261,7 +262,7 @@ def test_a_command_backend_lookup_is_found_without_printing_the_secret(
         server,
         extra=(
             'credential_backend = "command"\n'
-            f'[accounts.work.credential_command]\nget = ["{tool}"]\n'
+            f"[accounts.work.credential_command]\nget = [{json.dumps(str(tool))}]\n"
         ),
         ca=tls_material.cert_file,
     )
@@ -377,6 +378,7 @@ def test_an_unenforced_memory_cap_is_reported(env: Env, monkeypatch: pytest.Monk
     assert "memory cap is not enforced" in run(env).output
 
 
+@posix_only
 def test_the_output_has_no_control_characters(env: Env) -> None:
     env.config.write_text("schema_version = 1\n", encoding="utf-8")
     nasty = env.config.parent / "bad\x1b[31mname"
