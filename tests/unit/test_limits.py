@@ -48,6 +48,7 @@ SECURITY_TABLE = {
     "L-31": {"max_header_addresses": 64},
     "L-32": {"max_response_line_bytes": 5 * MIB // 2},
     "L-37": {"max_thread_ids": 64},
+    "L-44": {"idle_timeout_seconds": 900},
 }
 FLOOR_TABLE = {"L-33": {"auth_pause_seconds": 300}}
 EXPECTED = {k: v for row in SECURITY_TABLE.values() for k, v in row.items()}
@@ -187,3 +188,13 @@ def test_the_documented_values_of_l41_are_pinned() -> None:
     assert limits.MAX_FOLDER_NAME_BYTES == 1024
     assert limits.MAX_REF_CHARS == 2048
     assert "max_folder_name_bytes" not in CEILINGS
+
+
+def test_the_idle_timeout_is_a_ceiling_that_config_may_lower() -> None:
+    assert Limits().idle_timeout_seconds == CEILINGS["idle_timeout_seconds"] == 900
+    base = '[accounts.a]\nhost = "imap.example.com"\ntls = "implicit"\nlogin = "user@example.com"\n'
+    lowered = parse(base + "[limits]\nidle_timeout_seconds = 1\n")
+    assert lowered.limits.resolve().idle_timeout_seconds == 1
+    for bad in (0, 901):
+        with pytest.raises(Exception, match="idle_timeout_seconds"):
+            parse(base + f"[limits]\nidle_timeout_seconds = {bad}\n")
