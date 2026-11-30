@@ -350,7 +350,7 @@ def scan_patch(report: Report, path: str, patch: bytes, prefix: str = "") -> Non
 def scan_changes(report: Report, *extra: str) -> None:
     for path in changed_paths(*extra):
         report.path(path)
-        scan_patch(report, path, git_bytes("diff", *DIFF_OPTS, *extra, "--", path))
+        scan_patch(report, path, git_bytes("--literal-pathspecs", "diff", *DIFF_OPTS, *extra, "--", path))
 
 
 def scan_commits(report: Report, rev_range: str) -> None:
@@ -377,7 +377,7 @@ def scan_commits(report: Report, rev_range: str) -> None:
             path = fields[i + step]
             i += 1 + step
             report.path(path, f"commit {sha[:12]}:")
-            patch = git_bytes("diff-tree", "-p", "--no-commit-id", *DIFF_OPTS, *trees, "--", path)
+            patch = git_bytes("--literal-pathspecs", "diff-tree", "-p", "--no-commit-id", *DIFF_OPTS, *trees, "--", path)
             scan_patch(report, path, patch, f"commit {sha[:12]}:")
 
 
@@ -390,11 +390,14 @@ def load_local_patterns() -> list[str]:
     return [p.strip().lower() for p in text.splitlines() if p.strip() and not p.lstrip().startswith("#")]
 
 
-def read_file(path: Path) -> bytes | None:
+def read_file(path: Path, strict: bool = False) -> bytes | None:
+    """File content, or None for a vanished or directory entry; `strict` makes those errors."""
     try:
         # A symlink's committed content is its target string; never follow it out of the tree.
         return os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
-    except (IsADirectoryError, FileNotFoundError):
+    except (IsADirectoryError, FileNotFoundError) as exc:
+        if strict:
+            raise ScanError(f"cannot scan {exc.__class__.__name__}") from None
         return None
 
 
@@ -421,7 +424,7 @@ def locate(name: str) -> tuple[str, str | None]:
 
 def scan_paths(report: Report, names: Iterable[str]) -> None:
     for name in names:
-        data = read_file(Path(name))
+        data = read_file(Path(name), strict=True)
         if data is not None:
             shown, rule_path = locate(name)
             report.file(shown, data, rule_path)
