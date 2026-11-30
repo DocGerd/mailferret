@@ -257,6 +257,16 @@ class Subdir(RepoCase):
                 self.assertEqual(self.scan(given).returncode, 3)
         self.assertEqual(self.scan("sub/y.txt", "nope.txt").returncode, 3)
 
+    def test_symlinked_directory_path(self) -> None:
+        self.write("sub/y.txt", "clean\n")
+        try:
+            (self.repo / "ld").symlink_to("sub", target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unsupported")
+        self.assertEqual(self.scan("ld/").returncode, 3)
+        self.assertEqual(self.scan("sub/").returncode, 3)
+        self.assertEqual(self.scan("ld").returncode, 0)  # a link is scanned as its target string
+
     def test_literal_pathspecs_for_odd_file_names(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
         names = [":x", "*.txt", ":(exclude)y", "[a].txt"]
