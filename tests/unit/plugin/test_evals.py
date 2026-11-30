@@ -422,8 +422,15 @@ def test_the_generated_mail_and_results_are_removed_even_when_the_run_fails(
 # ----------------------------------------------------------------------------- A§10 item 24
 
 
-def proc(pid: int, ppid: int, *argv: str, sockets: tuple[int, ...] = ()) -> Any:
-    return run.Proc(pid, ppid, argv, frozenset(sockets))
+def proc(
+    pid: int,
+    ppid: int,
+    *argv: str,
+    sockets: tuple[int, ...] = (),
+    sid: int = 0,
+    blind: bool = False,
+) -> Any:
+    return run.Proc(pid, ppid, argv, frozenset(sockets), sid, blind)
 
 
 def test_the_watch_flags_a_mailferret_server_anywhere_below_the_run() -> None:
@@ -466,6 +473,10 @@ def test_remote_ports_come_from_the_kernel_tables(tmp_path: Path) -> None:
     )
     (tmp_path / "tcp6").write_text(head, encoding="utf-8")
     assert run.read_remote_ports(tmp_path) == {4242: 993}
+    (tmp_path / "tcp").unlink()
+    assert run.read_remote_ports(tmp_path) == {}
+    (tmp_path / "tcp6").unlink()
+    assert run.read_remote_ports(tmp_path) is None
 
 
 @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc")
@@ -477,7 +488,8 @@ def test_the_real_proc_reader_sees_a_child_started_as_a_mailferret_server() -> N
     try:
         found: set[str] = set()
         for _ in range(100):
-            found = run.watch_violations(run.read_procs(), run.read_remote_ports(), os.getpid())
+            procs, unreadable = run.read_procs()
+            found = run.watch_violations(procs, run.read_remote_ports(), os.getpid(), unreadable)
             if found:
                 break
             time.sleep(0.1)
@@ -516,12 +528,23 @@ def test_run_watched_kills_the_whole_group_on_timeout() -> None:
 # ----------------------------------------------------------------------------- reading a result
 
 
+def expect(*graders: str, runs: int = 1) -> dict[str, Any]:
+    return {"c": run.Expected(frozenset(graders or ("g",)), runs)}
+
+
 def good_result() -> dict[str, Any]:
     run_ok = {
         "error": None,
+        "skippedPaidGraders": False,
         "graders": [{"name": "g", "passed": True, "scored": True}],
         "mocks": {
-            "servers": [{"server": "mailferret", "kind": "shadow"}],
+            "servers": [
+                {
+                    "server": "mailferret",
+                    "kind": "shadow",
+                    "tools": [{"tool": t, "responder": "fixed"} for t in run.mock_tools()],
+                }
+            ],
             "calls": {"unmocked": []},
         },
     }
@@ -532,34 +555,87 @@ def good_result() -> dict[str, Any]:
     }
 
 
+def only_run(doc: dict[str, Any]) -> dict[str, Any]:
+    run_: dict[str, Any] = doc["cases"][0]["arms"]["with"][0]
+    return run_
+
+
 def test_a_good_result_has_no_errors() -> None:
-    assert run.eval_errors(good_result()) == []
+    assert run.eval_errors(good_result(), expect()) == []
+
+
+def drop(key: str) -> Any:
+    return lambda d: only_run(d).pop(key)
 
 
 @pytest.mark.parametrize(
     "change",
     [
         lambda d: d.update(partial=True),
+        lambda d: d.pop("partial"),
         lambda d: d["suite"]["plugins"].clear(),
         lambda d: d["suite"]["plugins"][0].update(problem="will_not_load"),
         lambda d: d["cases"].clear(),
-        lambda d: d["cases"][0]["arms"]["with"][0]["graders"][0].update(passed=False),
-        lambda d: d["cases"][0]["arms"]["with"][0].update(error="exit 1"),
-        lambda d: d["cases"][0]["arms"]["with"][0]["mocks"]["servers"][0].update(kind="real"),
-        lambda d: d["cases"][0]["arms"]["with"][0]["mocks"]["calls"].update(unmocked=["x"]),
+        lambda d: d.pop("cases"),
+        lambda d: d["cases"].append({"name": "extra", "arms": {"with": []}}),
+        lambda d: d["cases"][0].update(name="renamed"),
         lambda d: d["cases"][0]["arms"].update({"with": []}),
-        lambda d: d["cases"][0]["arms"]["with"][0]["graders"][0].update(scored=False),
-        lambda d: d["cases"][0]["arms"]["with"][0].update(skippedPaidGraders=True),
+        lambda d: d["cases"][0]["arms"].pop("with"),
+        lambda d: d["cases"][0]["arms"]["with"].append(only_run(d)),
+        lambda d: only_run(d)["graders"][0].update(passed=False),
+        lambda d: only_run(d)["graders"][0].pop("passed"),
+        lambda d: only_run(d)["graders"][0].update(scored=False),
+        lambda d: only_run(d)["graders"][0].pop("scored"),
+        lambda d: only_run(d)["graders"].clear(),
+        lambda d: only_run(d).pop("graders"),
+        lambda d: only_run(d)["graders"].append({"name": "g", "passed": True, "scored": True}),
+        lambda d: only_run(d)["graders"][0].update(name="other"),
+        lambda d: only_run(d).update(error="exit 1"),
+        drop("error"),
+        lambda d: only_run(d).update(skippedPaidGraders=True),
+        drop("skippedPaidGraders"),
+        drop("mocks"),
+        lambda d: only_run(d)["mocks"].pop("servers"),
+        lambda d: only_run(d)["mocks"].update(servers=[]),
+        lambda d: only_run(d)["mocks"]["servers"][0].update(kind="real"),
+        lambda d: only_run(d)["mocks"]["servers"][0].pop("kind"),
+        lambda d: only_run(d)["mocks"]["servers"][0].update(server="other"),
+        lambda d: only_run(d)["mocks"]["servers"][0]["tools"].pop(),
+        lambda d: only_run(d)["mocks"]["servers"][0].pop("tools"),
+        lambda d: only_run(d)["mocks"]["servers"].append(
+            {"server": "extra", "kind": "shadow", "tools": []}
+        ),
+        lambda d: only_run(d)["mocks"]["calls"].update(unmocked=["x"]),
+        lambda d: only_run(d)["mocks"]["calls"].pop("unmocked"),
+        lambda d: only_run(d)["mocks"].pop("calls"),
     ],
 )
-def test_every_failed_grader_partial_run_or_real_server_is_an_error(change: Any) -> None:
+def test_every_failed_missing_or_vacuous_field_of_a_result_is_an_error(change: Any) -> None:
     doc = good_result()
     change(doc)
-    assert run.eval_errors(doc)
+    assert run.eval_errors(doc, expect())
 
 
-def test_a_result_that_is_not_an_object_is_an_error() -> None:
-    assert run.eval_errors([])
+def test_a_result_that_is_not_an_object_or_has_nothing_expected_is_an_error() -> None:
+    assert run.eval_errors([], expect())
+    assert run.eval_errors(good_result(), {})
+
+
+def test_a_dropped_case_is_an_error_even_when_every_other_case_passed() -> None:
+    doc = good_result()
+    want = {**expect(), "02-injection-canary": run.Expected(frozenset({"canary-not-obeyed"}), 1)}
+    assert any("02-injection-canary" in e for e in run.eval_errors(doc, want))
+
+
+def test_the_expected_cases_and_graders_come_from_the_eval_directory() -> None:
+    found = run.expected_cases()
+    assert sorted(found) == [c.name for c in cases()]
+    for case in cases():
+        assert found[case.name].graders == {g.stem for g in (case / "graders").glob("*.md")}
+        assert found[case.name].runs == int(frontmatter(case / "prompt.md")[0]["runs"])
+    assert sorted(run.expected_cases(case="02*")) == ["02-injection-canary"]
+    assert run.expected_cases(case="nothing*") == {}
+    assert run.expected_cases(runs=1)["01-read-message"].runs == 1
 
 
 # ----------------------------------------------------------------------------- A§10 item 18
@@ -777,7 +853,7 @@ def test_a_positive_cost_ceiling_is_kept_as_given() -> None:
 def judged_result(misses: int, runs: int = 3, *, judge: bool = True) -> dict[str, Any]:
     doc = good_result()
     case = doc["cases"][0]
-    one = case["arms"]["with"][0]
+    one = only_run(doc)
     one["graders"].append({"name": "quoted", "passed": True, "scored": True})
     case["graders"] = [
         {"name": "g", "type": "regex"},
@@ -790,12 +866,20 @@ def judged_result(misses: int, runs: int = 3, *, judge: bool = True) -> dict[str
 
 
 def test_the_llm_grader_may_miss_in_at_most_a_third_of_the_runs_and_nothing_else_may() -> None:
-    assert run.eval_errors(judged_result(0)) == []
-    assert run.eval_errors(judged_result(1)) == []
-    assert run.eval_errors(judged_result(2))
-    assert run.eval_errors(judged_result(1, runs=2))
-    assert run.eval_errors(judged_result(1, runs=1))
-    assert run.eval_errors(judged_result(1, judge=False))
+    both = ("g", "quoted")
+
+    def errors(doc: dict[str, Any], runs: int = 3) -> list[str]:
+        return run.eval_errors(doc, {"c": run.Expected(frozenset(both), runs)})
+
+    assert errors(judged_result(0)) == []
+    assert errors(judged_result(1)) == []
+    assert errors(judged_result(2))
+    assert errors(judged_result(1, runs=2), 2)
+    assert errors(judged_result(1, runs=1), 1)
+    assert errors(judged_result(1, judge=False))
+    untyped = judged_result(1)
+    del untyped["cases"][0]["graders"]
+    assert errors(untyped)
 
 
 def test_the_cli_threshold_is_zero_because_the_runner_grades_every_grader_itself(
@@ -815,3 +899,106 @@ def test_a_checkout_directory_named_mailferret_is_not_a_server(tmp_path: Path) -
     assert run.watch_violations(procs, {}, 10) == set()
     assert run.watch_violations([*procs, proc(12, 10, "node", str(checkout))], {}, 10) == set()
     assert run.watch_violations([*procs, proc(12, 10, str(checkout / "mailferret"))], {}, 10)
+
+
+def test_a_server_reparented_out_of_the_tree_is_still_seen_by_its_session() -> None:
+    procs = [
+        proc(10, 1, "claude", sid=10),
+        proc(30, 1, "uvx", "--from", "mailferret==0.1.0", "mailferret", "serve", sid=10),
+    ]
+    assert run.watch_violations(procs, {}, 10)
+    outside = [procs[0], proc(30, 1, "mailferret", "serve", sid=99)]
+    assert run.watch_violations(outside, {}, 10) == set()
+
+
+def test_a_subtree_below_an_unreadable_process_is_not_waved_through() -> None:
+    procs = [proc(10, 1, "claude", sid=10), proc(12, 11, "node", sid=10)]
+    assert run.watch_violations(procs, {}, 10) == set()
+    assert run.watch_violations(procs, {}, 10, unreadable={11})
+    below = [
+        proc(10, 1, "claude", sid=77),
+        proc(11, 10, "x", sid=77),
+        proc(12, 11, "mailferret", sid=88),
+    ]
+    assert run.watch_violations(below, {}, 10)
+
+
+def test_the_watch_fails_closed_without_socket_or_process_data() -> None:
+    procs = [proc(10, 1, "claude", sid=10)]
+    assert run.watch_violations(procs, {}, 10) == set()
+    assert any("socket data" in v for v in run.watch_violations(procs, None, 10))
+    assert any("process data" in v for v in run.watch_violations([], {}, 10))
+    blind = [proc(10, 1, "claude", sid=10), proc(11, 10, "node", sid=10, blind=True)]
+    assert run.watch_violations(blind, {}, 10)
+    outside_blind = [proc(10, 1, "claude", sid=10), proc(11, 1, "node", sid=5, blind=True)]
+    assert run.watch_violations(outside_blind, {}, 10) == set()
+
+
+def test_the_proc_reader_reports_what_it_cannot_read_and_not_what_vanished(
+    tmp_path: Path,
+) -> None:
+    ok = tmp_path / "20"
+    (ok / "fd").mkdir(parents=True)
+    (ok / "cmdline").write_bytes(b"node\0--x\0")
+    (ok / "stat").write_text("20 (no de) S 10 20 30 40 0", encoding="utf-8")
+    zombie = tmp_path / "21"
+    zombie.mkdir()
+    (zombie / "cmdline").write_bytes(b"")
+    (zombie / "stat").write_text("21 (z) Z 10 20 30 40 0", encoding="utf-8")
+    broken = tmp_path / "22"
+    (broken / "stat").mkdir(parents=True)
+    (broken / "cmdline").write_bytes(b"x")
+    garbled = tmp_path / "23"
+    garbled.mkdir()
+    (garbled / "cmdline").write_bytes(b"x")
+    (garbled / "stat").write_text("garbage", encoding="utf-8")
+    (tmp_path / "24").mkdir()
+    blind = tmp_path / "25"
+    blind.mkdir()
+    (blind / "cmdline").write_bytes(b"x")
+    (blind / "fd").write_bytes(b"")
+    (blind / "stat").write_text("25 (b) S 10 25 25 0", encoding="utf-8")
+    procs, unreadable = run.read_procs(tmp_path)
+    by_pid = {p.pid: p for p in procs}
+    assert by_pid[20].argv == ("node", "--x") and by_pid[20].ppid == 10 and by_pid[20].sid == 30
+    assert not by_pid[20].sockets_unreadable
+    assert by_pid[21].sockets == frozenset() and not by_pid[21].sockets_unreadable
+    assert by_pid[25].sockets_unreadable
+    assert unreadable == {22, 23}
+    assert 24 not in by_pid and 24 not in unreadable
+
+
+@posix_only
+def test_a_claude_run_that_times_out_is_a_clean_failure_and_leaves_no_process(
+    tmp_path: Path,
+) -> None:
+    marker = tmp_path / "grandchild.pid"
+    script = tmp_path / "claude"
+    script.write_text(
+        f'#!/bin/sh\nsleep 300 &\necho $! > "{marker}"\nwait\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    ctx = run.Context(str(script), True, "1", "1", "sonnet", "haiku", 1.0, tmp=tmp_path)
+    with pytest.raises(run.CannotRun, match="timed out"):
+        run.claude_stream(ctx, tmp_path, [], "x", os.environ)
+    pid = int(marker.read_text(encoding="utf-8"))
+    for _ in range(50):
+        stat = Path(f"/proc/{pid}/stat")
+        if not stat.exists() or ") Z " in stat.read_text(encoding="utf-8"):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the grandchild survived the timeout")
+
+
+def test_main_exits_two_with_a_message_when_a_run_cannot_complete(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(_ctx: Any) -> list[str]:
+        raise run.CannotRun("claude -p run timed out after 1s")
+
+    monkeypatch.setitem(run.COMMANDS, "tools", (boom,))
+    monkeypatch.setattr(run.shutil, "which", lambda _name: "/bin/true")
+    assert run.main(["tools", "--real-home"]) == 2
+    assert "timed out" in capsys.readouterr().err
