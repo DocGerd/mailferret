@@ -148,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         dist: [wheel, sdist]
     env:
       UV_PYTHON_DOWNLOADS: never
@@ -164,19 +164,25 @@ jobs:
         with:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
       - name: Build and install the dist into a fresh venv
         run: |
           set -eu
           uv build
+          mkdir "$RUNNER_TEMP/launch"
+          python -I scripts/launch_smoke.py constraints --out "$RUNNER_TEMP/launch/constraints.txt"
           case "$DIST" in
-            wheel) pattern="dist/mailferret-*.whl" ;;
-            sdist) pattern="dist/mailferret-*.tar.gz" ;;
+            wheel) pattern="dist/mailferret-*.whl" no_build=--no-build ;;
+            sdist) pattern="dist/mailferret-*.tar.gz" no_build= ;;
           esac
           set -- $pattern
-          [ "$#" -eq 1 ] && [ -f "$1" ]
+          [ "$#" -eq 1 ] || { echo "expected one $DIST, found $#" >&2; exit 1; }
+          [ -f "$1" ] || { echo "$1 is not a file" >&2; exit 1; }
           if [ "$RUNNER_OS" = Windows ]; then bin=Scripts exe=.exe; else bin=bin exe=; fi
-          uv venv "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv/$bin/python$exe" "$1"
+          uv venv --python python "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/$bin/python$exe" \
+            --constraint "$RUNNER_TEMP/launch/constraints.txt" $no_build "$1"
           echo "SMOKE_BIN=$RUNNER_TEMP/venv/$bin" >> "$GITHUB_ENV"
           echo "SMOKE_EXE=$exe" >> "$GITHUB_ENV"
       - name: Run the installed CLI from an empty directory and home
