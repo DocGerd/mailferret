@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import importlib.util
+import io
+import os
 import unittest
 import zlib
+from unittest import mock
 
-from .support import AT, EMAIL, HOME, SCANNER, RepoCase, git
+from .support import AT, EMAIL, ENV, HOME, SCANNER, RepoCase, git
 
 spec = importlib.util.spec_from_file_location("pii_check", SCANNER)
 assert spec and spec.loader
@@ -162,6 +167,139 @@ class Diffs(RepoCase):
         self.assertIn("author-email", res.stderr)
         self.assertNotIn("committer-email", res.stderr)
         self.assert_clean_output(res)
+
+
+BRAND = "exam" + "plesoft"
+NEAR = "oth" + "ersoft"
+COPY = "\u00a9 2026 Jane" + " Roe"
+SIGN = "\u00a9 2026 Jane" + " Doe"
+OK = "docs/brand/a.svg"
+TABLES = {
+    "TOKEN_KINDS": {
+        "brand": (pii.TOKEN_KINDS["brand"][0], frozenset({pii.digest(BRAND)})),
+        "copyright": (pii.TOKEN_KINDS["copyright"][0], frozenset({pii.digest(COPY)})),
+    },
+    "PATH_RULES": {
+        OK: (frozenset({"brand"}), None),
+        "docs/brand/r.md": (frozenset({"brand", "copyright"}), None),
+        "README.md": (frozenset({"brand"}), "docs/brand/a.svg"),
+    },
+}
+
+
+class Digests(unittest.TestCase):
+    def test_normalisation_and_shipped_table(self) -> None:
+        self.assertEqual(pii.digest("  Foo \t BAR\n"), hashlib.sha256(b"foo bar").hexdigest())
+        self.assertEqual(
+            set(pii.PATH_RULES),
+            {"docs/brand/banner.svg", "docs/brand/social-card.svg", "README.md", "docs/brand/identity-rationale.md"},
+        )
+        self.assertEqual(pii.PATH_RULES["README.md"], (frozenset({"brand"}), "docs/brand/banner.svg"))
+        self.assertEqual(pii.PATH_RULES["docs/brand/identity-rationale.md"][0], {"brand", "copyright"})
+        self.assertEqual({k: len(v[1]) for k, v in pii.TOKEN_KINDS.items()}, {"brand": 1, "copyright": 1})
+
+    def test_no_rule_leaves_scan_line_unchanged(self) -> None:
+        line = f"see {EMAIL}"
+        self.assertEqual(list(pii.scan_line(line, [])), list(pii.scan_line(line, [], False, "x.md")))
+        with mock.patch.multiple(pii, **TABLES):
+            self.assertEqual(pii.excuse("x.md", BRAND), BRAND)
+            self.assertEqual(pii.excuse(None, BRAND), BRAND)
+
+
+class Allow(RepoCase):
+    """Synthetic tokens and tables; the scanner runs in-process so the tables can be patched."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()
+        self.write(patterns, f"{BRAND}\n{NEAR}\nJane Roe\nJane Doe\nother-word\n", root=self.repo)
+
+    def run_scan(self, *args: str) -> tuple[int, str]:
+        err = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, ENV, clear=True),
+            contextlib.chdir(self.repo),
+            mock.patch.multiple(pii, **TABLES),
+            contextlib.redirect_stderr(err),
+        ):
+            code = pii.main(list(args))
+        return code, err.getvalue()
+
+    def commit(self, rel: str, content: str) -> None:
+        self.write(rel, content)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", f"add {rel}")
+
+    def test_allowed_in_full_tree_staged_and_commits(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        self.write(OK, f"<title>{BRAND}</title>\n")
+        self.write("docs/brand/r.md", f"{COPY}. Made by {BRAND}.\n")
+        git(self.repo, "add", "-A")
+        self.assertEqual(self.run_scan("--staged"), (0, ""))
+        git(self.repo, "commit", "-q", "-m", "brand files")
+        self.assertEqual(self.run_scan(), (0, ""))
+        self.assertEqual(self.run_scan("--commits", f"{base}..HEAD"), (0, ""))
+        self.assertEqual(self.run_scan(OK, "docs/brand/r.md"), (0, ""))
+
+    def test_allowed_in_untracked_and_force_added(self) -> None:
+        self.write(OK, f"{BRAND}\n")
+        self.assertEqual(self.run_scan("--include-untracked"), (0, ""))
+        self.assertEqual(self.run_scan("--force-added", "docs"), (0, ""))
+
+    def test_same_token_elsewhere_is_flagged(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        self.write("docs/other.svg", f"{BRAND}\n")
+        git(self.repo, "add", "-A")
+        self.assertIn("docs/other.svg:1: local-pattern", self.run_scan("--staged")[1])
+        git(self.repo, "commit", "-q", "-m", "other")
+        self.assertIn("docs/other.svg:1: local-pattern", self.run_scan()[1])
+        self.assertIn(":docs/other.svg:1: local-pattern", self.run_scan("--commits", f"{base}..HEAD")[1])
+
+    def test_other_pattern_or_secret_on_the_same_line_is_flagged(self) -> None:
+        self.write(OK, f"{BRAND} other-word\n{BRAND} {EMAIL}\n{BRAND}\n")
+        code, err = self.run_scan(OK)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{OK}:1: local-pattern", err)
+        self.assertIn(f"{OK}:2: email-address", err)
+        self.assertNotIn(f"{OK}:3:", err)
+
+    def test_required_substring_rule(self) -> None:
+        self.write("README.md", f"![{BRAND}]({OK})\nplain {BRAND} line\n")
+        code, err = self.run_scan("README.md")
+        self.assertEqual(code, 1)
+        self.assertNotIn("README.md:1:", err)
+        self.assertIn("README.md:2: local-pattern", err)
+
+    def test_wrong_kind_is_not_excused(self) -> None:
+        self.write(OK, f"{COPY}\n")
+        self.assertIn(f"{OK}:1: local-pattern", self.run_scan(OK)[1])
+        self.write("docs/brand/r.md", f"{BRAND} {SIGN}\n")
+        self.assertIn("docs/brand/r.md:1: local-pattern", self.run_scan("docs/brand/r.md")[1])
+
+    def test_non_exact_paths_get_no_allow(self) -> None:
+        path = self.write(OK, f"{BRAND}\n")
+        for given in (f"./{OK}", str(path), "docs/brand/../brand/a.svg"):
+            with self.subTest(path=given):
+                self.assertEqual(self.run_scan(given)[0], 1)
+
+    def test_near_miss_is_flagged(self) -> None:
+        self.write(OK, f"{NEAR}\n{BRAND}s\n")
+        code, err = self.run_scan(OK)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{OK}:1: local-pattern", err)
+        self.assertIn(f"{OK}:2: local-pattern", err)
+
+    def test_commit_message_and_file_name_are_never_excused(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        self.write(OK, "clean\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", f"feat: {BRAND}")
+        self.assertIn(" message:1: local-pattern", self.run_scan("--commits", f"{base}..HEAD")[1])
+        msg = self.write("msg.txt", f"{BRAND}\n", root=self.tmp)
+        self.assertIn("commit message #1:1: local-pattern", self.run_scan("--message-file", str(msg))[1])
+        named = f"docs/brand/{BRAND}.svg"
+        self.write(named, "clean\n")
+        self.assertIn("<path redacted #1>:0: local-pattern", self.run_scan(named)[1])
 
 
 if __name__ == "__main__":
