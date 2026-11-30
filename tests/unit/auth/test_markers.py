@@ -250,6 +250,21 @@ def test_a_planted_fifo_neither_hangs_nor_unblocks(tmp_path: Path, kind: str) ->
     assert AuthMarkers(data).blocked(key_for()) == "rejected"
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+def test_a_fifo_that_reads_as_a_released_attempt_still_blocks(tmp_path: Path) -> None:
+    """Only the regular-file check refuses it: its content alone would say the account is free."""
+    data = tmp_path / "data"
+    data.mkdir()
+    path = attempt_path(data, key_for(), 1)
+    os.mkfifo(path)
+    fd = os.open(path, os.O_RDWR)
+    try:
+        os.write(fd, _stamp(ended=True))
+        assert AuthMarkers(data).blocked(key_for()) == "rejected"
+    finally:
+        os.close(fd)
+
+
 def test_clear_removes_both_kinds(tmp_path: Path) -> None:
     data = tmp_path / "data"
     markers = AuthMarkers(data)
