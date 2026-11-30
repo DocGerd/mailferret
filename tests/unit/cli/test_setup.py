@@ -407,3 +407,12 @@ def test_windows_splitting_fails_closed_on_ambiguous_quotes(text: str) -> None:
 
 def test_posix_splitting_still_unquotes() -> None:
     assert setup_cli.split_command("'/a b/t' -x", posix=True) == ["/a b/t", "-x"]
+
+
+def test_stdin_is_refused_on_a_terminal(env: Env, server: FakeImapServer, tty: Tty) -> None:
+    tty(True)
+    result = env.run(*_manual(server, "--stdin"), input=PASSWORD + "\n")
+    assert result.exit_code != 0
+    assert "hidden prompt" in result.output
+    assert server.connections == 0
+    _unwritten(env)
