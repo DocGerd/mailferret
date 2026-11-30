@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from .support import EMAIL, ENV, GUARD, HOME, RepoCase, git, run
+from .test_githooks import FULL, SELECTION
 
 ENV_LINE = "IMAP_PASS" + "WORD=" + "s3cr3t" + "Value9"
 
@@ -165,3 +166,64 @@ class Guard(RepoCase):
         self.assertEqual(self.guard("", raw='{"tool_input": "ls"'), 0)
         bad_cwd = json.dumps({"tool_input": {"command": "git merge feature"}, "cwd": "/tmp/\u0000x"})
         self.assertEqual(self.guard("", raw=bad_cwd), 2)
+
+
+class Selection(Guard):
+    """Which tests the guard runs; the same policy as .githooks/hooks.py, judged on what the command will commit."""
+
+    CMD = "run pytest -q -x -n auto --maxprocesses=4 "
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("pyproject.toml", "")
+        for pkg in ("query", "auth"):
+            self.write(f"tests/unit/{pkg}/test_a.py", "")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "tests")
+
+    def argv(self, command: str) -> str | None:
+        stub, out = self.uv_stub()
+        argv = self.tmp / "uv-argv"
+        argv.unlink(missing_ok=True)
+        env = {"PATH": f"{stub.parent}{os.pathsep}{ENV['PATH']}", "UV_ENV_OUT": str(out), "UV_ARGV_OUT": str(argv)}
+        res = self.guard_run(command, env=env, mode="tests")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return argv.read_text().strip() if argv.exists() else None
+
+    def stage(self, *paths: str) -> None:
+        for rel in paths:
+            self.write(rel, "x\n")
+        git(self.repo, "add", "--", *paths)
+
+    def test_selection_table_matches_the_githooks_one(self) -> None:
+        spec = importlib.util.spec_from_file_location("mf_guard_selection", GUARD)
+        assert spec and spec.loader
+        guard = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = guard
+        spec.loader.exec_module(guard)
+        for paths, expected in SELECTION:
+            with self.subTest(paths=paths):
+                self.assertEqual(guard.targets(paths, self.repo / "tests" / "unit"), expected)
+
+    def test_staged_docs_skip_the_tests_one_package_runs_its_own(self) -> None:
+        self.stage("docs/a.md", "README.md")
+        self.assertIsNone(self.argv("git commit -m x"))
+        self.stage("src/mailferret/query/a.py")
+        self.assertEqual(self.argv("git commit -m x"), self.CMD + "tests/unit/query")
+
+    def test_nothing_staged_runs_everything(self) -> None:
+        self.assertEqual(self.argv("git commit -m x"), self.CMD + FULL[0])
+
+    def test_unstaged_changes_count_when_the_command_commits_them(self) -> None:
+        self.stage("docs/a.md")
+        self.write("src/mailferret/limits.py", "x\n")
+        self.assertIsNone(self.argv("git commit -m x"))  # the unstaged file is not committed
+        self.assertEqual(self.argv("git commit -am x"), self.CMD + FULL[0])
+        self.assertEqual(self.argv("git add -A && git commit -m x"), self.CMD + FULL[0])
+
+    def test_unseen_content_runs_everything(self) -> None:
+        self.stage("docs/a.md")
+        for command in ("git rm -q README.md && git commit -m x", "git mv README.md docs/r.md && git commit -m x",
+                        "git merge feature", "c=commit; git $c -m x", "git add -f docs/b.md && git commit -m x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.argv(command), self.CMD + FULL[0])
