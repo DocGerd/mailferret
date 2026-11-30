@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import logging
 import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -14,6 +17,7 @@ from mcp import Client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 
+from mailferret import logging as mflog
 from mailferret.config import Account, Config
 from mailferret.credentials import EntryKey, Secret
 from mailferret.credentials.memory import MemoryBackend
@@ -25,6 +29,7 @@ from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail, co
 from tests.integration.test_thread_attachments import (
     MESSAGES as THREAD_MESSAGES,
 )
+from tests.unit.server.test_wire import _captured
 
 ALICE = "alice@example.com"
 BOB = "bob@example.com"
@@ -253,3 +258,43 @@ def test_no_mutation(served: Any, seeded: Greenmail) -> None:
 
     after = {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
     assert after == before
+
+
+SPECIAL = 'pw"q\\z-CANARY-3d9e'  # pii-check: ignore
+
+
+@pytest.fixture
+def _reset_logging() -> Iterator[None]:
+    mflog.clear_secrets()
+    yield
+    mflog.clear_secrets()
+    logging.getLogger("mailferret").handlers.clear()
+    mflog._handler = None
+
+
+@pytest.mark.parametrize("secret", [ACCOUNTS[ALICE], SPECIAL])
+@pytest.mark.usefixtures("_reset_logging")
+def test_login_redaction(served: Any, capfd: pytest.CaptureFixture[str], secret: str) -> None:
+    """T-03, LOGIN leg: the accepted and the rejected login at DEBUG.
+
+    GreenMail's users are fixed, so the secret holding `"` and `\\` is rejected; the AUTHENTICATE
+    PLAIN leg is on the fake server.
+    """
+    alice: Served = served({"alice": secret})
+    mflog.configure_logging(logging.DEBUG)
+    with _captured() as seen:
+        result = alice.call("list_folders")
+    assert result.is_error == (secret == SPECIAL)
+    if result.is_error:
+        assert str(result.content[0].text).startswith("[auth_failed] ")  # type: ignore[union-attr]
+        assert any(m.startswith("tool_auth_failed") for m in seen.messages)
+    quoted = secret.replace("\\", "\\\\").replace('"', '\\"')
+    blob = base64.b64encode(f"\0{ALICE}\0{secret}".encode()).decode()
+    assert (quoted != secret) == (secret == SPECIAL)
+    captured = capfd.readouterr()
+    shown = json.dumps([c.model_dump() for c in result.content]) + json.dumps(
+        result.structured_content
+    )
+    for text in (shown, captured.out, captured.err, " ".join(seen.messages)):
+        for form in (secret, quoted, blob):
+            assert form not in text
