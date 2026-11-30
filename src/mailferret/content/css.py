@@ -1719,8 +1719,10 @@ def _expand(value: str, scope: Scope) -> str | None:
         return None
     pieces: list[str] = []
     position = 0
+    size = 0  # characters of the result so far, counted so that L-34 stops before the join
     while (found := _var_at(value, position)) >= 0:
         pieces.append(value[position:found])
+        size += found - position
         arguments, position = _arguments(value, found + 4)
         name = arguments[0].strip()
         if not _PLAIN_NAME.fullmatch(name):
@@ -1732,17 +1734,16 @@ def _expand(value: str, scope: Scope) -> str | None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
         elif declared.strip() in _RESET_KEYWORDS:
             return None
-        if (
-            declared is None
-            or len(declared) > MAX_VAR_VALUE_CHARS
-            or "var(" in declared
-            or "env(" in declared
-        ):
+        if declared is None:
+            return None
+        size += len(declared)
+        if size > MAX_VAR_VALUE_CHARS or "var(" in declared or "env(" in declared:
             return None
         pieces.append(declared)
+    if size + len(value) - position > MAX_VAR_VALUE_CHARS:
+        return None
     pieces.append(value[position:])
-    result = "".join(pieces)
-    return result if len(result) <= MAX_VAR_VALUE_CHARS else None
+    return "".join(pieces)
 
 
 def custom_properties(declarations: Declarations) -> tuple[dict[str, str], dict[str, str]]:

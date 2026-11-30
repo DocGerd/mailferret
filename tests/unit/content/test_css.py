@@ -1497,6 +1497,36 @@ def test_a_value_fallback_or_result_is_limited_in_length() -> None:
     assert _tiny_in("font-size:var(--z, " + edge + "a)", {}) is Flag.ON
 
 
+def test_the_resolved_value_is_limited_as_a_whole() -> None:
+    half, over = "a" * (MAX_VAR_VALUE_CHARS // 2), "a" * (MAX_VAR_VALUE_CHARS // 2 + 1)
+    pair = {"--a": half, "--b": half}
+    assert _tiny_in("font-size:var(--a)var(--b)", pair) is Flag.INHERIT
+    assert _tiny_in("font-size:var(--a)var(--b)", {"--a": half, "--b": over}) is Flag.ON
+    assert _tiny_in("font-size:var(--a)var(--z, " + over + ")", {"--a": half}) is Flag.ON
+    head = half[:-1] + "."
+    assert _tiny_in("font-size:" + head + "var(--a)", {"--a": half}) is Flag.INHERIT
+    assert _tiny_in("font-size:" + head + "var(--a)", {"--a": over}) is Flag.ON
+    assert _tiny_in("font-size:" + "a" * MAX_VAR_VALUE_CHARS + ".var(--a)", {"--a": "1"}) is Flag.ON
+    assert _tiny_in("font-size:var(--a)" + half, {"--a": half}) is Flag.INHERIT
+    assert _tiny_in("font-size:var(--a)" + over, {"--a": half}) is Flag.ON
+    assert _tiny_in("font-size:var(--a)" + "a" * MAX_VAR_VALUE_CHARS, {"--a": "1"}) is Flag.ON
+
+
+def test_an_oversize_value_ends_the_resolution_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[str] = []
+    read = Scope.get
+
+    def counting(self: Scope, name: str) -> str | None:
+        reads.append(name)
+        return read(self, name)
+
+    monkeypatch.setattr(Scope, "get", counting)
+    scope = _scope({"--a": "a" * (MAX_VAR_VALUE_CHARS + 1)})
+    declaration = parse_declarations("font-size:" + "var(--a)" * 50)[0]
+    assert evaluate(declaration, scope).tiny is Flag.ON
+    assert reads == ["--a"]
+
+
 def test_the_characters_scanned_per_part_are_limited() -> None:
     scope = Scope.root().child({"--a": "13px"})
     declaration = parse_declarations("font-size:var(--a)")[0]
