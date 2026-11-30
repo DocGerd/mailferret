@@ -173,3 +173,11 @@ def test_limits_imports_no_mailferret_module() -> None:
             assert node.module is None or not node.module.startswith("mailferret")
         elif isinstance(node, ast.Import):
             assert all(not a.name.startswith("mailferret") for a in node.names)
+
+
+def test_the_documented_values_of_l33_and_l34_to_l36_are_pinned() -> None:
+    assert FLOORS["auth_pause_seconds"] == 300
+    assert FLOOR_BOUND == 24 * 60 * 60
+    assert limits.MAX_VAR_VALUE_CHARS == 256
+    assert limits.MAX_VAR_SCAN_CHARS == MIB
+    assert limits.MAX_VAR_CUSTOM_PROPERTIES == 4096
