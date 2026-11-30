@@ -4,7 +4,8 @@
   check     every mailferret pin under plugin/ equals plugin.json `version`, which is
             <= the pyproject version; plugin/.mcp.json args are the A§9.2 launch, with the
             `--python` range from the release's requires-python floor to its newest CI
-            test-matrix minor + 1; plugin/constraints.txt equals the export of the lock
+            test-matrix minor + 1, as does every other `--python` launch string under plugin/;
+            plugin/constraints.txt equals the export of the lock
             src/mailferret/registration/constraints.txt (the wheel's copy) equals the export of the
             working-tree lock
   generate  write both constraints files; `--version X.Y.Z` first retargets plugin.json, every
@@ -206,6 +207,10 @@ def ci_oses(text: str) -> list[str]:
 
 
 OS_FAMILIES = ("ubuntu", "windows", "macos")
+# Only a `--python` followed by whitespace and a quote or `>=` is a launch string; prose that
+# merely names the flag is not inspected. Any such range but the expected one fails closed.
+PYTHON_RANGE = re.compile(r"--python[ \t]+(?:\"([^\"\n]*)\"|'([^'\n]*)'|(>=[^\s\"'`)]*))")
+PYTHON_ARG = re.compile(r'(--python[ \t]+"?)>=3\.[0-9]+,<3\.[0-9]+')
 
 
 def launch_args(version: str, lo: int, cap: int) -> list[str]:
@@ -231,6 +236,27 @@ def requires_floor(pyproject: str) -> int:
     return int(m[1])
 
 
+def python_range_errors(plugin: Path, expected: str) -> list[str]:
+    """One error per file under plugin/ (bar .mcp.json, checked as JSON) whose launch strings
+    carry a `--python` range other than `expected`, double-quoted or bare."""
+    errors = []
+    for path in sorted(p for p in plugin.rglob("*") if p.is_file() and p.name != ".mcp.json"):
+        rel = path.relative_to(plugin.parent).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CannotCheck(f"{rel}: unreadable ({exc})") from exc
+        bad = []
+        for m in PYTHON_RANGE.finditer(text):
+            value = m[1] if m[1] is not None else m[2] if m[2] is not None else m[3]
+            if m[2] is not None or value != expected:
+                bad.append(m[2] if m[2] is not None else value)
+        if bad:
+            shown = ", ".join(dict.fromkeys(repr(v) for v in bad))
+            errors.append(f"{rel}: --python range {shown} != {expected}")
+    return errors
+
+
 def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str]:
     lo, minors = requires_floor(pyproject), ci_minors(ci)
     errors = []
@@ -247,7 +273,7 @@ def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str
     actual = servers.get("mailferret") if isinstance(servers, dict) else None
     if actual != expected:
         errors.append(f"plugin/.mcp.json: launch {json.dumps(actual)} != {json.dumps(expected)}")
-    return errors
+    return errors + python_range_errors(repo / "plugin", f">=3.{lo},<3.{minors[-1] + 1}")
 
 
 def check(repo: Path) -> list[str]:
@@ -326,6 +352,8 @@ def retarget(repo: Path, version: str) -> None:
         new = PIN.sub(pin, old)
         if path.name == ".mcp.json":
             new = re.sub(r">=3\.[0-9]+,<3\.[0-9]+", python_range, new)
+        else:
+            new = PYTHON_ARG.sub(rf"\g<1>{python_range}", new)
         if new != old:
             path.write_text(new, encoding="utf-8", newline="\n")
 
