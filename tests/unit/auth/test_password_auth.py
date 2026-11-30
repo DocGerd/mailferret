@@ -65,7 +65,9 @@ def _blob(server: FakeImapServer, conn: int = 1) -> str:
 
 
 def _forms(secret: str) -> list[str]:
-    return [secret, secret.encode().decode("latin-1")]
+    """Raw, latin-1, IMAP-quoted and the base64 PLAIN blob: the T-03 set."""
+    quoted = secret.replace("\\", "\\\\").replace('"', '\\"')
+    return [secret, secret.encode().decode("latin-1"), quoted, sasl(LOGIN, secret)]
 
 
 def _outside_the_command(server: FakeImapServer, secret: str) -> list[str]:
@@ -352,11 +354,6 @@ MARKER = "Zq9k7w"
 SECRETS = st.text(st.characters(codec="utf-8"), max_size=12)
 
 
-def _path_forms(secret: str) -> list[str]:
-    quoted = secret.replace("\\", "\\\\").replace('"', '\\"')
-    return [*_forms(secret), quoted, sasl(LOGIN, secret)]
-
-
 def _leaks_nowhere(
     tls: TlsMaterial,
     caplog: pytest.LogCaptureFixture,
@@ -402,7 +399,7 @@ def _leaks_nowhere(
         finally:
             for opened in rig.pools:
                 opened.close()
-        forms = _path_forms(secret)
+        forms = _forms(secret)
         if failure is not None:
             _assert_exception_clean(failure, secret)
             assert not any(form in str(failure) for form in forms)
