@@ -19,8 +19,8 @@ from imapclient.tls import IMAP4_TLS  # type: ignore[import-untyped]
 
 from mailferret.imap.errors import ConnectError
 from mailferret.imap.guard import GuardMixin, tagre_of
-from mailferret.imap.logging_pin import logging_is_pinned
 from mailferret.limits import Limits
+from mailferret.logging import logging_is_pinned
 
 _Params = tuple[tuple[str, Any], ...]
 

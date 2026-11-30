@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 from imapclient.exceptions import IMAPClientError
 
+from mailferret import imap as imap_package
+from mailferret import logging as mailferret_logging
 from mailferret.imap import (
     CommandRejected,
     ConnectionDropped,
@@ -23,7 +25,7 @@ from mailferret.imap import (
     SessionError,
     SessionTimeout,
 )
-from mailferret.imap.logging_pin import pin_imapclient_logging
+from mailferret.logging import logging_is_pinned, pin_imapclient_logging
 from tests.support.imap_fake import Close, FakeImapServer, Stall
 from tests.unit.imap.conftest import Opener
 
@@ -153,6 +155,24 @@ def test_pinning_survives_a_second_call_and_repairs_a_changed_logger() -> None:
     assert logger.level == logging.CRITICAL + 1
     assert logger.propagate is False
     assert len(logger.handlers) == 1 and isinstance(logger.handlers[0], logging.NullHandler)
+
+
+def test_the_pin_has_one_owner_and_configure_logging_applies_it_fully() -> None:
+    assert imap_package.pin_imapclient_logging is mailferret_logging.pin_imapclient_logging
+    own = logging.getLogger("mailferret")
+    saved = (own.level, own.propagate, own.handlers[:])
+    child = logging.getLogger("imapclient.imaplib")
+    child.setLevel(logging.DEBUG)
+    child.addHandler(logging.StreamHandler())
+    try:
+        assert not logging_is_pinned()
+        mailferret_logging.configure_logging()
+        assert logging_is_pinned()
+    finally:
+        pin_imapclient_logging()
+        own.setLevel(saved[0])
+        own.propagate = saved[1]
+        own.handlers[:] = saved[2]
 
 
 def test_a_tagged_bad_after_login_keeps_the_session_and_carries_no_text(

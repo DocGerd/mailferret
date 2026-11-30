@@ -17,10 +17,10 @@ from imapclient.tls import IMAP4_TLS
 from mailferret.imap import ConnectError, DeadlineExceeded, HookBypassed, TlsMode, connect
 from mailferret.imap.guard import GuardMixin
 from mailferret.imap.handle import ConnectHandle
-from mailferret.imap.logging_pin import logging_is_pinned, pin_imapclient_logging
 from mailferret.imap.selfcheck import check_hooks, check_instance
 from mailferret.imap.transport import GuardedPlain, GuardedTLS, _Client
 from mailferret.limits import Limits
+from mailferret.logging import logging_is_pinned, pin_imapclient_logging
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.imap.conftest import HOST, Opener
 from tests.unit.imap.support import arm, make_sink
