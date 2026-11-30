@@ -1,7 +1,7 @@
 # Tools
 
 All tools are read-only: folders open with `EXAMINE`, bodies are fetched with `BODY.PEEK`, nothing is flagged, moved or marked read.
-Every tool takes an optional `account`; it is required only when several accounts exist and none is the `default_account`.
+Every tool except `list_accounts` takes an optional `account`; it is required only when several accounts exist and none is the `default_account`.
 Each tool's schema describes its arguments in full; this is the overview.
 
 | Tool | Purpose |

@@ -11,7 +11,8 @@ $ mailferret register claude-code
 
 - `--scope user|project|local` (default `user`) is passed to `claude mcp add-json`, which owns its own file format.
 - `--print` shows the entry and the launch command and changes nothing.
-- It needs the `claude` CLI and an absolute launcher on the PATH. Without them it writes nothing, prints the command and exits non-zero.
+- It needs the `claude` CLI and a launcher: `uvx` once this version is on PyPI, otherwise a persistent install (pipx, `uv tool install`, venv).
+- With neither it fails with `no usable launcher`, writes nothing and prints no command; use `--print` for the snippet.
 - It backs up the file it changes before the change.
 - It refuses when the mailferret plugin is installed, because two servers would start. `--force` registers anyway.
 

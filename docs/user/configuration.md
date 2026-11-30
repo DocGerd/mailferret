@@ -6,7 +6,7 @@
 
 In order:
 
-1. `--config FILE` on any command
+1. `--config FILE` on `setup`, `accounts list`, `auth`, `doctor` and `serve`
 2. the `MAILFERRET_CONFIG` environment variable
 3. `config.toml` in the platform user config directory under `mailferret` (`mailferret doctor` prints the path in use)
 
