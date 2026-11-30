@@ -213,11 +213,17 @@ class Subdir(RepoCase):
         self.plant()
         self.assert_found(self.scan("--include-untracked", cwd=self.sub))
 
-    def test_force_added(self) -> None:
+    def test_force_added_spec_is_working_directory_relative(self) -> None:
         self.write(".env", f"{HOME}\n")
+        self.write("sub/.env", f"{EMAIL}\n")
+        git(self.repo, "check-ignore", "-q", "sub/.env")
         res = self.scan("--force-added", ".env", cwd=self.sub)
         self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("sub/.env:1: email-address", res.stderr)
+        self.assertNotIn("home-path", res.stderr)
+        res = self.scan("--force-added", "../.env", cwd=self.sub)
         self.assertIn(".env:1: home-path", res.stderr)
+        self.assertNotIn("email-address", res.stderr)
 
     def test_commits(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
@@ -338,7 +344,7 @@ class Allow(RepoCase):
         sub = self.repo / "docs"
         self.write(OK, f"{BRAND}\n")
         self.write("docs/other.svg", f"{BRAND}\n")
-        for mode in (["--include-untracked"], ["--force-added", "docs"]):
+        for mode in (["--include-untracked"], ["--force-added", "."]):
             with self.subTest(mode=mode):
                 code, err = self.run_scan(*mode, cwd=sub)
                 self.assertEqual(code, 1)
