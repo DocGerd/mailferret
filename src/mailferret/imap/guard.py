@@ -382,8 +382,8 @@ class GuardMixin(imaplib.IMAP4):
         s.pending_literal = None
         announced = _LITERAL_END.search(text)
         if announced is not None:
-            digits = announced.group(1).lstrip(b"0") or b"0"
-            if len(digits) > _MAX_LITERAL_DIGITS:
+            digits = announced.group(1)
+            if len(digits) > _MAX_LITERAL_DIGITS:  # imaplib's int() would take the raw run
                 self._breach("literal_over_cap", s.caps.limit)
             s.pending_literal = int(digits)
 

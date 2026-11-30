@@ -234,11 +234,39 @@ def test_a_literal_announced_with_too_many_digits_is_a_breach_not_a_bypass(
 
 
 def test_a_literal_with_leading_zeros_is_read_as_the_number_it_says() -> None:
-    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * 30 + b"3}\r\n", b"abc"])
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * 9 + b"3}\r\n", b"abc"])
     arm(imap)
     imap.readline()
     assert imap._mf.pending_literal == 3
     assert imap.read(3) == b"abc"
+
+
+@pytest.mark.parametrize("zeros", [10, 4300, 4301, 5000])
+def test_a_padded_literal_announcement_past_ten_digits_is_a_breach(zeros: int) -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * zeros + b"1}\r\n"])
+    arm(imap)
+    with pytest.raises(LimitBreach) as err:
+        imap.readline()
+    assert err.value.kind == "literal_over_cap"
+    assert imap.discarded
+
+
+def test_a_padded_literal_announcement_is_a_limit_breach_not_a_server_error(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """imaplib's ``int()`` of the raw digits raises past the interpreter's conversion limit."""
+    announced = b"* 1 FETCH (UID 1 BODY[] {" + b"0" * 5000 + b"1}\r\nx)\r\n"
+    server.on("UID FETCH", [announced, OK])
+    session = _logged_in(server, opener)
+    caps = CommandCaps(literal_cap=KIB, total=HUGE, limit="L-02", line_total=HUGE)
+    with pytest.raises(LimitBreach) as err:
+        session.fetch([1], ["BODY.PEEK[1]"], caps=caps)
+    assert (err.value.code, err.value.kind, err.value.limit) == (
+        "limit_exceeded",
+        "literal_over_cap",
+        "L-02",
+    )
+    assert not session.usable
 
 
 def test_a_discarded_session_still_refuses_a_new_tag() -> None:
