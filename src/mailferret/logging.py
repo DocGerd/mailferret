@@ -65,11 +65,42 @@ def authenticate_in_progress() -> Iterator[None]:
             _auth_depth -= 1
 
 
+_STANDARD_ATTRS = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {
+    "message",
+    "asctime",
+    "taskName",
+}
+
+
+def _without_exceptions(value: Any) -> Any:
+    """An exception's text is server text (T-21): keep only its class name."""
+    if isinstance(value, BaseException):
+        return type(value).__qualname__
+    return value
+
+
 def _message(record: logging.LogRecord) -> str:
     try:
+        record.msg = _without_exceptions(record.msg)
+        args = record.args
+        if isinstance(args, tuple):
+            record.args = tuple(_without_exceptions(arg) for arg in args)
+        elif isinstance(args, dict):
+            record.args = {key: _without_exceptions(arg) for key, arg in args.items()}
         return record.getMessage()
     except Exception:
         return _UNFORMATTABLE
+
+
+def _scrub_extras(record: logging.LogRecord) -> None:
+    """Fail closed on ``extra=`` attributes: scalars stay, strings are redacted, the rest goes."""
+    for key, value in list(record.__dict__.items()):
+        if key in _STANDARD_ATTRS:
+            continue
+        if isinstance(value, str):
+            record.__dict__[key] = redact(str.__str__(value))
+        elif type(value) not in (int, float, bool, type(None)):
+            record.__dict__[key] = REDACTED
 
 
 class RedactionFilter(logging.Filter):
@@ -83,6 +114,7 @@ class RedactionFilter(logging.Filter):
         record.exc_info = None
         record.exc_text = None
         record.stack_info = None
+        _scrub_extras(record)
         return True
 
 
@@ -114,16 +146,23 @@ def event(
 
     Values must be int, float or bool; str only under a key in _STR_KEYS. Everything else,
     bytes included, is refused, as is any token the LOGIN/AUTHENTICATE rule would swallow.
+    Subclasses are rendered by the base type, so an override cannot choose the text.
     """
     parts = [_checked(code, "code")]
     for key, value in fields.items():
         if isinstance(value, str):
             if key not in _STR_KEYS:
                 raise ValueError(f"log field {key!r} may not hold a string")
-            value = _checked(value, key)
-        elif not isinstance(value, int | float):
+            text = _checked(value, key)
+        elif isinstance(value, bool):
+            text = "True" if value is True else "False"
+        elif isinstance(value, int):
+            text = int.__repr__(value)
+        elif isinstance(value, float):
+            text = float.__repr__(value)
+        else:
             raise TypeError(f"log field {key!r} must be int, float or bool")
-        parts.append(f"{_checked(key, 'key')}={value}")
+        parts.append(f"{_checked(key, 'key')}={text}")
     logger.log(level, " ".join(parts))
 
 
@@ -132,7 +171,7 @@ def _checked(value: str, what: str) -> str:
         raise ValueError(f"log {what} is not a plain identifier")
     if _COMMAND_LINE.search(value):
         raise ValueError(f"log {what} would be redacted as a command line")
-    return value
+    return str.__str__(value)
 
 
 def get_logger(name: str | None = None) -> logging.Logger:

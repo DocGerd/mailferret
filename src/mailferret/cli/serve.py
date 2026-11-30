@@ -12,9 +12,10 @@ from mailferret.config import ConfigError
 @config_option
 def serve(config_path: Path | None) -> None:
     """Serve the read-only tools over stdio."""
+    from mailferret.server.serve import ServeRefused
     from mailferret.server.serve import serve as run
 
     try:
         run(config_path)
-    except ConfigError as exc:
+    except (ConfigError, ServeRefused) as exc:
         raise click.ClickException(str(exc)) from None
