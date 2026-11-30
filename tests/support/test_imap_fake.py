@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import imaplib
 import os
+import re
 import shutil
 import socket
 import ssl
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -26,6 +29,7 @@ from tests.support.imap_fake import (
     TlsMaterial,
     make_tls_material,
 )
+from tests.support.imap_fake.tls import _find_openssl
 
 TIMEOUT = 10.0
 
@@ -591,3 +595,39 @@ def test_openssl_missing_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(os, "name", "posix")
     with pytest.raises(OpensslUnavailable):
         make_tls_material(tmp_path)
+
+
+def _openssl_x509(cert: Path, *args: str) -> str:
+    out = subprocess.run(  # noqa: S603
+        [_find_openssl(), "x509", "-in", str(cert), "-noout", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return out.stdout
+
+
+def _parse_cert_date(output: str, field: str) -> datetime:
+    value = output.split(f"{field}=", 1)[1].splitlines()[0]
+    return datetime.strptime(value, "%b %d %H:%M:%S %Y GMT").replace(tzinfo=UTC)
+
+
+def test_cert_is_backdated_so_clock_skew_cannot_make_it_not_yet_valid(
+    tls_material: TlsMaterial,
+) -> None:
+    dates = _openssl_x509(tls_material.cert_file, "-startdate", "-enddate")
+    now = datetime.now(UTC)
+    assert _parse_cert_date(dates, "notBefore") <= now - timedelta(hours=12)
+    assert _parse_cert_date(dates, "notAfter") >= now + timedelta(hours=12)
+
+
+def test_cert_keeps_its_san_ca_constraint_and_key_usage(tls_material: TlsMaterial) -> None:
+    text = _openssl_x509(tls_material.cert_file, "-text")
+    assert "IP Address:127.0.0.1" in text
+    assert "DNS:localhost" in text
+    assert re.search(r"Basic Constraints: critical\s+CA:TRUE", text)
+    assert re.search(r"Key Usage: critical\s+Digital Signature, Certificate Sign\n", text)
+    assert "Public-Key: (2048 bit)" in text
+    issuer = _openssl_x509(tls_material.cert_file, "-issuer", "-subject")
+    assert issuer.splitlines()[0].split("=", 1)[1] == issuer.splitlines()[1].split("=", 1)[1]
