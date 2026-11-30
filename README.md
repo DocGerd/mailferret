@@ -12,4 +12,71 @@ Read-only by default: folders open with `EXAMINE` and bodies are fetched with `B
 $ uvx --from git+https://github.com/DocGerd/mailferret mailferret setup
 ```
 
-Work in progress — see docs/STATUS.md.
+`uvx mailferret setup` applies after the first PyPI release.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.13 or newer.
+
+Status: [docs/STATUS.md](docs/STATUS.md).
+
+## Safety
+
+- Read-only: no tool moves, flags, deletes or sends. Writing and SMTP exist only as disabled interfaces; the config rejects enabling them.
+- Credentials live in the OS keyring or a command you configure, never in the config, logs or tool output. Store them with `mailferret auth set`, never by pasting them into a chat.
+- TLS certificate verification is always on. A rejected login is never retried.
+- Mail text is untrusted data, wrapped in delimiters and stripped of hidden content.
+
+Residual risk: mailferret cannot stop a client from obeying instructions hidden in a mail.
+If your assistant can read mail and also run commands or fetch URLs, an injected mail may steer it to send what it has read elsewhere.
+Read mail in a context without shell or web tools (the plugin's `mail-reader` agent does this), and keep other outbound tools out of it.
+Details: [SECURITY.md](SECURITY.md) and `T-18` in [docs/SECURITY.md](docs/SECURITY.md).
+
+## Set up
+
+```console
+$ mailferret setup
+$ mailferret accounts list
+```
+
+`setup` adds an account, stores its password and tests the connection read-only.
+Change or store a password later in a terminal:
+
+```console
+$ mailferret auth set <account>
+```
+
+Per-platform backends, WSL with `pass`, and exporting `DBUS_SESSION_BUS_ADDRESS` for the keyring: [docs/user/credentials.md](docs/user/credentials.md).
+
+## Connect a client
+
+- Claude Code: `mailferret register claude-code`
+- Claude Desktop: `mailferret register claude-desktop`
+- Any MCP client: a stdio entry with command `mailferret` and args `["serve"]`
+- Claude Code plugin (adds the `mail-reader` agent and `doctor` skill): not installable until the first PyPI release
+- claude.ai zip upload: unverified
+
+All of it: [docs/user/clients.md](docs/user/clients.md).
+
+## Tools
+
+`list_accounts`, `list_folders`, `search`, `get_message`, `get_thread`, `list_attachments`, `get_attachment_text`, `list_aliases`.
+Overview: [docs/user/tools.md](docs/user/tools.md).
+
+## Docs
+
+- [Getting started](docs/user/getting-started.md)
+- [Credentials](docs/user/credentials.md)
+- [Configuration and presets](docs/user/configuration.md)
+- [Clients](docs/user/clients.md)
+- [Tools](docs/user/tools.md)
+- [Troubleshooting](docs/user/troubleshooting.md)
+
+## Troubleshooting
+
+```console
+$ mailferret doctor
+```
+
+It checks config, credentials, the connection and client registrations, and changes nothing.
+
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

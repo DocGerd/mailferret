@@ -1,0 +1,73 @@
+# Credentials
+
+Secrets never go in the config, the repo, logs or chat.
+Store a password in a terminal:
+
+```console
+$ mailferret auth set <account>
+```
+
+- It prompts twice without echo.
+- `--stdin` reads the password from stdin instead (for scripts); it is refused when `CLAUDECODE=1` or `CLAUDE_CODE_CHILD_SESSION` is set.
+- Without a TTY and without `--stdin` it refuses.
+- Never paste a password into a chat with an assistant. If a tool reports `not_configured`, run the named command in a terminal.
+
+Other commands:
+
+- `mailferret auth retry <account>`: allow one more login after you changed the secret outside mailferret. Needs a TTY and refuses under Claude Code.
+- `mailferret accounts list`: login state per account.
+
+After a server rejects a login, mailferret makes no further attempt until you run `auth set` (or `auth retry`). This prevents account lockouts. See `T-16` in [SECURITY](../SECURITY.md).
+
+## Backends
+
+Set per account with `credential_backend` (see [configuration](configuration.md)).
+
+### `keyring` (default)
+
+The operating system store, through the `keyring` library:
+
+- macOS: Keychain
+- Windows: Credential Locker
+- Linux: a Secret Service provider (for example GNOME Keyring or KeePassXC)
+
+On Linux the session bus must be reachable.
+mailferret never discovers it: export `DBUS_SESSION_BUS_ADDRESS` in the environment that starts `mailferret`, for example `unix:path=/run/user/<uid>/bus`.
+Only `unix:` entries with exactly one of `path` or `abstract` are accepted.
+Clients launched from a desktop session normally inherit it; a bare SSH session or a service does not.
+`mailferret doctor` names the problem when it is unset or points nowhere.
+
+### `command`
+
+mailferret runs your command; no shell is involved.
+The first word must resolve to an absolute path (`setup` resolves it for you).
+
+```toml
+[accounts.work.credential_command]
+get = ["/usr/bin/pass", "show", "mailferret/work"]
+set = ["/usr/bin/pass", "insert", "--multiline", "--force", "mailferret/work"]
+```
+
+- `get` prints the secret on stdout.
+- `set` (optional) reads the secret from stdin. Without it, store the secret with your own tool; `setup` then asks you to confirm and binds the account to what `get` returns.
+- `env` may hold only `PASSWORD_STORE_GPG_OPTS`, `PASSWORD_STORE_DIR` and `GNUPGHOME`.
+
+### WSL
+
+A desktop keyring is rarely available on WSL.
+`mailferret setup` detects WSL and defaults to the `command` backend with `pass` commands.
+
+1. Install `pass` and `gnupg` in the distribution.
+2. Create a key (`gpg --quick-generate-key user@example.com`) and initialise the store (`pass init user@example.com`).
+3. Run `mailferret setup` and accept the suggested get and set commands for `mailferret/<account>`.
+4. If `get` is a `pass` command, `setup` adds `PASSWORD_STORE_GPG_OPTS = "--pinentry-mode=error"` itself.
+
+Why `--pinentry-mode=error`: a server has no terminal, so a passphrase prompt must fail at once instead of hanging.
+When the store is locked, `mailferret doctor` reports `locked`: decrypt any entry once (`pass show mailferret/<account>`) in a terminal to warm the gpg-agent, then retry.
+
+If you prefer `keyring` on WSL, you need a running Secret Service provider and an exported `DBUS_SESSION_BUS_ADDRESS` as above.
+
+## Custom CA
+
+Certificate verification is always on.
+For a private CA set `ca_file` on the account to a PEM file.
