@@ -320,25 +320,57 @@ def test_skill_range_diverging_from_the_launch_fails(case: Case) -> None:
     case.assert_fails(f"{SKILL}: --python range")
 
 
+LAUNCH = '--python ">=3.13,<3.16"'
+
+
 @pytest.mark.parametrize(
     "form",
-    ['--python ">=3.12,<3.16"', "--python '>=3.13,<3.16'", "--python >=3.13", '--python ">=3.13"'],
+    [
+        '--python ">=3.12,<3.16"',
+        "--python '>=3.12,<3.16'",
+        "--python >=3.13",
+        '--python ">=3.13"',
+        '--python=">=3.12,<3.16"',
+        "--python=>=3.12,<3.16",
+        "--python 3.12",
+        "--python <3.15",
+        '--python \\\n  ">=3.12,<3.16"',
+        '--python\n">=3.12,<3.16"',
+        '"--python", ">=3.12,<3.14"',
+        '"--python",\n  ">=3.12,<3.14"',
+        '--python ">=3.13,<3.16',
+        "--python $RANGE",
+        '--python ""',
+    ],
 )
 def test_skill_launch_string_forms_fail_closed(case: Case, form: str) -> None:
-    case.edit(SKILL, '--python ">=3.13,<3.16"', form)
+    case.edit(SKILL, LAUNCH, form)
     case.assert_fails(f"{SKILL}: --python range")
 
 
-def test_unquoted_expected_range_passes(case: Case) -> None:
-    case.edit(SKILL, '--python ">=3.13,<3.16"', "--python >=3.13,<3.16")
-    assert case.script("check").returncode == 0
+@pytest.mark.parametrize(
+    "form",
+    [
+        "--python >=3.13,<3.16",
+        "--python '>=3.13,<3.16'",
+        '--python=">=3.13,<3.16"',
+        '--python \\\n  ">=3.13,<3.16"',
+        '"--python", ">=3.13,<3.16"',
+        "Run it with --python >=3.13,<3.16.",
+    ],
+)
+def test_skill_launch_string_forms_with_the_expected_range_pass(case: Case, form: str) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
 
 
 def test_prose_naming_the_python_flag_is_not_checked(case: Case) -> None:
     skill = case.path(SKILL)
     skill.write_text(
         skill.read_text(encoding="utf-8")
-        + "\nThe `--python` range is quoted; `--python` alone, --python x, --python.\n",
+        + "\nThe `--python` range is quoted; `--python` alone, --python x, --python.\n"
+        + "--python\nnext\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -518,6 +550,38 @@ def test_generate_version_retargets_the_doctor_skill_range(case: Case) -> None:
     assert ">=3.13,<3.16" not in text
     checked = case.script("check")
     assert checked.returncode == 0, checked.stderr
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "--python >=3.13,<3.16",
+        "Run it with --python >=3.13,<3.16.",
+        "--python '>=3.13,<3.16'",
+        '--python=">=3.13,<3.16"',
+        '"--python",\n  ">=3.13,<3.16"',
+    ],
+)
+def test_generate_version_then_check_round_trips_every_form(case: Case, form: str) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    case.commit()
+    release_2(case)
+    res = case.script("generate", None, "--version", "0.2.0")
+    assert res.returncode == 0, res.stderr
+    text = case.path(SKILL).read_text(encoding="utf-8")
+    assert ">=3.13,<3.17" in text
+    assert ">=3.13,<3.16" not in text
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_generate_version_leaves_a_divergent_range_to_check(case: Case) -> None:
+    case.edit(SKILL, LAUNCH, '--python "3.12"')
+    case.commit()
+    release_2(case)
+    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert '--python "3.12"' in case.path(SKILL).read_text(encoding="utf-8")
+    case.assert_fails(f"{SKILL}: --python range")
 
 
 def test_generate_version_leaves_the_released_plugin_unchanged(case: Case) -> None:

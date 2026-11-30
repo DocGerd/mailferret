@@ -207,10 +207,16 @@ def ci_oses(text: str) -> list[str]:
 
 
 OS_FAMILIES = ("ubuntu", "windows", "macos")
-# Only a `--python` followed by whitespace and a quote or `>=` is a launch string; prose that
-# merely names the flag is not inspected. Any such range but the expected one fails closed.
-PYTHON_RANGE = re.compile(r"--python[ \t]+(?:\"([^\"\n]*)\"|'([^'\n]*)'|(>=[^\s\"'`)]*))")
-PYTHON_ARG = re.compile(r'(--python[ \t]+"?)>=3\.[0-9]+,<3\.[0-9]+')
+# A `--python` argument: `=`, whitespace (newlines, `\` continuations) or the JSON `", "` pair, then
+# a quoted or bare value. An unterminated quote leaves `close` unset. Both check and retarget use it.
+PYTHON_ARG = re.compile(
+    r"--python\"?(?:=|\s*,\s*|[\s\\]+)"
+    r"(?P<q>[\"'])?+"
+    r"(?P<v>(?(q)[^\"'\n]*|[^\s\"'`)\\]+?(?=[.;:,]*(?:[\s\"'`)\\]|$))))"
+    r"(?(q)(?P<close>(?P=q))?)"
+)
+RANGE = re.compile(r">=3\.[0-9]+,<3\.[0-9]+")
+PROSE = re.compile(r"[A-Za-z][A-Za-z-]*")  # a bare word is prose (`--python alone`), not a value
 
 
 def launch_args(version: str, lo: int, cap: int) -> list[str]:
@@ -237,20 +243,24 @@ def requires_floor(pyproject: str) -> int:
 
 
 def python_range_errors(plugin: Path, expected: str) -> list[str]:
-    """One error per file under plugin/ (bar .mcp.json, checked as JSON) whose launch strings
-    carry a `--python` range other than `expected`, double-quoted or bare."""
+    """One error per file under plugin/ (bar plugin/.mcp.json, checked as JSON) with a `--python`
+    value other than `expected`, quoted or bare; only a bare word (prose) is skipped."""
     errors = []
-    for path in sorted(p for p in plugin.rglob("*") if p.is_file() and p.name != ".mcp.json"):
+    for path in sorted(p for p in plugin.rglob("*") if p.is_file()):
         rel = path.relative_to(plugin.parent).as_posix()
+        if rel == "plugin/.mcp.json":
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise CannotCheck(f"{rel}: unreadable ({exc})") from exc
         bad = []
-        for m in PYTHON_RANGE.finditer(text):
-            value = m[1] if m[1] is not None else m[2] if m[2] is not None else m[3]
-            if m[2] is not None or value != expected:
-                bad.append(m[2] if m[2] is not None else value)
+        for m in PYTHON_ARG.finditer(text):
+            quoted = m["q"] is not None
+            if not quoted and PROSE.fullmatch(m["v"]):
+                continue
+            if m["v"] != expected or (quoted and m["close"] is None):
+                bad.append(m["v"])
         if bad:
             shown = ", ".join(dict.fromkeys(repr(v) for v in bad))
             errors.append(f"{rel}: --python range {shown} != {expected}")
@@ -330,6 +340,11 @@ def retarget(repo: Path, version: str) -> None:
     python_range = f">=3.{lo},<3.{minors[-1] + 1}"
     plugin_id = f"@{read_json(repo / '.claude-plugin' / 'marketplace.json').get('name')}"
 
+    def python_arg(m: re.Match[str]) -> str:
+        if not RANGE.fullmatch(m["v"]) or (m["q"] and not m["close"]):
+            return m[0]
+        return m[0][: m.start("v") - m.start(0)] + python_range + m[0][m.end("v") - m.start(0) :]
+
     def pin(m: re.Match[str]) -> str:
         if m[1] + m[2] == plugin_id or m[1] not in ("==", "@"):
             return m[0]
@@ -350,10 +365,10 @@ def retarget(repo: Path, version: str) -> None:
         except (OSError, UnicodeDecodeError) as exc:
             raise CannotCheck(f"{path.name}: unreadable ({exc})") from exc
         new = PIN.sub(pin, old)
-        if path.name == ".mcp.json":
-            new = re.sub(r">=3\.[0-9]+,<3\.[0-9]+", python_range, new)
+        if path == repo / "plugin" / ".mcp.json":
+            new = RANGE.sub(python_range, new)
         else:
-            new = PYTHON_ARG.sub(rf"\g<1>{python_range}", new)
+            new = PYTHON_ARG.sub(python_arg, new)
         if new != old:
             path.write_text(new, encoding="utf-8", newline="\n")
 
