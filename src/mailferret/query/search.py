@@ -16,7 +16,7 @@ from operator import neg
 from typing import Any, Final
 
 from mailferret.aliases import AliasRules
-from mailferret.content.headers import decode_header_value, format_addresses
+from mailferret.content.headers import decode_header_value, format_address
 from mailferret.imap import ReadOnlySession
 from mailferret.limits import Limits
 from mailferret.query import cursor as cursors
@@ -278,28 +278,55 @@ def _flags(raw: object) -> tuple[str, ...]:
     return tuple(f.decode("ascii", "replace") if isinstance(f, bytes) else str(f) for f in raw)
 
 
-def _names(addresses: object, limits: Limits) -> tuple[str, ...]:
+def _names(addresses: object, limits: Limits, uid: int, notes: list[Note]) -> tuple[str, ...]:
+    """Display forms of up to `L-31` addresses; a cut or a removed format character is noted."""
     if not isinstance(addresses, tuple | list):
         return ()
-    shown = format_addresses(addresses, limits)
-    return tuple(a.display for a in shown[: limits.max_header_addresses])
+    shown: list[str] = []
+    for address in addresses:
+        formatted = format_address(address, limits)
+        if formatted is None:
+            continue
+        if len(shown) >= limits.max_header_addresses:
+            _note(notes, Note("limit_exceeded", "L-31", uid=uid))
+            break
+        shown.append(formatted.display)
+        _mark(notes, uid, formatted.truncated, formatted.stripped)
+    return tuple(shown)
 
 
-def _hit(uid: int, fields: dict[bytes, Any], limits: Limits) -> Hit:
+def _note(notes: list[Note], note: Note) -> None:
+    if note not in notes:
+        notes.append(note)
+
+
+def _mark(notes: list[Note], uid: int, truncated: bool, stripped: bool) -> None:
+    if truncated:
+        _note(notes, Note("limit_exceeded", "L-04", uid=uid))
+    if stripped:
+        _note(notes, Note("format_stripped", uid=uid))
+
+
+def _hit(uid: int, fields: dict[bytes, Any], limits: Limits, notes: list[Note]) -> Hit:
     envelope = fields.get(b"ENVELOPE")
-    subject = getattr(envelope, "subject", None)
+    raw = getattr(envelope, "subject", None)
     internal = fields.get(b"INTERNALDATE")
     size = fields.get(b"RFC822.SIZE")
+    subject = None
+    if raw is not None:
+        decoded = decode_header_value(raw, limits)
+        subject = decoded.text
+        _mark(notes, uid, decoded.truncated, decoded.stripped)
     return Hit(
         uid,
         True,
         _flags(fields.get(b"FLAGS")),
         internal if isinstance(internal, datetime) else None,
         size if type(size) is int and size >= 0 else None,
-        decode_header_value(subject, limits).text if subject is not None else None,
-        _names(getattr(envelope, "from_", None), limits),
-        _names(getattr(envelope, "to", None), limits),
-        _names(getattr(envelope, "cc", None), limits),
+        subject,
+        _names(getattr(envelope, "from_", None), limits, uid, notes),
+        _names(getattr(envelope, "to", None), limits, uid, notes),
+        _names(getattr(envelope, "cc", None), limits, uid, notes),
     )
 
 
@@ -315,9 +342,12 @@ def _summaries(
             notes.append(Note("unreadable", uid=uid))
             hits.append(Hit(uid))
             continue
+        found: list[Note] = []
         try:
-            hits.append(_hit(uid, fields, limits))
+            hits.append(_hit(uid, fields, limits, found))
         except (TypeError, ValueError, AttributeError):
             notes.append(Note("unreadable", uid=uid))
             hits.append(Hit(uid))
+            continue
+        notes.extend(found)
     return tuple(hits), notes

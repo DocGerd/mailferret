@@ -46,7 +46,7 @@ def untrusted_list(kind: UntrustedKind, texts: Iterable[str]) -> list[Untrusted]
 
 
 def notes(items: Iterable[Note]) -> list[ResultNote]:
-    return [ResultNote(kind=n.kind, limit=n.limit, part=n.part) for n in items]
+    return [ResultNote(kind=n.kind, limit=n.limit, part=n.part, uid=n.uid) for n in items]
 
 
 def system_flags(flags: Iterable[str]) -> list[str]:

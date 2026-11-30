@@ -11,6 +11,7 @@ from mailferret.aliases import AliasRules
 from mailferret.limits import Limits
 from mailferret.query import (
     Deadline,
+    Note,
     QueryError,
     SearchFilters,
     SearchPage,
@@ -18,6 +19,7 @@ from mailferret.query import (
     search,
     window_span,
 )
+from mailferret.query.search import _hit
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import ATTACHED, FakeMailbox, Msg
@@ -216,3 +218,60 @@ def test_a_sort_answered_with_only_ok_is_an_empty_window_and_the_session_lives(
     page = search(session, ACCOUNT, SearchRequest("INBOX", sort="date"), RULES)
     assert page.hits == () and page.next_cursor is None
     assert session.usable
+
+
+def _envelope(subject: str, count: int = 1, name: str = "Bob") -> Any:
+    from types import SimpleNamespace
+
+    def address(i: int) -> Any:
+        return SimpleNamespace(name=name, route=None, mailbox=f"u{i}", host="example.com")
+
+    people = tuple(address(i) for i in range(count))
+    return SimpleNamespace(subject=subject, from_=people, to=people, cc=people)
+
+
+def _notes(subject: str, count: int = 1, limits: Limits | None = None) -> tuple[Any, list[Note]]:
+    limits = limits or Limits()
+    notes: list[Note] = []
+    hit = _hit(7, {b"ENVELOPE": _envelope(subject, count)}, limits, notes)
+    return hit, notes
+
+
+def test_a_hit_with_format_controls_says_they_were_stripped() -> None:
+    hit, notes = _notes("Pay‮ now​")
+    assert hit.subject == "Pay now"
+    assert notes == [Note("format_stripped", uid=7)]
+
+
+def test_a_hit_with_a_subject_cut_at_l04_says_so() -> None:
+    hit, notes = _notes("x" * 20_000)
+    assert len(hit.subject) == Limits().max_header_value_chars
+    assert notes == [Note("limit_exceeded", "L-04", uid=7)]
+
+
+def test_a_hit_with_more_than_l31_addresses_says_so() -> None:
+    hit, notes = _notes("plain", 70)
+    assert len(hit.sender) == len(hit.to) == len(hit.cc) == Limits().max_header_addresses
+    assert notes == [Note("limit_exceeded", "L-31", uid=7)]
+
+
+def test_an_address_with_format_controls_or_a_long_name_is_noted() -> None:
+    hit = _hit(7, {b"ENVELOPE": _envelope("s", 1, "Bo‮b")}, Limits(), notes := [])
+    assert Note("format_stripped", uid=7) in notes and "‮" not in hit.sender[0]
+    notes.clear()
+    _hit(7, {b"ENVELOPE": _envelope("s", 1, "n" * 20_000)}, Limits(), notes)
+    assert notes == [Note("limit_exceeded", "L-04", uid=7)]
+
+
+def test_a_clean_hit_has_no_notes() -> None:
+    assert _notes("Hello", 3)[1] == []
+
+
+def test_the_notes_of_a_hit_reach_the_page_with_their_uid(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    box = FakeMailbox({1: Msg(1, subject="Pay‮ now")})
+    box.install(server)
+    page = search(opener(server), ACCOUNT, SearchRequest("INBOX"), RULES)
+    assert page.hits[0].subject == "Pay now"
+    assert page.notes == (Note("format_stripped", uid=1),)
