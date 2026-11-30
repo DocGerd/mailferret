@@ -240,3 +240,14 @@ def test_the_claude_cli_pin_names_its_owner() -> None:
     assert any("Owner:" in line for line in lines[pin - 3 : pin])
     assert "DISABLE_AUTOUPDATER" in CI
     assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" in CI
+
+
+def test_install_smoke_covers_every_os_and_dist_with_read_only_permissions() -> None:
+    job = "\n".join(jobs(CI)["install-smoke"])
+    axes = {k: re.search(rf"{k}: \[(.*?)\]", job) for k in ("os", "dist")}
+    assert axes["os"] and axes["dist"]
+    assert [v.strip() for v in axes["os"][1].split(",")] == pv.ci_oses(CI)
+    assert [v.strip() for v in axes["dist"][1].split(",")] == ["wheel", "sdist"]
+    assert "fail-fast: false" in job
+    assert re.search(r"^    timeout-minutes: \d+$", job, re.M)
+    assert "permissions:" not in job
