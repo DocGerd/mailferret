@@ -105,22 +105,18 @@ jobs:
       - run: python3 -I scripts/wheel_coverage.py
 
   uv-floor:
-    # Owns the uv floor A§9.2 relies on; one pre-installed interpreter per run. A test keeps the minors and UV_FLOOR equal to release.yml.
-    name: uv floor (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+    # Owns the uv floor A§9.2 relies on; one pre-installed interpreter per run. release.yml repeats it on all three OSes; a test keeps the minors and UV_FLOOR equal.
+    name: uv floor (py${{ matrix.python }})
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.13", "3.14", "3.15"]
     env:
       UV_FLOOR: "0.6.5"
       UV_PYTHON_DOWNLOADS: never
       MATRIX_PYTHON: ${{ matrix.python }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
