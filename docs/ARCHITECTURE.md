@@ -16,9 +16,9 @@ aliases  ─► content
 auth     ─► credentials, imap
 providers ─► config, credentials
 config   ─► credentials, providers (lazy, config/store.py only)
-registration ─► package version
+cli, server, registration ─► package version (`__version__`)
 content, credentials ─► subproc/ (leaf)
-imap/ imports no other package; limits.py and logging.py are imported by all
+imap/ imports no other package; limits.py and logging.py import nothing and any layer may import them
 ```
 
 Dependency rule: arrows point one way, with one lazy exception (`config/` to `providers/`, function-local in `config/store.py` to reject a user preset that shadows a built-in). `tests/unit/test_layering.py` owns the exact edge table and fails on any other import, including function-local and `TYPE_CHECKING` ones. Shared leaves import nothing else from mailferret: `limits.py` and `logging.py` may be imported by every layer, and `subproc/` (bounded helper processes) by `credentials/` and `content/` only. `content/` and `aliases/` are pure (bytes and str in, models out, no I/O), which keeps them fuzzable and fixture-testable. `content/` has two I/O exceptions: `pdf_host.py` spawns the PDF worker through `subproc/`, and `pdf_worker.py` runs inside that subprocess and reads its payload from stdin and writes its result to stdout. The test still bans file calls (`open`, `read_text`, ...) in both. Only `imap/` touches IMAP sockets and TLS. The one other network use is `registration/runtime.py`, which makes a single HTTPS request (`http.client`) to the PyPI release endpoint for the running version while `register` chooses the launcher version; the layering test allows `http.client` there only. Only `credentials/` touches secrets. Only `registration/` writes client config files. The wiring (account resolver, backend factory) lives in `providers/`, which `server/` and the CLI import. `credentials/` never imports `config/`.
