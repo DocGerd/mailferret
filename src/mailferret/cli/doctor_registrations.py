@@ -46,21 +46,30 @@ def uid_of(user: str) -> int | None:
         return None
 
 
-def _read_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
-        return None, None
-    except OSError:
-        return None, "cannot be read"
+class NotARegularFileError(OSError):
+    pass
+
+
+def _read_regular(path: Path, limit: int) -> bytes:
+    """At most ``limit`` bytes of a regular file; a FIFO or device is refused unread."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, "is not a regular file"
-        raw = os.read(fd, MAX_FILE_BYTES + 1)
-    except OSError:
-        return None, "cannot be read"
+            raise NotARegularFileError
+        return os.read(fd, limit)
     finally:
         os.close(fd)
+
+
+def _read_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        raw = _read_regular(path, MAX_FILE_BYTES + 1)
+    except FileNotFoundError:
+        return None, None
+    except NotARegularFileError:
+        return None, "is not a regular file"
+    except OSError:
+        return None, "cannot be read"
     if len(raw) > MAX_FILE_BYTES:
         return None, "is too large to read"
     try:
@@ -211,8 +220,7 @@ def _check_script_security(
 
 def _check_script_body(s: Services, report: Report, label: str, path: Path) -> None:
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_SCRIPT_BYTES + 1)
+        raw = _read_regular(path, MAX_SCRIPT_BYTES + 1)
         lines = raw.decode("utf-8").splitlines()
         if len(raw) > MAX_SCRIPT_BYTES or len(lines) != 2 or lines[0] != "#!/bin/sh":
             raise ValueError
