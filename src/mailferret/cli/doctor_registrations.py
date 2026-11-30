@@ -16,13 +16,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Final
 
 from mailferret.cli.doctor_report import Report, permission_problems, posix, writable_by_others
+from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
 from mailferret.registration.discovery import claude_code_scope_file, desktop_candidates
 from mailferret.registration.plugin import PluginInstall, detect_plugins
 from mailferret.registration.runtime import Services, lookup_tool, plain
 
 NAME: Final = "mailferret"
-MAX_FILE_BYTES: Final = 32 * 1024 * 1024
-MAX_SCRIPT_BYTES: Final = 64 * 1024
 _CLAUDE_CODE_SCOPES: Final = ("user", "local", "project")
 
 
@@ -52,7 +51,7 @@ class NotARegularFileError(OSError):
 
 def _read_regular(path: Path, limit: int) -> bytes:
     """At most ``limit`` bytes of a regular file; a FIFO or device is refused unread."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise NotARegularFileError
@@ -63,14 +62,14 @@ def _read_regular(path: Path, limit: int) -> bytes:
 
 def _read_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        raw = _read_regular(path, MAX_FILE_BYTES + 1)
+        raw = _read_regular(path, DOCTOR_FILE_MAX_BYTES + 1)
     except FileNotFoundError:
         return None, None
     except NotARegularFileError:
         return None, "is not a regular file"
     except OSError:
         return None, "cannot be read"
-    if len(raw) > MAX_FILE_BYTES:
+    if len(raw) > DOCTOR_FILE_MAX_BYTES:
         return None, "is too large to read"
     try:
         data = json.loads(raw)
@@ -220,9 +219,9 @@ def _check_script_security(
 
 def _check_script_body(s: Services, report: Report, label: str, path: Path) -> None:
     try:
-        raw = _read_regular(path, MAX_SCRIPT_BYTES + 1)
+        raw = _read_regular(path, DOCTOR_SCRIPT_MAX_BYTES + 1)
         lines = raw.decode("utf-8").splitlines()
-        if len(raw) > MAX_SCRIPT_BYTES or len(lines) != 2 or lines[0] != "#!/bin/sh":
+        if len(raw) > DOCTOR_SCRIPT_MAX_BYTES or len(lines) != 2 or lines[0] != "#!/bin/sh":
             raise ValueError
         if not lines[1].startswith("exec "):
             raise ValueError

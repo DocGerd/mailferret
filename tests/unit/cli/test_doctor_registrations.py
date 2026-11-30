@@ -352,8 +352,11 @@ def test_a_fifo_as_a_registration_file_is_not_opened_for_reading(env: Env, root:
 def test_a_fifo_in_place_of_the_launcher_script_is_not_read(root: Path) -> None:
     fifo = root / "script.sh"
     os.mkfifo(fifo)
-    report = Report()
-    registrations._check_script_body(services(root), report, "entry", fifo)
-    assert report.entries == [
-        ("warn", "entry: launcher script is not `#!/bin/sh` and one `exec` line")
-    ]
+    writer = os.open(fifo, os.O_RDWR)
+    try:
+        os.write(writer, b"#!/bin/sh\nexec /bin/sh\n")
+        report = Report()
+        registrations._check_script_body(services(root), report, "entry", fifo)
+    finally:
+        os.close(writer)
+    assert [level for level, _ in report.entries] == ["warn"]

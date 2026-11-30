@@ -6,7 +6,6 @@ the exit status is non-zero when any is a failure.
 
 from __future__ import annotations
 
-import os
 import platform
 import shlex
 import sys
@@ -19,7 +18,7 @@ from pydantic import ValidationError
 from mailferret.cli.context import Deps, config_option, deps_of
 from mailferret.cli.doctor_accounts import check_account
 from mailferret.cli.doctor_registrations import check_registrations
-from mailferret.cli.doctor_report import Report, permission_problems
+from mailferret.cli.doctor_report import Report, permission_problems, posix, resolve_links
 from mailferret.config import Config, ConfigError, load, resolve_location
 from mailferret.content.pdf_worker import cap_unenforced_here, free_threaded_build
 from mailferret.imap import ConnectError
@@ -27,8 +26,6 @@ from mailferret.imap.selfcheck import check_hooks
 from mailferret.limits import Limits
 from mailferret.registration.launch import PYTHON_RANGE
 from mailferret.registration.runtime import Services, euid
-
-_MAX_LINK_HOPS = 16
 
 
 @dataclass
@@ -88,24 +85,20 @@ def _owner() -> int | None:
     return None if sys.platform == "win32" else euid()
 
 
-def _link_dirs(path: Path) -> tuple[list[tuple[Path, Path]], bool]:
-    """The directory and path of each hop of a symlink chain, and whether it ended in a file."""
-    hops: list[tuple[Path, Path]] = []
-    seen: set[Path] = set()
-    current = Path(os.path.abspath(path))
-    for _ in range(_MAX_LINK_HOPS):
-        if not current.is_symlink():
-            return hops, True
-        if current in seen:
-            return hops, False
-        seen.add(current)
-        try:
-            link = os.readlink(current)
-        except OSError:
-            return hops, False
-        current = Path(os.path.abspath(current.parent / link))
-        hops.append((current.parent, current))
-    return hops, not current.is_symlink()
+def _check_links(report: Report, path: Path) -> None:
+    """A symlinked config, or one behind a symlinked directory, is only as safe as the
+    directories that hold the links and the one that holds the real file (T-11)."""
+    if not posix():
+        return
+    walk = resolve_links(path)
+    if not walk.homes and walk.complete:
+        return
+    report.warn(f"the config path goes through a symlink; it resolves to {walk.final} (T-11)")
+    if not walk.complete:
+        report.warn("the config's symlinks are cyclic or too many to follow (T-11)")
+    for directory in sorted(walk.homes):
+        _check_tree(report, "config symlink directory", directory, _owner())
+    _check_tree(report, "config target directory", walk.final.parent, _owner())
 
 
 def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path | None) -> None:
@@ -116,20 +109,7 @@ def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path
         report.ok(f"config {path} ({source})")
         _check_tree(report, "config file", path, _owner())
         _check_tree(report, "config directory", path.parent, _owner())
-        hops, complete = _link_dirs(path)
-        if hops:
-            report.info(f"config is a symlink to {hops[-1][1]}")
-        for index, (directory, _) in enumerate(hops):
-            label = "config target directory" if index == len(hops) - 1 else "config link directory"
-            _check_tree(report, label, directory, _owner())
-        if not complete:
-            report.warn(
-                "the config's symlink chain is cyclic or too long; not all its directories were "
-                "checked (T-11)"
-            )
-        real = Path(os.path.realpath(path))
-        if real.parent not in {d for d, _ in hops} | {path.parent}:
-            _check_tree(report, "config target directory", real.parent, _owner())
+        _check_links(report, path)
     else:
         report.info(f"no config file at {path} ({source})")
     if data_dir.is_dir():

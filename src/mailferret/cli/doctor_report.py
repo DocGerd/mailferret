@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import stat
 import sys
+from collections import deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Literal
 
 from mailferret.registration.runtime import plain
@@ -65,3 +66,49 @@ def permission_problems(path: Path, *, owner: int | None = None) -> list[str]:
     if owner is not None and info.st_uid != owner:
         problems.append(f"{path.name} is owned by another user")
     return problems
+
+
+_MAX_LINK_HOPS = 16
+
+
+@dataclass(frozen=True)
+class LinkWalk:
+    homes: frozenset[Path]
+    final: Path
+    complete: bool
+
+
+def resolve_links(path: Path) -> LinkWalk:
+    """Resolve ``path`` as the kernel does, noting the real directory holding each symlink.
+
+    ``..`` is applied to the already resolved directory, never lexically. More than a fixed
+    number of links is reported incomplete.
+    """
+    parts = PurePath(os.path.join(os.getcwd(), path)).parts
+    resolved = Path(parts[0])
+    queue = deque(parts[1:])
+    homes: set[Path] = set()
+    hops = 0
+    while queue:
+        part = queue.popleft()
+        if part == "..":
+            resolved = resolved.parent
+            continue
+        candidate = resolved / part
+        if not candidate.is_symlink():
+            resolved = candidate
+            continue
+        hops += 1
+        try:
+            target = PurePath(os.readlink(candidate))
+        except OSError:
+            return LinkWalk(frozenset(homes), candidate, False)
+        if hops > _MAX_LINK_HOPS:
+            return LinkWalk(frozenset(homes), candidate, False)
+        homes.add(resolved)
+        if target.is_absolute():
+            resolved = Path(target.parts[0])
+            queue.extendleft(reversed(target.parts[1:]))
+        else:
+            queue.extendleft(reversed(target.parts))
+    return LinkWalk(frozenset(homes), resolved, True)
