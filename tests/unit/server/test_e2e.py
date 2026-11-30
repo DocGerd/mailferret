@@ -10,6 +10,8 @@ from typing import Any
 import pytest
 from mcp.types import CallToolResult
 
+from mailferret.query import Deadline
+from mailferret.server import app
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.mailbox import ATTACHED, FakeMailbox, Msg
 from tests.unit.query.message_box import Stored, plain
@@ -200,3 +202,23 @@ def test_no_log_record_carries_mail_text_or_the_secret(
     records = " ".join(r.getMessage() for r in caplog.records)
     assert CANARY not in records
     assert "secret" not in records.lower()
+
+
+@pytest.mark.parametrize("tool", ["get_message", "list_attachments"])
+def test_the_call_deadline_reaches_the_message_tools(
+    make: Make, fake: FakeImapServer, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    box = build(Stored(1, structure=ATTACHED, parts={"1": b"x"}))
+    box.install(fake)
+    harness = make({"one": fake})
+    ref = _structured(harness.call("search"))["hits"][0]["message_ref"]
+    seen: list[object] = []
+    real = getattr(app, tool)
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.extend([*args, *kwargs.values()])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app, tool, spy)
+    assert not harness.call(tool, {"message_ref": ref}).is_error
+    assert any(isinstance(item, Deadline) for item in seen)
