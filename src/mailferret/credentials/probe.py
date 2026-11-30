@@ -29,12 +29,13 @@ from mailferret.credentials.process import minimal_env, run_bounded
 from mailferret.credentials.protocol import EntryKey
 from mailferret.credentials.secret import Secret, validate_new_secret
 from mailferret.limits import Limits
+from mailferret.subproc import isolated_module_argv
 
 ProbeStatus = Literal[
     "ok", "not_found", "unavailable", "locked", "timeout", "limit_exceeded", "error"
 ]
 
-PROBE_ARGV: tuple[str, ...] = (sys.executable, "-I", "-m", "mailferret.credentials.keyring_probe")
+PROBE_ARGV: tuple[str, ...] = tuple(isolated_module_argv("mailferret.credentials.keyring_probe"))
 BUS_VAR = "DBUS_SESSION_BUS_ADDRESS"
 _PROBE_ONLY_VARS = ("PYTHON_KEYRING_BACKEND",)
 _SESSION_VARS = ("XDG_RUNTIME_DIR",)

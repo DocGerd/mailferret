@@ -10,31 +10,24 @@ worker. The result is treated as untrusted: re-parsed, re-capped and failed clos
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
-import signal
-import subprocess
 import sys
 import tempfile
-import threading
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Final, Literal, get_args
+from typing import Final, Literal, get_args
 
 from mailferret.content.mime import Note, NoteKind
-from mailferret.content.pdf_job import MemoryJob
 from mailferret.content.pdf_worker import RESULT_VERSION, cap_unenforced_here
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
+from mailferret.subproc import isolated_module_argv
+from mailferret.subproc import run_bounded as subproc_run_bounded
 
 _DEFAULT_LIMITS: Final = Limits()
-_CHUNK: Final = 64 * 1024
-_POLL: Final = 0.01
-_JOIN_GRACE: Final = 0.5
 _OVERHEAD: Final = 16 * 1024
 _MAX_CHAR_BYTES: Final = 6
 _MAX_NOTES: Final = 16
@@ -70,120 +63,6 @@ def _env() -> dict[str, str]:
     return {k: os.environ[k] for k in names if k in os.environ}
 
 
-class _Sink(threading.Thread):
-    """Reads a pipe to EOF, keeping ``cap`` bytes (``None``: none); ``breach`` marks any excess."""
-
-    def __init__(self, stream: IO[bytes], cap: int | None) -> None:
-        super().__init__(daemon=True)
-        self._stream = stream
-        self._cap = cap
-        self.data = bytearray()
-        self.breach = threading.Event()
-        self.done = threading.Event()
-
-    def run(self) -> None:
-        try:
-            while True:
-                chunk = self._stream.read(_CHUNK)
-                if not chunk:
-                    return
-                if self._cap is None:
-                    continue
-                room = self._cap - len(self.data)
-                self.data += chunk[: max(room, 0)]
-                if len(chunk) > room:
-                    self.breach.set()
-                    return
-        except (OSError, ValueError):
-            return
-        finally:
-            self.done.set()
-
-
-def _feed(stream: IO[bytes], data: bytes) -> None:
-    with contextlib.suppress(OSError, ValueError):
-        try:
-            stream.write(data)
-        finally:
-            stream.close()
-
-
-def _spawn(argv: Sequence[str]) -> subprocess.Popen[bytes]:
-    cwd = Path(tempfile.gettempdir())
-    if sys.platform == "win32":
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        return subprocess.Popen(  # noqa: S603
-            list(argv),
-            shell=False,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            close_fds=True,
-            env=_env(),
-            cwd=cwd,
-            bufsize=0,
-            creationflags=flags,
-        )
-    return subprocess.Popen(  # noqa: S603
-        list(argv),
-        shell=False,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        close_fds=True,
-        env=_env(),
-        cwd=cwd,
-        bufsize=0,
-        start_new_session=True,
-    )
-
-
-def _kill(proc: subprocess.Popen[bytes], job: MemoryJob | None, *, group: bool = True) -> None:
-    """Kill the worker and its descendants; ``group`` is False once the leader is reaped."""
-    if job is not None:
-        job.terminate()
-    elif sys.platform != "win32" and group:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-    with contextlib.suppress(OSError):
-        proc.kill()
-
-
-def _has_exited(proc: subprocess.Popen[bytes]) -> bool:
-    """Detect exit without reaping where possible, so ``killpg`` never meets a recycled group."""
-    waitid: Any = getattr(os, "waitid", None)
-    if waitid is None:
-        return proc.poll() is not None
-    flags = os.WEXITED | os.WNOHANG | os.WNOWAIT  # type: ignore[attr-defined,unused-ignore]
-    try:
-        return waitid(os.P_PID, proc.pid, flags) is not None  # type: ignore[attr-defined,unused-ignore]
-    except ChildProcessError:
-        return True
-
-
-def _close_pipes(proc: subprocess.Popen[bytes]) -> None:
-    for pipe in (proc.stdin, proc.stdout, proc.stderr):
-        if pipe is not None:
-            with contextlib.suppress(OSError):
-                pipe.close()
-
-
-def _attach_job(proc: subprocess.Popen[bytes], memory_bytes: int) -> tuple[MemoryJob | None, bool]:
-    """The job object holding ``proc``, and whether it could not be set up (then no memory cap)."""
-    try:
-        job = MemoryJob.create(memory_bytes)
-        if job is None:
-            return None, True
-        if not job.assign(int(getattr(proc, "_handle", 0))):
-            job.close()
-            return None, True
-        return job, False
-    except BaseException:
-        _kill(proc, None)
-        _close_pipes(proc)
-        raise
-
-
 def worker_argv(limits: Limits) -> list[str]:
     options = {
         "pages": limits.max_pdf_pages,
@@ -192,10 +71,9 @@ def worker_argv(limits: Limits) -> list[str]:
         "memory": limits.pdf_worker_memory_bytes,
         "input-bytes": limits.max_attachment_bytes,
     }
-    argv = [sys.executable, "-I", "-m", WORKER_MODULE]
-    for name, value in options.items():
-        argv += [f"--{name}", str(value)]
-    return argv
+    return isolated_module_argv(
+        WORKER_MODULE, [arg for name, value in options.items() for arg in (f"--{name}", str(value))]
+    )
 
 
 def run_bounded(
@@ -207,59 +85,20 @@ def run_bounded(
     stdout_cap: int,
 ) -> RunResult:
     """Run ``argv`` with ``data`` on stdin and return within ``deadline`` plus a short grace."""
-    end = time.monotonic() + deadline
-    proc = _spawn(argv)
-    job: MemoryJob | None = None
-    job_failed = False
-    if sys.platform == "win32":
-        job, job_failed = _attach_job(proc, memory_bytes)
-    stdin, stdout, stderr = proc.stdin, proc.stdout, proc.stderr
-    if stdin is None or stdout is None or stderr is None:
-        _kill(proc, job)
-        _close_pipes(proc)
-        raise OSError("missing pipe")
-    out = _Sink(stdout, stdout_cap)
-    err = _Sink(stderr, None)
-    out.start()
-    err.start()
-    threading.Thread(target=_feed, args=(stdin, data), daemon=True).start()
-
-    status: Status = "exited"
-    while not _has_exited(proc):
-        if out.breach.is_set():
-            status = "output_exceeded"
-            break
-        if time.monotonic() >= end:
-            status = "timeout"
-            break
-        time.sleep(_POLL)
-    # The leader is unreaped here wherever ``waitid`` exists, so its group id is still ours.
-    can_kill_group = hasattr(os, "waitid")
-    if status != "exited":
-        _kill(proc, job)
-    else:
-        out.join(max(0.0, end - time.monotonic()))
-        if not out.done.is_set():
-            status = "timeout"
-        elif out.breach.is_set():
-            status = "output_exceeded"
-        if status != "exited" or can_kill_group:
-            _kill(proc, job, group=can_kill_group)
-    try:
-        returncode: int | None = proc.wait(timeout=_JOIN_GRACE)
-    except subprocess.TimeoutExpired:
-        returncode = None
-    for sink in (out, err):
-        sink.join(_JOIN_GRACE)
-    if job is not None:
-        job.close()
-    for sink, pipe in ((out, stdout), (err, stderr)):
-        if sink.done.is_set():
-            with contextlib.suppress(OSError):
-                pipe.close()
-    if status != "exited":
-        return RunResult(status, returncode, job_failed=job_failed)
-    return RunResult(status, returncode, bytes(out.data), job_failed)
+    result = subproc_run_bounded(
+        argv,
+        env=_env(),
+        cwd=Path(tempfile.gettempdir()),
+        deadline=deadline,
+        stdout_cap=stdout_cap,
+        stderr_cap=0,
+        stdin_data=data,
+        stderr_must_end=False,
+        memory_bytes=memory_bytes,
+        job_required=False,
+    )
+    status: Status = "output_exceeded" if result.status == "limit_exceeded" else result.status
+    return RunResult(status, result.returncode, result.stdout, result.job_failed)
 
 
 def _failed(kind: NoteKind, limit: str | None = None) -> PdfText:
