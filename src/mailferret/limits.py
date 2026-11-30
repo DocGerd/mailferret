@@ -28,6 +28,11 @@ FETCH_LINE_ALLOWANCE_BYTES: Final = 96 * KIB
 # Bytes read from one auth marker file (T-16). Not a [limits] key: it only bounds a local read.
 MARKER_MAX_BYTES: Final = 4 * KIB
 
+# Seconds one `register` helper process (claude, wslpath) or the PyPI release check may take, and
+# characters of a helper's error text shown to the user (A§9.5). Not [limits] keys.
+REGISTER_HELPER_SECONDS: Final = 20
+REGISTER_ERROR_CHARS: Final = 300
+
 # Characters accepted in a paging cursor from a caller (T-14); longer is refused unread.
 # Not a [limits] key.
 MAX_CURSOR_CHARS: Final = 256

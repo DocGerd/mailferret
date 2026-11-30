@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+from pathlib import Path
+from typing import Any
+
+from mailferret.registration.runtime import Services, find_tool, search_path
+from tests.unit.registration.support import posix_only, services, tools_of
+
+REGISTRATION = Path(__file__).resolve().parents[3] / "src" / "mailferret" / "registration"
+
+
+def _exe(path: Path) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(stat.S_IRWXU)
+    return str(path)
+
+
+def _s(root: Path, path: str, **extra: Any) -> Services:
+    return services(root, env={"PATH": path}, which=shutil.which, **extra)
+
+
+def _fixed(root: Path, result: str | None, **extra: Any) -> Services:
+    return services(root, which=lambda _n, path=None: result, **extra)
+
+
+@posix_only
+def test_a_tool_in_a_trusted_path_entry_is_found(tmp_path: Path) -> None:
+    uvx = _exe(tmp_path / "bin" / "uvx")
+    assert find_tool(_s(tmp_path, str(tmp_path / "bin")), "uvx") == uvx
+
+
+@posix_only
+def test_a_tool_planted_in_the_cwd_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "project").mkdir()
+    _exe(tmp_path / "project" / "uvx")
+    _exe(tmp_path / "project" / "claude")
+    for entry in (str(tmp_path / "project"), "", ".", os.pathsep):
+        s = _s(tmp_path, entry)
+        assert find_tool(s, "uvx") is None
+        assert find_tool(s, "claude") is None
+
+
+@posix_only
+def test_relative_path_entries_are_dropped(tmp_path: Path) -> None:
+    _exe(tmp_path / "project" / "rel" / "uvx")
+    s = _s(tmp_path, os.pathsep.join(["rel", ".", "", str(tmp_path / "bin")]))
+    assert search_path(s) == str(tmp_path / "bin")
+    assert find_tool(s, "uvx") is None
+
+
+@posix_only
+def test_an_entry_below_the_cwd_is_dropped(tmp_path: Path) -> None:
+    _exe(tmp_path / "project" / ".venv" / "bin" / "uvx")
+    assert find_tool(_s(tmp_path, str(tmp_path / "project" / ".venv" / "bin")), "uvx") is None
+
+
+def test_a_relative_result_is_rejected(tmp_path: Path) -> None:
+    assert find_tool(_fixed(tmp_path, "claude.EXE"), "claude") is None
+    assert find_tool(_fixed(tmp_path, os.path.join(".", "uvx")), "uvx") is None
+
+
+def test_a_result_below_the_cwd_is_rejected(tmp_path: Path) -> None:
+    inside = str(tmp_path / "project" / "bin" / "uvx")
+    assert find_tool(_fixed(tmp_path, inside), "uvx") is None
+
+
+def test_windows_binaries_under_the_wsl_mount_are_not_found(tmp_path: Path) -> None:
+    outside = str(tmp_path / "bin" / "claude")
+    assert find_tool(_fixed(tmp_path, str(tmp_path / "mnt" / "c" / "claude.exe")), "claude") is None
+    assert find_tool(_fixed(tmp_path, outside), "claude") == outside
+    assert find_tool(_fixed(tmp_path, None), "claude") is None
+
+
+@posix_only
+def test_a_symlink_into_the_wsl_mount_is_not_found(tmp_path: Path) -> None:
+    target = _exe(tmp_path / "mnt" / "c" / "claude.exe")
+    link = tmp_path / "bin" / "claude"
+    link.parent.mkdir()
+    link.symlink_to(target)
+    assert find_tool(services(tmp_path, which=tools_of(claude=link)), "claude") is None
+
+
+def test_only_exe_runs_on_windows(tmp_path: Path) -> None:
+    cmd_path = tmp_path / "bin" / "claude.CMD"
+    exe_path = tmp_path / "bin" / "claude.EXE"
+    cmd = services(tmp_path, platform="win32", which=tools_of(claude=cmd_path))
+    assert find_tool(cmd, "claude", exe_only=True) is None
+    assert find_tool(cmd, "claude") == str(cmd_path)
+    exe = services(tmp_path, platform="win32", which=tools_of(claude=exe_path))
+    assert find_tool(exe, "claude", exe_only=True) == str(exe_path)
+
+
+def test_registration_looks_tools_up_only_through_find_tool() -> None:
+    offenders = [
+        p.name
+        for p in REGISTRATION.glob("*.py")
+        if p.name != "runtime.py" and ".which(" in p.read_text("utf-8")
+    ]
+    assert offenders == []

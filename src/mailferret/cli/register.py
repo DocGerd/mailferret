@@ -44,7 +44,9 @@ def claude_code(ctx: click.Context, scope: Scope, print_only: bool, force: bool)
     """Add mailferret to Claude Code through `claude mcp add-json`."""
     s = _services(ctx)
     try:
-        lines = register_claude_code(s, scope=scope, print_only=print_only, force=force)
+        lines = register_claude_code(
+            s, scope=scope, print_only=print_only, force=force, announce=click.echo
+        )
     except RegistrationError as exc:
         raise click.ClickException(str(exc)) from None
     click.echo("\n".join(lines))
@@ -66,7 +68,11 @@ def claude_desktop(
     s = _services(ctx)
     try:
         lines = register_claude_desktop(
-            s, desktop_config=desktop_config, print_only=print_only, force=force
+            s,
+            desktop_config=desktop_config,
+            print_only=print_only,
+            force=force,
+            announce=click.echo,
         )
     except RegistrationError as exc:
         raise click.ClickException(str(exc)) from None

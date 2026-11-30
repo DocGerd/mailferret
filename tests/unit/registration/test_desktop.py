@@ -17,7 +17,7 @@ from mailferret.registration.desktop import (
     launcher_text,
     register_claude_desktop,
 )
-from mailferret.registration.launch import Launch
+from mailferret.registration.launch import Launch, select_launch
 from mailferret.registration.runtime import Services
 from tests.unit.registration.support import VERSION, posix_only, script, services, tools_of
 
@@ -41,6 +41,10 @@ def _wsl(root: Path, data: str = "data", uvx: str = "bin/uvx", **extra: Any) -> 
         which=tools_of(uvx=root / uvx, wslpath=wslpath),
         **extra,
     )
+
+
+def _fresh_config(root: Path) -> None:
+    _config(root).write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
 
 
 def _config(root: Path) -> Path:
@@ -155,6 +159,35 @@ def test_a_changed_launcher_is_backed_up_and_made_private(tmp_path: Path) -> Non
     backups = list(launcher.parent.glob(f"{LAUNCHER_NAME}.*.bak"))
     assert len(backups) == 1
     assert "evil" in backups[0].read_text("utf-8")
+
+
+@posix_only
+def test_an_identical_script_with_a_bad_mode_is_fixed(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    register_claude_desktop(s)
+    launcher = tmp_path / "data" / LAUNCHER_NAME
+    launcher.chmod(0o600)
+    _fresh_config(tmp_path)
+    register_claude_desktop(s)
+    assert stat.S_IMODE(launcher.stat().st_mode) == 0o700
+    assert not list(launcher.parent.glob(f"{LAUNCHER_NAME}.*.bak"))
+
+
+@posix_only
+def test_script_argv_is_the_documented_launch_in_every_entry(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    register_claude_desktop(s)
+    launch = select_launch(s, print_only=False)
+    exec_line = (tmp_path / "data" / LAUNCHER_NAME).read_text("utf-8").splitlines()[1]
+    assert shlex.split(exec_line) == ["exec", *launch.argv]
+    assert launch.args[:3] == ("--no-build", "--python", ">=3.13,<3.16")
+    assert launch.args[-4:] == ("--from", f"mailferret=={VERSION}", "mailferret", "serve")
+    plain = services(tmp_path, platform="darwin", which=tools_of(uvx=tmp_path / "bin" / "uvx"))
+    register_claude_desktop(plain)
+    config = tmp_path / "home" / "Library" / "Application Support" / "Claude"
+    entry = json.loads((config / "claude_desktop_config.json").read_text("utf-8"))
+    server = entry["mcpServers"]["mailferret"]
+    assert [server["command"], *server["args"]] == launch.argv
 
 
 @posix_only

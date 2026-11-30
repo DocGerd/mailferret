@@ -65,5 +65,5 @@ def services(root: Path, **overrides: Any) -> Services:
     return Services(**base)
 
 
-def tools_of(**paths: Path) -> Callable[[str], str | None]:
-    return lambda name: str(paths[name]) if name in paths else None
+def tools_of(**paths: Path) -> Callable[..., str | None]:
+    return lambda name, path=None: str(paths[name]) if name in paths else None

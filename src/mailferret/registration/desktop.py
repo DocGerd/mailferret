@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import stat
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -91,7 +92,7 @@ def _check_script(path: Path, text: str) -> None:
     if (
         stat.S_ISLNK(info.st_mode)
         or info.st_uid != euid()
-        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        or stat.S_IMODE(info.st_mode) != _SCRIPT_MODE
         or path.read_text("utf-8") != text
     ):
         raise RegistrationError(f"{path.name} does not match what was written")
@@ -107,9 +108,10 @@ def write_launcher(path: Path, text: str) -> Path | None:
         before = path.stat()
         if before.st_uid != euid():
             raise RegistrationError(f"{path.name} is owned by another user; not replacing it")
-        if path.read_text("utf-8") == text and not before.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        same = path.read_text("utf-8") == text
+        if same and stat.S_IMODE(before.st_mode) == _SCRIPT_MODE:
             return None
-        backup = backup_file(path)
+        backup = None if same else backup_file(path)
         atomic_write_text(path, text, mode=_SCRIPT_MODE, expect=before)
     else:
         atomic_write_text(path, text, mode=_SCRIPT_MODE, exclusive=True)
@@ -123,6 +125,7 @@ def register_claude_desktop(
     desktop_config: Path | None = None,
     print_only: bool = False,
     force: bool = False,
+    announce: Callable[[str], None] | None = None,
 ) -> list[str]:
     target = _config_target(s, desktop_config)
     launch = select_launch(s, print_only=print_only)
@@ -156,10 +159,15 @@ def register_claude_desktop(
         preflight_server(target, NAME, entry, replace=force)
     except DuplicateEntryError as exc:
         raise RegistrationError(f"{exc}; --force replaces it") from None
+    command_line = f"Server command: {shlex.join(launch.argv)}"
+    out = []
+    if announce is not None:
+        announce(command_line)
+    else:
+        out.append(command_line)
     if launch.constraints is not None:
         prepare_data_dir(launch.constraints.parent)
         install_constraints(launch.constraints)
-    out = []
     if script is not None:
         backup = write_launcher(script, text)
         out.append(f"Launcher script: {script}" + (f" (backup {backup})" if backup else ""))
