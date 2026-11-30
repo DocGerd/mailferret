@@ -2,10 +2,10 @@
 
 The worker gets the PDF on stdin and nothing else: no network, no files, no secrets, a minimal
 environment. The host bounds wall time (``L-10``), stdout bytes and, per OS, memory: the worker
-applies ``RLIMIT_AS`` to itself on POSIX (macOS may not enforce it), the host puts the process in
-a job object with a process memory limit on Windows. Where no memory limit holds, the bound is
-the wall time plus the page, char and per-stream caps inside the worker. The result is treated
-as untrusted: re-parsed, re-capped and failed closed.
+applies ``RLIMIT_AS`` to itself on POSIX (macOS and free-threaded builds do not enforce it), the
+host puts the process in a job object with a process memory limit on Windows. Where no memory
+limit holds, the bound is the wall time plus the page, char and per-stream caps inside the
+worker. The result is treated as untrusted: re-parsed, re-capped and failed closed.
 """
 
 from __future__ import annotations

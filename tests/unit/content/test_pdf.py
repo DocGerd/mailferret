@@ -19,7 +19,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pypdf import Configuration, PdfReader, apply_configuration, get_configuration
 
-from mailferret.content import pdf_host
+from mailferret.content import pdf_host, pdf_worker
 from mailferret.content.extractors import DEFAULT_EXTRACTORS, extract_text
 from mailferret.content.mime import PartInfo
 from mailferret.content.pdf_host import extract_pdf, parse_result, run_bounded, worker_argv
@@ -29,6 +29,7 @@ from mailferret.content.pdf_worker import (
     PAGE_TREE_FACTOR,
     WorkerLimits,
     extract,
+    free_threaded_build,
     hardened_overrides,
     hardening_gaps,
 )
@@ -38,6 +39,7 @@ from tests.fixtures import generators
 LIMITS = Limits()
 STREAM = LIMITS.pdf_stream_bytes
 PY = sys.executable
+FREE_THREADED = free_threaded_build()
 
 
 def kinds(result: pdf_host.PdfText) -> list[tuple[str, str | None]]:
@@ -459,7 +461,9 @@ def test_memory_hog_survives_without_a_cap() -> None:
     assert result.stdout.strip() == b"survived", "control: the hog must fit without a cap"
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="macOS enforcement is pinned from CI")
+@pytest.mark.skipif(
+    sys.platform == "darwin" or FREE_THREADED, reason="not enforced there, pinned below"
+)
 def test_memory_cap_stops_the_hog() -> None:
     result = hog(CAP, CAP)
     assert result.status == "exited"
@@ -474,6 +478,55 @@ def test_macos_rlimit_as_is_not_enforced_so_the_fallback_bound_applies() -> None
     assert result.stdout.strip() == b"survived", f"enforced now? rc={result.returncode}"
 
 
+@pytest.mark.skipif(
+    not (FREE_THREADED and sys.platform.startswith("linux")), reason="free-threaded Linux"
+)
+def test_free_threaded_allocator_arena_is_outside_rlimit_as() -> None:
+    """The allocator reserves address space at start-up, so an over-cap allocation succeeds."""
+    result = hog(CAP, CAP)
+    assert result.stdout.strip() == b"survived", f"enforced now? rc={result.returncode}"
+
+
+@pytest.fixture
+def restore_rlimit_as() -> typing.Iterator[None]:
+    import resource
+
+    saved = resource.getrlimit(resource.RLIMIT_AS)
+    yield
+    resource.setrlimit(resource.RLIMIT_AS, saved)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the host's job object caps there")
+@pytest.mark.usefixtures("restore_rlimit_as")
+def test_a_free_threaded_build_reports_the_cap_as_not_enforced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pdf_worker, "free_threaded_build", lambda: True)
+    assert pdf_worker.apply_memory_limit(8192 * MIB) is False
+    monkeypatch.setattr(pdf_worker, "free_threaded_build", lambda: False)
+    assert pdf_worker.apply_memory_limit(8192 * MIB) is (sys.platform != "darwin")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the host's job object caps there")
+@pytest.mark.usefixtures("restore_rlimit_as")
+def test_a_free_threaded_build_puts_the_note_in_the_worker_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    argv = worker_argv(LIMITS)[4:]
+    stdout = io.TextIOWrapper(io.BytesIO())
+    monkeypatch.setattr(
+        pdf_worker.sys, "stdin", io.TextIOWrapper(io.BytesIO(generators.plain_pdf()))
+    )
+    monkeypatch.setattr(pdf_worker.sys, "stdout", stdout)
+    monkeypatch.setattr(pdf_worker, "free_threaded_build", lambda: True)
+    assert pdf_worker.main(argv) == 0
+    body = json.loads(stdout.buffer.getvalue())
+    assert body["notes"] == [["memory_cap_unavailable", None]]
+    assert body["text"] == "Hello PDF"
+
+
 def test_apply_memory_limit_reports_what_the_os_did() -> None:
     code = (
         "from mailferret.content.pdf_worker import apply_memory_limit; "
@@ -482,7 +535,7 @@ def test_apply_memory_limit_reports_what_the_os_did() -> None:
     result = run_bounded(python(code), b"", deadline=20, memory_bytes=4096 * MIB, stdout_cap=1024)
     assert result.stdout.strip() in (b"True", b"False")
     if sys.platform.startswith("linux"):
-        assert result.stdout.strip() == b"True"
+        assert result.stdout.strip() == str(not FREE_THREADED).encode()
     if sys.platform == "win32":
         assert result.stdout.strip() == b"False"
     if sys.platform == "darwin":
@@ -605,7 +658,7 @@ def test_the_real_worker_applies_the_memory_limit_to_itself() -> None:
     )
     payload, _, limit = result.stdout.rpartition(b"\n")
     assert int(limit) == memory
-    assert json.loads(payload)["notes"] == []
+    assert json.loads(payload)["notes"] == ([["memory_cap_unavailable", None]] * FREE_THREADED)
 
 
 def test_missing_memory_cap_is_visible_as_a_note() -> None:
@@ -614,7 +667,7 @@ def test_missing_memory_cap_is_visible_as_a_note() -> None:
     assert body["text"] == "Hello PDF"
     result = extract_pdf(generators.plain_pdf())
     present = any(n.kind == "memory_cap_unavailable" for n in result.notes)
-    assert present == (sys.platform == "darwin")
+    assert present == (sys.platform == "darwin" or FREE_THREADED)
 
 
 def test_a_failed_job_object_is_noted_by_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
