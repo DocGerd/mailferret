@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from mailferret.credentials import process
 from mailferret.credentials.errors import CredentialBackendError
 from mailferret.credentials.process import BoundedResult, minimal_env, run_bounded
 from mailferret.limits import CEILINGS
+from mailferret.subproc import bounded
 from tests.unit.credentials.helpers import pid_dead, py, read_pid
 
 OUT_CAP = CEILINGS["credential_command_output_bytes"]
@@ -205,16 +205,16 @@ def test_job_object_failure_kills_the_child_and_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spawned: list[subprocess.Popen[bytes]] = []
-    real_spawn = process._spawn
+    real_spawn = bounded._spawn
 
     def spy(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         proc = real_spawn(*args, **kwargs)
         spawned.append(proc)
         return proc
 
-    monkeypatch.setattr(process, "_USE_JOB", True)
-    monkeypatch.setattr(process, "_spawn", spy)
-    monkeypatch.setattr(process.JobObject, "create", classmethod(lambda _cls: None))
+    monkeypatch.setattr(bounded, "_USE_JOB", True)
+    monkeypatch.setattr(bounded, "_spawn", spy)
+    monkeypatch.setattr(bounded.JobObject, "create", classmethod(lambda _cls, _memory=None: None))
     with pytest.raises(CredentialBackendError) as info:
         run("import time; time.sleep(60)", tmp_path, deadline=5.0)
     assert info.value.args == (CredentialBackendError.message,)
@@ -235,7 +235,7 @@ def test_killpg_runs_before_the_leader_is_reaped(
         unreaped.append(os.waitid(os.P_PID, pgid, flags) is not None)
         real_killpg(pgid, sig)
 
-    monkeypatch.setattr(process.os, "killpg", spy)
+    monkeypatch.setattr(bounded.os, "killpg", spy)
     code = (
         "import os, sys, time\n"
         "if os.fork() == 0:\n"
