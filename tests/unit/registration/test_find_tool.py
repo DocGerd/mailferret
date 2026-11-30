@@ -6,7 +6,13 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from mailferret.registration.runtime import Services, find_tool, search_path
+from mailferret.registration.runtime import (
+    Lookup,
+    Services,
+    find_tool,
+    lookup_tool,
+    search_path,
+)
 from tests.unit.registration.support import posix_only, services, tools_of
 
 REGISTRATION = Path(__file__).resolve().parents[3] / "src" / "mailferret" / "registration"
@@ -111,3 +117,23 @@ def test_registration_looks_tools_up_only_through_find_tool() -> None:
         if p.name != "runtime.py" and ".which(" in p.read_text("utf-8")
     ]
     assert offenders == []
+
+
+@posix_only
+def test_wsl_mount_entries_are_filtered_from_the_search_path(tmp_path: Path) -> None:
+    _exe(tmp_path / "mnt" / "c" / "Windows" / "uvx")
+    good = tmp_path / "bin"
+    s = _s(tmp_path, os.pathsep.join([str(tmp_path / "mnt" / "c" / "Windows"), str(good)]))
+    assert search_path(s) == str(good)
+    assert find_tool(s, "uvx") is None
+
+
+@posix_only
+def test_excluded_is_told_apart_from_missing(tmp_path: Path) -> None:
+    _exe(tmp_path / "project" / "uvx")
+    planted = lookup_tool(_s(tmp_path, str(tmp_path / "project")), "uvx")
+    assert planted.path is None
+    assert planted.excluded is not None
+    assert lookup_tool(_s(tmp_path, str(tmp_path / "bin")), "uvx") == Lookup(None, None)
+    in_cwd = lookup_tool(_fixed(tmp_path, str(tmp_path / "project" / "uvx")), "uvx")
+    assert in_cwd.excluded == "found in the current directory"
