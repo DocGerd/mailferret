@@ -111,13 +111,14 @@ def _status(session: ReadOnlySession, name: str) -> tuple[int | None, int | None
 def resolve_folder(session: ReadOnlySession, name: str, limits: Limits | None = None) -> str:
     """``name`` as LIST knows it, or ``QueryError("not_found")``; nothing else reaches EXAMINE.
 
-    Exact match, except that ``INBOX`` is case-insensitive (RFC 3501).
+    Exact match over every LIST entry (`L-21` caps what ``list_folders`` shows, not what can be
+    opened), except that ``INBOX`` is case-insensitive (RFC 3501).
     """
     limits = limits or Limits()
     if not isinstance(name, str) or not name or _CONTROL.search(name):
         raise QueryError("not_found")
     wanted = "INBOX" if name.upper() == "INBOX" else name
-    for flags, _, listed in _entries(session.list_folders())[: limits.max_folders]:
+    for flags, _, listed in _entries(session.list_folders()):
         if listed == wanted and not flags & _UNSELECTABLE:
             return listed
     raise QueryError("not_found")
