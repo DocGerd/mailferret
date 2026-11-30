@@ -2,7 +2,8 @@
 """PreToolUse(Bash) guard for commit-creating git commands in this project.
 
   commit_guard.py pii    block (exit 2) on credentials/personal data in what the commit records
-  commit_guard.py tests  block (exit 2) if `uv run pytest -q -x -n auto tests/unit` fails; skipped without pyproject.toml
+  commit_guard.py tests  block (exit 2) if the affected `tests/unit` fail (all of them when unsure); skipped without pyproject.toml
+                         or when only docs and root files change
   commit_guard.py all    both, PII first
 
 A command that could create a commit but cannot be parsed unambiguously (shell
@@ -75,6 +76,7 @@ class Commit:
     worktree: bool = False  # -a/--all/pathspecs/--include/--only: unstaged changes get committed
     adds: bool = False  # git add/rm/mv in the same command
     all_worktrees: bool = False  # the target directory cannot be known: scan every worktree
+    opaque: bool = False  # rm/mv, merge-like commits: the committed paths are not visible beforehand
     dirs: list[Path] = field(default_factory=list)
     maybe_dirs: list[Path] = field(default_factory=list)  # earlier cd targets a subshell may have returned to
     force_paths: list[Path] = field(default_factory=list)  # `git add -f` pathspecs, absolute
@@ -82,7 +84,7 @@ class Commit:
     message_files: list[Path] = field(default_factory=list)
 
     def merge(self, other: Commit) -> None:
-        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees"):
+        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque"):
             setattr(self, name, getattr(self, name) or getattr(other, name))
         for name in ("dirs", "maybe_dirs", "force_paths", "messages", "message_files"):
             getattr(self, name).extend(getattr(other, name))
@@ -199,6 +201,7 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
         return
     if sub in ("add", "rm", "mv"):
         result.adds = True
+        result.opaque = result.opaque or sub != "add"
     if sub == "add":
         opts = rest[: rest.index("--")] if "--" in rest else rest
         if any(t == "--force" or re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", t) for t in opts):
@@ -214,7 +217,7 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
         result.ambiguous = True
         return
     if sub != "commit":
-        result.worktree = True
+        result.worktree = result.opaque = True
     if sub in ("commit", "merge"):
         _commit_args(rest, target, result, sub)
 
@@ -349,11 +352,59 @@ def run_messages(project: Path, root: Path, commit: Commit) -> None:
         run_scanner(project, root, args)
 
 
-def run_tests(root: Path) -> None:
+FULL = ["tests/unit"]
+NOT_PACKAGE_TESTS = {"conftest.py", "support.py"}
+
+
+def targets(paths: list[str], unit: Path) -> list[str] | None:
+    """The pytest paths the changed `paths` need; None when only docs and root files change. Unsure: all unit tests."""
+    if not paths:
+        return FULL
+    packages: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        if (parts[0] == "docs" and path != "docs/ARCHITECTURE.md") or (
+            len(parts) == 1 and (path.endswith(".md") or path == "LICENSE")
+        ):
+            continue
+        in_package = len(parts) > 3 and parts[:2] in (["src", "mailferret"], ["tests", "unit"])
+        if not in_package or not (unit / parts[2]).is_dir():
+            return FULL
+        if parts[0] == "tests" and parts[-1] in NOT_PACKAGE_TESTS:
+            return FULL
+        packages.add(parts[2])
+    return [f"tests/unit/{name}" for name in sorted(packages)] or None
+
+
+def changed_paths(root: Path, commit: Commit) -> list[str]:
+    """Staged paths, plus unstaged and untracked ones when the command also commits those. Empty when unknown."""
+    if commit.ambiguous or commit.all_worktrees or commit.opaque or commit.force_paths:
+        return []
+    queries = [["diff", "--cached"]]
+    if commit.worktree or commit.adds:
+        queries += [["diff"], ["ls-files", "--others", "--exclude-standard"]]
+    paths: list[str] = []
+    for query in queries:
+        try:
+            res = subprocess.run([*GIT, *query, "--name-only", "--no-renames", "-z"], cwd=root,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=remaining(15))
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if res.returncode != 0:
+            return []
+        paths += [p for p in res.stdout.split("\0") if p]
+    return paths
+
+
+def run_tests(root: Path, commit: Commit) -> None:
     if not (root / "pyproject.toml").is_file():
         return
+    paths = targets(changed_paths(root, commit), root / "tests" / "unit")
+    if paths is None:
+        return
+    command = ["uv", "run", "pytest", "-q", "-x", "-n", "auto", "--maxprocesses=4", *paths]
     try:
-        res = subprocess.run(["uv", "run", "pytest", "-q", "-x", "-n", "auto", "tests/unit"], cwd=root, stdin=subprocess.DEVNULL,
+        res = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, errors="replace", env=env_without_git(),
                              timeout=remaining(PYTEST_CAP_S))
     except FileNotFoundError:
@@ -362,7 +413,7 @@ def run_tests(root: Path) -> None:
         raise Blocked("Commit blocked: the test suite timed out.") from None
     if res.returncode != 0:  # 5 (nothing collected) blocks too: the path is explicit
         tail = "\n".join((res.stdout + res.stderr).strip().splitlines()[-30:])
-        raise Blocked(f"Commit blocked: `uv run pytest -q -x -n auto tests/unit` failed (exit {res.returncode}).\n{tail}")
+        raise Blocked(f"Commit blocked: `{' '.join(command)}` failed (exit {res.returncode}).\n{tail}")
 
 
 def main(mode: str, payload: dict) -> int:
@@ -401,7 +452,7 @@ def main(mode: str, payload: dict) -> int:
             run_messages(project, next(iter(roots)), commit)
         for root in roots:
             for step in steps:
-                run_pii(project, root, commit) if step == "pii" else run_tests(root)
+                run_pii(project, root, commit) if step == "pii" else run_tests(root, commit)
     except Blocked as exc:
         print(str(exc), file=sys.stderr)
         return 2
