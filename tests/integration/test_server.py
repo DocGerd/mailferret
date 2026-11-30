@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from mailferret.credentials.memory import MemoryBackend
 from mailferret.limits import Limits
 from mailferret.server.app import build_server
 from mailferret.server.runtime import Runtime, build_runtime
+from tests.fixtures.corpus import committed
 from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail, connect
 from tests.integration.test_thread_attachments import (
     MESSAGES as THREAD_MESSAGES,
@@ -118,6 +120,41 @@ def _flags(ca_file: Path, user: str) -> list[bytes]:
         conn.logout()
 
 
+def _folder_name(line: bytes) -> str:
+    match = re.fullmatch(rb'\(.*?\) (?:"."|NIL) (?:"(.*)"|(\S+))', line)
+    assert match, line
+    return (match.group(1) or match.group(2)).decode()
+
+
+Snapshot = dict[str, tuple[tuple[str, ...], list[tuple[int, tuple[str, ...]]]]]
+
+
+def _snapshot(ca_file: Path, user: str) -> Snapshot:
+    """Per folder: STATUS (counts, UIDNEXT, UIDVALIDITY) and every message's UID and FLAGS.
+
+    ``\\Recent`` is session state that EXAMINE reports, not stored flag state.
+    """
+    conn = connect(ca_file, user)
+    try:
+        status, listing = conn.list()
+        assert status == "OK"
+        snap: Snapshot = {}
+        for name in (_folder_name(line) for line in listing if isinstance(line, bytes)):
+            assert conn.select(f'"{name}"', readonly=True)[0] == "OK", name
+            _, counts = conn.status(f'"{name}"', "(MESSAGES UIDNEXT UIDVALIDITY UNSEEN)")
+            _, data = conn.uid("FETCH", "1:*", "(FLAGS)")
+            messages = []
+            for line in (d for d in data if isinstance(d, bytes)):
+                match = re.fullmatch(rb"\d+ \(FLAGS \((.*?)\) UID (\d+)\)", line)
+                assert match, line
+                flags = tuple(sorted(set(match.group(1).decode().split()) - {"\\Recent"}))
+                messages.append((int(match.group(2)), flags))
+            snap[name] = (tuple(counts[0].decode().split("(", 1)[1].rstrip(")").split()), messages)
+        return snap
+    finally:
+        conn.logout()
+
+
 def test_every_tool_works_and_nothing_is_marked_seen(served: Any, seeded: Greenmail) -> None:
     alice: Served = served({"alice": ACCOUNTS[ALICE]})
     assert alice.data("list_accounts")["accounts"][0]["id"] == "alice"
@@ -186,3 +223,33 @@ def test_an_account_without_a_secret_is_not_configured_and_the_other_works(serve
     text = both.error("list_folders", {"account": "bob"})
     assert text.startswith("[not_configured] ") and "mailferret auth set bob" in text
     assert not both.call("list_folders", {"account": "alice"}).is_error
+
+
+def test_no_mutation(served: Any, seeded: Greenmail) -> None:
+    """T-10: the whole read tool suite leaves every folder's flags, counts and UIDs as found."""
+    users = {"alice": ALICE, "bob": BOB}
+    before = {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
+    assert before == {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
+    assert len(before["alice"]["INBOX"][1]) == len(committed())
+    assert {FOLDER, "INBOX"} <= before["alice"].keys()
+
+    both: Served = served({"alice": ACCOUNTS[ALICE], "bob": ACCOUNTS[BOB]})
+    both.data("list_accounts")
+    touched = 0
+    for account in users:
+        listed = both.data("list_folders", {"account": account})["folders"]
+        assert {"INBOX", FOLDER} <= {f["name"]["text"] for f in listed}
+        for folder in ("INBOX", FOLDER):
+            hits = both.data("search", {"account": account, "folder": folder})["hits"]
+            for hit in hits:
+                args = {"account": account, "message_ref": hit["message_ref"]}
+                both.data("get_message", args)
+                both.data("get_thread", args)
+                for attachment in both.data("list_attachments", args)["attachments"]:
+                    both.data("get_attachment_text", {**args, "section": attachment["section"]})
+                touched += 1
+            both.data("list_aliases", {"account": account, "folder": folder})
+    assert touched >= len(committed())
+
+    after = {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
+    assert after == before
