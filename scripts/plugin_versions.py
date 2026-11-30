@@ -7,11 +7,12 @@
             test-matrix minor + 1; plugin/constraints.txt equals the export of the lock
             src/mailferret/registration/constraints.txt (the wheel's copy) equals the export of the
             working-tree lock
-  generate  write both constraints files
+  generate  write both constraints files; `--version X.Y.Z` first retargets plugin.json, every
+            pin under plugin/ and the `--python` range to that release (the post-release bump)
 
-The lock (with pyproject.toml and ci.yml) is the one at tag v<plugin version>. Pre-release (a full clone with no v* tag
-at all) the working-tree lock is used instead, and the marketplace must list no plugin.
-Any other missing tag, or a shallow clone, fails.
+The lock (with pyproject.toml and ci.yml) is the one at tag v<plugin version>. Pre-release (a
+full clone with no v* tag at all) the working-tree lock is used instead, and the marketplace
+must list no plugin. Any other missing tag, or a shallow clone, fails.
 
 Exit: 0 ok, 1 mismatch, 2 cannot check.
 """
@@ -148,29 +149,46 @@ def pins(plugin: Path) -> list[tuple[str, str, str]]:
     return found
 
 
-def ci_minors(text: str) -> list[int]:
-    """The CPython minors of the `test` job's matrix in ci.yml; free-threaded legs add none."""
+def test_job(text: str) -> str:
     job = re.search(r"^  test:\n(.*?)(?=^  \S|\Z)", text, re.MULTILINE | re.DOTALL)
     if not job:
         raise CannotCheck("ci.yml: no test job")
-    if re.search(r"^[ \t]*exclude:", job[1], re.MULTILINE):
+    body = job[1]
+    if re.search(r"^[ \t]*exclude:", body, re.MULTILINE):
         raise CannotCheck("ci.yml: the test matrix has `exclude:` entries, which are not parsed")
+    if re.search(r"^[ \t-]*include:[ \t]*\S", body, re.MULTILINE):
+        raise CannotCheck("ci.yml: the test matrix has a flow-style `include:`; use a block list")
+    if "{" in re.sub(r"\$\{\{.*?\}\}", "", body):
+        raise CannotCheck(
+            "ci.yml: the test job has a flow-style `{...}` mapping, which is not parsed"
+        )
+    return body
+
+
+def axis(job: str, key: str) -> tuple[list[str], list[str]]:
+    """(the items of the single `key: [...]` list, the scalar `key: x` values) of the job."""
     lists, scalars = [], []
-    for value in re.findall(r"^[ \t-]*python:[ \t]*(.*?)[ \t]*$", job[1], re.MULTILINE):
+    for value in re.findall(rf"^[ \t-]*{key}:[ \t]*(.*?)[ \t]*$", job, re.MULTILINE):
         if "#" in value:
-            raise CannotCheck("ci.yml: a test `python:` line has a trailing comment")
+            raise CannotCheck(f"ci.yml: a test `{key}:` line has a trailing comment")
         if not value:
-            raise CannotCheck("ci.yml: the test `python:` list is multi-line; use `[...]`")
+            raise CannotCheck(f"ci.yml: the test `{key}:` list is multi-line; use `[...]`")
         if value.startswith("["):
             if not value.endswith("]"):
-                raise CannotCheck("ci.yml: the test `python:` list is not a one-line `[...]`")
+                raise CannotCheck(f"ci.yml: the test `{key}:` list is not a one-line `[...]`")
             lists.append([v.strip().strip("\"'") for v in value[1:-1].split(",")])
         else:
             scalars.append(value.strip("\"'"))
     if len(lists) != 1:
-        raise CannotCheck(f"ci.yml: the test job has {len(lists)} `python: [...]` lists, not one")
+        raise CannotCheck(f"ci.yml: the test job has {len(lists)} `{key}: [...]` lists, not one")
+    return lists[0], scalars
+
+
+def ci_minors(text: str) -> list[int]:
+    """The CPython minors of the `test` job's matrix in ci.yml; free-threaded legs add none."""
+    items, scalars = axis(test_job(text), "python")
     minors = []
-    for item in lists[0]:
+    for item in items:
         m = MINOR.fullmatch(item)
         if not m:
             raise CannotCheck(f"ci.yml: test matrix python {item!r} is not 3.N")
@@ -182,29 +200,49 @@ def ci_minors(text: str) -> list[int]:
     return sorted(minors)
 
 
-def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str]:
+def ci_oses(text: str) -> list[str]:
+    """The runner images of the `test` job's `os: [...]` axis."""
+    return axis(test_job(text), "os")[0]
+
+
+OS_FAMILIES = ("ubuntu", "windows", "macos")
+
+
+def launch_args(version: str, lo: int, cap: int) -> list[str]:
+    """The A§9.2 args, with `cap` the first excluded minor."""
+    return [
+        "--no-build",
+        "--python",
+        f">=3.{lo},<3.{cap}",
+        "--constraints",
+        "${CLAUDE_PLUGIN_ROOT}/constraints.txt",
+        "--from",
+        f"mailferret=={version}",
+        "mailferret",
+        "serve",
+    ]
+
+
+def requires_floor(pyproject: str) -> int:
     floor = tomllib.loads(pyproject).get("project", {}).get("requires-python")
     m = re.fullmatch(r">=3\.(0|[1-9][0-9]*)", floor) if isinstance(floor, str) else None
     if not m:
         raise CannotCheck(f"pyproject.toml: requires-python {floor!r} is not >=3.N")
-    lo, minors = int(m[1]), ci_minors(ci)
+    return int(m[1])
+
+
+def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str]:
+    lo, minors = requires_floor(pyproject), ci_minors(ci)
     errors = []
     if minors != list(range(lo, minors[-1] + 1)):
         errors.append(f"ci.yml: test matrix minors {minors} skip a minor from 3.{lo} on")
-    expected = {
-        "command": "uvx",
-        "args": [
-            "--no-build",
-            "--python",
-            f">=3.{lo},<3.{minors[-1] + 1}",
-            "--constraints",
-            "${CLAUDE_PLUGIN_ROOT}/constraints.txt",
-            "--from",
-            f"mailferret=={version}",
-            "mailferret",
-            "serve",
-        ],
-    }
+    oses = ci_oses(ci)
+    errors += [
+        f"ci.yml: the test os axis {oses} has no {family} runner (A§5)"
+        for family in OS_FAMILIES
+        if not any(o.startswith(family) for o in oses)
+    ]
+    expected = {"command": "uvx", "args": launch_args(version, lo, minors[-1] + 1)}
     servers = read_json(repo / "plugin" / ".mcp.json").get("mcpServers")
     actual = servers.get("mailferret") if isinstance(servers, dict) else None
     if actual != expected:
@@ -256,7 +294,46 @@ def check(repo: Path) -> list[str]:
     return errors
 
 
-def generate(repo: Path) -> None:
+def retarget(repo: Path, version: str) -> None:
+    """Point plugin.json, every pin under plugin/ and the `--python` range at release `version`."""
+    current = plugin_version(repo)
+    if parse_version(version, "--version") < parse_version(current, "plugin.json"):
+        raise CannotCheck(f"--version {version} is older than plugin.json version {current}")
+    _, pyproject, _, ci = lock_source(repo, version)
+    lo, minors = requires_floor(pyproject), ci_minors(ci)
+    python_range = f">=3.{lo},<3.{minors[-1] + 1}"
+    plugin_id = f"@{read_json(repo / '.claude-plugin' / 'marketplace.json').get('name')}"
+
+    def pin(m: re.Match[str]) -> str:
+        if m[1] + m[2] == plugin_id or m[1] not in ("==", "@"):
+            return m[0]
+        return m[0][: m.start(2) - m.start(0)] + version
+
+    manifest = repo / "plugin" / ".claude-plugin" / "plugin.json"
+    text, count = re.subn(
+        r'("version"[ \t]*:[ \t]*")[^"]*(")', rf"\g<1>{version}\g<2>", manifest.read_text("utf-8")
+    )
+    if count != 1:
+        raise CannotCheck("plugin.json: expected one version field")
+    manifest.write_text(text, encoding="utf-8", newline="\n")
+    for path in sorted(p for p in (repo / "plugin").rglob("*") if p.is_file()):
+        if path == repo / "plugin" / "constraints.txt":
+            continue
+        try:
+            old = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CannotCheck(f"{path.name}: unreadable ({exc})") from exc
+        new = PIN.sub(pin, old)
+        if path.name == ".mcp.json":
+            new = re.sub(r">=3\.[0-9]+,<3\.[0-9]+", python_range, new)
+        if new != old:
+            path.write_text(new, encoding="utf-8", newline="\n")
+
+
+def generate(repo: Path, version: str | None = None) -> None:
+    if version is not None:
+        retarget(repo, version)
+        print(f"retargeted plugin/ to {version}")
     label, lock_pyproject, lock, _ = lock_source(repo, plugin_version(repo))
     out = repo / "plugin" / "constraints.txt"
     out.write_text(export(lock_pyproject, lock), encoding="utf-8", newline="\n")
@@ -270,13 +347,18 @@ def generate(repo: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("command", choices=["check", "generate"])
+    parser.add_argument(
+        "--version", help="generate: first retarget plugin.json, the pins and the range to X.Y.Z"
+    )
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
     try:
         if args.command == "generate":
-            generate(repo)
+            generate(repo, args.version)
             return 0
+        if args.version:
+            parser.error("--version belongs to generate")
         errors = check(repo)
     except CannotCheck as exc:
         print(f"cannot check: {exc}", file=sys.stderr)
