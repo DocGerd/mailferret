@@ -65,13 +65,13 @@ def _inside(path: str, root: str) -> bool:
 
 
 def search_path(s: Services) -> str:
-    """PATH without empty or relative entries and without anything under the cwd."""
+    """PATH without empty or relative entries and without the cwd itself."""
     cwd = os.path.realpath(s.cwd)
     keep = []
     for entry in (s.env.get("PATH") or "").split(os.pathsep):
         if not entry or not os.path.isabs(entry):
             continue
-        if Path(cwd).parent != Path(cwd) and _inside(os.path.realpath(entry), cwd):
+        if os.path.realpath(entry) == cwd:
             continue
         keep.append(entry)
     return os.pathsep.join(keep)
@@ -80,7 +80,7 @@ def search_path(s: Services) -> str:
 def find_tool(s: Services, name: str, *, exe_only: bool = False) -> str | None:
     """The one tool lookup of `register`: an absolute path from a trusted PATH, or None.
 
-    Never the cwd, a relative PATH entry or a result under the cwd; never a Windows binary
+    Never the cwd, a relative PATH entry or a result in the cwd; never a Windows binary
     under the WSL mount (also through a symlink). `exe_only` accepts `.exe` on Windows only.
     """
     found = s.which(name, path=search_path(s))
@@ -88,7 +88,7 @@ def find_tool(s: Services, name: str, *, exe_only: bool = False) -> str | None:
         return None
     real = os.path.realpath(found)
     cwd = os.path.realpath(s.cwd)
-    if Path(cwd).parent != Path(cwd) and _inside(real, cwd):
+    if os.path.realpath(os.path.dirname(found)) == cwd:
         return None
     if s.platform == "linux" and _inside(real, os.path.realpath(s.wsl_mount)):
         return None
