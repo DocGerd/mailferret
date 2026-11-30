@@ -35,6 +35,11 @@ def _regular(platform: str, env: Mapping[str, str], home: Path) -> Path | None:
     return home / ".config" / "Claude" / _FILE
 
 
+def regular_config_path(platform: str, env: Mapping[str, str], home: Path) -> Path | None:
+    """Documented regular Desktop config path, whether or not the file exists."""
+    return _regular(platform, env, home)
+
+
 def _wsl_candidates(mount: Path) -> list[Candidate]:
     found: list[Candidate] = []
     try:

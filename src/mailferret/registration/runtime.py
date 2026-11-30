@@ -1,0 +1,119 @@
+"""Injectable environment for `register`: tests replace every external effect."""
+
+from __future__ import annotations
+
+import getpass
+import http.client
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import quote
+
+from platformdirs import user_cache_path
+
+from mailferret import __version__
+from mailferret.registration.files import RegistrationError
+
+# Private to registration/: no L-table row yet (a candidate for L-39).
+SUBPROCESS_SECONDS = 20
+
+_UV_CACHE_PART = re.compile(r"(archive|environments|builds)-v\d+")
+
+
+class ProcessError(RegistrationError):
+    """A helper process could not run or timed out."""
+
+
+@dataclass(frozen=True)
+class RunResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+Runner = Callable[[Sequence[str], Path | None], RunResult]
+
+
+def plain(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def run_process(argv: Sequence[str], cwd: Path | None = None) -> RunResult:
+    try:
+        proc = subprocess.run(  # noqa: S603
+            list(argv),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=SUBPROCESS_SECONDS,
+            cwd=cwd,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ProcessError(f"{Path(argv[0]).name} could not run: {type(exc).__name__}") from None
+    return RunResult(proc.returncode, proc.stdout, proc.stderr)
+
+
+def pypi_has_release(version: str) -> bool:
+    conn = http.client.HTTPSConnection("pypi.org", timeout=SUBPROCESS_SECONDS)
+    try:
+        conn.request("GET", f"/pypi/mailferret/{quote(version, safe='')}/json")
+        return conn.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def persistent_mailferret(
+    *,
+    prefix: str | None = None,
+    base_prefix: str | None = None,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+    cache_dirs: Sequence[Path] | None = None,
+) -> Path | None:
+    """The `mailferret` script of a venv-based install that is not the uv cache.
+
+    pipx, `uv tool` and project venvs qualify (A§9.5 rung 2); anything else, or
+    anything unrecognised, returns None.
+    """
+    prefix = sys.prefix if prefix is None else prefix
+    base_prefix = sys.base_prefix if base_prefix is None else base_prefix
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if os.path.abspath(prefix) == os.path.abspath(base_prefix):
+        return None
+    root = Path(os.path.abspath(prefix))
+    caches = list(cache_dirs) if cache_dirs is not None else [user_cache_path("uv")]
+    if env.get("UV_CACHE_DIR"):
+        caches.append(Path(env["UV_CACHE_DIR"]))
+    for candidate in (root, root.resolve()):
+        if any(_UV_CACHE_PART.fullmatch(part) for part in candidate.parts):
+            return None
+        if any(candidate.is_relative_to(Path(os.path.abspath(c))) for c in caches):
+            return None
+    script = root / ("Scripts/mailferret.exe" if platform == "win32" else "bin/mailferret")
+    return script if script.is_file() else None
+
+
+@dataclass(frozen=True)
+class Services:
+    data_dir: Path
+    home: Path = field(default_factory=Path.home)
+    cwd: Path = field(default_factory=Path.cwd)
+    env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
+    platform: str = sys.platform
+    version: str = __version__
+    which: Callable[[str], str | None] = shutil.which
+    run: Runner = run_process
+    is_release: Callable[[str], bool] = pypi_has_release
+    persistent: Callable[[], Path | None] = persistent_mailferret
+    user: Callable[[], str] = getpass.getuser
+    wsl_mount: Path = Path("/mnt")
