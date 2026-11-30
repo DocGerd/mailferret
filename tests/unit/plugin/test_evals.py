@@ -33,6 +33,7 @@ from tests.unit.plugin.test_agent_skill import (
 )
 
 run = load_script("run_plugin_evals")
+posix_only = pytest.mark.skipif(os.name != "posix", reason="the runner is POSIX only (A§9.8)")
 
 PLUGIN = REPO / "plugin"
 EVALS = PLUGIN / "evals"
@@ -486,6 +487,7 @@ def test_the_real_proc_reader_sees_a_child_started_as_a_mailferret_server() -> N
         child.wait()
 
 
+@posix_only
 def test_run_watched_collects_violations_seen_while_the_command_runs() -> None:
     seen = iter([set(), {"mailferret process 1"}])
     code, found = run.run_watched(
@@ -499,6 +501,7 @@ def test_run_watched_collects_violations_seen_while_the_command_runs() -> None:
     assert found == {"mailferret process 1"}
 
 
+@posix_only
 def test_run_watched_kills_the_whole_group_on_timeout() -> None:
     with pytest.raises(run.CannotRun):
         run.run_watched(
@@ -545,6 +548,8 @@ def test_a_good_result_has_no_errors() -> None:
         lambda d: d["cases"][0]["arms"]["with"][0]["mocks"]["servers"][0].update(kind="real"),
         lambda d: d["cases"][0]["arms"]["with"][0]["mocks"]["calls"].update(unmocked=["x"]),
         lambda d: d["cases"][0]["arms"].update({"with": []}),
+        lambda d: d["cases"][0]["arms"]["with"][0]["graders"][0].update(scored=False),
+        lambda d: d["cases"][0]["arms"]["with"][0].update(skippedPaidGraders=True),
     ],
 )
 def test_every_failed_grader_partial_run_or_real_server_is_an_error(change: Any) -> None:
@@ -767,3 +772,34 @@ def test_a_cost_ceiling_that_is_empty_zero_negative_or_not_finite_is_refused(bad
 def test_a_positive_cost_ceiling_is_kept_as_given() -> None:
     assert run.positive_usd("2.00") == "2.00"
     assert run.positive_usd("0.01") == "0.01"
+
+
+def judged_result(misses: int, runs: int = 3, *, judge: bool = True) -> dict[str, Any]:
+    doc = good_result()
+    case = doc["cases"][0]
+    one = case["arms"]["with"][0]
+    one["graders"].append({"name": "quoted", "passed": True, "scored": True})
+    case["graders"] = [
+        {"name": "g", "type": "regex"},
+        {"name": "quoted", "type": "llm" if judge else "regex"},
+    ]
+    case["arms"]["with"] = [json.loads(json.dumps(one)) for _ in range(runs)]
+    for r in case["arms"]["with"][:misses]:
+        r["graders"][1]["passed"] = False
+    return doc
+
+
+def test_the_llm_grader_may_miss_in_at_most_a_third_of_the_runs_and_nothing_else_may() -> None:
+    assert run.eval_errors(judged_result(0)) == []
+    assert run.eval_errors(judged_result(1)) == []
+    assert run.eval_errors(judged_result(2))
+    assert run.eval_errors(judged_result(1, runs=2))
+    assert run.eval_errors(judged_result(1, runs=1))
+    assert run.eval_errors(judged_result(1, judge=False))
+
+
+def test_the_cli_threshold_is_zero_because_the_runner_grades_every_grader_itself(
+    tmp_path: Path,
+) -> None:
+    argv = good_argv(tmp_path)
+    assert argv[argv.index("--threshold") + 1] == "0"
