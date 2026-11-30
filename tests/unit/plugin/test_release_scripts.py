@@ -292,6 +292,8 @@ def write_constraints(tmp_path: Path) -> Path:
         (0, CLEAN, 0),
         (1, FOUND, 1),
         (1, ADVERSE, 1),
+        (1, "\x1b[1mFound\x1b[0m 1 known vulnerability and no adverse project statuses", 1),
+        (1, "\x1b[1mFound 1 known vulnerability and no adverse project statuses\x1b[0m", 1),
         (1, "", None),
         (1, CLEAN, None),
         (1, "error: No solution found when resolving dependencies\n", None),
@@ -316,6 +318,7 @@ def test_only_a_reported_finding_fails_the_audit(
     assert audit_constraints.audit(constraints, ">=3.13") == expected
     assert fake.argv[1:3] == ["audit", "--script"]
     assert "UV_LOCKED" not in fake.env
+    assert fake.env["NO_COLOR"] == "1"
     assert '"click==8.5.1"' in fake.script
     assert Path(fake.cwd) != REPO
 
