@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
+from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
@@ -18,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from mailferret.credentials.recipe import CREDENTIAL_ENV_ALLOWLIST
+from mailferret.credentials.recipe import CREDENTIAL_ENV_ALLOWLIST, GPG_OPTS, gpg_opts_allowed
 from mailferret.limits import (
     CEILINGS,
     FETCH_LINE_ALLOWANCE_BYTES,
@@ -36,6 +38,20 @@ PresetName = AccountId
 DEFAULT_PORTS: Mapping[str, int] = MappingProxyType({"implicit": 993, "starttls": 143})
 
 _SECRET_KEY = re.compile(r"pass(word|wd|phrase)|token|secret|api[_-]?key", re.IGNORECASE)
+
+
+def _no_control_chars(value: str | None) -> str | None:
+    if value is not None and any(unicodedata.category(char) == "Cc" for char in value):
+        raise ValueError("must not contain control characters")
+    return value
+
+
+def _absolute(argv: list[str] | None) -> list[str] | None:
+    if argv is not None and not (
+        PurePosixPath(argv[0]).is_absolute() or PureWindowsPath(argv[0]).is_absolute()
+    ):
+        raise ValueError("the command must be an absolute path")
+    return argv
 
 
 class _Strict(BaseModel):
@@ -132,12 +148,16 @@ class CredentialCommand(_Strict):
     set: list[str] | None = Field(default=None, min_length=1)
     env: dict[str, str] = Field(default_factory=dict)
 
+    _absolute_command = field_validator("get", "set")(_absolute)
+
     @field_validator("env")
     @classmethod
     def _env_allowlist(cls, env: dict[str, str]) -> dict[str, str]:
         for name in env:
             if name not in CREDENTIAL_ENV_ALLOWLIST:
                 raise ValueError(f"env name {name!r} is not allowed")
+        if GPG_OPTS in env and not gpg_opts_allowed(env[GPG_OPTS]):
+            raise ValueError(f"{GPG_OPTS} holds an option outside the allowlist")
         return env
 
 
@@ -162,18 +182,22 @@ class Preset(_Strict):
     login_is_address: bool = False
     header_priority: list[str] | None = Field(default=None, min_length=1)
 
+    _plain_host = field_validator("host")(_no_control_chars)
+
 
 class Account(_Strict):
-    preset: str | None = Field(default=None, min_length=1)
+    preset: PresetName | None = None
     host: str | None = Field(default=None, min_length=1)
     port: int | None = Field(default=None, ge=1, le=65535)
     tls: Literal["implicit", "starttls"] | None = None
     login: str = Field(min_length=1)
     credential_backend: Literal["keyring", "command"] = "keyring"
-    ca_file: str | None = None
+    ca_file: str | None = Field(default=None, min_length=1)
     aliases: Aliases = Field(default_factory=Aliases)
     credential_command: CredentialCommand | None = None
     write: Disabled = Field(default_factory=Disabled)
+
+    _plain_text = field_validator("host", "login", "ca_file")(_no_control_chars)
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:

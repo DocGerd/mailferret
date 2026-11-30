@@ -181,12 +181,12 @@ def test_list_accounts_shows_an_unusable_account_flagged(
 def test_a_login_the_entry_key_refuses_marks_the_account_broken(
     make: Make, fake: FakeImapServer, tmp_path: Path
 ) -> None:
-    from mailferret.config import Config
+    from mailferret.config import Account, Config
     from mailferret.server.runtime import build_runtime
 
-    config = Config.model_validate(
-        {"accounts": {"one": {"host": "h.example.com", "tls": "implicit", "login": "a\nb"}}}
-    )
+    # The schema rejects this login first; the entry key is the second line of defence.
+    refused = Account.model_construct(host="h.example.com", tls="implicit", login="a\nb")
+    config = Config().model_copy(update={"accounts": {"one": refused}})
     runtime = build_runtime(config, data_dir=tmp_path)
     assert runtime.broken == frozenset({"one"})
 
