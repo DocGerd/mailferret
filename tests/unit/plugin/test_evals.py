@@ -999,6 +999,15 @@ def test_main_exits_two_with_a_message_when_a_run_cannot_complete(
         raise run.CannotRun("claude -p run timed out after 1s")
 
     monkeypatch.setitem(run.COMMANDS, "tools", (boom,))
+    monkeypatch.setattr(run, "is_posix", lambda: True)
     monkeypatch.setattr(run.shutil, "which", lambda _name: "/bin/true")
     assert run.main(["tools", "--real-home"]) == 2
     assert "timed out" in capsys.readouterr().err
+
+
+def test_main_refuses_to_run_off_posix(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(run, "is_posix", lambda: False)
+    assert run.main(["tools", "--real-home"]) == 2
+    assert "POSIX only" in capsys.readouterr().err
