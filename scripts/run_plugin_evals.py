@@ -913,6 +913,10 @@ COMMANDS: dict[str, tuple[Callable[[Context], list[str]], ...]] = {
 }
 
 
+def is_posix() -> bool:
+    return os.name == "posix"
+
+
 def positive_usd(value: str) -> str:
     """A finite cost ceiling above zero; an empty or zero one would defeat the cap."""
     try:
@@ -944,7 +948,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--runs", type=int)
     parser.add_argument("--case")
     args = parser.parse_args(argv)
-    if os.name != "posix":
+    if not is_posix():
         print("run_plugin_evals: POSIX only (A§9.8)", file=sys.stderr)
         return 2
     if shutil.which(args.claude) is None:
