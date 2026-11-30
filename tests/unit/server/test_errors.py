@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,9 @@ from mailferret.credentials import (
     CredentialTimeout,
 )
 from mailferret.imap import ConnectError, LimitBreach, SessionTimeout
+from mailferret.logging import RedactionFilter
 from mailferret.query import QueryError
+from mailferret.server.app import INSTRUCTIONS
 from mailferret.server.errors import ToolFailure, failure_from
 from mailferret.server.refs import MessageRef, encode_ref
 from mailferret.server.result import ResponseTooLargeError
@@ -186,3 +189,75 @@ def test_a_login_the_entry_key_refuses_marks_the_account_broken(
     )
     runtime = build_runtime(config, data_dir=tmp_path)
     assert runtime.broken == frozenset({"one"})
+
+
+def test_an_error_names_the_account_the_server_chose(
+    make: Make, fake: FakeImapServer, fake_other: FakeImapServer
+) -> None:
+    harness = make({"one": fake, "two": fake_other}, default="two")
+    text = harness.text("search", {"folder": "Nope"})
+    assert text.startswith("[not_found] ")
+    assert text.endswith("(account: two)")
+    named = make({"one": fake, "two": fake_other}).text(
+        "search", {"account": "one", "folder": "Nope"}
+    )
+    assert named.endswith("(account: one)")
+
+
+def test_an_error_never_echoes_the_callers_account_text(make: Make, fake: FakeImapServer) -> None:
+    text = make({"one": fake}).text("list_folders", {"account": "evil<<<x"})
+    assert text.startswith("[not_found] ") and "evil" not in text and "(account:" not in text
+
+
+def test_an_unknown_tool_is_typed_and_neither_answer_nor_log_echoes_its_name(
+    make: Make, fake: FakeImapServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    result = make({"one": fake}).call("nope<<<canary", {})
+    text = result.content[0].text  # type: ignore[union-attr]
+    assert result.is_error and text.startswith("[invalid_input] ")
+    assert "canary" not in text
+    assert all("canary" not in r.getMessage() for r in caplog.records)
+
+
+def test_a_validation_error_names_only_the_first_location_part(
+    make: Make, fake: FakeImapServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from pydantic import BaseModel, ValidationError
+
+    class Args(BaseModel):
+        field: dict[str, int]
+
+    async def reject(*args: object, **kwargs: object) -> None:
+        try:
+            Args.model_validate({"field": {"key<<<canary": "x"}})
+        except ValidationError as exc:
+            raise ToolError("bad") from exc
+
+    monkeypatch.setattr(MCPServer, "call_tool", reject)
+    text = make({"one": fake}).text("list_folders")
+    assert text.startswith("[invalid_input] invalid arguments: ")
+    assert text.endswith("invalid arguments: field")
+
+
+def test_auth_failed_texts_say_terminal_and_never_paste() -> None:
+    for reason in ("rejected", "blocked"):
+        text = failure_from(AuthFailed(reason, "one"), "one").text
+        assert "in a terminal" in text and "never paste a password into the chat" in text.lower()
+    other = failure_from(AuthFailed("no_mechanism", "one"), "one").text
+    assert "never paste a password into the chat" in other.lower()
+    assert "auth_failed" in INSTRUCTIONS and "terminal" in INSTRUCTIONS
+
+
+def test_the_sdk_root_log_handler_is_redacted_and_stays_quiet_below_warning(
+    make: Make, fake: FakeImapServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", logging.NOTSET)
+    make({"one": fake})
+    assert root.handlers
+    assert all(any(isinstance(f, RedactionFilter) for f in h.filters) for h in root.handlers)
+    assert root.level >= logging.WARNING
