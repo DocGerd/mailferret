@@ -32,16 +32,45 @@ def _logged_in(server: FakeImapServer, opener: Opener, limits: Limits | None = N
     return session
 
 
-def test_arm_caps_clamps_every_cap_to_the_sessions_limits() -> None:
+@pytest.mark.parametrize(
+    ("named", "field"),
+    [
+        ("L-01", "max_message_bytes"),
+        ("L-02", "max_part_bytes"),
+        ("L-05", "max_header_bytes"),
+        ("L-08", "max_attachment_bytes"),
+    ],
+)
+def test_arm_caps_clamps_every_cap_to_the_limit_of_its_own_item(named: str, field: str) -> None:
     limits = Limits(max_message_bytes=MIB, max_command_response_bytes=4 * MIB)
     imap = make_sink(limits)
-    imap.arm_caps(CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-02", line_total=HUGE))
+    imap.arm_caps(CommandCaps(literal_cap=HUGE, total=HUGE, limit=named, line_total=HUGE))
     arm(imap)
     caps = imap._mf.caps
-    assert caps.literal_cap == limits.max_message_bytes
-    assert caps.limit == "L-01"
+    assert caps.literal_cap == getattr(limits, field)
+    assert caps.limit == named
     assert caps.total == limits.max_command_response_bytes
     assert caps.line_total == limits.max_response_line_bytes
+
+
+def test_a_cap_that_names_no_item_limit_is_held_to_l01() -> None:
+    limits = Limits(max_message_bytes=MIB)
+    imap = make_sink(limits)
+    imap.arm_caps(CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-99", line_total=HUGE))
+    arm(imap)
+    assert imap._mf.caps.literal_cap == MIB
+    assert imap._mf.caps.limit == "L-01"
+
+
+def test_an_honest_part_between_a_lowered_l01_and_l02_is_fetched(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits(max_message_bytes=64 * KIB, max_part_bytes=256 * KIB)
+    server.on("UID FETCH", [Literal(128 * KIB, prefix=b"* 1 FETCH (UID 1 BODY[1] "), OK])
+    session = _logged_in(server, opener, limits)
+    caps = CommandCaps(literal_cap=limits.max_part_bytes, total=HUGE, limit="L-02", line_total=HUGE)
+    assert session.fetch([1], ["BODY.PEEK[1]"], caps=caps)
+    assert session.usable
 
 
 def test_arm_caps_never_raises_a_lower_cap_or_renames_its_limit() -> None:
@@ -57,7 +86,7 @@ def test_a_caller_cap_above_l01_breaches_at_l01_and_names_it(
     limits = Limits(max_message_bytes=64 * KIB)
     server.on("UID FETCH", [Literal(128 * KIB, prefix=b"* 1 FETCH (UID 1 BODY[] "), OK])
     session = _logged_in(server, opener, limits)
-    caps = CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-02", line_total=HUGE)
+    caps = CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-01", line_total=HUGE)
     with pytest.raises(LimitBreach) as err:
         session.fetch([1], ["BODY.PEEK[]"], caps=caps)
     assert (err.value.kind, err.value.limit) == ("literal_over_cap", "L-01")

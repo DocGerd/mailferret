@@ -174,6 +174,8 @@ def connect(
         mode = TlsMode(mode)
     except ValueError:
         raise ValueError("unknown TLS mode") from None
+    if mode is not TlsMode.IMPLICIT and mode is not TlsMode.STARTTLS:
+        raise ValueError("unknown TLS mode")
     check_hooks()
     pin_imapclient_logging()
     apply_line_cap(limits)

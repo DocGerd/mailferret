@@ -362,7 +362,7 @@ def test_literals_do_not_count_against_the_line_total(
     server.on("UID FETCH", [_message(1, 800 * KIB), OK])
     session = _logged_in(server, opener, REDUCED)
     caps = CommandCaps(
-        literal_cap=MIB, total=2 * MIB, limit="L-05", line_total=REDUCED.max_response_line_bytes
+        literal_cap=MIB, total=2 * MIB, limit="L-01", line_total=REDUCED.max_response_line_bytes
     )
     assert session.fetch([1], ["BODY.PEEK[HEADER]"], caps=caps)
 
