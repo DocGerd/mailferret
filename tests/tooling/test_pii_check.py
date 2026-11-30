@@ -233,7 +233,7 @@ class Allow(RepoCase):
     def test_allowed_in_full_tree_staged_and_commits(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
         self.write(OK, f"<title>{BRAND}</title>\n")
-        self.write("docs/brand/r.md", f"{COPY}. Made by {BRAND}.\n")
+        self.write("docs/brand/r.md", f"{COPY}. Made by {BRAND}.\n".encode())
         git(self.repo, "add", "-A")
         self.assertEqual(self.run_scan("--staged"), (0, ""))
         git(self.repo, "commit", "-q", "-m", "brand files")
@@ -263,6 +263,14 @@ class Allow(RepoCase):
         self.assertIn(f"{OK}:2: email-address", err)
         self.assertNotIn(f"{OK}:3:", err)
 
+    def test_token_inside_a_larger_match_does_not_hide_it(self) -> None:
+        self.write(OK, f"x{AT}{BRAND}.de\n{BRAND}{AT}realhost.de\n{HOME[:-4]}{BRAND}\n")
+        code, err = self.run_scan(OK)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{OK}:1: email-address", err)
+        self.assertIn(f"{OK}:2: email-address", err)
+        self.assertIn(f"{OK}:3: home-path", err)
+
     def test_required_substring_rule(self) -> None:
         self.write("README.md", f"![{BRAND}]({OK})\nplain {BRAND} line\n")
         code, err = self.run_scan("README.md")
@@ -271,9 +279,9 @@ class Allow(RepoCase):
         self.assertIn("README.md:2: local-pattern", err)
 
     def test_wrong_kind_is_not_excused(self) -> None:
-        self.write(OK, f"{COPY}\n")
+        self.write(OK, f"{COPY}\n".encode())
         self.assertIn(f"{OK}:1: local-pattern", self.run_scan(OK)[1])
-        self.write("docs/brand/r.md", f"{BRAND} {SIGN}\n")
+        self.write("docs/brand/r.md", f"{BRAND} {SIGN}\n".encode())
         self.assertIn("docs/brand/r.md:1: local-pattern", self.run_scan("docs/brand/r.md")[1])
 
     def test_non_exact_paths_get_no_allow(self) -> None:
