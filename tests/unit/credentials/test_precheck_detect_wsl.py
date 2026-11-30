@@ -43,6 +43,23 @@ def test_refused_transports(entry: str) -> None:
     assert check.status == "refused"
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "tcp:path=/run/bus",
+        "tcp:abstract=/tmp/x,guid=ab",
+        "nonce-tcp:path=/run/bus",
+        "nonce-tcp:abstract=/tmp/x",
+        "unixexec:path=/run/bus",
+        "x:path=/run/bus",
+    ],
+)
+def test_a_non_unix_transport_is_refused_by_the_transport_check_alone(entry: str) -> None:
+    """Every key here is on the key allowlist, so only the transport name can refuse it."""
+    check = check_bus_address(entry, exists=lambda _p: True)
+    assert (check.status, check.accepted) == ("refused", ())
+
+
 def test_missing_path_is_unavailable() -> None:
     check = check_bus_address("unix:path=/nonexistent/bus", exists=lambda _p: False)
     assert not check.usable
