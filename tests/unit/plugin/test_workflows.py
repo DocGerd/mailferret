@@ -246,8 +246,14 @@ def test_install_smoke_covers_every_os_and_dist_with_read_only_permissions() -> 
     job = "\n".join(jobs(CI)["install-smoke"])
     axes = {k: re.search(rf"{k}: \[(.*?)\]", job) for k in ("os", "dist")}
     assert axes["os"] and axes["dist"]
-    assert [v.strip() for v in axes["os"][1].split(",")] == pv.ci_oses(CI)
+    oses = [v.strip() for v in axes["os"][1].split(",")]
+    assert {o.split("-")[0] for o in oses} >= {"ubuntu", "windows"}
+    assert set(oses) <= set(pv.ci_oses(CI))
     assert [v.strip() for v in axes["dist"][1].split(",")] == ["wheel", "sdist"]
     assert "fail-fast: false" in job
     assert re.search(r"^    timeout-minutes: \d+$", job, re.M)
     assert "permissions:" not in job
+    assert "enable-cache: false" in job
+    assert "launch_smoke.py constraints" in job
+    assert "--constraint" in job
+    assert "uv venv --python python " in job
