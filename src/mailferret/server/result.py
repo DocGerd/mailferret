@@ -104,7 +104,7 @@ def _items(model: BaseModel) -> Iterator[tuple[str, list[BaseModel]]]:
 
 
 def _is_item(value: object) -> bool:
-    return isinstance(value, BaseModel) and not isinstance(value, Untrusted)
+    return isinstance(value, BaseModel) and not isinstance(value, Untrusted | ResultNote)
 
 
 def _bare(item: BaseModel) -> BaseModel:
