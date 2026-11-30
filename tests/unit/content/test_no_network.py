@@ -46,7 +46,8 @@ def network_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     for name in MODULE_CALLS:
         monkeypatch.setattr(socket, name, forbid(name))
     for name in SOCKET_CALLS:
-        monkeypatch.setattr(socket.socket, name, forbid(name))
+        if hasattr(socket.socket, name):
+            monkeypatch.setattr(socket.socket, name, forbid(name))
     return calls
 
 
