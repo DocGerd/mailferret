@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -465,15 +466,16 @@ def test_a_stdin_that_never_ends_times_out_instead_of_hanging(
     assert time.monotonic() - started < 5
 
 
-def test_a_stdin_that_cannot_be_read_is_reported(
-    monkeypatch: pytest.MonkeyPatch, pipe: tuple[io.BufferedReader, int]
-) -> None:
-    _, write_fd = pipe
-    write_only = os.fdopen(write_fd, "wb")
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(write_only))
+def test_a_stdin_that_cannot_be_read_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    fd = os.open(os.devnull, os.O_RDONLY)
+    os.close(fd)
+
+    class Closed:
+        buffer = types.SimpleNamespace(fileno=lambda: fd)
+
+    monkeypatch.setattr(sys, "stdin", Closed())
     with pytest.raises(click.ClickException, match="cannot read stdin"):
         auth_cli.read_stdin(4096, timeout=5)
-    write_only.close()
 
 
 def test_the_account_login_and_host_are_shown_before_the_password_is_asked(
