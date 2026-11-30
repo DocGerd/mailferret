@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections.abc import Callable
 from datetime import date
@@ -11,6 +12,7 @@ from typing import Annotated, Any, Final, TypeVar
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ToolAnnotations
+from mcp.types import Tool as MCPTool
 from pydantic import Field, ValidationError
 
 from mailferret import __version__
@@ -116,14 +118,43 @@ _MAX_CHARS = Annotated[
 ]
 
 
-def _annotations(title: str) -> ToolAnnotations:
-    return ToolAnnotations(
-        title=title,
-        read_only_hint=True,
-        destructive_hint=False,
-        idempotent_hint=True,
-        open_world_hint=True,
-    )
+def _meta(title: str) -> dict[str, Any]:
+    """The tool's title at the top level and in its annotations, written once."""
+    return {
+        "title": title,
+        "annotations": ToolAnnotations(
+            title=title,
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=True,
+        ),
+    }
+
+
+def _without_titles(schema: Any) -> Any:
+    """A copy of a JSON schema without the `title` keyword; a property named `title` stays."""
+    if isinstance(schema, list):
+        return [_without_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {key: _schema_value(key, value) for key, value in schema.items() if key != "title"}
+
+
+def _schema_value(key: str, value: Any) -> Any:
+    if key in _DATA_KEYWORDS:
+        return copy.deepcopy(value)
+    return _named_schemas(value) if key in _SCHEMA_MAPS else _without_titles(value)
+
+
+def _named_schemas(mapping: Any) -> Any:
+    if not isinstance(mapping, dict):
+        return _without_titles(mapping)
+    return {name: _without_titles(sub) for name, sub in mapping.items()}
+
+
+_SCHEMA_MAPS: Final = frozenset({"properties", "$defs", "definitions", "patternProperties"})
+_DATA_KEYWORDS: Final = frozenset({"default", "const", "enum", "examples"})
 
 
 def _ref_for(account: AccountRuntime, text: str) -> MessageRef:
@@ -151,6 +182,12 @@ class _Server(MCPServer):
             if handler not in before:
                 handler.addFilter(RedactionFilter())
         root.setLevel(max(root.level, logging.WARNING))
+
+    async def list_tools(self) -> list[MCPTool]:
+        return [
+            tool.model_copy(update={"input_schema": _without_titles(tool.input_schema)})
+            for tool in await super().list_tools()
+        ]
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         failure: ToolFailure
@@ -196,7 +233,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             failure = failure_from(exc, chosen)
         return error_result(failure, chosen)
 
-    @server.tool(name="list_accounts", annotations=_annotations("List accounts"))
+    @server.tool(name="list_accounts", **_meta("List accounts"))
     async def list_accounts() -> CallToolResult:
         """The configured mail accounts: id, host and whether alias search is available."""
         failure: ToolFailure
@@ -220,7 +257,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             failure = failure_from(exc)
         return error_result(failure)
 
-    @server.tool(name="list_folders", annotations=_annotations("List folders"))
+    @server.tool(name="list_folders", **_meta("List folders"))
     async def list_folders_tool(account: _ACCOUNT = None) -> CallToolResult:
         """Folders of an account with total and unseen counts."""
         return await run(
@@ -229,7 +266,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             folder_listing,
         )
 
-    @server.tool(name="search", annotations=_annotations("Search messages"))
+    @server.tool(name="search", **_meta("Search messages"))
     async def search_tool(
         account: _ACCOUNT = None,
         folder: Annotated[
@@ -335,7 +372,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             search_result,
         )
 
-    @server.tool(name="get_message", annotations=_annotations("Read a message"))
+    @server.tool(name="get_message", **_meta("Read a message"))
     async def get_message_tool(
         message_ref: _REF, account: _ACCOUNT = None, max_chars: _MAX_CHARS = None
     ) -> CallToolResult:
@@ -361,7 +398,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             check=check,
         )
 
-    @server.tool(name="get_thread", annotations=_annotations("Read a thread"))
+    @server.tool(name="get_thread", **_meta("Read a thread"))
     async def get_thread_tool(message_ref: _REF, account: _ACCOUNT = None) -> CallToolResult:
         """The messages of the thread that contains the message, in UID order."""
         refs: list[MessageRef] = []
@@ -378,7 +415,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             check=check,
         )
 
-    @server.tool(name="list_attachments", annotations=_annotations("List attachments"))
+    @server.tool(name="list_attachments", **_meta("List attachments"))
     async def list_attachments_tool(message_ref: _REF, account: _ACCOUNT = None) -> CallToolResult:
         """Attachment metadata of a message; nothing is downloaded."""
         refs: list[MessageRef] = []
@@ -395,7 +432,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             check=check,
         )
 
-    @server.tool(name="get_attachment_text", annotations=_annotations("Read attachment text"))
+    @server.tool(name="get_attachment_text", **_meta("Read attachment text"))
     async def get_attachment_text_tool(
         message_ref: _REF,
         section: Annotated[
@@ -432,7 +469,7 @@ def build_server(runtime: Runtime) -> MCPServer:
             check=check,
         )
 
-    @server.tool(name="list_aliases", annotations=_annotations("List aliases"))
+    @server.tool(name="list_aliases", **_meta("List aliases"))
     async def list_aliases_tool(
         account: _ACCOUNT = None,
         folder: Annotated[str, Field(description="Folder to scan, for example 'INBOX'.")] = "INBOX",
