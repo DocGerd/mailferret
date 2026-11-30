@@ -280,11 +280,8 @@ def test_a_command_backend_is_saved_with_absolute_argv_and_the_pass_recipe_env(
     assert result.exit_code == 0, result.output
     table = tomllib.loads(env.config.read_text(encoding="utf-8"))["accounts"]["work"]
     command = table["credential_command"]
-    assert [os.path.normcase(a) for a in command["get"]] == [
-        os.path.normcase(pass_path),
-        "show",
-        "mailferret/work",
-    ]
+    assert os.path.normcase(command["get"][0]) == os.path.normcase(pass_path)
+    assert command["get"][1:] == ["show", "mailferret/work"]
     assert os.path.normcase(command["set"][0]) == os.path.normcase(pass_path)
     if sys.platform != "win32":
         assert command["env"] == {"PASSWORD_STORE_GPG_OPTS": "--pinentry-mode=error"}
