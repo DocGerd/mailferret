@@ -426,7 +426,7 @@ DYNAMIC_NAMES: Final = frozenset({"import_module", "__import__"})
 
 
 def _dynamic_import_uses(tree: ast.AST) -> list[tuple[int, str]]:
-    found = []
+    found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.extend(
