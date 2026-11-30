@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import os
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import click
 import pytest
 
 from mailferret.auth import AuthMarkers
-from mailferret.credentials import EntryKey
+from mailferret.auth.markers import attempt_path
+from mailferret.credentials import CredentialBackendError, EntryKey
 from mailferret.credentials.bindings import check_binding
-from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, PASSWORD, Env
+from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, PASSWORD, Env, auth_cli
 
 KEY = EntryKey("work", LOGIN, HOST)
 Tty = Callable[[bool], None]
@@ -254,19 +259,34 @@ def test_a_get_only_bind_applies_the_retry_gate(
     assert not check_binding(env.data_dir, KEY)
 
 
-def test_a_get_only_bind_is_refused_off_a_tty_though_the_confirmation_would_pass(
-    env: Env, tty: Tty
-) -> None:
-    """`--stdin` is the only way past the channel check off a TTY; `y` is a valid answer."""
+def test_stdin_with_a_get_only_command_account_is_refused_and_says_why(env: Env, tty: Tty) -> None:
     env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
     markers = AuthMarkers(env.data_dir)
     markers.record_rejected(KEY)
     tty(False)
     result = env.run("auth", "set", "work", "--stdin", input="y\n", memory=False)
     assert result.exit_code != 0
-    assert "not a terminal" in result.output
+    assert "--stdin does not apply" in result.output
+    assert "mailferret auth set work" in result.output
     assert markers.blocked(KEY) == "rejected"
     assert not check_binding(env.data_dir, KEY)
+
+
+def test_a_get_only_bind_is_refused_off_a_tty_without_the_flag(env: Env, tty: Tty) -> None:
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    tty(False)
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code != 0
+    assert "not a terminal" in result.output
+    assert not check_binding(env.data_dir, KEY)
+
+
+def test_a_get_only_bind_names_the_login_and_host_in_its_confirmation(env: Env, tty: Tty) -> None:
+    tty(True)
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code == 0, result.output
+    assert f"{LOGIN}@{HOST}" in result.output
 
 
 @pytest.mark.parametrize("value", ["1", "0", ""])
@@ -378,3 +398,170 @@ def test_stdin_at_the_l22_boundary(env: Env, tty: Tty) -> None:
     assert env.run("auth", "set", "work", "--stdin", input=b"x" * 4096).exit_code != 0
     assert env.backend._store == {}
     assert env.run("auth", "set", "work", "--stdin", input=b"x" * 4095 + b"\n").exit_code == 0
+
+
+def test_stdin_is_refused_on_a_terminal_so_the_password_is_never_echoed(env: Env, tty: Tty) -> None:
+    tty(True)
+    result = env.run("auth", "set", "work", "--stdin", input=PASSWORD + "\n")
+    assert result.exit_code != 0
+    assert "hidden prompt" in result.output
+    assert env.prompts == []
+    assert env.backend._store == {}
+    assert PASSWORD not in result.output
+
+
+@pytest.fixture
+def pipe() -> Iterator[tuple[io.BufferedReader, int]]:
+    read_fd, write_fd = os.pipe()
+    reader = os.fdopen(read_fd, "rb")
+    yield reader, write_fd
+    with contextlib.suppress(OSError):
+        os.close(write_fd)
+    reader.close()
+
+
+def test_stdin_from_a_real_pipe_is_read_and_stored(
+    env: Env, tty: Tty, pipe: tuple[io.BufferedReader, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(False)
+    reader, write_fd = pipe
+    os.write(write_fd, PASSWORD.encode() + b"\n")
+    os.close(write_fd)
+    reads: list[int] = []
+    real = auth_cli._read_fd
+
+    def spy(fd: int, limit: int, timeout: float) -> bytes:
+        reads.append(fd)
+        return real(fd, limit, timeout)
+
+    monkeypatch.setattr(auth_cli, "_read_fd", spy)
+    result = env.run("auth", "set", "work", "--stdin", input=reader)
+    assert reads
+    assert result.exit_code == 0, result.output
+    assert _stored(env) == PASSWORD
+
+
+def test_stdin_over_the_limit_on_a_real_pipe_is_refused(
+    env: Env, tty: Tty, pipe: tuple[io.BufferedReader, int]
+) -> None:
+    tty(False)
+    reader, write_fd = pipe
+    os.write(write_fd, b"x" * 5000)
+    os.close(write_fd)
+    result = env.run("auth", "set", "work", "--stdin", input=reader)
+    assert result.exit_code != 0
+    assert env.backend._store == {}
+
+
+def test_a_stdin_that_never_ends_times_out_instead_of_hanging(
+    monkeypatch: pytest.MonkeyPatch, pipe: tuple[io.BufferedReader, int]
+) -> None:
+    reader, write_fd = pipe
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(reader))
+    os.write(write_fd, b"pw")
+    started = time.monotonic()
+    with pytest.raises(click.ClickException, match="timed out"):
+        auth_cli.read_stdin(4096, timeout=0.2)
+    assert time.monotonic() - started < 5
+
+
+def test_a_stdin_that_cannot_be_read_is_reported(
+    monkeypatch: pytest.MonkeyPatch, pipe: tuple[io.BufferedReader, int]
+) -> None:
+    _, write_fd = pipe
+    write_only = os.fdopen(write_fd, "wb")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(write_only))
+    with pytest.raises(click.ClickException, match="cannot read stdin"):
+        auth_cli.read_stdin(4096, timeout=5)
+    write_only.close()
+
+
+def test_the_account_login_and_host_are_shown_before_the_password_is_asked(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(True)
+    events: list[str] = []
+    echo = click.echo
+
+    def recording_echo(message: str, **kwargs: bool) -> None:
+        events.append(f"echo:{message}")
+        echo(message, **kwargs)
+
+    def recording_getpass(prompt: str = "") -> str:
+        events.append(f"prompt:{prompt}")
+        return PASSWORD
+
+    monkeypatch.setattr(click, "echo", recording_echo)
+    monkeypatch.setattr("getpass.getpass", recording_getpass)
+    result = env.run("auth", "set", "work")
+    assert result.exit_code == 0, result.output
+    assert events[0].startswith("echo:") and f"{LOGIN}@{HOST}" in events[0]
+    assert events[1:3] == ["prompt:Password: ", "prompt:Repeat: "]
+
+
+def _odd_attempt(env: Env) -> Path:
+    stem = attempt_path(env.data_dir, KEY, 1).name.removesuffix(".1.json")
+    env.data_dir.mkdir(parents=True, exist_ok=True)
+    path = env.data_dir / f"{stem}.x.json"
+    path.write_text("{}", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("verb", ["set", "retry"])
+def test_an_unclearable_marker_is_never_reported_as_cleared(env: Env, tty: Tty, verb: str) -> None:
+    tty(True)
+    odd = _odd_attempt(env)
+    result = env.run("auth", verb, "work", input="y\n")
+    assert result.exit_code != 0
+    assert "could not clear" in result.output
+    assert "Stored" not in result.output
+    assert "Cleared" not in result.output
+    assert odd.exists()
+
+
+@pytest.mark.parametrize("verb", ["set", "retry"])
+def test_an_attempt_in_flight_is_kept_and_named(env: Env, tty: Tty, verb: str) -> None:
+    tty(True)
+    markers = AuthMarkers(env.data_dir)
+    attempt = markers.begin_attempt(KEY)
+    result = env.run("auth", verb, "work", input="y\n")
+    assert result.exit_code != 0
+    assert "in progress or paused" in result.output
+    assert "mailferret auth retry work" in result.output
+    assert "Stored" not in result.output
+    assert "Cleared" not in result.output
+    assert attempt_path(env.data_dir, KEY, attempt.generation).exists()
+    assert markers.blocked(KEY) == "indeterminate"
+
+
+def _failing_remove(*_: object) -> None:
+    raise CredentialBackendError
+
+
+def test_a_binding_that_cannot_be_removed_after_a_failed_read_back_is_reported(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(False)
+    monkeypatch.setattr(auth_cli, "remove_binding", _failing_remove)
+    env.config.write_text(
+        _command_config("import sys; sys.exit(1)", "import sys; sys.stdin.read()"),
+        encoding="utf-8",
+    )
+    result = env.run("auth", "set", "work", "--stdin", input=PASSWORD, memory=False)
+    assert result.exit_code != 0
+    assert "could not be removed" in result.output
+    assert "mailferret doctor" in result.output
+    assert PASSWORD not in result.output
+
+
+def test_a_binding_that_cannot_be_removed_after_a_failed_bind_is_reported(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(True)
+    monkeypatch.setattr(auth_cli, "remove_binding", _failing_remove)
+    env.config.write_text(_command_config("", None), encoding="utf-8")
+    env.data_dir.mkdir()
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code != 0
+    assert "could not be removed" in result.output
+    assert "secret rule" in result.output

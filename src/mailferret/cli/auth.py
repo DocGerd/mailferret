@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import contextlib
 import getpass
 import os
 import sys
+import threading
 from pathlib import Path
+from typing import Final
 
 import click
 
@@ -20,6 +21,7 @@ from mailferret.credentials import (
 )
 from mailferret.credentials.bindings import remove_binding, write_binding
 
+STDIN_SECONDS: Final = 60.0
 REFUSED = "that secret cannot be stored (empty, multi-line, NUL, not UTF-8 or too long)"
 
 
@@ -31,8 +33,43 @@ def _is_tty() -> bool:
     return sys.stdin.isatty()
 
 
-def read_stdin(limit: int) -> Secret:
-    raw = sys.stdin.buffer.read(limit + 1)
+def _read_fd(fd: int, limit: int, timeout: float) -> bytes:
+    """Read at most ``limit + 1`` bytes within ``timeout``; a blocked daemon thread is left behind.
+
+    The thread reads the raw descriptor: a daemon thread blocked in a ``BufferedReader`` aborts
+    the interpreter at exit.
+    """
+    buffer = bytearray()
+    failures: list[OSError] = []
+
+    def pump() -> None:
+        try:
+            while len(buffer) <= limit:
+                chunk = os.read(fd, limit + 1 - len(buffer))
+                if not chunk:
+                    return
+                buffer.extend(chunk)
+        except OSError as exc:
+            failures.append(exc)
+
+    thread = threading.Thread(target=pump, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise click.ClickException("timed out waiting for the password on stdin; nothing stored")
+    if failures:
+        raise click.ClickException("cannot read stdin")
+    return bytes(buffer)
+
+
+def read_stdin(limit: int, timeout: float = STDIN_SECONDS) -> Secret:
+    stream = sys.stdin.buffer
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError):
+        raw = stream.read(limit + 1)
+    else:
+        raw = _read_fd(fd, limit, timeout)
     try:
         if len(raw) > limit:
             raise CredentialRejected from None
@@ -58,17 +95,32 @@ def check_channel(use_stdin: bool) -> None:
                 "--stdin is refused inside Claude Code; run `mailferret auth set` in your own "
                 "terminal and type the password at the prompt"
             )
+        if _is_tty():
+            raise click.ClickException(
+                "--stdin is refused on a terminal, which would echo the password; "
+                "run without --stdin to get the hidden prompt"
+            )
     elif not _is_tty():
         raise click.ClickException(
             "stdin is not a terminal; run this in your own terminal (or pass --stdin)"
         )
 
 
-def unbind(data_dir: Path, info: Resolved, command: bool) -> None:
-    """A write that did not read back leaves no binding; a keyring entry is not ours to delete."""
-    if command:
-        with contextlib.suppress(CredentialError):
-            remove_binding(data_dir, info.key)
+def unbind(data_dir: Path, info: Resolved, command: bool, reason: str = "") -> None:
+    """A write that did not read back leaves no binding; a keyring entry is not ours to delete.
+
+    A binding that cannot be removed is reported, with ``reason`` first when given.
+    """
+    if not command:
+        return
+    try:
+        remove_binding(data_dir, info.key)
+    except CredentialError:
+        text = (
+            f"the binding for {info.account_id} could not be removed; "
+            "check the data directory and run `mailferret doctor`"
+        )
+        raise click.ClickException(f"{reason}; {text}" if reason else text) from None
 
 
 def terminal_gate(prompt: str) -> None:
@@ -89,16 +141,20 @@ def store_secret(
         backend.set(info.key, secret)
         stored = backend.get(info.key)
     except CredentialError as exc:
-        unbind(data_dir, info, command)
+        unbind(data_dir, info, command, str(exc))
         raise click.ClickException(str(exc)) from None
     if stored != secret:
-        unbind(data_dir, info, command)
-        raise click.ClickException("the stored value did not read back; run `mailferret doctor`")
+        failure = "the stored value did not read back; run `mailferret doctor`"
+        unbind(data_dir, info, command, failure)
+        raise click.ClickException(failure)
 
 
 def bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) -> None:
     """A get-only command account: the user's own tool stores the secret; bind it once it reads."""
-    terminal_gate(f"Bind {info.account_id} to the secret its command returns and allow a login?")
+    terminal_gate(
+        f"Bind {info.account_id} ({info.key.login}@{info.key.host}) to the secret its command "
+        "returns and allow a login?"
+    )
     try:
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError:
@@ -107,17 +163,22 @@ def bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) ->
         write_binding(data_dir, info.key)
         backend.get(info.key)
     except CredentialError as exc:
-        unbind(data_dir, info, True)
+        unbind(data_dir, info, True, str(exc))
         raise click.ClickException(str(exc)) from None
 
 
 def clear_markers(markers: AuthMarkers, info: Resolved) -> None:
     try:
         markers.clear(info.key)
-        cleared = markers.blocked(info.key) is None
+        remaining = markers.blocked(info.key)
     except OSError:
-        cleared = False
-    if not cleared:
+        remaining = "rejected"
+    if remaining == "indeterminate":
+        raise click.ClickException(
+            f"a login attempt for {info.account_id} is in progress or paused; wait for it to "
+            f"end, then run `mailferret auth retry {info.account_id}`"
+        )
+    if remaining is not None:
         raise click.ClickException(
             f"could not clear the login markers for {info.account_id}; check the data directory"
         )
@@ -130,7 +191,12 @@ def auth() -> None:
 
 @auth.command("set")
 @click.argument("account")
-@click.option("--stdin", "use_stdin", is_flag=True, help="Read the password from stdin.")
+@click.option(
+    "--stdin",
+    "use_stdin",
+    is_flag=True,
+    help="Read the password from a pipe or file (refused on a terminal; time-bounded).",
+)
 @config_option
 @click.pass_context
 def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: Path | None) -> None:
@@ -146,10 +212,21 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
     get_only = command and (
         info.account.credential_command is None or info.account.credential_command.set is None
     )
+    if get_only and use_stdin:
+        raise click.ClickException(
+            f"the secret of {account} is stored by its own command, so --stdin does not apply; "
+            f"run `mailferret auth set {account}` in your own terminal without it"
+        )
     if get_only:
         bind_existing(backend, data_dir, info)
     else:
         limit = limits.credential_command_output_bytes
+        if not use_stdin:
+            click.echo(
+                f"Account {account}: the password is bound to the login "
+                f"{info.key.login}@{info.key.host}.",
+                err=True,
+            )
         secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
         store_secret(backend, data_dir, info, secret, command)
     clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
