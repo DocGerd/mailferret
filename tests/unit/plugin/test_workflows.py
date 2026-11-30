@@ -11,6 +11,7 @@ import sys
 import textwrap
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -196,14 +197,197 @@ def test_the_attestation_job_checks_the_marketplace_pin_after_the_release() -> N
 def test_the_bump_is_rerun_safe() -> None:
     bump = "\n".join(jobs(RELEASE)["bump"])
     assert "plugin already at $version; nothing to bump" in bump
-    listing = bump.index("gh pr list --head")
-    assert "--state all" in bump[listing : listing + 120]
+    assert "OWNER: ${{ github.repository_owner }}" in bump
+    local = bump.index("commit -m")
     probe = bump.index("git ls-remote --exit-code --heads origin")
+    push = bump.index("git push origin")
+    listing = bump.index("gh pr list --head")
     create = bump.index("gh pr create")
-    assert listing < probe < bump.index("git push origin") < create
-    assert bump.index("exit 0", listing) < probe
-    assert bump.index("commit -m") > probe and bump.index("git switch -c") > probe
-    assert "-eq 2" in bump[probe:create]
+    assert local < probe < push < listing < create
+    assert "-eq 2" in bump[probe:push]
+    assert "--state all" in bump[listing:create]
+    assert "FETCH_HEAD^{tree}" in bump[probe:push]
+    assert "HEAD^{tree}" in bump[probe:push]
+    for guard in ('.state == \\"OPEN\\"', ".headRefOid", ".headRepositoryOwner.login"):
+        assert guard in bump[probe:create], guard
+    assert "headRefOid,headRepositoryOwner" in bump[listing:create]
+
+
+BUMP_FILES = ("plugin/x", "src/mailferret/registration/constraints.txt")
+
+
+class BumpRun:
+    """The release workflow's bump step against a local remote and a stub `gh`."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        gitconfig = root / "gitconfig"
+        gitconfig.write_text("[user]\n\tname = T\n\temail = t@example.com\n", encoding="utf-8")
+        self.env = {
+            **{k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_"))},
+            "GIT_CONFIG_GLOBAL": str(gitconfig),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GITHUB_REF_NAME": "v1.0.0",
+            "OWNER": "owner",
+            "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "GH_LOG": str(root / "gh.log"),
+        }
+        (root / "bin").mkdir()
+        gh = root / "bin" / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            'case "$1 $2" in\n'
+            '  "pr list") while [ "$1" != --jq ]; do shift; done\n'
+            '    printf \'%s\' "$GH_PRS" | jq -r "$2";;\n'
+            '  "pr create") echo create >> "$GH_LOG";;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+        self.remote = root / "remote.git"
+        self.work = root / "work"
+        self.git("init", "-q", "--bare", str(self.remote), cwd=root)
+        self.git("init", "-q", "-b", "main", str(self.work), cwd=root)
+        for name in BUMP_FILES:
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text("a\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+        self.git("remote", "add", "origin", str(self.remote))
+        self.git("push", "-q", "origin", "main")
+        scripts = run_scripts(RELEASE)
+        self.script = root / "bump.sh"
+        block = next(s for s in scripts if "gh pr create" in s).split("\n", 1)[1]
+        self.script.write_text(textwrap.dedent(block), encoding="utf-8")
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        return subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            cwd=cwd or self.work,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout.strip()
+
+    def run(self, prs: list[dict[str, Any]] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            ["sh", "-eu", str(self.script)],  # noqa: S607
+            cwd=self.work,
+            env={**self.env, "GH_PRS": json.dumps(prs or [])},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    def created(self) -> int:
+        log = self.root / "gh.log"
+        return len(log.read_text(encoding="utf-8").split()) if log.exists() else 0
+
+    def remote_tip(self) -> str:
+        return self.git("rev-parse", BRANCH, cwd=self.remote)
+
+    def next_attempt(self) -> None:
+        self.git("switch", "-q", "main")
+        self.git("branch", "-q", "-D", BRANCH)
+        self.git("reset", "-q", "--hard", "origin/main")
+        (self.work / "plugin/x").write_text("b\n", encoding="utf-8")
+
+
+BRANCH = "release/plugin-1.0.0"
+
+
+@pytest.fixture
+def bump(tmp_path: Path) -> BumpRun:
+    if sys.platform == "win32" or shutil.which("jq") is None:
+        pytest.skip("needs a POSIX shell and jq")
+    run = BumpRun(tmp_path)
+    (run.work / "plugin/x").write_text("b\n", encoding="utf-8")
+    return run
+
+
+def pr(tip: str, state: str = "OPEN", owner: str = "owner") -> dict[str, Any]:
+    return {
+        "number": 7,
+        "state": state,
+        "headRefOid": tip,
+        "headRepositoryOwner": {"login": owner},
+    }
+
+
+def test_a_first_run_pushes_the_branch_and_opens_the_pr(bump: BumpRun) -> None:
+    res = bump.run()
+    assert res.returncode == 0, res.stderr
+    assert bump.remote_tip()
+    assert bump.created() == 1
+
+
+def test_a_rerun_after_the_push_reuses_the_branch_and_opens_the_pr(bump: BumpRun) -> None:
+    assert bump.run().returncode == 0
+    tip = bump.remote_tip()
+    bump.next_attempt()
+    res = bump.run()
+    assert res.returncode == 0, res.stderr
+    assert bump.remote_tip() == tip
+    assert bump.created() == 2
+
+
+def test_a_rerun_with_the_open_pr_at_the_verified_tip_does_nothing(bump: BumpRun) -> None:
+    assert bump.run().returncode == 0
+    tip = bump.remote_tip()
+    bump.next_attempt()
+    res = bump.run([pr(tip)])
+    assert res.returncode == 0, res.stderr
+    assert bump.created() == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"state": "CLOSED"},
+        {"state": "MERGED"},
+        {"owner": "fork-owner"},
+        {"tip": "0" * 40},
+    ],
+)
+def test_a_closed_foreign_or_stale_pr_does_not_stand_in_for_the_bump(
+    bump: BumpRun, other: dict[str, str]
+) -> None:
+    assert bump.run().returncode == 0
+    tip = bump.remote_tip()
+    bump.next_attempt()
+    args = {"tip": tip, **other}
+    bump.run([pr(args["tip"], args.get("state", "OPEN"), args.get("owner", "owner"))])
+    assert bump.created() == 2
+
+
+def test_a_branch_with_other_content_is_never_reused(bump: BumpRun) -> None:
+    assert bump.run().returncode == 0
+    tip = bump.remote_tip()
+    bump.next_attempt()
+    (bump.work / "plugin/x").write_text("changed\n", encoding="utf-8")
+    res = bump.run([pr(tip)])
+    assert res.returncode == 1
+    assert "other content" in res.stderr
+    assert bump.remote_tip() == tip
+    assert bump.created() == 1
+
+
+def test_an_unreadable_remote_fails_the_bump(bump: BumpRun) -> None:
+    bump.git("remote", "set-url", "origin", str(bump.root / "missing.git"))
+    res = bump.run()
+    assert res.returncode == 1
+    assert bump.created() == 0
+
+
+def test_a_clean_tree_is_a_no_op(bump: BumpRun) -> None:
+    bump.git("restore", "plugin/x")
+    res = bump.run()
+    assert res.returncode == 0
+    assert "nothing to bump" in res.stdout
+    assert bump.created() == 0
 
 
 def test_the_bump_job_opens_a_pr_without_a_token_of_its_own() -> None:

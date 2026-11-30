@@ -220,6 +220,7 @@ jobs:
       - name: Open the bump PR
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -eu
           version="${GITHUB_REF_NAME#v}"
@@ -228,26 +229,37 @@ jobs:
             exit 0
           fi
           branch="release/plugin-$version"
+          git switch -c "$branch"
+          git add -A plugin src/mailferret/registration/constraints.txt
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore(plugin): pin mailferret $version"
           gh auth setup-git
-          existing="$(gh pr list --head "$branch" --state all --json number --jq '.[].number')"
-          if [ -n "$existing" ]; then
-            echo "a PR for $branch exists; nothing to do"
-            exit 0
-          fi
+          # A rerun reuses the pushed branch only when its tree is the one built here.
           pushed=0
           git ls-remote --exit-code --heads origin "$branch" >/dev/null || pushed=$?
           if [ "$pushed" -eq 0 ]; then
-            echo "$branch is already pushed; opening its PR"
+            git fetch --no-tags origin "refs/heads/$branch"
+            tip="$(git rev-parse FETCH_HEAD)"
+            if [ "$(git rev-parse 'FETCH_HEAD^{tree}')" != "$(git rev-parse 'HEAD^{tree}')" ]; then
+              echo "origin/$branch holds other content than this bump; not reusing it" >&2
+              exit 1
+            fi
           elif [ "$pushed" -eq 2 ]; then
-            git switch -c "$branch"
-            git add -A plugin src/mailferret/registration/constraints.txt
-            git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "chore(plugin): pin mailferret $version"
             git push origin "$branch"
+            tip="$(git rev-parse HEAD)"
           else
             echo "cannot list the remote branches" >&2
             exit 1
+          fi
+          # Only an open PR from this repository's owner at the verified tip counts.
+          select=".[] | select(.state == \"OPEN\" and .headRefOid == \"$tip\""
+          select="$select and .headRepositoryOwner.login == \"$OWNER\") | .number"
+          existing="$(gh pr list --head "$branch" --state all \
+            --json number,state,headRefOid,headRepositoryOwner --jq "$select")"
+          if [ -n "$existing" ]; then
+            echo "PR #$existing already bumps $branch; nothing to do"
+            exit 0
           fi
           gh pr create --base main --head "$branch" \
             --title "chore(plugin): pin mailferret $version" \
