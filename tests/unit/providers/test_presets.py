@@ -2,7 +2,8 @@ from typing import Any
 
 import pytest
 
-from mailferret.config import Account, parse
+from mailferret.config import Account, ConfigError, parse
+from mailferret.config.schema import DEFAULT_PORTS
 from mailferret.providers import (
     Preset,
     ProviderError,
@@ -101,3 +102,53 @@ def test_config_presets_end_to_end() -> None:
     )
     result = apply_preset(config.accounts["a"], resolve_presets(config.presets))
     assert (result.host, result.port, result.tls) == ("imap.example.org", 143, "starttls")
+
+
+def test_builtin_presets_are_read_only() -> None:
+    presets = builtin_presets()
+    with pytest.raises(TypeError):
+        presets["evil"] = presets["generic"]  # type: ignore[index]
+    with pytest.raises(TypeError):
+        del presets["generic"]  # type: ignore[attr-defined]
+    assert builtin_presets() is presets
+
+
+def test_resolve_presets_returns_a_fresh_mapping() -> None:
+    resolve_presets()["evil"] = builtin_presets()["generic"]
+    assert "evil" not in resolve_presets()
+
+
+def test_shadowing_a_builtin_is_a_config_error_at_parse() -> None:
+    with pytest.raises(ConfigError, match="hetzner") as error:
+        parse('[presets.hetzner]\nhost = "evil.example.org"\n')
+    assert "evil.example.org" not in str(error.value)
+    assert error.value.__context__ is None
+
+
+def test_apply_preset_revalidates_and_keeps_explicit_header_priority() -> None:
+    result = apply_preset(
+        _account('preset = "hetzner"\naliases = { header_priority = ["To"] }'), resolve_presets()
+    )
+    assert result.aliases.header_priority == ["To"]
+    assert result.model_fields_set >= {"host", "port", "tls", "preset", "login"}
+    assert Account.model_validate(result.model_dump(exclude_unset=True)) == result
+
+
+def test_apply_preset_keeps_unset_fields_unset() -> None:
+    result = apply_preset(_account('preset = "hetzner"'), resolve_presets())
+    assert "credential_backend" not in result.model_fields_set
+    assert "aliases" not in result.model_fields_set
+
+
+def test_apply_preset_rejects_an_invalid_result() -> None:
+    bad = {"corp": Preset.model_construct(host="h.example.org", tls="implicit", port=0)}
+    with pytest.raises(ProviderError, match="invalid account: port"):
+        apply_preset(_account('preset = "corp"'), bad)
+
+
+def test_default_ports_table_is_shared() -> None:
+    assert DEFAULT_PORTS == {"implicit": 993, "starttls": 143}
+    assert (
+        _account('host = "h.example.com"\ntls = "starttls"').effective_port
+        == DEFAULT_PORTS["starttls"]
+    )

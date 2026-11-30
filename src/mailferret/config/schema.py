@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -16,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from mailferret.credentials.recipe import CREDENTIAL_ENV_ALLOWLIST
 from mailferret.limits import (
     CEILINGS,
     FETCH_LINE_ALLOWANCE_BYTES,
@@ -30,7 +33,7 @@ ACCOUNT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 AccountId = Annotated[str, StringConstraints(pattern=ACCOUNT_ID_PATTERN)]
 PresetName = AccountId
 
-CREDENTIAL_ENV_ALLOWLIST = frozenset({"PASSWORD_STORE_GPG_OPTS", "PASSWORD_STORE_DIR", "GNUPGHOME"})
+DEFAULT_PORTS: Mapping[str, int] = MappingProxyType({"implicit": 993, "starttls": 143})
 
 _SECRET_KEY = re.compile(r"pass(word|wd|phrase)|token|secret|api[_-]?key", re.IGNORECASE)
 
@@ -185,7 +188,7 @@ class Account(_Strict):
     def effective_port(self) -> int | None:
         if self.port is not None:
             return self.port
-        return {"implicit": 993, "starttls": 143}.get(self.tls or "")
+        return DEFAULT_PORTS.get(self.tls or "")
 
 
 class Config(_Strict):

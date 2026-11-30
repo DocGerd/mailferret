@@ -30,8 +30,7 @@ from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_re
 from mailferret.imap import ConnectError, ReadOnlySession, TlsMode, connect
 from mailferret.imap.handle import ConnectHandle
 from mailferret.limits import Limits
-from mailferret.providers import ProviderError, apply_preset, resolve_presets
-from mailferret.server.runtime import BackendFactory
+from mailferret.providers import BackendFactory, ProviderError, resolve_account
 
 _BUS_HINTS: Final = {
     "unset": "DBUS_SESSION_BUS_ADDRESS is unset and there is no fallback: export it",
@@ -188,14 +187,11 @@ def check_account(
 ) -> None:
     name = f"account {account_id}"
     try:
-        account = apply_preset(config.accounts[account_id], resolve_presets(config.presets))
+        found = resolve_account(config.accounts[account_id], config.presets)
     except ProviderError as exc:
         report.fail(f"{name}: {exc}")
         return
-    host, port, tls = account.host, account.effective_port, account.tls
-    if host is None or port is None or tls is None:
-        report.fail(f"{name}: host, port or tls is unset")
-        return
+    account, host, port, tls = found.account, found.host, found.port, found.tls
     ca_file = Path(account.ca_file).expanduser() if account.ca_file else None
     report.info(f"{name}: {host}:{port}, tls {tls}" + (f", ca_file {ca_file}" if ca_file else ""))
     if ca_file is not None and not os.access(ca_file, os.R_OK):

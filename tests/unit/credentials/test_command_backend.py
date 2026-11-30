@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from mailferret.config.schema import CREDENTIAL_ENV_ALLOWLIST
+from mailferret.config import schema
 from mailferret.credentials import (
     CommandBackend,
     CredentialBackendError,
@@ -28,6 +28,7 @@ from mailferret.credentials import (
     CredentialTimeout,
     EntryKey,
     Secret,
+    recipe,
 )
 from mailferret.credentials import command_backend as cb
 from mailferret.credentials.bindings import binding_path, write_binding
@@ -81,8 +82,9 @@ def timed(call: object) -> float:
     return time.monotonic() - start
 
 
-def test_allowlist_matches_the_config_schema() -> None:
-    assert cb.ENV_ALLOWLIST == CREDENTIAL_ENV_ALLOWLIST
+def test_one_allowlist_serves_the_schema_and_the_backend() -> None:
+    assert schema.CREDENTIAL_ENV_ALLOWLIST is recipe.CREDENTIAL_ENV_ALLOWLIST
+    assert not hasattr(cb, "ENV_ALLOWLIST")
 
 
 def test_set_then_get_round_trip_and_binding_record(tmp_path: Path) -> None:

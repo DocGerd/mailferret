@@ -9,10 +9,9 @@ from typing import Any
 
 import click
 
-from mailferret.config import Account, Config, ConfigError, load
+from mailferret.config import Account, Config, ConfigError, default_data_dir, load
 from mailferret.credentials import CredentialError, EntryKey
-from mailferret.providers import ProviderError, apply_preset, resolve_presets
-from mailferret.server.runtime import BackendFactory, default_backend, default_data_dir
+from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 
 
 def config_option(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -61,10 +60,8 @@ def resolve(config: Config, account_id: str) -> Resolved:
         known = ", ".join(sorted(config.accounts)) or "none"
         raise click.ClickException(f"no such account; configured: {known}")
     try:
-        resolved = apply_preset(account, resolve_presets(config.presets))
-        if resolved.host is None:
-            raise ProviderError("account leaves host unset")
-        key = EntryKey(account_id, resolved.login, resolved.host)
+        found = resolve_account(account, config.presets)
+        key = EntryKey(account_id, found.account.login, found.host)
     except (ProviderError, CredentialError) as exc:
         raise click.ClickException(f"account {account_id} is unusable: {exc}") from None
-    return Resolved(account_id, resolved, key, resolved.host)
+    return Resolved(account_id, found.account, key, found.host)

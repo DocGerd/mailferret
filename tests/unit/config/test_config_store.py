@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from mailferret.config import ConfigError, load, parse, paths, resolve_location, write
+from mailferret.config import (
+    ConfigError,
+    default_data_dir,
+    load,
+    parse,
+    paths,
+    resolve_location,
+    write,
+)
 from mailferret.config.paths import default_config_path as real_default_config_path
 
 ACCOUNT = """# keep me
@@ -223,3 +231,11 @@ def test_ca_file_survives_write_and_load(tmp_path: Path) -> None:
     write(config, path)
     assert load(path) == config
     assert load(path).accounts["work"].ca_file == "/path/to/ca.pem"
+
+
+def test_data_dir_lives_with_the_config_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(paths, "user_data_dir", lambda *a, **k: str(tmp_path / "d"))
+    assert default_data_dir() == tmp_path / "d"
+    assert default_data_dir.__module__ == "mailferret.config.paths"
