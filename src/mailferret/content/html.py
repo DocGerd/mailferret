@@ -44,7 +44,7 @@ from mailferret.content.css import (
     parse_stylesheet,
     svg_transform,
 )
-from mailferret.content.invisible import strip_invisible
+from mailferret.content.invisible import clean_text, strip_invisible
 from mailferret.content.truncate import truncate_chars, truncate_text_bytes
 from mailferret.limits import Limits
 
@@ -63,11 +63,6 @@ _MAX_ALT_CHARS: Final = 200
 _BUDGET_FACTOR: Final = 3  # blank runs shrink in _tidy; a worst case keeps one char in three
 _LINK_SCHEMES: Final = ("http://", "https://", "mailto:")
 _MAX_STYLE_CHARS: Final = 8192  # a longer inline style is treated as hidden (padding attack)
-# C0 and C1 controls other than tab, LF and CR (as headers._CONTROLS), plus noncharacters.
-_CONTROLS: Final = dict.fromkeys(
-    [0x00, *range(0x01, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), *range(0x7F, 0xA0), 0xFFFE, 0xFFFF],
-    " ",
-)
 
 # Skipped with their subtree and noted as script/style/head removal.
 _STRUCTURAL: Final = frozenset({"head", "script", "style", "title", "meta", "link", "base"})
@@ -165,16 +160,9 @@ class PlainText:
     notes: tuple[str, ...]
 
 
-def _clean(text: str) -> tuple[str, bool]:
-    """Replace control characters, then strip Cf and invisibles; report any change."""
-    spaced = text.translate(_CONTROLS)
-    kept, removed = strip_invisible(spaced)
-    return kept, removed or spaced != text
-
-
 def strip_body_text(text: str, limits: Limits = _DEFAULT_LIMITS) -> PlainText:
     """Clean a plain-text body: strip format controls and invisibles, then cap at L-03."""
-    cleaned, removed = _clean(text)
+    cleaned, removed = clean_text(text)
     cut = truncate_chars(cleaned, limits.max_body_chars)
     notes = ((NOTE_FORMAT,) if removed else ()) + ((NOTE_LIMIT_BODY,) if cut.truncated else ())
     return PlainText(cut.text, cut.truncated, notes)
@@ -736,7 +724,7 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
-        source, removed = _clean(source)
+        source, removed = clean_text(source)
         if removed:
             notes.append(NOTE_FORMAT)
         if "<!--" in source:
@@ -744,7 +732,7 @@ def html_to_text(
         text, flags, full = _extract(source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul)
     except Exception:  # lxml and libxml2 can fail outside their documented errors
         return HtmlText("", False, (*notes, NOTE_PARSE_FAILED))
-    text, late = _clean(text)
+    text, late = clean_text(text)
     if late and NOTE_FORMAT not in notes:
         notes.append(NOTE_FORMAT)
     if flags.hidden:

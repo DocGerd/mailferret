@@ -36,3 +36,20 @@ def strip_invisible(text: str) -> tuple[str, bool]:
     kept, _ = strip_format(text)
     kept = _SELECTORS.sub(_selector_run, kept.translate(_BLANKS))
     return kept, kept != text
+
+
+# C0 and C1 controls other than tab, LF and CR (as headers._CONTROLS), plus noncharacters.
+_CONTROLS: Final = dict.fromkeys(
+    [0x00, *range(0x01, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), *range(0x7F, 0xA0), 0xFFFE, 0xFFFF],
+    " ",
+)
+
+
+def clean_text(text: str) -> tuple[str, bool]:
+    """Replace control characters, then strip Cf and invisibles; report any change.
+
+    The one cleaner for body and attachment text.
+    """
+    spaced = text.translate(_CONTROLS)
+    kept, removed = strip_invisible(spaced)
+    return kept, removed or spaced != text
