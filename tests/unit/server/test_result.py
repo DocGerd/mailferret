@@ -9,12 +9,20 @@ from hypothesis import strategies as st
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
-from mailferret.limits import MIB, Limits
-from mailferret.server.envelope import Untrusted, escape
+from mailferret.limits import MAX_FOLDER_NAME_BYTES, MIB, Limits
+from mailferret.server.envelope import Untrusted, UntrustedKind, escape
 from mailferret.server.models import ResultNote, ToolResult
+from mailferret.server.outputs import (
+    AttachmentInfo,
+    FolderInfo,
+    FolderListing,
+    HitInfo,
+    SearchResult,
+)
 from mailferret.server.result import (
     ResponseTooLargeError,
     _cut,
+    _make,
     build_result,
     render_text,
     response_size,
@@ -332,3 +340,139 @@ def test_cut_is_a_valid_prefix(text: str, count: int) -> None:
 def test_a_long_run_of_marks_does_not_hang_the_cut() -> None:
     text = "a" + "\u0301" * 10_000
     assert text.startswith(_cut(text, 5_000))
+
+
+# --- per-item degradation (L-19) --------------------------------------------------------------
+
+HEADER_CHARS = Limits().max_header_value_chars
+ADDRESSES = Limits().max_header_addresses
+
+
+def _hit(uid: int, *, heavy: bool = False) -> HitInfo:
+    def many(kind: UntrustedKind) -> list[Untrusted]:
+        return [
+            Untrusted(kind=kind, text="a" * HEADER_CHARS if heavy else "a@example.com")
+            for _ in range(ADDRESSES if heavy else 2)
+        ]
+
+    return HitInfo(
+        message_ref=f"ref{uid}",
+        uid=uid,
+        readable=True,
+        subject=Untrusted(kind="subject", text="s" * HEADER_CHARS if heavy else "subject"),
+        sender=many("address"),
+        to=many("address"),
+        cc=many("address"),
+    )
+
+
+def _page(hits: list[HitInfo]) -> SearchResult:
+    return SearchResult(
+        account="one",
+        folder=Untrusted(kind="folder_name", text="INBOX"),
+        hits=hits,
+        next_cursor="cursor",
+        considered=len(hits),
+    )
+
+
+def test_one_hostile_hit_is_degraded_alone_and_the_call_succeeds() -> None:
+    hits = [_hit(i, heavy=i == 3) for i in range(1, 26)]
+    assert response_size(_make(_page(hits), NONCE)) > MIB
+    result = build_result(_page(hits), nonce=NONCE)
+    assert response_size(result) <= MIB
+    data = SearchResult.model_validate(structured_of(result))
+    assert data.truncated
+    assert [(n.limit, n.uid) for n in data.notes] == [("L-19", None), ("L-19", 3)]
+    assert [h.uid for h in data.hits] == list(range(1, 26))
+    assert data.next_cursor == "cursor"
+    clean = [h for h in data.hits if h.uid != 3]
+    assert all(h.subject and h.subject.text == "subject" for h in clean)
+    assert all(len(h.sender) == len(h.to) == len(h.cc) == 2 for h in clean)
+    hostile = data.hits[2]
+    assert hostile.message_ref == "ref3" and hostile.readable
+    assert hostile.subject is None and hostile.sender == hostile.to == hostile.cc == []
+
+
+def test_a_full_page_of_maximum_shape_hits_still_fits() -> None:
+    result = build_result(_page([_hit(i, heavy=True) for i in range(1, 26)]), nonce=NONCE)
+    assert response_size(result) <= MIB
+    data = SearchResult.model_validate(structured_of(result))
+    assert [h.uid for h in data.hits] == list(range(1, 26))
+    assert data.next_cursor == "cursor"
+
+
+def _folders(count: int) -> FolderListing:
+    name = "n" * MAX_FOLDER_NAME_BYTES
+    return FolderListing(
+        account="one",
+        folders=[
+            FolderInfo(
+                name=Untrusted(kind="folder_name", text=f"{i:04d}{name}"[:MAX_FOLDER_NAME_BYTES]),
+                selectable=True,
+            )
+            for i in range(count)
+        ],
+    )
+
+
+def test_a_folder_list_over_the_bound_drops_folders_from_the_end_and_says_so() -> None:
+    listing = _folders(Limits().max_folders)
+    assert response_size(_make(listing, NONCE)) > MIB
+    result = build_result(listing, nonce=NONCE)
+    assert response_size(result) <= MIB
+    data = FolderListing.model_validate(structured_of(result))
+    kept = [f.name.text[:4] for f in data.folders]
+    assert 0 < len(kept) < Limits().max_folders
+    assert kept == [f"{i:04d}" for i in range(len(kept))]
+    assert data.truncated and [n.limit for n in data.notes] == ["L-19"]
+    assert all(f.name.text and not f.name.notes for f in data.folders)
+
+
+def test_a_folder_name_is_never_emptied_to_make_room() -> None:
+    listing = _folders(40)
+    result = build_result(listing, Limits(max_response_bytes=20_000), nonce=NONCE)
+    data = FolderListing.model_validate(structured_of(result))
+    assert data.folders and all(len(f.name.text) == MAX_FOLDER_NAME_BYTES for f in data.folders)
+
+
+def test_dropped_hits_take_the_cursor_with_them() -> None:
+    result = build_result(
+        _page([_hit(i) for i in range(1, 26)]), Limits(max_response_bytes=6_000), nonce=NONCE
+    )
+    data = SearchResult.model_validate(structured_of(result))
+    assert len(data.hits) < 25 and data.truncated
+    assert data.next_cursor is None
+
+
+def test_an_over_bound_response_with_nothing_to_drop_is_still_refused() -> None:
+    page = _page([_hit(1)])
+    with pytest.raises(ResponseTooLargeError):
+        build_result(page, Limits(max_response_bytes=500), nonce=NONCE)
+
+
+def test_attachment_items_keep_their_section_and_a_blank_required_type() -> None:
+    class Attached(ToolResult):
+        attachments: list[AttachmentInfo]
+
+    long = "x" * HEADER_CHARS
+    model = Attached(
+        attachments=[
+            AttachmentInfo(
+                section=str(i),
+                content_type=Untrusted(kind="header", text="application/pdf"),
+                size=1,
+                filename=Untrusted(kind="attachment_name", text=long) if i == 5 else None,
+                content_id=Untrusted(kind="header", text=long) if i == 5 else None,
+            )
+            for i in range(1, 101)
+        ]
+    )
+    assert response_size(_make(model, NONCE)) > 60_000
+    result = build_result(model, Limits(max_response_bytes=60_000), nonce=NONCE)
+    data = Attached.model_validate(structured_of(result))
+    assert [a.section for a in data.attachments] == [str(i) for i in range(1, 101)]
+    five = data.attachments[4]
+    assert five.filename is None and five.content_id is None
+    assert five.content_type.text == "" and five.content_type.truncated
+    assert data.attachments[0].content_type.text == "application/pdf"
