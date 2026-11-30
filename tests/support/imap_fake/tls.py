@@ -10,18 +10,32 @@ import ssl
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 DEFAULT_NAMES = ("127.0.0.1", "localhost")
 _DNS_RE = re.compile(r"[A-Za-z0-9*]([A-Za-z0-9.*-]*[A-Za-z0-9])?")
 
+_BACKDATE = timedelta(days=1)
+_VALIDITY = timedelta(days=2)
+
 _CONFIG = """\
 [req]
 distinguished_name = dn
-x509_extensions = ext
 prompt = no
 [dn]
 CN = mailferret test certificate
+[ca]
+default_ca = test_ca
+[test_ca]
+database = {database}
+new_certs_dir = {certs_dir}
+serial = {serial}
+default_md = sha256
+policy = policy_anything
+unique_subject = no
+[policy_anything]
+commonName = supplied
 [ext]
 subjectAltName = {san}
 basicConstraints = critical, CA:TRUE
@@ -72,6 +86,16 @@ def _find_openssl() -> str:
     raise OpensslUnavailable("openssl CLI not found")
 
 
+def _utc_time(moment: datetime) -> str:
+    return moment.strftime("%y%m%d%H%M%SZ")
+
+
+def _run(openssl: str, *args: str | Path) -> None:
+    subprocess.run(  # noqa: S603
+        [openssl, *map(str, args)], check=True, capture_output=True, timeout=60
+    )
+
+
 def make_tls_material(directory: Path, names: Sequence[str] = DEFAULT_NAMES) -> TlsMaterial:
     """Self-signed cert whose SAN lists `names` (its CN is not a host name); trusted as a CA."""
     if not names:
@@ -79,27 +103,38 @@ def make_tls_material(directory: Path, names: Sequence[str] = DEFAULT_NAMES) -> 
     san = ", ".join(_san_entry(name) for name in names)
     openssl = _find_openssl()
     config = directory / "openssl.cnf"
-    config.write_text(_CONFIG.format(san=san))
-    cert, key = directory / "cert.pem", directory / "key.pem"
-    subprocess.run(  # noqa: S603
-        [
-            openssl,
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            str(key),
-            "-out",
-            str(cert),
-            "-days",
-            "2",
-            "-config",
-            str(config),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=60,
+    database, serial = directory / "index.txt", directory / "serial"
+    database.write_text("")
+    serial.write_text("01\n")
+    config.write_text(
+        _CONFIG.format(
+            san=san,
+            database=database.as_posix(),
+            certs_dir=directory.as_posix(),
+            serial=serial.as_posix(),
+        )
+    )
+    cert, key, csr = directory / "cert.pem", directory / "key.pem", directory / "cert.csr"
+    now = datetime.now(UTC)
+    _run(
+        openssl,
+        "req",
+        "-new",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        key,
+        "-out",
+        csr,
+        "-config",
+        config,
+    )
+    # `req -x509 -days` stamps the CLI's own clock as notBefore, which can run ahead of ours.
+    _run(
+        openssl,
+        *("ca", "-selfsign", "-batch", "-notext", "-config", config, "-extensions", "ext"),
+        *("-keyfile", key, "-in", csr, "-out", cert),
+        *("-startdate", _utc_time(now - _BACKDATE), "-enddate", _utc_time(now + _VALIDITY)),
     )
     return TlsMaterial(cert, key)
