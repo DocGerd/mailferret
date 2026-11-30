@@ -6,42 +6,19 @@ lists its tools and each call says what to fix (A§9.3).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from platformdirs import user_data_dir
-
 from mailferret.aliases import AliasRules
 from mailferret.auth import AuthMarkers, PasswordAuth, guard_connect
-from mailferret.config import Account, Config
-from mailferret.credentials import (
-    CommandBackend,
-    CredentialBackend,
-    CredentialRejected,
-    EntryKey,
-)
-from mailferret.credentials.keyring_backend import KeyringBackend
+from mailferret.config import Account, Config, default_data_dir
+from mailferret.credentials import CredentialRejected, EntryKey
 from mailferret.imap import AccountSession, ReadOnlySession, TlsMode, connect
 from mailferret.imap.handle import ConnectHandle
 from mailferret.limits import Limits
-from mailferret.providers import ProviderError, apply_preset, resolve_presets
+from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 from mailferret.server.errors import NO_ACCOUNTS, ToolFailure, broken_account
-
-BackendFactory = Callable[[str, Account, Path, Limits], CredentialBackend]
-
-
-def default_data_dir() -> Path:
-    return Path(user_data_dir("mailferret", appauthor=False, roaming=False))
-
-
-def default_backend(
-    account_id: str, account: Account, data_dir: Path, limits: Limits
-) -> CredentialBackend:
-    if account.credential_backend == "command" and account.credential_command is not None:
-        command = account.credential_command
-        return CommandBackend(data_dir, command.get, command.set, env=command.env, limits=limits)
-    return KeyringBackend(data_dir, limits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,10 +82,8 @@ def _build(
     limits: Limits,
     backend_factory: BackendFactory,
 ) -> AccountRuntime:
-    resolved = apply_preset(account, resolve_presets(config.presets))
-    host, port, tls = resolved.host, resolved.effective_port, resolved.tls
-    if host is None or port is None or tls is None:
-        raise ProviderError("account leaves host, port or tls unset")
+    found = resolve_account(account, config.presets)
+    resolved, host, port, tls = found.account, found.host, found.port, found.tls
     key = EntryKey(account_id, resolved.login, host)
     backend = backend_factory(account_id, resolved, data_dir, limits)
     auth = PasswordAuth(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds))

@@ -34,9 +34,9 @@ from mailferret.credentials import CredentialBackend, CredentialError
 from mailferret.credentials.recipe import GPG_OPTS, is_pass_recipe
 from mailferret.credentials.wsl import is_wsl
 from mailferret.imap import ConnectError, SessionError
-from mailferret.providers import ProviderError, resolve_presets
+from mailferret.providers import BackendFactory, ProviderError, resolve_presets
 from mailferret.server.errors import ToolFailure
-from mailferret.server.runtime import BackendFactory, build_runtime
+from mailferret.server.runtime import build_runtime
 
 MANUAL = "none"
 _GPG_FLAGS = "--pinentry-mode=error"

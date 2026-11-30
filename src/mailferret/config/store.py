@@ -30,11 +30,19 @@ def _describe(error: ValidationError) -> str:
 
 def parse(text: str) -> Config:
     try:
-        return Config.model_validate(tomllib.loads(text))
+        config = Config.model_validate(tomllib.loads(text))
     except tomllib.TOMLDecodeError as exc:
         message = f"config is not valid TOML: {exc}"
     except ValidationError as exc:
         message = _describe(exc)
+    else:
+        # Local import: providers imports config.schema.
+        from mailferret.providers import builtin_presets
+
+        shadowed = sorted(set(config.presets) & set(builtin_presets()))
+        if not shadowed:
+            return config
+        message = "invalid config:\npresets: shadows a built-in preset: " + ", ".join(shadowed)
     # Raised outside the handlers so __context__ holds neither the file text nor its values.
     raise ConfigError(message)
 

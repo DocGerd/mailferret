@@ -6,17 +6,23 @@ import tomllib
 from collections.abc import Mapping
 from functools import cache
 from importlib import resources
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import ValidationError
 
-from mailferret.config.schema import Account, Preset
-
-_DEFAULT_PORTS = {"implicit": 993, "starttls": 143}
+from mailferret.config.schema import DEFAULT_PORTS, Account, Preset
 
 
 class ProviderError(Exception):
     """Invalid preset or preset reference. Messages never contain field values."""
+
+
+def _fields(error: ValidationError) -> str:
+    return ", ".join(
+        ".".join(str(part) for part in item["loc"]) or "<root>"
+        for item in error.errors(include_input=False, include_url=False)
+    )
 
 
 def _parse(table: Mapping[str, Any]) -> dict[str, Preset]:
@@ -25,11 +31,7 @@ def _parse(table: Mapping[str, Any]) -> dict[str, Preset]:
         try:
             presets[name] = Preset.model_validate(body)
         except ValidationError as error:
-            fields = ", ".join(
-                ".".join(str(part) for part in item["loc"]) or "<root>"
-                for item in error.errors(include_input=False, include_url=False)
-            )
-            message = f"built-in preset {name!r} is invalid: {fields}"
+            message = f"built-in preset {name!r} is invalid: {_fields(error)}"
         else:
             continue
         # Raised outside the handler so __context__ holds no field values.
@@ -40,7 +42,7 @@ def _parse(table: Mapping[str, Any]) -> dict[str, Preset]:
 @cache
 def builtin_presets() -> Mapping[str, Preset]:
     text = resources.files(__package__).joinpath("presets.toml").read_text(encoding="utf-8")
-    return _parse(tomllib.loads(text))
+    return MappingProxyType(_parse(tomllib.loads(text)))
 
 
 def resolve_presets(user: Mapping[str, Preset] | None = None) -> dict[str, Preset]:
@@ -71,13 +73,19 @@ def apply_preset(account: Account, presets: Mapping[str, Preset]) -> Account:
     port = account.port
     if port is None:
         use_preset_port = preset.port is not None and preset.tls in (None, tls)
-        port = preset.port if use_preset_port else _DEFAULT_PORTS[tls]
+        port = preset.port if use_preset_port else DEFAULT_PORTS[tls]
 
-    update: dict[str, Any] = {"host": host, "port": port, "tls": tls}
+    data = account.model_dump(exclude_unset=True)
+    data.update(host=host, port=port, tls=tls)
     if preset.header_priority is not None and "header_priority" not in (
         account.aliases.model_fields_set
     ):
-        update["aliases"] = account.aliases.model_copy(
-            update={"header_priority": list(preset.header_priority)}
-        )
-    return account.model_copy(update=update)
+        data["aliases"] = {
+            **data.get("aliases", {}),
+            "header_priority": list(preset.header_priority),
+        }
+    try:
+        return Account.model_validate(data)
+    except ValidationError as error:
+        message = f"preset {account.preset!r} yields an invalid account: {_fields(error)}"
+    raise ProviderError(message)

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import PurePath
 
 GPG_OPTS = "PASSWORD_STORE_GPG_OPTS"
+CREDENTIAL_ENV_ALLOWLIST = frozenset({GPG_OPTS, "PASSWORD_STORE_DIR", "GNUPGHOME"})
 PINENTRY_UNAVAILABLE = 67108949
 NOT_IN_STORE = b"is not in the password store"
 

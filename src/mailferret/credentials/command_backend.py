@@ -23,7 +23,6 @@ from mailferret.credentials.secret import Secret, accept_output, validate_new_se
 from mailferret.limits import Limits
 from mailferret.logging import register_secret
 
-ENV_ALLOWLIST = frozenset({"PASSWORD_STORE_GPG_OPTS", "PASSWORD_STORE_DIR", "GNUPGHOME"})
 _SESSION_NAMES = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 _FORBIDDEN = frozenset("\r\n\0")
 
@@ -50,7 +49,7 @@ class CommandBackend:
         if not argv or not Path(argv[0]).is_absolute():
             raise CredentialBackendError from None
         for name, value in self._env.items():
-            if name not in ENV_ALLOWLIST or _FORBIDDEN & set(value):
+            if name not in recipe.CREDENTIAL_ENV_ALLOWLIST or _FORBIDDEN & set(value):
                 raise CredentialBackendError from None
         if not recipe.gpg_opts_allowed(self._env.get(recipe.GPG_OPTS, "")):
             raise CredentialBackendError from None
