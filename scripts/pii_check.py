@@ -10,9 +10,9 @@ Modes (combinable; none given and no PATH = every tracked file):
   --commits RANGE        every commit in RANGE: added lines, file names, message, author/committer email
   PATH ...               the given files
 
-Git runs from the repository root, so modes behave the same from any subdirectory; the
---force-added SPEC is relative to the root. PATH and --message-file are relative to the
-working directory; PATH is reported as its repo-relative path when inside the repo.
+Git runs from the repository root, so modes behave the same from any subdirectory.
+--force-added SPEC, PATH and --message-file are relative to the working directory; findings
+use the repo-relative path when the file is inside the repo.
 
 Extra fixed-string patterns (case-insensitive, one per line, `#` comments) come
 from the untracked `.git/info/pii-patterns` when present. Findings print only
@@ -252,12 +252,12 @@ def find_toplevel() -> Path:
     return Path(top).resolve()
 
 
-def git_bytes(*args: str) -> bytes:
-    return subprocess.run([*GIT, *args], capture_output=True, check=True, timeout=120, cwd=toplevel()).stdout or b""
+def git_bytes(*args: str, cwd: Path | None = None) -> bytes:
+    return subprocess.run([*GIT, *args], capture_output=True, check=True, timeout=120, cwd=cwd or toplevel()).stdout or b""
 
 
-def git(*args: str) -> str:
-    return git_bytes(*args).decode("utf-8", "replace")
+def git(*args: str, cwd: Path | None = None) -> str:
+    return git_bytes(*args, cwd=cwd).decode("utf-8", "replace")
 
 
 class ScanError(Exception):
@@ -451,7 +451,9 @@ def main(argv: list[str] | None = None) -> int:
             scan_files(report, [p for p in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if p])
         if args.force_added:
             # No exclude options: ignored files are listed too.
-            scan_files(report, [p for p in git("ls-files", "--others", "-z", "--", *args.force_added).split("\0") if p])
+            # Specs stay working-directory-relative; --full-name makes the names repo-relative.
+            listed = git("ls-files", "--others", "--full-name", "-z", "--", *args.force_added, cwd=Path.cwd())
+            scan_files(report, [p for p in listed.split("\0") if p])
         for i, name in enumerate(args.message_file, 1):
             report.text(f"commit message #{i}", extract_lines(Path(name).read_bytes()))
         if args.commits:
