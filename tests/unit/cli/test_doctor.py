@@ -484,7 +484,7 @@ def test_t11_a_symlink_chain_with_its_middle_link_in_a_writable_directory_is_war
         result = run(env)
     finally:
         middle.parent.chmod(0o700)
-    assert "config link directory: shared is writable by group or others" in result.output
+    assert "config symlink directory: shared is writable by group or others" in result.output
     assert "config target directory" not in result.output
 
 
@@ -496,3 +496,75 @@ def test_a_cyclic_config_symlink_chain_is_a_warning_not_a_hang(env: Env, tmp_pat
     other.symlink_to(env.config)
     result = run(env)
     assert "no config file" in result.output
+
+
+@posix_only
+def test_t11_a_plain_symlinked_config_is_warned(env: Env, tmp_path: Path) -> None:
+    final = tmp_path / "safe" / "config.toml"
+    final.parent.mkdir()
+    final.write_text("schema_version = 1\n", encoding="utf-8")
+    env.config.unlink()
+    env.config.symlink_to(final)
+    result = run(env)
+    assert "[WARN] the config path goes through a symlink" in result.output
+    assert str(final) in result.output
+
+
+@posix_only
+def test_t11_a_symlinked_directory_component_into_a_writable_directory_is_warned(
+    env: Env, tmp_path: Path
+) -> None:
+    safe = tmp_path / "safe"
+    safe.mkdir()
+    (safe / "config.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "alias").symlink_to(safe)
+    env.config.unlink()
+    env.config.symlink_to(shared / "alias" / "config.toml")
+    shared.chmod(0o777)
+    try:
+        result = run(env)
+    finally:
+        shared.chmod(0o700)
+    assert "config symlink directory: shared is writable by group or others" in result.output
+
+
+@posix_only
+def test_t11_dot_dot_after_a_symlinked_directory_is_resolved_as_the_kernel_does(
+    env: Env, tmp_path: Path
+) -> None:
+    deep = tmp_path / "deep"
+    (deep / "x").mkdir(parents=True)
+    (deep / "shared").mkdir()
+    safe = tmp_path / "safe"
+    safe.mkdir()
+    (safe / "real.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (deep / "shared" / "link2").symlink_to(safe / "real.toml")
+    (deep / "x" / "link1").symlink_to("../shared/link2")
+    alias = tmp_path / "alias"
+    alias.symlink_to(deep / "x")
+    env.config.unlink()
+    env.config.symlink_to(alias / "link1")
+    (deep / "shared").chmod(0o777)
+    try:
+        result = run(env)
+    finally:
+        (deep / "shared").chmod(0o700)
+    assert "config symlink directory: shared is writable by group or others" in result.output
+    assert str(safe / "real.toml") in result.output
+
+
+@posix_only
+def test_a_symlink_chain_over_the_hop_cap_is_a_warning(env: Env, tmp_path: Path) -> None:
+    final = tmp_path / "real.toml"
+    final.write_text("schema_version = 1\n", encoding="utf-8")
+    previous = final
+    for index in range(20):
+        link = tmp_path / f"link{index}"
+        link.symlink_to(previous)
+        previous = link
+    env.config.unlink()
+    env.config.symlink_to(previous)
+    result = run(env)
+    assert "cyclic or too many to follow" in result.output

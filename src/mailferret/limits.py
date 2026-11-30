@@ -49,6 +49,13 @@ MAX_VAR_SCAN_CHARS: Final = MIB
 # L-36: custom properties tracked in one part (those of inline styles); past it no var() resolves.
 MAX_VAR_CUSTOM_PROPERTIES: Final = 4096
 
+# L-42: bytes `doctor` reads of one client config (a Claude Code or Desktop registration
+# file). Not a [limits] key: it only bounds a local read.
+DOCTOR_FILE_MAX_BYTES: Final = 32 * MIB
+# L-43: bytes `doctor` reads of the Linux-side launcher script of a `wsl.exe` Desktop entry.
+# Not a [limits] key.
+DOCTOR_SCRIPT_MAX_BYTES: Final = 64 * KIB
+
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
 FLOORS: Final[Mapping[str, int]] = MappingProxyType({"auth_pause_seconds": 300})
