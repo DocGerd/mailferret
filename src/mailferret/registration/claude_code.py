@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 
 from mailferret.registration.discovery import Scope, claude_code_scope_file
@@ -14,7 +13,7 @@ from mailferret.registration.launch import (
     select_launch,
 )
 from mailferret.registration.plugin import describe, detect_plugins
-from mailferret.registration.runtime import Services, plain
+from mailferret.registration.runtime import Services, find_tool, plain
 
 NAME = "mailferret"
 _ERROR_CHARS = 300
@@ -27,8 +26,7 @@ class PluginPresentError(RegistrationError):
 def register_claude_code(
     s: Services, *, scope: Scope, print_only: bool = False, force: bool = False
 ) -> list[str]:
-    found = s.which("claude")
-    claude = os.path.abspath(found) if found else None
+    claude = find_tool(s, "claude")
     installs = detect_plugins(claude, s)
     notes = describe(installs) if installs else []
     if installs and not force and not print_only:

@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 
 from mailferret.registration.files import RegistrationError, atomic_write_text, backup_file
-from mailferret.registration.runtime import Services
+from mailferret.registration.runtime import Services, euid, find_tool
 
 PYTHON_RANGE = ">=3.13,<3.16"
 _PRIVATE_DIR = 0o700
@@ -53,9 +53,9 @@ def uvx_args(constraints: Path, version: str) -> tuple[str, ...]:
 def select_launch(s: Services, *, print_only: bool) -> Launch:
     """Pick the launcher without writing anything (A§9.5 rungs 1-3)."""
     target = constraints_target(s)
-    found = s.which("uvx")
+    found = find_tool(s, "uvx")
     if found and s.is_release(s.version):
-        return Launch(os.path.abspath(found), uvx_args(target, s.version), target)
+        return Launch(found, uvx_args(target, s.version), target)
     persistent = s.persistent()
     if persistent is not None:
         return Launch(str(persistent), ("serve",))
@@ -72,7 +72,7 @@ def prepare_data_dir(path: Path) -> Path:
     path = Path(os.path.abspath(path))
     if os.name == "posix" and path.exists():
         info = path.stat()
-        if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        if info.st_uid != euid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise RegistrationError(f"{path.name} is not private to this user; not writing there")
     else:
         os.makedirs(path, mode=_PRIVATE_DIR, exist_ok=True)

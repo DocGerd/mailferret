@@ -13,7 +13,9 @@ from mailferret.registration.runtime import Services
 
 _PRINT = click.option("--print", "print_only", is_flag=True, help="Show the entry; change nothing.")
 _FORCE = click.option(
-    "--force", is_flag=True, help="Register despite the plugin, or replace a different entry."
+    "--force",
+    is_flag=True,
+    help="Claude Code: register despite the plugin. Desktop: replace a different entry.",
 )
 
 

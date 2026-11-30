@@ -39,6 +39,35 @@ class RunResult:
 Runner = Callable[[Sequence[str], Path | None], RunResult]
 
 
+def euid() -> int:
+    if sys.platform == "win32":
+        return -1
+    return os.geteuid()
+
+
+def login_name() -> str:
+    """The account the process runs as, from the euid (not `$USER`)."""
+    if sys.platform != "win32":
+        import pwd
+
+        try:
+            return pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            pass
+    return getpass.getuser()
+
+
+def find_tool(s: Services, name: str) -> str | None:
+    """Absolute path of a client-side tool; Windows binaries under the WSL mount never count."""
+    found = s.which(name)
+    if found is None:
+        return None
+    path = Path(os.path.abspath(found))
+    if s.platform == "linux" and path.is_relative_to(os.path.abspath(s.wsl_mount)):
+        return None
+    return str(path)
+
+
 def plain(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
@@ -115,5 +144,5 @@ class Services:
     run: Runner = run_process
     is_release: Callable[[str], bool] = pypi_has_release
     persistent: Callable[[], Path | None] = persistent_mailferret
-    user: Callable[[], str] = getpass.getuser
+    user: Callable[[], str] = login_name
     wsl_mount: Path = Path("/mnt")
