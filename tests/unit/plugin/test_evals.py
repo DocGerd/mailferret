@@ -7,6 +7,7 @@ No model is called here: the model-calling checks live in `scripts/run_plugin_ev
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -333,6 +334,9 @@ def test_the_eval_invocation_is_the_isolated_mock_only_one_of_the_architecture(
         lambda a: [*a, "--allow-tools", "Bash"],
         lambda a: [*a[: a.index("--mocks") + 1], "off", *a[a.index("--mocks") + 2 :]],
         lambda a: [x for x in a if x != "--no-publish"],
+        lambda a: [*a[: a.index("--max-cost-usd") + 1], "", *a[a.index("--max-cost-usd") + 2 :]],
+        lambda a: [*a[: a.index("--max-cost-usd") + 1], "0", *a[a.index("--max-cost-usd") + 2 :]],
+        lambda a: a[: a.index("--max-cost-usd")] + a[a.index("--max-cost-usd") + 2 :],
         lambda a: [x for x in a if x != "--trust-plugin"],
         lambda a: [
             *a[: a.index("--report") + 1],
@@ -748,3 +752,18 @@ def test_the_doctor_body_does_not_promise_a_duration_the_tool_result_never_carri
     body = (PLUGIN / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8")
     assert "elapsed time the tool result reports" not in body
     assert "The tool result carries no duration" in body
+
+
+@pytest.mark.parametrize("bad", ["", "0", "-1", "nan", "inf", "abc", " "])
+def test_a_cost_ceiling_that_is_empty_zero_negative_or_not_finite_is_refused(bad: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        run.positive_usd(bad)
+    with pytest.raises(SystemExit):
+        run.main(["evals", "--max-cost-usd", bad])
+    with pytest.raises(SystemExit):
+        run.main(["evals", "--max-budget-usd", bad])
+
+
+def test_a_positive_cost_ceiling_is_kept_as_given() -> None:
+    assert run.positive_usd("2.00") == "2.00"
+    assert run.positive_usd("0.01") == "0.01"
