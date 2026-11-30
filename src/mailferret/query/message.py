@@ -29,6 +29,7 @@ from mailferret.content.mime import (
 from mailferret.imap import LiteralItem, ReadOnlySession
 from mailferret.limits import Limits
 from mailferret.query.attachment_meta import AttachmentMeta, attachment_meta
+from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import batch_size, fetch_batched
 from mailferret.query.folders import OpenFolder, open_message_folder
@@ -113,13 +114,16 @@ def get_message(
     limits: Limits | None = None,
     *,
     max_chars: int | None = None,
+    deadline: Deadline | None = None,
 ) -> MessageResult:
     """The message ``uid`` of ``folder``, if the folder's UIDVALIDITY is still ``uidvalidity``.
 
     ``max_chars`` is clamped to `L-03`. A missing message is ``not_found``; a changed UIDVALIDITY
-    is ``invalid_input``, as for a paging cursor.
+    is ``invalid_input``, as for a paging cursor. The summary is asked for outside the deadline;
+    once `L-13` is near the body is not fetched (a note) and the headers and attachments stay.
     """
     limits = limits or Limits()
+    deadline = deadline or Deadline.from_limits(limits)
     if max_chars is not None and (type(max_chars) is not int or max_chars < 1):
         raise QueryError("invalid_input", detail="max_chars")
     cap = limits.max_body_chars if max_chars is None else min(max_chars, limits.max_body_chars)
@@ -140,10 +144,10 @@ def get_message(
     )
     tree = parse_bodystructure(summary.structure, limits)
     if tree.usable:
-        body = _from_structure(session, uid, tree, cap, limits, notes)
+        body = _from_structure(session, uid, tree, cap, limits, notes, deadline)
     else:
         notes.add(Note("unusable_structure"))
-        body = _from_whole(session, uid, size, cap, limits, notes)
+        body = _from_whole(session, uid, size, cap, limits, notes, deadline)
     resolution = guarded_resolve_alias(block, rules, limits) if rules is not None else None
     if rules is not None and resolution is None:
         notes.add(Note("malformed"))
@@ -196,7 +200,13 @@ def _literal(fields: dict[bytes, Any], key: bytes) -> bytes | None:
 
 
 def _from_structure(
-    session: ReadOnlySession, uid: int, tree: MimeTree, cap: int, limits: Limits, notes: Notes
+    session: ReadOnlySession,
+    uid: int,
+    tree: MimeTree,
+    cap: int,
+    limits: Limits,
+    notes: Notes,
+    deadline: Deadline,
 ) -> _Body:
     selection = select_body(tree, limits)
     notes.content((*tree.notes, *selection.notes))
@@ -205,6 +215,9 @@ def _from_structure(
     body = _Body(listing=listing)
     part = selection.part
     if part is None:
+        return body
+    if deadline.near():
+        notes.add(Note("limit_exceeded", "L-13", part=part.section))
         return body
     end = limits.max_part_bytes
     if batch_size(limits, LiteralItem.PART) == 0:
@@ -236,11 +249,15 @@ def _from_whole(
     cap: int,
     limits: Limits,
     notes: Notes,
+    deadline: Deadline,
 ) -> _Body:
     """The structure could not be read: parse the raw message, if it is allowed to be fetched."""
     body = _Body()
     if size is None or size > limits.max_message_bytes:
         notes.add(Note("limit_exceeded", LiteralItem.MESSAGE.limit_id))
+        return body
+    if deadline.near():
+        notes.add(Note("limit_exceeded", "L-13"))
         return body
     if batch_size(limits, LiteralItem.MESSAGE) == 0:
         notes.add(Note("limit_exceeded", "L-26"))
