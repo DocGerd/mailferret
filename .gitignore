@@ -13,3 +13,5 @@ build/
 .claude/settings.local.json
 graphify-out/
 .claude/worktrees/
+plugin/evals/results/
+plugin/evals/*/mocks/
