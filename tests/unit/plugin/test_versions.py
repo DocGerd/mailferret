@@ -294,7 +294,61 @@ def test_cap_follows_the_newest_ci_minor(case: Case) -> None:
     case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.13", "3.14", "3.15", "3.16"]')
     case.assert_fails(">=3.13,<3.17")
     case.edit("plugin/.mcp.json", ">=3.13,<3.16", ">=3.13,<3.17")
+    case.edit("plugin/skills/doctor/SKILL.md", ">=3.13,<3.16", ">=3.13,<3.17")
     assert case.script("check").returncode == 0
+
+
+SKILL = "plugin/skills/doctor/SKILL.md"
+CAP_MATRIX = 'python: ["3.13", "3.14", "3.15", "3.16"]'
+
+
+def test_cap_change_fails_both_the_launch_and_the_doctor_skill(case: Case) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, CAP_MATRIX)
+    res = case.script("check")
+    assert res.returncode == 1
+    assert "plugin/.mcp.json: launch" in res.stderr
+    assert f"{SKILL}: --python range" in res.stderr
+    case.edit("plugin/.mcp.json", ">=3.13,<3.16", ">=3.13,<3.17")
+    case.assert_fails(f"{SKILL}: --python range")
+    case.edit(SKILL, ">=3.13,<3.16", ">=3.13,<3.17")
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_skill_range_diverging_from_the_launch_fails(case: Case) -> None:
+    case.edit(SKILL, ">=3.13,<3.16", ">=3.13,<3.15")
+    case.assert_fails(f"{SKILL}: --python range")
+
+
+@pytest.mark.parametrize(
+    "form",
+    ['--python ">=3.12,<3.16"', "--python '>=3.13,<3.16'", "--python >=3.13", '--python ">=3.13"'],
+)
+def test_skill_launch_string_forms_fail_closed(case: Case, form: str) -> None:
+    case.edit(SKILL, '--python ">=3.13,<3.16"', form)
+    case.assert_fails(f"{SKILL}: --python range")
+
+
+def test_unquoted_expected_range_passes(case: Case) -> None:
+    case.edit(SKILL, '--python ">=3.13,<3.16"', "--python >=3.13,<3.16")
+    assert case.script("check").returncode == 0
+
+
+def test_prose_naming_the_python_flag_is_not_checked(case: Case) -> None:
+    skill = case.path(SKILL)
+    skill.write_text(
+        skill.read_text(encoding="utf-8")
+        + "\nThe `--python` range is quoted; `--python` alone, --python x, --python.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_unreadable_plugin_file_cannot_be_checked(case: Case) -> None:
+    case.path("plugin/skills/doctor/blob.bin").write_bytes(b"\xff\xfe\x00")
+    case.assert_fails("unreadable", code=2)
 
 
 def test_ci_matrix_must_cover_every_minor(case: Case) -> None:
@@ -341,6 +395,7 @@ def test_floor_follows_requires_python(case: Case) -> None:
     case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.14", "3.15"]')
     case.assert_fails(">=3.14,<3.16")
     case.edit("plugin/.mcp.json", ">=3.13,<3.16", ">=3.14,<3.16")
+    case.edit("plugin/skills/doctor/SKILL.md", ">=3.13,<3.16", ">=3.14,<3.16")
     res = case.script("check")
     assert res.returncode == 0, res.stderr
 
@@ -452,6 +507,17 @@ def test_generate_version_retargets_pins_cap_and_constraints(case: Case) -> None
     checked = case.script("check")
     assert checked.returncode == 0, checked.stderr
     assert "lock source: tag v0.2.0" in checked.stdout
+
+
+def test_generate_version_retargets_the_doctor_skill_range(case: Case) -> None:
+    release_2(case)
+    res = case.script("generate", None, "--version", "0.2.0")
+    assert res.returncode == 0, res.stderr
+    text = case.path(SKILL).read_text(encoding="utf-8")
+    assert ">=3.13,<3.17" in text
+    assert ">=3.13,<3.16" not in text
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
 
 
 def test_generate_version_leaves_the_released_plugin_unchanged(case: Case) -> None:
