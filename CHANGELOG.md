@@ -21,6 +21,7 @@ Pre-release: the server and CLI are under construction and nothing has been rele
 - Address alias resolver.
 - Client-config discovery, backup and atomic merge for registration.
 - Project documentation: requirements, architecture, security model, plan and status in `docs/`.
+- `mailferret doctor`: checks the config and its permissions, each account's credential backend and lookup, the TLS connection (no login is sent) and every visible client registration, with its launcher, constraints file and, for a `wsl.exe` Desktop entry, its launcher script. It exits non-zero on a failure and never prints a secret.
 - Community files: security policy, contributing guide, code of conduct, issue and pull request templates.
 - CI on Linux, Windows and macOS, a PII scan, and Dependabot for `uv`, GitHub Actions and the integration compose file.
 
