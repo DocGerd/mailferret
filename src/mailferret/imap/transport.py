@@ -20,12 +20,12 @@ from mailferret.imap.capabilities import Capabilities, parse_capabilities
 from mailferret.imap.errors import ConnectError, HookBypassed, LimitBreach, ReadOnlyViolation
 from mailferret.imap.guard import GuardMixin, apply_line_cap
 from mailferret.imap.handle import ConnectHandle
-from mailferret.imap.logging_pin import pin_imapclient_logging
 from mailferret.imap.probe import NoProbe, PreTlsBytes, client_buffer
 from mailferret.imap.selfcheck import check_hooks, check_instance
 from mailferret.imap.session import ReadOnlySession
 from mailferret.imap.tls import TlsMode, build_context
 from mailferret.limits import Limits
+from mailferret.logging import pin_imapclient_logging
 
 
 class GuardedPlain(GuardMixin, IMAP4WithTimeout):  # type: ignore[misc]

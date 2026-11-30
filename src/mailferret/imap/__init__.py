@@ -18,10 +18,10 @@ from mailferret.imap.errors import (
     SessionTimeout,
 )
 from mailferret.imap.lifecycle import AccountSession
-from mailferret.imap.logging_pin import pin_imapclient_logging
 from mailferret.imap.session import ReadOnlySession
 from mailferret.imap.tls import TlsMode, build_context
 from mailferret.imap.transport import connect
+from mailferret.logging import pin_imapclient_logging
 
 pin_imapclient_logging()
 
