@@ -268,14 +268,47 @@ def test_a_fifo_that_reads_as_a_released_attempt_still_blocks(tmp_path: Path) ->
 
 
 def test_clear_removes_both_kinds(tmp_path: Path) -> None:
+    clock = Clock()
     data = tmp_path / "data"
-    markers = AuthMarkers(data)
+    markers = AuthMarkers(data, clock)
     markers.begin_attempt(key_for())
     markers.record_rejected(key_for())
+    clock.now += PAUSE_SECONDS
     markers.clear(key_for())
-    assert AuthMarkers(data).blocked(key_for()) is None
+    assert AuthMarkers(data, clock).blocked(key_for()) is None
     assert not list(data.iterdir())
     markers.clear(key_for())
+
+
+def test_clear_keeps_an_attempt_in_flight(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    attempt = AuthMarkers(data, clock).begin_attempt(key_for())
+    markers = AuthMarkers(data, clock)
+    markers.record_rejected(key_for())
+    markers.clear(key_for())
+    assert not rejection_path(data, key_for()).exists()
+    assert attempt_path(data, key_for(), attempt.generation).exists()
+    assert markers.blocked(key_for()) == "indeterminate"
+    with pytest.raises(LoginPaused):
+        markers.begin_attempt(key_for())
+
+
+def test_clear_removes_an_attempt_once_it_has_ended_or_expired(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    markers = AuthMarkers(data, clock)
+    attempt = markers.begin_attempt(key_for())
+    markers.clear(key_for())
+    assert markers.blocked(key_for()) == "indeterminate"
+    markers.end_attempt(attempt)
+    markers.clear(key_for())
+    assert not list(data.iterdir())
+    markers.begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
+    markers.clear(key_for())
+    assert not list(data.iterdir())
+    assert markers.blocked(key_for()) is None
 
 
 def test_an_unwritten_rejection_wins_over_an_expired_attempt(
