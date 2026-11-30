@@ -6,6 +6,11 @@ on:
   pull_request:
   schedule:
     - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -14,8 +19,53 @@ env:
   UV_LOCKED: "1"
 
 jobs:
+  changes:
+    # Decides what a pull request needs to run; every other event runs everything.
+    # macOS is off on pull requests and pushes: add {"os":"macos-latest","python":"3.13"} to MATRIX_PR and MATRIX_PUSH to turn it back on (the weekly `test` job still covers it).
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      matrix: ${{ steps.classify.outputs.matrix }}
+    steps:
+      - id: classify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          MATRIX_PR: '{"include":[{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"},{"os":"ubuntu-latest","python":"3.15"},{"os":"windows-latest","python":"3.13"}]}'
+          MATRIX_PUSH: '{"include":[{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"},{"os":"ubuntu-latest","python":"3.15"},{"os":"windows-latest","python":"3.13"},{"os":"windows-latest","python":"3.14"},{"os":"windows-latest","python":"3.15"}]}'
+        run: |
+          set -eu
+          if [ "$EVENT" = pull_request ]; then matrix="$MATRIX_PR"; else matrix="$MATRIX_PUSH"; fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          code=true
+          # Only docs and root files skip the tests; docs/ARCHITECTURE.md and nested *.md are read by tests. Any doubt runs them.
+          if [ "$EVENT" = pull_request ] \
+            && files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')" \
+            && [ -n "$files" ] && [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ]; then
+            code=false
+            while IFS= read -r file; do
+              case "$file" in
+                docs/ARCHITECTURE.md) code=true ;;
+                docs/*) ;;
+                */*) code=true ;;
+                *.md | LICENSE) ;;
+                *) code=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   test:
+    # The full matrix, weekly and by hand; pull requests and pushes run test-matrix.
     name: test (${{ matrix.os }}, py${{ matrix.python }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -30,6 +80,31 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python }}
+          enable-cache: true
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy --strict src
+      - run: uv run pytest -q -n auto --dist loadgroup
+
+  test-matrix:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
       - run: uv run ruff check .
@@ -39,6 +114,8 @@ jobs:
 
   free-threaded:
     name: test (ubuntu-latest, py3.15t)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,65 +125,44 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: 3.15t
+          enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
       - run: uv run pytest -q -n auto --dist loadgroup
 
-  lock:
+  checks:
+    # The cheap ubuntu checks on one runner; each step reports even after an earlier one failed.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv lock --check
-
-  audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv audit --locked --preview-features audit-command
-
-  audit-constraints:
-    # The shipped constraints stay frozen between releases, so they are audited apart from uv.lock (T-13).
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: python3 -I scripts/audit_constraints.py plugin/constraints.txt
-
-  plugin-versions:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # release tags; the check refuses a shallow clone
+          fetch-depth: 0 # release tags; the plugin-versions check refuses a shallow clone
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.10" # equals pyproject `required-version` (a test keeps them equal); uv export output is version-bound
-      - run: python3 -I scripts/plugin_versions.py check
-
-  wheel-coverage:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: python3 -I scripts/wheel_coverage.py
+          enable-cache: true
+      - name: lock
+        run: uv lock --check
+      - name: audit
+        if: ${{ !cancelled() }}
+        run: uv audit --locked --preview-features audit-command
+      # The shipped constraints stay frozen between releases, so they are audited apart from uv.lock (T-13).
+      - name: audit-constraints
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/audit_constraints.py plugin/constraints.txt
+      - name: plugin-versions
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/plugin_versions.py check
+      - name: wheel-coverage
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/wheel_coverage.py
 
   uv-floor:
     # Owns the uv floor A§9.2 relies on; one pre-installed interpreter per run. release.yml repeats it on all three OSes; a test keeps the minors and UV_FLOOR equal.
     name: uv floor (py${{ matrix.python }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -125,6 +181,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
       - name: Build, check the dist, export the constraints (project uv)
         run: |
           set -eu
@@ -135,6 +193,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_FLOOR }}
+          enable-cache: false # the project uv above owns the cache
       - name: Launch smoke on the floor uv
         run: |
           python -I scripts/launch_smoke.py run --constraints "$RUNNER_TEMP/launch/constraints.txt" \
@@ -244,3 +303,39 @@ jobs:
           else
             timeout -k 5 60 "$CLAUDE" plugin validate --strict . </dev/null
           fi
+
+  ci-gate:
+    # The one check a ruleset requires: jobs skipped on purpose still report through it.
+    name: ci gate
+    needs: [changes, test, test-matrix, free-threaded, checks, uv-floor, plugin-validate]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NEEDS: ${{ toJSON(needs) }}
+      EVENT: ${{ github.event_name }}
+    steps:
+      - run: |
+          set -eu
+          fail=0
+          result() { jq -r --arg job "$1" '.[$job].result' <<< "$NEEDS"; }
+          expect() {
+            if [ "$(result "$1")" != "$2" ]; then
+              echo "::error::$1 is $(result "$1"), expected $2"
+              fail=1
+            fi
+          }
+          for job in changes checks plugin-validate; do expect "$job" success; done
+          code="$(jq -r '.changes.outputs.code // empty' <<< "$NEEDS")"
+          case "$EVENT" in
+            schedule | workflow_dispatch) full=test other=test-matrix ;;
+            *) full=test-matrix other=test ;;
+          esac
+          if [ "$code" = true ]; then
+            for job in "$full" free-threaded uv-floor; do expect "$job" success; done
+            expect "$other" skipped
+          else
+            [ "$code" = false ] || { echo "::error::changes gave no verdict"; fail=1; }
+            for job in test test-matrix free-threaded uv-floor; do expect "$job" skipped; done
+          fi
+          exit "$fail"

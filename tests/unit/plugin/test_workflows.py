@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 
@@ -198,12 +199,12 @@ def pinned_uv_versions(text: str, job: str) -> list[str]:
 
 
 def test_uv_is_pinned_to_the_project_version_where_exports_are_compared() -> None:
-    assert pinned_uv_versions(CI, "plugin-versions") == [project_uv()]
+    assert pinned_uv_versions(CI, "checks") == [project_uv()]
     assert pinned_uv_versions(RELEASE, "verify") == [project_uv()]
     assert pinned_uv_versions(RELEASE, "bump") == [project_uv()]
 
 
-def test_ci_audits_the_shipped_constraints_on_every_run() -> None:
+def test_ci_triggers_are_exactly_these() -> None:
     on = re.search(r"^on:\n((?:  .*\n)+)", CI, re.M)
     assert on
     assert on[1].splitlines() == [
@@ -212,27 +213,123 @@ def test_ci_audits_the_shipped_constraints_on_every_run() -> None:
         "  pull_request:",
         "  schedule:",
         '    - cron: "17 5 * * 1"',
-    ]
-    job = [line for line in jobs(CI)["audit-constraints"] if line.strip()]
-    steps = [
-        "    steps:",
-        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-        "        with:",
-        "          persist-credentials: false",
-        "      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0",
-        "      - run: python3 -I scripts/audit_constraints.py plugin/constraints.txt",
-    ]
-    assert [line for line in job if not line.lstrip().startswith("#")] == [
-        "    runs-on: ubuntu-latest",
-        "    timeout-minutes: 10",
-        *steps,
+        "  workflow_dispatch:",
     ]
 
 
-def test_ci_checks_wheel_coverage_on_every_run() -> None:
-    job = "\n".join(jobs(CI)["wheel-coverage"])
-    assert "scripts/wheel_coverage.py" in job
-    assert "if:" not in job
+def test_ci_cancels_only_superseded_pull_request_runs() -> None:
+    block = re.search(r"^concurrency:\n((?:  .*\n)+)", CI, re.M)
+    assert block
+    assert block[1].splitlines() == [
+        "  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+    ]
+
+
+def test_every_ci_job_has_a_timeout() -> None:
+    for name, job in jobs(CI).items():
+        assert re.search(r"^    timeout-minutes: \d+$", "\n".join(job), re.M), name
+
+
+def test_ci_permissions_are_minimal() -> None:
+    assert re.search(r"^permissions:\n  contents: read\n\n", CI, re.M)
+    assert len(re.findall(r"^\s*permissions:", CI, re.M)) == 2
+    changes = "\n".join(jobs(CI)["changes"])
+    assert "    permissions:\n      contents: read\n      pull-requests: read\n" in changes
+    assert "write" not in CI
+
+
+def test_ci_setup_uv_states_its_cache_choice() -> None:
+    for name, job in jobs(CI).items():
+        for i, line in enumerate(job):
+            if "astral-sh/setup-uv@" in line:
+                following = "\n".join(job[i + 1 : i + 6])
+                assert re.search(r"^\s+enable-cache: (true|false)\b", following, re.M), name
+
+
+def test_the_gate_waits_for_every_other_job() -> None:
+    ci_jobs = jobs(CI)
+    assert needs(ci_jobs["ci-gate"]) == set(ci_jobs) - {"ci-gate"}
+    gate = "\n".join(ci_jobs["ci-gate"])
+    assert "    name: ci gate" in gate
+    assert "    if: ${{ always() }}" in gate
+    assert "toJSON(needs)" in gate
+
+
+def matrix_json(name: str) -> dict[str, list[dict[str, str]]]:
+    found = re.search(rf"^\s+{name}: '(.*)'$", CI, re.M)
+    assert found
+    matrix: dict[str, list[dict[str, str]]] = json.loads(found[1])
+    return matrix
+
+
+def test_pull_request_and_push_matrices_cover_the_ci_pythons_without_macos() -> None:
+    minors = [f"3.{m}" for m in pv.ci_minors(CI)]
+    pr, push = matrix_json("MATRIX_PR"), matrix_json("MATRIX_PUSH")
+    for matrix in (pr, push):
+        assert list(matrix) == ["include"]
+        assert all(set(leg) == {"os", "python"} for leg in matrix["include"])
+        assert {leg["os"] for leg in matrix["include"]} <= {"ubuntu-latest", "windows-latest"}
+
+    def pythons(matrix: dict[str, list[dict[str, str]]], os: str) -> list[str]:
+        return [leg["python"] for leg in matrix["include"] if leg["os"] == os]
+
+    assert pythons(pr, "ubuntu-latest") == minors
+    assert pythons(pr, "windows-latest") == [min(minors)]
+    assert pythons(push, "ubuntu-latest") == minors
+    assert pythons(push, "windows-latest") == minors
+
+
+def test_the_full_matrix_runs_only_weekly_or_by_hand_and_the_reduced_one_otherwise() -> None:
+    ci_jobs = {name: "\n".join(job) for name, job in jobs(CI).items()}
+    manual = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+    assert manual in ci_jobs["test"]
+    assert "pull_request" not in ci_jobs["test"].split("    runs-on:")[0]
+    reduced = "github.event_name == 'pull_request' || github.event_name == 'push'"
+    assert reduced in ci_jobs["test-matrix"]
+    assert "fromJSON(needs.changes.outputs.matrix)" in ci_jobs["test-matrix"]
+    assert "macos" in ci_jobs["test"]
+    assert "macos" not in ci_jobs["test-matrix"]
+    assert ci_jobs["test"].split("    steps:")[1] == ci_jobs["test-matrix"].split("    steps:")[1]
+
+
+def test_code_jobs_wait_for_the_changes_verdict() -> None:
+    for name in ("test", "test-matrix", "free-threaded", "uv-floor"):
+        job = "\n".join(jobs(CI)[name])
+        assert needs(jobs(CI)[name]) == {"changes"}, name
+        assert "needs.changes.outputs.code == 'true'" in job, name
+    for name in ("changes", "checks", "plugin-validate"):
+        assert not re.search(r"^    if:", "\n".join(jobs(CI)[name]), re.M), name
+
+
+def test_the_changes_job_fails_closed_and_keeps_secrets_out_of_the_script() -> None:
+    job = "\n".join(jobs(CI)["changes"])
+    assert "actions/checkout" not in job
+    assert 'gh api --paginate "repos/$REPO/pulls/$PR/files"' in job
+    assert "previous_filename" in job
+    assert "docs/ARCHITECTURE.md) code=true" in job
+    assert "code=true\n" in job
+    assert re.search(r"^\s+docs/\*\) ;;$", job, re.M)
+    assert re.search(r"^\s+\*/\*\) code=true ;;$", job, re.M)
+
+
+def test_ci_checks_run_every_step_even_after_a_failure() -> None:
+    job = jobs(CI)["checks"]
+    assert needs(job) == set()
+    text = "\n".join(job)
+    assert not re.search(r"^    if:", text, re.M)
+    assert "fetch-depth: 0" in text
+    steps = re.findall(r"^      - name: (\S+)\n((?:        .*\n?)+)", text + "\n", re.M)
+    commands = {
+        "lock": "uv lock --check",
+        "audit": "uv audit --locked --preview-features audit-command",
+        "audit-constraints": "python3 -I scripts/audit_constraints.py plugin/constraints.txt",
+        "plugin-versions": "python3 -I scripts/plugin_versions.py check",
+        "wheel-coverage": "python3 -I scripts/wheel_coverage.py",
+    }
+    assert {name: body.split("run: ")[1].splitlines()[0] for name, body in steps} == commands
+    for name, body in steps[1:]:
+        assert "        if: ${{ !cancelled() }}\n" in body, name
 
 
 def test_the_claude_cli_pin_names_its_owner() -> None:
