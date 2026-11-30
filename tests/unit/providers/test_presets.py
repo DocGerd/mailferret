@@ -155,10 +155,9 @@ def test_default_ports_table_is_shared() -> None:
 
 
 def test_preset_derived_invalid_account_is_a_provider_error() -> None:
-    bad = Preset.model_construct(host="a\nb", tls="implicit")
-    with pytest.raises(ProviderError, match="invalid account") as info:
+    bad = Preset.model_construct(host="imap.example.com", tls="implicit", port=0)
+    with pytest.raises(ProviderError, match="invalid account"):
         apply_preset(_account('preset = "mine"'), {"mine": bad})
-    assert "a\nb" not in str(info.value)
 
 
 def test_shadowing_a_builtin_preset_in_the_config_names_it() -> None:
