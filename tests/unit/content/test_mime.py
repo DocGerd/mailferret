@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import base64
-import time
 import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
@@ -36,6 +35,7 @@ from tests.fixtures.mime_generators import (
 )
 from tests.strategies import mime_bytes
 from tests.strategies.mime import bodystructures, small_limits
+from tests.unit.content.timing import cpu_budget
 
 FIXTURES = {f.name: f for f in corpus.committed()}
 FUZZ = settings(max_examples=200, deadline=None)
@@ -550,10 +550,9 @@ def test_decode_part_never_raises_and_is_bounded(
 
 def test_decode_is_linear_on_large_input() -> None:
     data = base64.b64encode(b"x" * (3 * MIB))
-    started = time.monotonic()
-    result = decode_part(_part("base64"), data)
+    with cpu_budget(10):
+        result = decode_part(_part("base64"), data)
     assert result.truncated
-    assert time.monotonic() - started < 10
 
 
 # --- purity ----------------------------------------------------------------------------------
@@ -660,12 +659,10 @@ def test_l06_x_l01_rescan_is_bounded_at_default_limits(line: bytes) -> None:
     limits = Limits()
     filler = (line * (limits.max_message_bytes // len(line)))[: limits.max_message_bytes - 4096]
     raw = _nested_dashes(limits.max_mime_depth, filler)
-    started = time.monotonic()
-    tree = walk_message(raw, limits)
-    elapsed = time.monotonic() - started
+    with cpu_budget(5):
+        tree = walk_message(raw, limits)
     assert ("limit_exceeded", "L-01") in _notes(tree)
     assert tree.usable and tree.parts
-    assert elapsed < 5
 
 
 def test_scan_budget_degrades_to_an_opaque_leaf() -> None:
@@ -764,9 +761,8 @@ def test_base64_padding_flood_stays_within_a_small_multiple_of_l02(unit: bytes) 
     limits = Limits()
     data = unit * (limits.max_part_bytes // len(unit))
     results: list[mime.DecodedPart] = []
-    started = time.monotonic()
-    peak = _peak(lambda: results.append(decode_part(_part("base64"), data, limits=limits)))
-    assert time.monotonic() - started < 10
+    with cpu_budget(10):
+        peak = _peak(lambda: results.append(decode_part(_part("base64"), data, limits=limits)))
     assert results[0].text is not None
     assert peak < 6 * limits.max_part_bytes
 

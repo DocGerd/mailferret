@@ -1,23 +1,35 @@
-"""Linear-time checks that compare against a baseline measured in the same run.
+"""CPU-time checks for in-process algorithmic work.
 
-A fixed wall-clock bound fails on a slow runner; a quadratic algorithm fails this check on any
-runner, because it takes about ``factor`` times longer than a linear one for the same growth.
+``time.thread_time`` counts only the measuring thread's CPU time, so a loaded machine does not
+stretch it the way it stretches wall-clock time. Linearity is checked against a baseline measured
+in the same run: a quadratic algorithm takes about ``factor`` times longer than a linear one for
+the same growth, on any runner.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 _FLOOR = 0.05  # seconds: below this the baseline is mostly noise
+
+
+@contextmanager
+def cpu_budget(limit: float, label: object = "") -> Iterator[None]:
+    """Fail if the body uses more than ``limit`` seconds of this thread's CPU time."""
+    started = time.thread_time()
+    yield
+    used = time.thread_time() - started
+    assert used < limit, (label, used, limit)
 
 
 def _best(work: Callable[[int], object], size: int, runs: int = 2) -> float:
     best = float("inf")
     for _ in range(runs):
-        started = time.perf_counter()
+        started = time.thread_time()
         work(size)
-        best = min(best, time.perf_counter() - started)
+        best = min(best, time.thread_time() - started)
     return best
 
 

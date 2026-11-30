@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import base64
 import logging
-import time
 import tracemalloc
 import unicodedata
 from email import message_from_bytes
@@ -26,6 +25,7 @@ from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
 from tests.fixtures import corpus, generators
 from tests.strategies import encoded_words, header_values, rfc2231_parameters
+from tests.unit.content.timing import cpu_budget
 
 FIXTURES = {f.name: f for f in corpus.committed()}
 CONTROLS = {chr(c) for c in [*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029]}
@@ -169,23 +169,26 @@ def test_encoded_word_bomb_is_linear_and_bounded() -> None:
     value = raw.split(b"Subject: ", 1)[1].split(b"\r\n", 1)[0]
     assert len(value) > Limits().max_header_bytes
     tracemalloc.start()
-    started = time.monotonic()
     try:
-        result = decode_header_value(value)
+        with cpu_budget(10):
+            result = decode_header_value(value)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
     assert result.truncated
     assert len(result.text) <= Limits().max_header_value_chars
     assert peak < 8 * MIB
-    assert time.monotonic() - started < 10
 
 
 def test_pathological_word_lookalikes_are_linear() -> None:
-    started = time.monotonic()
-    for text in ("=?" * 100_000, "=?a?b?" * 40_000, "=?" + "a" * 200_000, "=?a?q?" + "=" * 200_000):
-        decode_header_value(text)
-    assert time.monotonic() - started < 10
+    with cpu_budget(10):
+        for text in (
+            "=?" * 100_000,
+            "=?a?b?" * 40_000,
+            "=?" + "a" * 200_000,
+            "=?a?q?" + "=" * 200_000,
+        ):
+            decode_header_value(text)
 
 
 @FUZZ
@@ -277,11 +280,10 @@ def test_parameter_values_are_bounded_and_flagged() -> None:
 def test_l05_bounds_a_parameter_bomb() -> None:
     value = "attachment; " + "; ".join(f"p{i}=v" for i in range(200_000))
     limits = Limits()
-    started = time.monotonic()
-    parsed = parse_header_parameters(value, limits)
+    with cpu_budget(10):
+        parsed = parse_header_parameters(value, limits)
     assert parsed.truncated
     assert len(parsed.parameters.values) < limits.max_header_bytes
-    assert time.monotonic() - started < 10
 
 
 def test_header_parameter_parsing() -> None:
