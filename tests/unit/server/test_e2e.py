@@ -222,3 +222,49 @@ def test_the_call_deadline_reaches_the_message_tools(
     monkeypatch.setattr(app, tool, spy)
     assert not harness.call(tool, {"message_ref": ref}).is_error
     assert any(isinstance(item, Deadline) for item in seen)
+
+
+def _has_format_control(value: object) -> bool:
+    import json
+    import unicodedata
+
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return any(unicodedata.category(c) == "Cf" for c in text)
+
+
+def test_a_folder_name_with_format_controls_is_shown_clean_and_round_trips(
+    make: Make, fake: FakeImapServer
+) -> None:
+    from imapclient.imap_utf7 import encode
+
+    from mailferret.server.refs import decode_ref
+
+    dirty = "Inbox‮txt.exe​"
+    names = ("INBOX", encode(dirty).decode("ascii"))
+    mailbox = build(Stored(1, structure=ATTACHED, parts={"1": b"x"}))
+    mailbox.folders = names
+    mailbox.install(fake)
+    harness = make({"one": fake})
+
+    listed = harness.call("list_folders")
+    folders = _structured(listed)["folders"]
+    assert folders[1]["name"]["text"] == "Inboxtxt.exe"
+    assert [n["kind"] for n in folders[1]["name"]["notes"]] == ["format_stripped"]
+    assert folders[0]["name"]["notes"] == []
+    assert not _has_format_control(_text(listed)) and not _has_format_control(_structured(listed))
+
+    found = harness.call("search", {"folder": "Inboxtxt.exe"})
+    data = _structured(found)
+    assert data["folder"]["text"] == "Inboxtxt.exe"
+    assert [n["kind"] for n in data["folder"]["notes"]] == ["format_stripped"]
+    assert not _has_format_control(_text(found)) and not _has_format_control(data)
+    ref = data["hits"][0]["message_ref"]
+    assert decode_ref(ref).folder == "Inboxtxt.exe"
+    for tool in ("get_message", "get_thread", "list_attachments"):
+        result = harness.call(tool, {"message_ref": ref})
+        assert not result.is_error, tool
+        assert not _has_format_control(_text(result)), tool
+        assert not _has_format_control(_structured(result)), tool
+
+    refused = harness.call("search", {"folder": dirty})
+    assert refused.is_error and _text(refused).startswith("[not_found] ")

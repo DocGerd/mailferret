@@ -7,8 +7,14 @@ from datetime import date
 import pytest
 
 from mailferret.aliases import AliasRules
-from mailferret.limits import Limits
-from mailferret.query import QueryError, list_aliases, list_folders, open_folder, resolve_folder
+from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
+from mailferret.query import (
+    QueryError,
+    list_aliases,
+    list_folders,
+    open_folder,
+    resolve_folder,
+)
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import FakeMailbox, Msg
@@ -190,3 +196,101 @@ def test_a_folder_name_with_a_line_break_never_reaches_the_wire(
         resolve_folder(session, "a\r\nb")
     assert _wire_after_tag(server, "STATUS") == ['STATUS "INBOX" (MESSAGES UNSEEN)']
     assert _wire_after_tag(server, "EXAMINE") == []
+
+
+DIRTY = "Inbox‮txt.exe​"
+
+
+def _wire(name: str) -> str:
+    """The name as a server sends it: modified UTF-7."""
+    from imapclient.imap_utf7 import encode
+
+    return encode(name).decode("ascii")
+
+
+def _install(server: FakeImapServer, *names: str) -> None:
+    FakeMailbox({1: Msg(1)}, folders=tuple(_wire(n) for n in names)).install(server)
+
+
+def test_a_folder_name_is_listed_without_format_controls_and_says_so(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", DIRTY)
+    listing = list_folders(opener(server), counts=False)
+    shown = listing.folders[1]
+    assert shown.name == "Inboxtxt.exe" and shown.stripped and shown.selectable
+    assert not listing.folders[0].stripped
+
+
+def test_the_shown_name_is_the_key_resolve_folder_accepts(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", DIRTY)
+    session = opener(server)
+    shown = list_folders(session, counts=False).folders[1].name
+    assert resolve_folder(session, shown) == DIRTY
+    assert open_folder(session, resolve_folder(session, shown)).display == shown
+    assert open_folder(session, DIRTY).stripped
+
+
+def test_a_name_that_still_carries_a_format_control_is_not_a_key(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", DIRTY)
+    with pytest.raises(QueryError) as err:
+        resolve_folder(opener(server), DIRTY)
+    assert err.value.code == "not_found"
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Archive", "Arc​hive"),
+        ("Arc​hive", "Archi‮ve"),
+        ("INBOX", "INBOX​"),
+    ],
+)
+def test_two_folders_with_one_cleaned_form_cannot_be_opened(
+    server: FakeImapServer, opener: Opener, names: tuple[str, ...]
+) -> None:
+    _install(server, *names)
+    session = opener(server)
+    listing = list_folders(session, counts=False)
+    assert [f.selectable for f in listing.folders] == [False, False]
+    assert len({f.name for f in listing.folders}) == 1
+    with pytest.raises(QueryError):
+        resolve_folder(session, listing.folders[0].name)
+
+
+def test_a_folder_whose_name_is_empty_once_cleaned_cannot_be_opened(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", "​")
+    listing = list_folders(opener(server), counts=False)
+    assert listing.folders[1].name == "" and not listing.folders[1].selectable
+    assert listing.folders[0].selectable
+
+
+def test_a_name_over_l41_is_listed_cut_and_cannot_be_opened(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    long = "n" * (MAX_FOLDER_NAME_BYTES + 5)
+    _install(server, "INBOX", long)
+    session = opener(server)
+    listing = list_folders(session)
+    cut = listing.folders[1]
+    assert cut.cut and not cut.selectable and cut.total is None
+    assert len(cut.name.encode()) == MAX_FOLDER_NAME_BYTES
+    with pytest.raises(QueryError):
+        resolve_folder(session, long)
+    with pytest.raises(QueryError):
+        resolve_folder(session, cut.name)
+    assert not [c for c in server.commands if c.verb == "STATUS" and "nnnn" in c.line]
+
+
+def test_a_name_at_l41_is_not_cut(server: FakeImapServer, opener: Opener) -> None:
+    name = "é" * (MAX_FOLDER_NAME_BYTES // 2)
+    _install(server, name)
+    session = opener(server)
+    assert not list_folders(session, counts=False).folders[0].cut
+    assert resolve_folder(session, name) == name
