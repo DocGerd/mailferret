@@ -23,6 +23,7 @@ from pathlib import Path
 PIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?==[^\s;=<>!~]+( *;.+)?")
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 INLINE_COMMENT = re.compile(r"\s+#.*")
 SUMMARY = re.compile(
     r"^Found (no|\d+) known vulnerabilit\w+ and (no|\d+) adverse project status\w*", re.MULTILINE
@@ -59,7 +60,7 @@ def script(requires_python: str, deps: list[str]) -> str:
 
 
 def reports_finding(output: str) -> bool:
-    m = SUMMARY.search(output)
+    m = SUMMARY.search(ANSI.sub("", output))
     return m is not None and any(g != "no" and int(g) > 0 for g in m.groups())
 
 
@@ -72,6 +73,7 @@ def audit(constraints: Path, requires_python: str) -> int:
     except OSError as exc:
         raise CannotAudit(str(exc)) from exc
     env = {k: v for k, v in os.environ.items() if k not in ("UV_LOCKED", "UV_FROZEN")}
+    env["NO_COLOR"] = "1"
     with tempfile.TemporaryDirectory(prefix="mf-audit-") as tmp:
         target = Path(tmp) / "constraints_audit.py"
         target.write_text(script(requires_python, deps), encoding="utf-8", newline="\n")
