@@ -12,15 +12,14 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 from urllib.parse import quote
 
 from platformdirs import user_cache_path
 
 from mailferret import __version__
+from mailferret.limits import REGISTER_HELPER_SECONDS
 from mailferret.registration.files import RegistrationError
-
-# Private to registration/: no L-table row yet (a candidate for L-39).
-SUBPROCESS_SECONDS = 20
 
 _UV_CACHE_PART = re.compile(r"(archive|environments|builds)-v\d+")
 
@@ -34,6 +33,10 @@ class RunResult:
     returncode: int
     stdout: str
     stderr: str
+
+
+class Which(Protocol):
+    def __call__(self, cmd: str, *, path: str | None = None) -> str | None: ...
 
 
 Runner = Callable[[Sequence[str], Path | None], RunResult]
@@ -57,15 +60,41 @@ def login_name() -> str:
     return getpass.getuser()
 
 
-def find_tool(s: Services, name: str) -> str | None:
-    """Absolute path of a client-side tool; Windows binaries under the WSL mount never count."""
-    found = s.which(name)
-    if found is None:
+def _inside(path: str, root: str) -> bool:
+    return Path(path).is_relative_to(root)
+
+
+def search_path(s: Services) -> str:
+    """PATH without empty or relative entries and without anything under the cwd."""
+    cwd = os.path.realpath(s.cwd)
+    keep = []
+    for entry in (s.env.get("PATH") or "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        if Path(cwd).parent != Path(cwd) and _inside(os.path.realpath(entry), cwd):
+            continue
+        keep.append(entry)
+    return os.pathsep.join(keep)
+
+
+def find_tool(s: Services, name: str, *, exe_only: bool = False) -> str | None:
+    """The one tool lookup of `register`: an absolute path from a trusted PATH, or None.
+
+    Never the cwd, a relative PATH entry or a result under the cwd; never a Windows binary
+    under the WSL mount (also through a symlink). `exe_only` accepts `.exe` on Windows only.
+    """
+    found = s.which(name, path=search_path(s))
+    if found is None or not os.path.isabs(found):
         return None
-    path = Path(os.path.abspath(found))
-    if s.platform == "linux" and path.is_relative_to(os.path.abspath(s.wsl_mount)):
+    real = os.path.realpath(found)
+    cwd = os.path.realpath(s.cwd)
+    if Path(cwd).parent != Path(cwd) and _inside(real, cwd):
         return None
-    return str(path)
+    if s.platform == "linux" and _inside(real, os.path.realpath(s.wsl_mount)):
+        return None
+    if exe_only and s.platform == "win32" and not found.lower().endswith(".exe"):
+        return None
+    return found
 
 
 def plain(text: str) -> str:
@@ -80,7 +109,7 @@ def run_process(argv: Sequence[str], cwd: Path | None = None) -> RunResult:
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=SUBPROCESS_SECONDS,
+            timeout=REGISTER_HELPER_SECONDS,
             cwd=cwd,
             check=False,
         )
@@ -90,7 +119,7 @@ def run_process(argv: Sequence[str], cwd: Path | None = None) -> RunResult:
 
 
 def pypi_has_release(version: str) -> bool:
-    conn = http.client.HTTPSConnection("pypi.org", timeout=SUBPROCESS_SECONDS)
+    conn = http.client.HTTPSConnection("pypi.org", timeout=REGISTER_HELPER_SECONDS)
     try:
         conn.request("GET", f"/pypi/mailferret/{quote(version, safe='')}/json")
         return conn.getresponse().status == 200
@@ -140,7 +169,7 @@ class Services:
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
     platform: str = sys.platform
     version: str = __version__
-    which: Callable[[str], str | None] = shutil.which
+    which: Which = shutil.which
     run: Runner = run_process
     is_release: Callable[[str], bool] = pypi_has_release
     persistent: Callable[[], Path | None] = persistent_mailferret

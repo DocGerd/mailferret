@@ -125,6 +125,27 @@ def test_print_with_the_plugin_installed_shows_the_duplicate_without_refusing(
     assert "claude plugin disable mailferret@mailferret" in "\n".join(out)
 
 
+def test_without_the_cli_and_without_a_launcher_it_still_prints(tmp_path: Path) -> None:
+    out = register_claude_code(services(tmp_path), scope="user")
+    assert "printing the command" in "\n".join(out)
+    assert not (tmp_path / "data").exists()
+
+
+def test_the_server_command_is_announced_before_anything_is_written(tmp_path: Path) -> None:
+    claude = fake_claude(tmp_path)
+    seen: list[tuple[str, bool, bool]] = []
+
+    def announce(line: str) -> None:
+        seen.append((line, (tmp_path / "claude.log").exists(), (tmp_path / "data").exists()))
+
+    register_claude_code(_s(tmp_path, claude), scope="user", announce=announce)
+    [(line, ran, wrote)] = seen
+    args = json.loads(_logged(tmp_path)[6])["args"]
+    assert line == "Server command: " + shlex.join([str(tmp_path / "bin" / "uvx"), *args])
+    assert not ran
+    assert not wrote
+
+
 def test_no_launcher_refuses_before_anything_is_written(tmp_path: Path) -> None:
     claude = fake_claude(tmp_path)
     s = services(tmp_path, which=tools_of(claude=claude))

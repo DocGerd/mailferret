@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shlex
 import stat
+import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -45,10 +48,30 @@ def test_uvx_launch_is_the_documented_form_with_an_absolute_constraints_path(
     assert launch.constraints == constraints
 
 
+def _script_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "plugin_versions", REPO / "scripts" / "plugin_versions.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_python_range_is_the_requires_python_floor_to_the_newest_ci_minor_plus_one() -> None:
+    minors = _script_module().ci_minors(
+        (REPO / ".github" / "workflows" / "ci.yml").read_text("utf-8")
+    )
+    requires = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["project"][
+        "requires-python"
+    ]
+    expected = f">=3.{minors[0]},<3.{minors[-1] + 1}"
+    assert expected == PYTHON_RANGE
+    assert requires == f">=3.{minors[0]}"
+
+
 def test_python_range_matches_the_plugin_launch() -> None:
     mcp = REPO / "plugin" / ".mcp.json"
-    if not mcp.is_file():
-        pytest.skip("plugin/ not in this checkout")
     args = json.loads(mcp.read_text("utf-8"))["mcpServers"]["mailferret"]["args"]
     assert args[args.index("--python") + 1] == PYTHON_RANGE
 
@@ -170,7 +193,7 @@ def test_windows_binaries_under_the_wsl_mount_are_not_found(tmp_path: Path) -> N
 
     inside = str(tmp_path / "mnt" / "c" / "claude.exe")
     outside = str(tmp_path / "bin" / "claude")
-    wsl = services(tmp_path, which=lambda _n: inside)
+    wsl = services(tmp_path, which=lambda _n, path=None: inside)
     assert find_tool(wsl, "claude") is None
-    assert find_tool(services(tmp_path, which=lambda _n: outside), "claude") == outside
-    assert find_tool(services(tmp_path, which=lambda _n: None), "claude") is None
+    assert find_tool(services(tmp_path, which=lambda _n, path=None: outside), "claude") == outside
+    assert find_tool(services(tmp_path, which=lambda _n, path=None: None), "claude") is None
