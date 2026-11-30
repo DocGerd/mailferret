@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-import imaplib
 import importlib
+import os
 import tomllib
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
 from mailferret.auth import AuthMarkers
 from mailferret.config import parse
-from mailferret.credentials import EntryKey
+from mailferret.credentials import EntryKey, Secret
+from mailferret.credentials.bindings import check_binding
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.cli.conftest import LOGIN, PASSWORD, Env
+from tests.unit.cli.test_serve import BREAKS
 
 setup_cli = importlib.import_module("mailferret.cli.setup")
 KEY = EntryKey("work", LOGIN, "127.0.0.1")
@@ -31,7 +34,7 @@ def server(
         yield srv
 
 
-def _manual(server: FakeImapServer, *extra: str) -> list[str]:
+def _manual(server: FakeImapServer, *extra: str, backend: str = "keyring") -> list[str]:
     return [
         "setup",
         "--account",
@@ -47,7 +50,7 @@ def _manual(server: FakeImapServer, *extra: str) -> list[str]:
         "--login",
         LOGIN,
         "--backend",
-        "keyring",
+        backend,
         *extra,
     ]
 
@@ -72,8 +75,14 @@ def test_stdin_adds_the_account_stores_the_secret_and_tests_read_only(
     verbs = _verbs(server)
     assert verbs.count("LOGIN") + verbs.count("AUTHENTICATE") == 1
     assert "EXAMINE" in verbs
-    assert not {"SELECT", "STORE", "APPEND", "EXPUNGE", "COPY", "DELETE"} & set(verbs)
+    assert set(verbs) <= {"CAPABILITY", "LOGIN", "AUTHENTICATE", "EXAMINE", "LOGOUT", "NOOP"}
     assert PASSWORD not in result.output
+    assert PASSWORD not in env.config.read_text(encoding="utf-8")
+    assert all(
+        PASSWORD not in p.read_text(errors="replace")
+        for p in env.data_dir.rglob("*")
+        if p.is_file()
+    )
 
 
 def test_the_tty_flow_prompts_for_the_entries_and_the_password_twice(
@@ -212,40 +221,155 @@ def test_setup_never_writes_an_enabled_write_or_smtp_section(
     assert not text["accounts"]["work"].get("write", {}).get("enabled")
 
 
-@pytest.mark.parametrize(
-    "name", ["_new_tag", "send", "_command", "read", "readline", "_command_complete", "_log"]
-)
-def test_r5_a_missing_imaplib_hook_makes_setup_refuse_to_connect(
-    env: Env, server: FakeImapServer, monkeypatch: pytest.MonkeyPatch, name: str
+@pytest.mark.parametrize("break_hook", BREAKS)
+def test_r5_a_removed_or_reshaped_hook_or_maxline_makes_setup_refuse_to_connect(
+    env: Env,
+    server: FakeImapServer,
+    monkeypatch: pytest.MonkeyPatch,
+    break_hook: Callable[[pytest.MonkeyPatch], None],
 ) -> None:
-    monkeypatch.delattr(imaplib.IMAP4, name)
+    break_hook(monkeypatch)
     result = env.run(*_manual(server, "--stdin"), input=PASSWORD + "\n")
     assert result.exit_code != 0
-    assert "hooks are unavailable" in result.output
     assert server.connections == 0
+    assert not {"LOGIN", "AUTHENTICATE"} & set(_verbs(server))
     assert PASSWORD not in result.output
 
 
-def test_r5_a_changed_maxline_makes_setup_refuse_to_connect(
-    env: Env, server: FakeImapServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(imaplib, "_MAXLINE", "1000000")
-    result = env.run(*_manual(server, "--stdin"), input=PASSWORD + "\n")
-    assert result.exit_code != 0
-    assert server.connections == 0
+def _tool(directory: Path, name: str) -> str:
+    path = directory / name
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _command_args(server: FakeImapServer, get: str, set_: str) -> list[str]:
+    return [
+        *_manual(server, "--stdin", backend="command"),
+        "--get-command",
+        get,
+        "--set-command",
+        set_,
+    ]
 
 
 def test_a_command_backend_must_resolve_to_an_absolute_executable(
     env: Env, server: FakeImapServer
 ) -> None:
+    args = _command_args(server, "no-such-tool-mailferret show x", "no-such-tool-mailferret set x")
+    result = env.run(*args, input=PASSWORD + "\n")
+    assert result.exit_code == 1
+    assert "not found on PATH" in result.output
+    assert server.connections == 0
+    _unwritten(env)
+
+
+def test_a_command_backend_is_saved_with_absolute_argv_and_the_pass_recipe_env(
+    env: Env, server: FakeImapServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    pass_path = _tool(tools, "pass")
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     result = env.run(
-        *_manual(server, "--stdin")[:-1],
-        "command",
-        "--get-command",
-        "no-such-tool-mailferret show x",
-        "--set-command",
-        "no-such-tool-mailferret insert x",
+        *_command_args(server, "pass show mailferret/work", "pass insert --force mailferret/work"),
         input=PASSWORD + "\n",
     )
+    assert result.exit_code == 0, result.output
+    table = tomllib.loads(env.config.read_text(encoding="utf-8"))["accounts"]["work"]
+    command = table["credential_command"]
+    assert command["get"] == [pass_path, "show", "mailferret/work"]
+    assert command["set"][0] == pass_path
+    assert command["env"] == {"PASSWORD_STORE_GPG_OPTS": "--pinentry-mode=error"}
+    assert PASSWORD not in env.config.read_text(encoding="utf-8")
+
+
+def test_a_non_pass_command_gets_no_recipe_env(
+    env: Env, server: FakeImapServer, tmp_path: Path
+) -> None:
+    get, set_ = _tool(tmp_path, "get-tool"), _tool(tmp_path, "set-tool")
+    assert env.run(*_command_args(server, get, set_), input=PASSWORD + "\n").exit_code == 0
+    command = tomllib.loads(env.config.read_text(encoding="utf-8"))["accounts"]["work"][
+        "credential_command"
+    ]
+    assert "env" not in command
+
+
+def test_stdin_with_a_get_only_command_is_refused_off_a_tty(
+    env: Env, server: FakeImapServer, tmp_path: Path
+) -> None:
+    get = _tool(tmp_path, "get-tool")
+    result = env.run(*_command_args(server, get, ""), input=PASSWORD + "\n")
     assert result.exit_code != 0
+    assert server.connections == 0
+    assert not check_binding(env.data_dir, KEY)
     _unwritten(env)
+
+
+def _get_only(server: FakeImapServer, tmp_path: Path) -> list[str]:
+    get = _tool(tmp_path, "get-tool")
+    return [*_manual(server, backend="command"), "--get-command", get, "--set-command", ""]
+
+
+def test_a_get_only_bind_is_confirmed_on_the_tty_then_saved(
+    env: Env, server: FakeImapServer, tty: Tty, tmp_path: Path
+) -> None:
+    tty(True)
+    env.backend.set(KEY, Secret(PASSWORD))
+    result = env.run(*_get_only(server, tmp_path), input="y\n")
+    assert result.exit_code == 0, result.output
+    assert check_binding(env.data_dir, KEY)
+    assert "work" in parse(env.config.read_text(encoding="utf-8")).accounts
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n"])
+def test_a_declined_or_empty_bind_confirmation_changes_nothing(
+    env: Env, server: FakeImapServer, tty: Tty, tmp_path: Path, answer: str
+) -> None:
+    tty(True)
+    env.backend.set(KEY, Secret(PASSWORD))
+    result = env.run(*_get_only(server, tmp_path), input=answer)
+    assert result.exit_code != 0
+    assert not check_binding(env.data_dir, KEY)
+    assert server.connections == 0
+    assert tomllib.loads(env.config.read_text(encoding="utf-8")).get("accounts", {}) == {}
+
+
+@pytest.mark.parametrize("variables", [{"CLAUDECODE": "1"}, {"CLAUDE_CODE_CHILD_SESSION": ""}])
+def test_a_get_only_bind_is_refused_under_the_agent_variables(
+    env: Env,
+    server: FakeImapServer,
+    tty: Tty,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variables: dict[str, str],
+) -> None:
+    tty(True)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    env.backend.set(KEY, Secret(PASSWORD))
+    result = env.run(*_get_only(server, tmp_path), input="y\n")
+    assert result.exit_code != 0
+    assert not check_binding(env.data_dir, KEY)
+    assert server.connections == 0
+    assert tomllib.loads(env.config.read_text(encoding="utf-8")).get("accounts", {}) == {}
+
+
+def test_a_failed_config_write_removes_the_binding_and_connects_nowhere(
+    env: Env,
+    server: FakeImapServer,
+    tty: Tty,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_: object) -> None:
+        raise OSError
+
+    tty(True)
+    env.backend.set(KEY, Secret(PASSWORD))
+    monkeypatch.setattr(setup_cli, "write", broken)
+    result = env.run(*_get_only(server, tmp_path), input="y\n")
+    assert result.exit_code != 0
+    assert "cannot write the config" in result.output
+    assert not check_binding(env.data_dir, KEY)
+    assert server.connections == 0
