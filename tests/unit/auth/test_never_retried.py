@@ -321,7 +321,7 @@ def test_a_failure_before_the_guard_vets_the_login_line_sets_no_marker(
 
 
 @pytest.mark.parametrize("round_", range(5))
-def test_two_racing_processes_send_exactly_one_login(make_rig: Maker, round_: int) -> None:
+def test_two_racing_sessions_send_exactly_one_login(make_rig: Maker, round_: int) -> None:
     """Both pass the marker check before either has begun: the claim lets one login through."""
     rig = make_rig()
     rig.server.on("LOGIN", [Stall()])
