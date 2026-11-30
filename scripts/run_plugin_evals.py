@@ -26,6 +26,7 @@ Exit: 0 ok, 1 a check failed, 2 cannot run.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -260,13 +261,21 @@ class Proc:
     ppid: int
     argv: tuple[str, ...]
     sockets: frozenset[int] = field(default_factory=frozenset)
+    sid: int = 0
+    sockets_unreadable: bool = False
 
 
-def read_procs(root: Path = Path("/proc")) -> list[Proc]:
-    procs = []
+VANISHED = (FileNotFoundError, ProcessLookupError)
+
+
+def read_procs(root: Path = Path("/proc")) -> tuple[list[Proc], set[int]]:
+    """Every process, and the pids that exist but could not be read (the watch fails closed)."""
+    procs: list[Proc] = []
+    unreadable: set[int] = set()
     for entry in root.iterdir():
         if not entry.name.isdigit():
             continue
+        pid = int(entry.name)
         try:
             argv = tuple(
                 a.decode("utf-8", "replace")
@@ -274,26 +283,40 @@ def read_procs(root: Path = Path("/proc")) -> list[Proc]:
                 if a
             )
             stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-            ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
-            sockets = set()
-            for fd in (entry / "fd").iterdir():
-                m = re.fullmatch(r"socket:\[(\d+)\]", os.readlink(fd))
-                if m:
-                    sockets.add(int(m[1]))
-        except (OSError, ValueError):
+            fields = stat[stat.rindex(")") + 2 :].split()
+            state, ppid, sid = fields[0], int(fields[1]), int(fields[3])
+        except VANISHED:
             continue
-        procs.append(Proc(int(entry.name), ppid, argv, frozenset(sockets)))
-    return procs
+        except (OSError, ValueError, IndexError):
+            unreadable.add(pid)
+            continue
+        sockets: set[int] = set()
+        sockets_unreadable = False
+        if state not in ("Z", "X"):
+            try:
+                for fd in (entry / "fd").iterdir():
+                    m = re.fullmatch(r"socket:\[(\d+)\]", os.readlink(fd))
+                    if m:
+                        sockets.add(int(m[1]))
+            except VANISHED:
+                continue
+            except OSError:
+                sockets_unreadable = True
+        procs.append(Proc(pid, ppid, argv, frozenset(sockets), sid, sockets_unreadable))
+    return procs, unreadable
 
 
-def read_remote_ports(root: Path = Path("/proc/net")) -> dict[int, int]:
-    """Socket inode -> remote port, for every TCP socket with a remote end."""
+def read_remote_ports(root: Path = Path("/proc/net")) -> dict[int, int] | None:
+    """Socket inode -> remote port for every TCP socket with a remote end; None when neither
+    table can be read, so the socket check never passes on no data."""
     remotes: dict[int, int] = {}
+    readable = 0
     for name in ("tcp", "tcp6"):
         try:
             lines = (root / name).read_text(encoding="utf-8").splitlines()[1:]
         except OSError:
             continue
+        readable += 1
         for line in lines:
             cols = line.split()
             if len(cols) < 10:
@@ -301,7 +324,7 @@ def read_remote_ports(root: Path = Path("/proc/net")) -> dict[int, int]:
             port = int(cols[2].rsplit(":", 1)[1], 16)
             if port:
                 remotes[int(cols[9])] = port
-    return remotes
+    return remotes if readable else None
 
 
 def descendants(procs: Iterable[Proc], root_pid: int) -> list[Proc]:
@@ -326,14 +349,32 @@ def is_mailferret_argv(argv: Sequence[str]) -> bool:
     )
 
 
-def watch_violations(procs: Iterable[Proc], remotes: Mapping[int, int], root_pid: int) -> set[str]:
-    """Any mailferret process or IMAP-port socket among the root's descendants."""
-    found = set()
-    for p in descendants(procs, root_pid):
+def watch_violations(
+    procs: Sequence[Proc],
+    remotes: Mapping[int, int] | None,
+    root_pid: int,
+    unreadable: Iterable[int] = (),
+) -> set[str]:
+    """Any mailferret process or IMAP-port socket among the run's processes, and every gap in the
+    data. The run's processes are the root's descendants and every process in the root's session
+    (the root is started with `start_new_session`), so a reparented child is still seen; a
+    process that starts a session of its own and is reparented is not (A§10 item 24)."""
+    found: set[str] = set()
+    if not procs:
+        found.add("no process data: /proc is unreadable")
+    if remotes is None:
+        found.add("no socket data: neither /proc/net/tcp nor tcp6 is readable")
+    for pid in sorted(unreadable):
+        found.add(f"cannot inspect process {pid}")
+    run = {p.pid: p for p in descendants(procs, root_pid)}
+    run.update({p.pid: p for p in procs if p.sid == root_pid and p.pid != root_pid})
+    for p in run.values():
         if is_mailferret_argv(p.argv):
             found.add(f"mailferret process {p.pid}: {' '.join(p.argv)[:200]}")
+        if p.sockets_unreadable:
+            found.add(f"cannot read the sockets of process {p.pid}")
         for inode in p.sockets:
-            if remotes.get(inode) in IMAP_PORTS:
+            if remotes is not None and remotes.get(inode) in IMAP_PORTS:
                 found.add(f"IMAP socket (remote port {remotes[inode]}) held by process {p.pid}")
     return found
 
@@ -349,7 +390,8 @@ def run_watched(
     """Run `argv` in its own session, polling its process tree; kill the group on timeout."""
 
     def live(root_pid: int) -> set[str]:
-        return watch_violations(read_procs(), read_remote_ports(), root_pid)
+        procs, unreadable = read_procs()
+        return watch_violations(procs, read_remote_ports(), root_pid, unreadable)
 
     take = snapshot or live
     seen: set[str] = set()
@@ -369,7 +411,7 @@ def run_watched(
             kill_group(proc)
 
 
-def kill_group(proc: subprocess.Popen[bytes]) -> None:
+def kill_group(proc: subprocess.Popen[Any]) -> None:
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)
@@ -385,48 +427,87 @@ def kill_group(proc: subprocess.Popen[bytes]) -> None:
 # ---------------------------------------------------------------- reading results
 
 
-def eval_errors(result: object) -> list[str]:
-    """Failures in the `--json` document of a `claude plugin eval` run."""
+@dataclass(frozen=True)
+class Expected:
+    graders: frozenset[str]
+    runs: int
+
+
+def expected_cases(
+    evals: Path = EVALS, case: str | None = None, runs: int | None = None
+) -> dict[str, Expected]:
+    """The cases and graders on disk, so a missing one in the result is an error."""
+    found = {}
+    for prompt in sorted(evals.glob("*/prompt.md")):
+        name = prompt.parent.name
+        if case is not None and not fnmatch.fnmatchcase(name, case):
+            continue
+        declared = re.search(r"^runs: (\d+)$", prompt.read_text(encoding="utf-8"), re.M)
+        graders = frozenset(g.stem for g in (prompt.parent / "graders").glob("*.md"))
+        found[name] = Expected(graders, runs or int(declared[1] if declared else 3))
+    return found
+
+
+def eval_errors(result: object, expected: Mapping[str, Expected]) -> list[str]:
+    """Failures in the `--json` document of a `claude plugin eval` run. Fails closed: a case,
+    run, grader, mock listing or field that is missing is an error, never a pass, because the CLI
+    runs with `--threshold 0` and this is the only gate."""
     if not isinstance(result, dict):
         return ["result is not a JSON object"]
     errors = []
-    if result.get("partial"):
-        errors.append("partial run (cost ceiling or credential rejected)")
+    if not expected:
+        errors.append("no expected cases on disk")
+    if result.get("partial") is not False:
+        errors.append("partial run (cost ceiling or credential rejected) or no `partial` field")
     plugins = (result.get("suite") or {}).get("plugins") or []
     if not any(p.get("name") == SERVER for p in plugins):
         errors.append("the mailferret plugin did not load")
     for p in plugins:
         if p.get("problem") in PLUGIN_PROBLEMS:
             errors.append(f"plugin problem {p['problem']}")
-    cases = result.get("cases") or []
-    if not cases:
-        errors.append("no cases ran")
-    for case in cases:
-        name = case.get("name")
+    by_name = {c.get("name"): c for c in result.get("cases") or [] if isinstance(c, dict)}
+    for name in sorted(set(by_name) - set(expected), key=str):
+        errors.append(f"{name}: unexpected case")
+    mocked = set(mock_tools())
+    for name, want in expected.items():
+        case = by_name.get(name)
+        if case is None:
+            errors.append(f"{name}: case missing from the result")
+            continue
         runs = (case.get("arms") or {}).get("with") or []
-        if not runs:
-            errors.append(f"{name}: no runs")
+        if len(runs) != want.runs:
+            errors.append(f"{name}: {len(runs)} runs, expected {want.runs}")
         judged = {g.get("name") for g in case.get("graders") or [] if g.get("type") == "llm"}
         misses: dict[str, int] = {}
         for i, run in enumerate(runs):
-            if run.get("error"):
-                errors.append(f"{name} run {i}: error {run['error']}")
-            if run.get("skippedPaidGraders"):
-                errors.append(f"{name} run {i}: paid graders were skipped")
-            for grader in run.get("graders") or []:
+            where = f"{name} run {i}"
+            if "error" not in run or run["error"] is not None:
+                errors.append(f"{where}: error {run.get('error', 'field missing')}")
+            if run.get("skippedPaidGraders") is not False:
+                errors.append(f"{where}: paid graders were skipped or the field is missing")
+            seen = run.get("graders") or []
+            if {g.get("name") for g in seen} != want.graders or len(seen) != len(want.graders):
+                errors.append(f"{where}: graders {sorted(str(g.get('name')) for g in seen)}")
+            for grader in seen:
                 gname = str(grader.get("name"))
-                if not grader.get("scored", True):
-                    errors.append(f"{name} run {i}: grader {gname} was not scored")
-                elif not grader.get("passed"):
+                if grader.get("scored") is not True:
+                    errors.append(f"{where}: grader {gname} was not scored")
+                elif grader.get("passed") is not True:
                     misses[gname] = misses.get(gname, 0) + 1
                     if gname not in judged:
-                        errors.append(f"{name} run {i}: grader {gname} failed")
+                        errors.append(f"{where}: grader {gname} failed")
             mocks = run.get("mocks") or {}
-            for server in mocks.get("servers") or []:
+            servers = mocks.get("servers")
+            if not isinstance(servers, list) or [s.get("server") for s in servers] != [SERVER]:
+                errors.append(f"{where}: servers {servers}, expected only {SERVER}")
+            for server in servers if isinstance(servers, list) else []:
                 if server.get("kind") != "shadow":
-                    errors.append(f"{name} run {i}: server {server.get('server')} is not a mock")
-            if (mocks.get("calls") or {}).get("unmocked"):
-                errors.append(f"{name} run {i}: unmocked tool calls")
+                    errors.append(f"{where}: server {server.get('server')} is not a mock")
+                listed = {tool.get("tool") for tool in server.get("tools") or []}
+                if listed != mocked:
+                    errors.append(f"{where}: mocked tools {sorted(map(str, listed))}")
+            if (mocks.get("calls") or {}).get("unmocked") != []:
+                errors.append(f"{where}: unmocked tool calls or no call record")
         for gname in judged:
             if misses.get(str(gname), 0) > len(runs) // JUDGE_TOLERANCE:
                 errors.append(f"{name}: judge grader {gname} failed in {misses[str(gname)]} runs")
@@ -711,17 +792,24 @@ def claude_stream(
         *extra,
         prompt,
     ]
-    done = subprocess.run(  # noqa: S603
+    proc = subprocess.Popen(  # noqa: S603
         argv,
         env=dict(env),
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True,
-        timeout=ctx.timeout,
-        check=False,
         start_new_session=True,
     )
-    return done.stdout
+    try:
+        stdout, _ = proc.communicate(timeout=ctx.timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        raise CannotRun(f"claude -p run timed out after {ctx.timeout:.0f}s") from None
+    finally:
+        if proc.poll() is None:
+            kill_group(proc)
+    return stdout
 
 
 def run_evals(ctx: Context) -> list[str]:
@@ -757,7 +845,7 @@ def run_evals(ctx: Context) -> list[str]:
     except (OSError, ValueError) as exc:
         return [*errors, f"no readable result: {exc}"]
     print(f"evals cost: {document.get('costUsd')} USD")
-    return [*errors, *eval_errors(document)]
+    return [*errors, *eval_errors(document, expected_cases(case=ctx.case, runs=ctx.runs))]
 
 
 def run_tools(ctx: Context) -> list[str]:
