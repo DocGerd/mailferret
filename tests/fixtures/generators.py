@@ -147,6 +147,36 @@ def format_control_pdf() -> bytes:
     )
 
 
+def unicode_text_pdf(text: str) -> bytes:
+    """One line whose ToUnicode map yields exactly ``text`` (up to 200 distinct characters)."""
+    codes: dict[str, int] = {}
+    for char in text:
+        codes.setdefault(char, 0x21 + len(codes))
+    drawn = b"".join(b"%02X" % codes[char] for char in text)
+    pairs = b" ".join(
+        b"<%02X> <%s>" % (code, char.encode("utf-16-be").hex().upper().encode())
+        for char, code in codes.items()
+    )
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapName /Test def /CMapType 2 def\n"
+        b"1 begincodespacerange <00> <FF> endcodespacerange\n"
+        b"%d beginbfchar %s endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end" % (len(codes), pairs)
+    )
+    return _pdf(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>",
+            3: _stream(b"BT /F1 12 Tf 72 720 Td <%s> Tj ET" % drawn),
+            4: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+            5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R "
+            b"/Resources << /Font << /F1 4 0 R >> >> >>",
+            6: _stream(cmap),
+        }
+    )
+
+
 def jbig2_content_pdf() -> bytes:
     """A complete page whose content stream names the ``/JBIG2Decode`` filter."""
     return _pdf(
