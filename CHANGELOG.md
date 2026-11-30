@@ -24,7 +24,7 @@ Pre-release: the server and CLI are under construction and nothing has been rele
 - `mailferret doctor`: checks the config and its permissions, each account's credential backend and lookup, the TLS connection (no login is sent) and every visible client registration, with its launcher, constraints file and, for a `wsl.exe` Desktop entry, its launcher script. It exits non-zero on a failure and never prints a secret.
 - Community files: security policy, contributing guide, code of conduct, issue and pull request templates.
 - CI on Linux, Windows and macOS, a PII scan, and Dependabot for `uv`, GitHub Actions and the integration compose file.
-- Plugin `mail-reader` agent (the eight read tools only, no Skill or Agent, a turn cap) and `doctor` skill (is the server in the session, is `uvx` found, timed plugin launch, `mailferret doctor`), with a CI parity test between the agent's tools and the server's.
+- Plugin `mail-reader` agent (the server's read tools only, no Skill or Agent, a turn cap) and `doctor` skill (is the server in the session, is `uvx` found, timed plugin launch, `mailferret doctor`), with a CI parity test between the agent's tools and the server's.
 
 ### Changed
 
