@@ -393,7 +393,9 @@ def test_a_search_may_be_completed_by_a_closing_crlf_only_once() -> None:
     _denied(imap, CRLF, reason="send_outside_command")
 
 
-@pytest.mark.parametrize("phase", ["open", "await", "literal", "auth"])
+@pytest.mark.parametrize(
+    "phase", ["open", "await", "literal", "auth", "search_sent", "search_closed", "fetch_sent"]
+)
 def test_new_tag_mid_command_is_denied(phase: str) -> None:
     imap = make_sink(incoming=[b"+ go\r\n"])
     tag = arm(imap)
@@ -406,11 +408,40 @@ def test_new_tag_mid_command_is_denied(phase: str) -> None:
         imap.send(line(tag, b"UID SEARCH TEXT"))
         imap.send(b" {2}\r\n")
         imap.readline()
+    elif phase == "search_sent":
+        imap.send(line(tag, b"UID SEARCH ALL\r\n"))
+    elif phase == "search_closed":
+        imap.send(line(tag, b"UID SEARCH ALL"))
+        imap.send(CRLF)
+    elif phase == "fetch_sent":
+        imap.send(line(tag, b"UID FETCH 1 (FLAGS)\r\n"))
     else:
         imap.send(line(tag, b"AUTHENTICATE PLAIN\r\n"))
     with pytest.raises(ReadOnlyViolation) as err:
         imap._new_tag()
     assert err.value.reason == "command_in_flight"
+    assert imap.discarded
+
+
+def test_new_tag_is_refused_until_the_tagged_completion_is_read() -> None:
+    imap = make_sink(incoming=[b"* SEARCH 1 2\r\n", b"A0 OK done\r\n"])
+    tag = arm(imap)
+    imap.send(line(tag, b"UID SEARCH ALL"))
+    imap.send(CRLF)
+    imap.readline()  # an untagged line is not the completion
+    with pytest.raises(ReadOnlyViolation) as err:
+        imap._new_tag()
+    assert err.value.reason == "command_in_flight"
+
+
+def test_new_tag_is_allowed_once_the_tagged_completion_is_read() -> None:
+    imap = make_sink(incoming=[b"* SEARCH 1 2\r\n", b"A0 OK done\r\n"])
+    tag = arm(imap)
+    imap.send(line(tag, b"UID SEARCH ALL"))
+    imap.send(CRLF)
+    imap.readline()
+    imap.readline()
+    assert arm(imap) != tag
 
 
 def test_new_tag_after_a_failed_vet_re_arms_and_never_completes_the_old_line() -> None:

@@ -55,7 +55,7 @@ def _overhead_per_line(server: FakeImapServer, opener: Opener, payload: bytes, c
             gc.collect()
             baseline = tracemalloc.get_traced_memory()[0]
             tracemalloc.reset_peak()
-            session._imap.arm_caps(UNBOUNDED)  # the overhead is measured, not capped
+            session._imap._mf.next_caps = UNBOUNDED  # past the arm_caps clamp: measured, not capped
             session._imap.noop()  # imaplib's own: imapclient's noop parses every line too
             peaks.append(tracemalloc.get_traced_memory()[1] - baseline)
     finally:

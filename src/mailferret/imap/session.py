@@ -198,7 +198,7 @@ class ReadOnlySession:
             return DeadlineExceeded()
         if isinstance(exc, SessionError):
             return exc
-        if isinstance(exc, TimeoutError):
+        if isinstance(exc, TimeoutError) or imap.timed_out:
             return SessionTimeout()
         rejected = (
             sent

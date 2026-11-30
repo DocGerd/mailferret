@@ -1,0 +1,188 @@
+"""Guard state at the session boundary (T-08, A§2.2): caps clamp, timeouts, EXPUNGE, literals."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from mailferret.imap import (
+    CommandCaps,
+    LimitBreach,
+    ReadOnlyViolation,
+    ServerError,
+    SessionTimeout,
+)
+from mailferret.limits import KIB, LINE_OVERHEAD_BYTES, MIB, Limits
+from tests.support.imap_fake import FakeImapServer, Literal
+from tests.unit.imap import support
+from tests.unit.imap.conftest import Opener
+from tests.unit.imap.support import arm, make_sink
+
+OK = "{tag} OK done\r\n"
+HUGE = 10**12
+
+
+def _logged_in(server: FakeImapServer, opener: Opener, limits: Limits | None = None) -> Any:
+    server.on("EXAMINE", [b"* 3 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n", OK])
+    session = opener(server, limits)
+    session.login("user@example.com", "secret")
+    session.examine("INBOX")
+    return session
+
+
+def test_arm_caps_clamps_every_cap_to_the_sessions_limits() -> None:
+    limits = Limits(max_message_bytes=MIB, max_command_response_bytes=4 * MIB)
+    imap = make_sink(limits)
+    imap.arm_caps(CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-02", line_total=HUGE))
+    arm(imap)
+    caps = imap._mf.caps
+    assert caps.literal_cap == limits.max_message_bytes
+    assert caps.limit == "L-01"
+    assert caps.total == limits.max_command_response_bytes
+    assert caps.line_total == limits.max_response_line_bytes
+
+
+def test_arm_caps_never_raises_a_lower_cap_or_renames_its_limit() -> None:
+    imap = make_sink()
+    imap.arm_caps(CommandCaps(literal_cap=1000, total=5000, limit="L-02", line_total=3000))
+    arm(imap)
+    assert imap._mf.caps == CommandCaps(literal_cap=1000, total=5000, limit="L-02", line_total=3000)
+
+
+def test_a_caller_cap_above_l01_breaches_at_l01_and_names_it(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits(max_message_bytes=64 * KIB)
+    server.on("UID FETCH", [Literal(128 * KIB, prefix=b"* 1 FETCH (UID 1 BODY[] "), OK])
+    session = _logged_in(server, opener, limits)
+    caps = CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-02", line_total=HUGE)
+    with pytest.raises(LimitBreach) as err:
+        session.fetch([1], ["BODY.PEEK[]"], caps=caps)
+    assert (err.value.kind, err.value.limit) == ("literal_over_cap", "L-01")
+
+
+def test_a_caller_total_above_l26_breaches_at_l26(server: FakeImapServer, opener: Opener) -> None:
+    limits = Limits(max_command_response_bytes=64 * KIB)
+    message = Literal(30 * KIB, prefix=b"* 1 FETCH (UID 1 BODY[] ")
+    server.on("UID FETCH", [message, message, message, OK])
+    session = _logged_in(server, opener, limits)
+    caps = CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-01", line_total=HUGE)
+    with pytest.raises(LimitBreach) as err:
+        session.fetch([1, 2, 3], ["BODY.PEEK[]"], caps=caps)
+    assert (err.value.kind, err.value.limit) == ("response_over_total", "L-26")
+
+
+def test_a_timeout_inside_imaplibs_command_send_is_a_timeout_not_a_server_error(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """imaplib wraps a ``send`` failure in ``abort``; the guard remembers what it was."""
+    session = _logged_in(server, opener)
+    sock = session._imap.sock
+
+    def timed_out(_data: bytes) -> None:
+        raise TimeoutError("timed out")
+
+    sock.sendall = timed_out
+    with pytest.raises(SessionTimeout) as err:
+        session.noop()
+    assert not isinstance(err.value, ServerError)
+    assert not session.usable
+    assert err.value.__context__ is None
+
+
+def test_a_timeout_flag_does_not_outlive_its_command() -> None:
+    imap = make_sink()
+    arm(imap)
+    imap._lost(TimeoutError())
+    assert imap.timed_out
+    assert not imap.connection_lost
+    arm(imap)
+    assert not imap.timed_out
+
+
+def test_a_send_that_fails_with_a_reset_marks_the_connection_lost_not_timed_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def reset(_self: object, _data: bytes) -> None:
+        raise ConnectionResetError
+
+    monkeypatch.setattr(support._MemoryIO, "send", reset)
+    imap = make_sink()
+    tag = arm(imap)
+    with pytest.raises(ConnectionResetError):
+        imap.send(tag + b" NOOP\r\n")
+    assert imap.connection_lost
+    assert not imap.timed_out
+
+
+def _expunges(count: int) -> bytes:
+    return b"* 5 EXPUNGE\r\n" * count
+
+
+def test_an_honest_expunge_burst_far_past_the_line_total_completes(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits()
+    lines = 2 * limits.max_response_line_bytes // (len(b"* 5 EXPUNGE\r\n") + LINE_OVERHEAD_BYTES)
+    server.on("NOOP", [_expunges(lines), OK])
+    session = _logged_in(server, opener, limits)
+    session.noop()
+    assert session.usable
+    assert len(session._imap.untagged_responses["EXPUNGE"]) == lines
+
+
+def test_an_expunge_flood_still_stops_at_the_response_total(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits(max_command_response_bytes=MIB)
+    lines = 2 * MIB // (len(b"* 5 EXPUNGE\r\n") + LINE_OVERHEAD_BYTES)
+    server.on("NOOP", [_expunges(lines), OK])
+    session = _logged_in(server, opener, limits)
+    with pytest.raises(LimitBreach) as err:
+        session.noop()
+    assert (err.value.kind, err.value.limit) == ("response_over_total", "L-26")
+    assert not session.usable
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [b"* 5 EXPUNGE x\r\n", b"* 05 EXPUNGE\r\n", b"* 0 EXPUNGE\r\n"],
+)
+def test_only_the_exact_expunge_line_is_exempt_from_the_line_total(
+    server: FakeImapServer, opener: Opener, shape: bytes
+) -> None:
+    limits = Limits()
+    lines = 2 * limits.max_response_line_bytes // (len(shape) + LINE_OVERHEAD_BYTES)
+    server.on("NOOP", [shape * lines, OK])
+    session = _logged_in(server, opener, limits)
+    with pytest.raises(LimitBreach) as err:
+        session.noop()
+    assert (err.value.kind, err.value.limit) == ("response_over_line_total", "L-32")
+
+
+@pytest.mark.parametrize("digits", [b"1" + b"0" * 10, b"9" * 20, b"0" * 5 + b"1" + b"0" * 10])
+def test_a_literal_announced_with_too_many_digits_is_a_breach_not_a_bypass(
+    digits: bytes,
+) -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + digits + b"}\r\n"])
+    arm(imap)
+    with pytest.raises(LimitBreach) as err:
+        imap.readline()
+    assert err.value.kind == "literal_over_cap"
+    assert imap.discarded
+
+
+def test_a_literal_with_leading_zeros_is_read_as_the_number_it_says() -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * 30 + b"3}\r\n", b"abc"])
+    arm(imap)
+    imap.readline()
+    assert imap._mf.pending_literal == 3
+    assert imap.read(3) == b"abc"
+
+
+def test_a_discarded_session_still_refuses_a_new_tag() -> None:
+    imap = make_sink()
+    imap.discard()
+    with pytest.raises(ReadOnlyViolation):
+        imap._new_tag()

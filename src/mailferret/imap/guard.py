@@ -11,7 +11,7 @@ from __future__ import annotations
 import imaplib
 import re
 import socket
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final, NoReturn
 
 from mailferret.imap import grammar
@@ -27,8 +27,14 @@ from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.probe import PreTlsBytes, bytes_pending
 from mailferret.limits import LINE_OVERHEAD_BYTES, Limits
 
-_LITERAL_END: Final = re.compile(rb"\{(\d{1,10})\}\Z")
-_IN_FLIGHT: Final = frozenset({"open", "await", "literal", "auth"})
+_LITERAL_END: Final = re.compile(rb"\{(\d+)\}\Z")
+_MAX_LITERAL_DIGITS: Final = 10
+# The phases in which ``_new_tag`` may arm a command; every other one is a command still in
+# flight, until its tagged completion has been read.
+_REARMABLE: Final = frozenset({"closed", "armed"})
+# An honest burst after another client expunged many messages: charged to the response total
+# (`L-26`) like any line, but not to the line total (`L-32`), which bounds parse amplification.
+_EXPUNGE_LINE: Final = re.compile(rb"\* [1-9][0-9]{0,9} EXPUNGE")
 
 
 @dataclass
@@ -36,7 +42,7 @@ class _State:
     limits: Limits
     caps: CommandCaps
     next_caps: CommandCaps | None = None
-    phase: str = "closed"  # closed | armed | open | await | literal | auth
+    phase: str = "closed"  # closed | armed | open | await | literal | auth | response
     tag: bytes = b""
     tail: bytes = b""
     literal_left: int = 0
@@ -54,6 +60,7 @@ class _State:
     finished: bytes = b""  # tag whose completion was read, still owed to _command_complete
     dead: bool = False
     dropped: bool = False
+    timed_out: bool = False
 
 
 def tagre_of(imap: object) -> re.Pattern[bytes] | None:
@@ -98,6 +105,11 @@ class GuardMixin(imaplib.IMAP4):
         return self._mf.dropped
 
     @property
+    def timed_out(self) -> bool:
+        """An `L-11` or `L-12` timeout hit the socket in the armed command, whatever wrapped it."""
+        return self._mf.timed_out
+
+    @property
     def commands_started(self) -> int:
         """Command lines the guard has vetted, so a caller can tell whether bytes left."""
         return self._mf.vetted_total
@@ -107,8 +119,22 @@ class GuardMixin(imaplib.IMAP4):
         return self._mf.dead
 
     def arm_caps(self, caps: CommandCaps) -> None:
-        """Caps for the next command only; ``_new_tag`` consumes them."""
-        self._mf.next_caps = caps
+        """Caps for the next command only; ``_new_tag`` consumes them.
+
+        A caller's caps never exceed the session's own `L-01`, `L-26` and `L-32`; a literal cap
+        that is lowered to `L-01` names it.
+        """
+        limits = self._mf.limits
+        literal_cap, limit = caps.literal_cap, caps.limit
+        if literal_cap > limits.max_message_bytes:
+            literal_cap, limit = limits.max_message_bytes, "L-01"
+        self._mf.next_caps = replace(
+            caps,
+            literal_cap=literal_cap,
+            limit=limit,
+            total=min(caps.total, limits.max_command_response_bytes),
+            line_total=min(caps.line_total, limits.max_response_line_bytes),
+        )
 
     def discard(self) -> None:
         """Terminal: nothing is sent or read afterwards."""
@@ -161,7 +187,10 @@ class GuardMixin(imaplib.IMAP4):
         raise HookBypassed(check)
 
     def _lost(self, exc: OSError) -> None:
-        if not isinstance(exc, TimeoutError):
+        """Remember why the socket failed: imaplib re-raises a ``send`` failure as ``abort``."""
+        if isinstance(exc, TimeoutError):
+            self._mf.timed_out = True
+        else:
             self._mf.dropped = True
 
     def _alive(self) -> None:
@@ -180,7 +209,7 @@ class GuardMixin(imaplib.IMAP4):
     def _new_tag(self) -> bytes:
         self._alive()
         s = self._mf
-        if s.phase in _IN_FLIGHT:
+        if s.phase not in _REARMABLE:
             self._mf.dead = True
             self._violate("command_in_flight")
         if s.greeting_lines is None:
@@ -196,6 +225,7 @@ class GuardMixin(imaplib.IMAP4):
         s.completion = None
         s.finished = b""
         s.dropped = False
+        s.timed_out = False
         self.untagged_responses.clear()
         tag: bytes = super()._new_tag()  # type: ignore[misc]
         s.tag = tag
@@ -244,11 +274,11 @@ class GuardMixin(imaplib.IMAP4):
         s.vetted.add(s.tag)
         s.vetted_total += 1
         if command.verb not in grammar.RAW_VERBS:
-            s.phase = "auth" if command.verb == "AUTHENTICATE" else "closed"
+            s.phase = "auth" if command.verb == "AUTHENTICATE" else "response"
         elif command.announced is not None:
             s.phase, s.literal_left = "await", command.announced
         else:
-            s.phase = "closed" if command.terminated else "open"
+            s.phase = "response" if command.terminated else "open"
             s.tail = grammar.pending(data)
 
     def _vet_fragment(self, data: bytes) -> None:
@@ -260,7 +290,7 @@ class GuardMixin(imaplib.IMAP4):
             return
         announced = grammar.announcement(s.tail + line.content)
         if announced is None:
-            s.phase = "closed"
+            s.phase = "response"
         else:
             s.phase, s.literal_left = "await", announced
 
@@ -313,11 +343,13 @@ class GuardMixin(imaplib.IMAP4):
         s.lines_read += 1
         if len(line) > s.limits.max_line_bytes:
             self._breach("line_over_limit", "L-20")
+        text = line[:-2] if line.endswith(b"\r\n") else line
         self._charge(len(line) + LINE_OVERHEAD_BYTES)
-        s.line_budget += len(line) + LINE_OVERHEAD_BYTES
-        if s.line_budget > s.caps.line_total:
-            self._breach("response_over_line_total", "L-32")
-        self._note_line(line[:-2] if line.endswith(b"\r\n") else line)
+        if _EXPUNGE_LINE.fullmatch(text) is None:
+            s.line_budget += len(line) + LINE_OVERHEAD_BYTES
+            if s.line_budget > s.caps.line_total:
+                self._breach("response_over_line_total", "L-32")
+        self._note_line(text)
         return line
 
     def _note_line(self, text: bytes) -> None:
@@ -339,7 +371,12 @@ class GuardMixin(imaplib.IMAP4):
             s.phase = "literal"
         elif text.startswith(b"*") or (s.expect_trailer and text):
             announced = _LITERAL_END.search(text)
-            s.pending_literal = int(announced.group(1)) if announced else None
+            s.pending_literal = None
+            if announced is not None:
+                digits = announced.group(1).lstrip(b"0") or b"0"
+                if len(digits) > _MAX_LITERAL_DIGITS:
+                    self._breach("literal_over_cap", s.caps.limit)
+                s.pending_literal = int(digits)
             s.expect_trailer = False
 
     def _command_complete(self, name: str, tag: bytes) -> Any:
