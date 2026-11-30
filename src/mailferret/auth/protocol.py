@@ -6,8 +6,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from mailferret.credentials import CredentialBackend, EntryKey
-from mailferret.imap.handle import ConnectHandle
-from mailferret.imap.session import ReadOnlySession
+from mailferret.imap import ConnectHandle, ReadOnlySession
 
 
 class Authenticator(Protocol):

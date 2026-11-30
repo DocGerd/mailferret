@@ -11,6 +11,7 @@ from mailferret.credentials.errors import (
     CredentialRejected,
     CredentialTimeout,
 )
+from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.credentials.protocol import BackendDescription, CredentialBackend, EntryKey
 from mailferret.credentials.secret import Secret, accept_output, validate_new_secret
 
@@ -27,6 +28,7 @@ __all__ = [
     "CredentialRejected",
     "CredentialTimeout",
     "EntryKey",
+    "KeyringBackend",
     "Secret",
     "accept_output",
     "validate_new_secret",
