@@ -803,3 +803,15 @@ def test_the_cli_threshold_is_zero_because_the_runner_grades_every_grader_itself
 ) -> None:
     argv = good_argv(tmp_path)
     assert argv[argv.index("--threshold") + 1] == "0"
+
+
+def test_a_checkout_directory_named_mailferret_is_not_a_server(tmp_path: Path) -> None:
+    checkout = tmp_path / "mailferret"
+    checkout.mkdir()
+    procs = [
+        proc(10, 1, "claude"),
+        proc(11, 10, "claude", "--plugin-dir", str(checkout / "plugin")),
+    ]
+    assert run.watch_violations(procs, {}, 10) == set()
+    assert run.watch_violations([*procs, proc(12, 10, "node", str(checkout))], {}, 10) == set()
+    assert run.watch_violations([*procs, proc(12, 10, str(checkout / "mailferret"))], {}, 10)

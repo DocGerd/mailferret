@@ -317,8 +317,12 @@ def descendants(procs: Iterable[Proc], root_pid: int) -> list[Proc]:
 
 
 def is_mailferret_argv(argv: Sequence[str]) -> bool:
+    """A `mailferret` command word or pin; a directory path that ends in it (a checkout) is not."""
     return any(
-        a == SERVER or os.path.basename(a) == SERVER or a.startswith(f"{SERVER}==") for a in argv
+        a == SERVER
+        or a.startswith(f"{SERVER}==")
+        or (os.path.basename(a) == SERVER and not os.path.isdir(a))
+        for a in argv
     )
 
 
