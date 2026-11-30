@@ -239,3 +239,13 @@ def test_main_reports_gaps_with_exit_1(tmp_path: Path, capsys: pytest.CaptureFix
 def test_main_cannot_check_without_a_lock(tmp_path: Path) -> None:
     shutil.copytree(REPO / ".github", tmp_path / ".github")
     assert wc.main(["--repo", str(tmp_path)]) == 2
+
+
+def test_platforms_are_the_supported_four() -> None:
+    """R§7, A§5: macOS x86_64 and Windows arm64 have no cryptography wheel."""
+    assert set(wc.PLATFORMS) == {
+        "linux-x86_64",
+        "linux-aarch64",
+        "windows-x86_64",
+        "macos-arm64",
+    }
