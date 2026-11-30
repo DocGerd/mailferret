@@ -2,7 +2,9 @@
 """Generate plugin/constraints.txt and check the plugin version set (A§9.4). Stdlib only.
 
   check     every mailferret pin under plugin/ equals plugin.json `version`, which is
-            <= the pyproject version; plugin/constraints.txt equals the export of the lock
+            <= the pyproject version; plugin/.mcp.json args are the A§9.2 launch, with the
+            `--python` range from the release's requires-python floor to the newest CI
+            test-matrix minor + 1; plugin/constraints.txt equals the export of the lock
   generate  write plugin/constraints.txt from that lock
 
 The lock is the one at tag v<plugin version>. Pre-release (a full clone with no v* tag
@@ -27,6 +29,7 @@ from pathlib import Path
 
 EXPORT_ARGS = ["export", "--frozen", "--no-config", "--no-dev", "--no-emit-project", "--no-hashes"]
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+MINOR = re.compile(r"3\.(0|[1-9][0-9]*)")
 # `@` is uvx's `mailferret@X.Y.Z`, a direct reference, or the plugin id `mailferret@<marketplace>`.
 PIN = re.compile(
     r"mailferret(?:[ \t]*\[[^\]\n]*\])?[ \t]*"
@@ -132,6 +135,66 @@ def pins(plugin: Path) -> list[tuple[str, str, str]]:
     return found
 
 
+def ci_minors(repo: Path) -> list[int]:
+    """The CPython minors of the `test` job's matrix in ci.yml; free-threaded legs add none."""
+    try:
+        text = (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CannotCheck(str(exc)) from exc
+    job = re.search(r"^  test:\n(.*?)(?=^  \S|\Z)", text, re.MULTILINE | re.DOTALL)
+    if not job:
+        raise CannotCheck("ci.yml: no test job")
+    lists, scalars = [], []
+    for value in re.findall(r"^[ \t-]*python:[ \t]*(.*?)[ \t]*$", job[1], re.MULTILINE):
+        if value.startswith("[") and value.endswith("]"):
+            lists.append([v.strip().strip("\"'") for v in value[1:-1].split(",")])
+        else:
+            scalars.append(value.strip("\"'"))
+    if len(lists) != 1:
+        raise CannotCheck("ci.yml: the test job needs exactly one `python: [...]` matrix list")
+    minors = []
+    for item in lists[0]:
+        m = MINOR.fullmatch(item)
+        if not m:
+            raise CannotCheck(f"ci.yml: test matrix python {item!r} is not 3.N")
+        minors.append(int(m[1]))
+    for item in scalars:
+        m = re.fullmatch(r"3\.(0|[1-9][0-9]*)t", item)
+        if not m or int(m[1]) not in minors:
+            raise CannotCheck(f"ci.yml: test python {item!r} is not a free-threaded matrix minor")
+    return sorted(minors)
+
+
+def launch_errors(repo: Path, version: str, pyproject: str) -> list[str]:
+    floor = tomllib.loads(pyproject).get("project", {}).get("requires-python")
+    m = re.fullmatch(r">=3\.(0|[1-9][0-9]*)", floor) if isinstance(floor, str) else None
+    if not m:
+        raise CannotCheck(f"pyproject.toml: requires-python {floor!r} is not >=3.N")
+    lo, minors = int(m[1]), ci_minors(repo)
+    errors = []
+    if minors != list(range(lo, minors[-1] + 1)):
+        errors.append(f"ci.yml: test matrix minors {minors} skip a minor from 3.{lo} on")
+    expected = {
+        "command": "uvx",
+        "args": [
+            "--no-build",
+            "--python",
+            f">=3.{lo},<3.{minors[-1] + 1}",
+            "--constraints",
+            "${CLAUDE_PLUGIN_ROOT}/constraints.txt",
+            "--from",
+            f"mailferret=={version}",
+            "mailferret",
+            "serve",
+        ],
+    }
+    servers = read_json(repo / "plugin" / ".mcp.json").get("mcpServers")
+    actual = servers.get("mailferret") if isinstance(servers, dict) else None
+    if actual != expected:
+        errors.append(f"plugin/.mcp.json: launch {json.dumps(actual)} != {json.dumps(expected)}")
+    return errors
+
+
 def check(repo: Path) -> list[str]:
     errors = []
     version = plugin_version(repo)
@@ -153,6 +216,7 @@ def check(repo: Path) -> list[str]:
             errors.append(f"{rel}: pin mailferret{op}{pinned} != mailferret=={version}")
 
     label, lock_pyproject, lock = lock_source(repo, version)
+    errors += launch_errors(repo, version, lock_pyproject)
     if label.startswith("working-tree"):
         listed = marketplace.get("plugins")
         if listed != []:
