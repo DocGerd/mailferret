@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -49,9 +50,29 @@ def _ask(label: str, value: str | None, interactive: bool, **kwargs: Any) -> Any
     return click.prompt(label, **kwargs)
 
 
+def split_command(text: str, *, posix: bool) -> list[str]:
+    """Split a command line; non-POSIX keeps backslashes (Windows paths) and strips quote pairs.
+
+    Raises ``ValueError`` on an unbalanced quote or a quote inside a word.
+    """
+    tokens = shlex.split(text, posix=posix)
+    if posix:
+        return tokens
+    out: list[str] = []
+    for token in tokens:
+        if token[:1] in "\"'":
+            if len(token) < 2 or token[-1] != token[0]:
+                raise ValueError(token)
+            token = token[1:-1]
+        elif '"' in token or "'" in token:
+            raise ValueError(token)
+        out.append(token)
+    return out
+
+
 def _argv(text: str, *, name: str) -> list[str]:
     try:
-        argv = shlex.split(text)
+        argv = split_command(text, posix=sys.platform != "win32")
     except ValueError:
         raise click.ClickException(f"the {name} command is not valid shell-style text") from None
     if not argv:
