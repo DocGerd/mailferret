@@ -1,0 +1,190 @@
+"""Per-account checks of ``doctor``: backend, credential lookup, connectivity, TLS.
+
+No login is sent (T-16): the connection test stops at the verified, unauthenticated session.
+The looked-up secret is dropped at once and never printed (T-02, T-03).
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+from pathlib import Path
+from typing import Final
+
+from mailferret.auth import AuthMarkers
+from mailferret.cli.doctor_report import Report
+from mailferret.config import Account, Config
+from mailferret.credentials import (
+    BackendDescription,
+    CredentialBackend,
+    CredentialBackendUnavailable,
+    CredentialError,
+    CredentialLimitExceeded,
+    CredentialLocked,
+    CredentialNotFound,
+    CredentialTimeout,
+    EntryKey,
+)
+from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_recipe
+from mailferret.imap import ConnectError, TlsMode, connect
+from mailferret.limits import Limits
+from mailferret.providers import ProviderError, apply_preset, resolve_presets
+from mailferret.server.runtime import BackendFactory
+
+_BUS_HINTS: Final = {
+    "unset": "DBUS_SESSION_BUS_ADDRESS is unset and there is no fallback: export it",
+    "refused": "DBUS_SESSION_BUS_ADDRESS has no `unix:` entry with exactly one of path/abstract",
+    "missing_path": "the socket path in DBUS_SESSION_BUS_ADDRESS does not exist",
+}
+
+_CONNECT_HINTS: Final = {
+    "tls_verify_failed": (
+        "the certificate was not accepted; for a private CA set `ca_file` on the account "
+        "(verification cannot be turned off)"
+    ),
+    "tls_failed": "check that `tls` matches the port (implicit TLS is usually 993, STARTTLS 143)",
+    "starttls_unavailable": 'the server does not offer STARTTLS; try `tls = "implicit"`',
+    "connect_failed": "check `host`, `port` and the network",
+    "timeout": "check `host`, `port` and the network",
+    "ca_file_unreadable": "check that `ca_file` is a readable PEM file",
+}
+
+
+def _lookup_failure(exc: CredentialError, account_id: str) -> str:
+    if isinstance(exc, CredentialNotFound):
+        return f"no secret stored; run `mailferret auth set {account_id}`"
+    if isinstance(exc, CredentialLocked):
+        return "the credential store is locked; unlock it (for `pass`, decrypt any entry once)"
+    if isinstance(exc, CredentialTimeout):
+        return "the lookup timed out (it is bounded and was killed)"
+    if isinstance(exc, CredentialBackendUnavailable):
+        return "the backend is unavailable"
+    if isinstance(exc, CredentialLimitExceeded):
+        return "the backend printed more than the secret limit allows"
+    return "the lookup failed"
+
+
+def _check_command(report: Report, name: str, account: Account) -> None:
+    command = account.credential_command
+    if command is None:
+        return
+    for kind, argv in (("get", command.get), ("set", command.set)):
+        if argv is None:
+            continue
+        report.info(f"{name}: credential command {kind}: {shlex.join(argv)}")
+        exe = Path(argv[0])
+        if not exe.is_absolute():
+            report.fail(f"{name}: the {kind} command's executable is not an absolute path")
+        elif not exe.is_file() or not os.access(exe, os.X_OK):
+            report.fail(f"{name}: the {kind} command's executable is missing or not executable")
+    if not gpg_opts_allowed(command.env.get(GPG_OPTS, "")):
+        report.fail(
+            f"{name}: {GPG_OPTS} holds a token outside the allowlist "
+            "(--pinentry-mode=error, --quiet, --no-tty); the backend refuses it"
+        )
+    if command.env:
+        report.info(f"{name}: credential command env names: {', '.join(sorted(command.env))}")
+    if is_pass_recipe(command.get):
+        report.ok(f"{name}: the `pass` recipe applies (locked store detected, no pinentry)")
+    else:
+        report.info(f"{name}: no `pass` recipe: a locked store cannot be told from other errors")
+
+
+def _describe(report: Report, name: str, backend: CredentialBackend) -> BackendDescription | None:
+    try:
+        description = backend.describe()
+    except CredentialError:
+        report.fail(f"{name}: the credential backend could not be inspected")
+        return None
+    chosen = description.backend or "not reported"
+    secure = "secure" if description.secure else "not confirmed secure"
+    line = (
+        f"{name}: credential backend {description.kind} ({chosen}), {secure}, {description.status}"
+    )
+    if description.kind == "keyring" and description.status != "ok":
+        report.fail(line)
+        if description.bus in _BUS_HINTS:
+            report.info(f"{name}: {_BUS_HINTS[description.bus]}")
+        if description.wsl:
+            report.info(
+                f"{name}: a desktop keyring is rarely available on WSL; use a `pass` command "
+                "backend (`mailferret setup`, see the README)"
+            )
+    elif description.kind == "keyring" and not description.secure:
+        report.warn(line)
+    else:
+        report.ok(line)
+    return description
+
+
+def _lookup(
+    report: Report, name: str, backend: CredentialBackend, key: EntryKey, account_id: str
+) -> None:
+    try:
+        backend.get(key)
+    except CredentialError as exc:
+        report.fail(f"{name}: {_lookup_failure(exc, account_id)}")
+    else:
+        report.ok(f"{name}: a secret is stored (value not shown)")
+
+
+def _connect(
+    report: Report, name: str, host: str, port: int, tls: str, limits: Limits, ca_file: Path | None
+) -> None:
+    mode = TlsMode.IMPLICIT if tls == "implicit" else TlsMode.STARTTLS
+    try:
+        session = connect(host, port, mode, limits=limits, ca_file=ca_file)
+    except ConnectError as exc:
+        hint = _CONNECT_HINTS.get(exc.code)
+        report.fail(f"{name}: cannot connect ({exc.code}): {exc}" + (f"; {hint}" if hint else ""))
+        return
+    session.close()
+    report.ok(f"{name}: connected to {host}:{port} with {tls} TLS and a verified certificate")
+
+
+def check_account(
+    report: Report,
+    config: Config,
+    account_id: str,
+    data_dir: Path,
+    factory: BackendFactory,
+    *,
+    connect_allowed: bool,
+) -> None:
+    name = f"account {account_id}"
+    limits = config.limits.resolve()
+    try:
+        account = apply_preset(config.accounts[account_id], resolve_presets(config.presets))
+    except ProviderError as exc:
+        report.fail(f"{name}: {exc}")
+        return
+    host, port, tls = account.host, account.effective_port, account.tls
+    if host is None or port is None or tls is None:
+        report.fail(f"{name}: host, port or tls is unset")
+        return
+    ca_file = Path(account.ca_file).expanduser() if account.ca_file else None
+    report.info(f"{name}: {host}:{port}, tls {tls}" + (f", ca_file {ca_file}" if ca_file else ""))
+    if ca_file is not None and not os.access(ca_file, os.R_OK):
+        report.fail(f"{name}: ca_file {ca_file} is not readable")
+    try:
+        key = EntryKey(account_id, account.login, host)
+    except CredentialError:
+        report.fail(f"{name}: the host or login is not usable as a credential key")
+        return
+    _check_command(report, name, account)
+    backend = factory(account_id, account, data_dir, limits)
+    description = _describe(report, name, backend)
+    if description is not None and description.status != "unavailable":
+        _lookup(report, name, backend, key, account_id)
+    marker = AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds).blocked(key)
+    if marker == "rejected":
+        report.fail(
+            f"{name}: the server rejected the login; fix the secret, then "
+            f"`mailferret auth retry {account_id}`"
+        )
+    elif marker is not None:
+        report.warn(f"{name}: a login attempt is unresolved; logins are paused for a while")
+    if connect_allowed:
+        _connect(report, name, host, port, tls, limits, ca_file)
+    else:
+        report.info(f"{name}: connection test skipped: the imaplib hooks failed their check")

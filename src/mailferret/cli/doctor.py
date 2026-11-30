@@ -1,0 +1,131 @@
+"""``doctor``: report what is wrong, change nothing (A§9.5, A§9.6, T-10, T-11, T-12, T-17).
+
+No login is sent, no file is written and no secret is printed. Every line is one finding;
+the exit status is non-zero when any is a failure.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shlex
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import click
+
+from mailferret.cli.context import Deps, config_option, deps_of
+from mailferret.cli.doctor_accounts import check_account
+from mailferret.cli.doctor_registrations import check_registrations
+from mailferret.cli.doctor_report import Report, permission_problems
+from mailferret.config import ConfigError, load, resolve_location
+from mailferret.content.pdf_worker import cap_unenforced_here, free_threaded_build
+from mailferret.imap import ConnectError
+from mailferret.imap.selfcheck import check_hooks
+from mailferret.registration.launch import PYTHON_RANGE
+from mailferret.registration.runtime import Services
+
+
+@dataclass
+class DoctorEnv:
+    """Where tests substitute everything doctor would read from the machine."""
+
+    deps: Deps = field(default_factory=Deps)
+    services: Services | None = None
+
+
+def _env_of(ctx: click.Context) -> tuple[Deps, Services]:
+    found = ctx.find_object(DoctorEnv)
+    deps = found.deps if found is not None else deps_of(ctx)
+    services = found.services if found is not None else None
+    if services is None:
+        services = ctx.find_object(Services) or Services(data_dir=deps.directory())
+    return deps, services
+
+
+def _check_interpreter(report: Report) -> None:
+    report.info(f"Python {platform.python_version()} on {sys.platform}")
+    if free_threaded_build():
+        report.warn(
+            "this is a free-threaded Python: it fails on Windows and the PDF memory cap is not "
+            "enforced; install the GIL build of the same minor (uv then prefers it) or launch "
+            f"with --python {shlex.quote(PYTHON_RANGE)} on a GIL build"
+        )
+    elif cap_unenforced_here():
+        report.warn("the PDF memory cap is not enforced on this platform; PDF results note it")
+
+
+def _check_hooks(report: Report) -> bool:
+    try:
+        check_hooks()
+    except ConnectError as exc:
+        report.fail(f"imaplib hook self-check (R5): {exc}; no connection will be made")
+        return False
+    report.ok("imaplib hook self-check (R5) passed")
+    return True
+
+
+def _check_tree(report: Report, label: str, path: Path, owner: int | None) -> None:
+    for problem in permission_problems(path, owner=owner):
+        report.warn(f"{label}: {problem} (T-11)")
+
+
+def _owner() -> int | None:
+    return os.geteuid() if sys.platform != "win32" else None
+
+
+def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path | None) -> None:
+    location = resolve_location(config_path, s.env)
+    path = location.path
+    source = "set by flag or MAILFERRET_CONFIG" if location.overridden else "default location"
+    if path.is_file():
+        report.ok(f"config {path} ({source})")
+        _check_tree(report, "config file", path, _owner())
+        _check_tree(report, "config directory", path.parent, _owner())
+    else:
+        report.info(f"no config file at {path} ({source})")
+    if data_dir.is_dir():
+        _check_tree(report, "data directory", data_dir, _owner())
+
+
+@click.command()
+@click.option(
+    "--desktop-config",
+    "desktop_config",
+    multiple=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="A Claude Desktop config to check as well (repeatable); needed for an MSIX install.",
+)
+@config_option
+@click.pass_context
+def doctor(ctx: click.Context, config_path: Path | None, desktop_config: tuple[Path, ...]) -> None:
+    """Check the config, credentials, connection and client registrations; changes nothing."""
+    deps, services = _env_of(ctx)
+    report = Report()
+    data_dir = deps.directory()
+    _check_interpreter(report)
+    hooks_ok = _check_hooks(report)
+    _check_config(report, services, data_dir, config_path)
+    try:
+        config = load(config_path, services.env)
+    except ConfigError as exc:
+        for line in str(exc).splitlines():
+            report.fail(line)
+    else:
+        if not config.accounts:
+            report.warn("no account is configured; run `mailferret setup`")
+        for account_id in sorted(config.accounts):
+            check_account(
+                report,
+                config,
+                account_id,
+                data_dir,
+                deps.backend_factory,
+                connect_allowed=hooks_ok,
+            )
+    check_registrations(services, report, desktop_config)
+    for line in report.lines():
+        click.echo(line)
+    if report.failed:
+        raise click.exceptions.Exit(1)
