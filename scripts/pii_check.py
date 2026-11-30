@@ -87,7 +87,7 @@ HOME_POSIX = re.compile(r"(?:^|[^\w.-])(?:/var)?/(?:home|Users)/" + _NAME)
 HOME_WSL = re.compile(r"(?i)/mnt/[a-z]/Users/" + _NAME)
 HOME_WIN = re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + _NAME)
 
-# Narrow exception for the brand files: a recognised token is blanked in the listed files only.
+# Narrow exception for the brand files: a recognised token is blanked for the local-pattern check in the listed files only.
 # A kind is a candidate regex plus the sha256 of the normalised candidate; the digests are for exactness, not secrecy.
 TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
     "brand": (
@@ -141,7 +141,7 @@ def identity_ok(address: str) -> bool:
 def scan_line(line: str, local: list[str], code: bool = False, path: str | None = None) -> Iterator[str]:
     if IGNORE_MARK in line:
         return
-    line = excuse(path, line.replace("\0", ""))
+    line = line.replace("\0", "")
     for category, pattern in PATTERNS:
         if pattern.search(line):
             yield category
@@ -153,7 +153,7 @@ def scan_line(line: str, local: list[str], code: bool = False, path: str | None 
         if any(m.group(1).lower() not in PLACEHOLDER_NAMES for m in pattern.finditer(line)):
             yield "home-path"
             break
-    lowered = line.lower()
+    lowered = excuse(path, line).lower()  # only here: an excused token must not hide a built-in match
     if any(p in lowered for p in local):
         yield "local-pattern"
 
