@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -564,13 +565,20 @@ class _Timer:
 class _Stub:
     usable = True
 
-    def __init__(self, logout_error: Exception | None = None) -> None:
+    def __init__(self, logout_error: Exception | None = None, stall: bool = False) -> None:
         self.logout_error = logout_error
+        self.stall = stall
         self.logouts = 0
         self.closed = 0
+        self.expired = 0
+        self.entered = threading.Event()
+        self.release = threading.Event()
 
     def logout(self) -> None:
         self.logouts += 1
+        self.entered.set()
+        if self.stall and not self.release.wait(5):
+            raise AssertionError("logout was never interrupted")
         if self.logout_error is not None:
             raise self.logout_error
 
@@ -578,16 +586,22 @@ class _Stub:
         self.closed += 1
 
     def expire(self) -> None:
-        pass
+        self.expired += 1
+        if self.stall:
+            self.logout_error = OSError("interrupted")
+            self.release.set()
 
 
 class _Idle:
-    def __init__(self, seconds: int = 900, logout_error: Exception | None = None) -> None:
+    def __init__(
+        self, seconds: int = 900, logout_error: Exception | None = None, stall: bool = False
+    ) -> None:
         self.clock = _Clock()
         self.timers: list[_Timer] = []
         self.sessions: list[_Stub] = []
         self.authenticated = 0
         self.logout_error = logout_error
+        self.stall = stall
         self.pool = AccountSession(
             self._connect,
             self._authenticate,
@@ -597,7 +611,7 @@ class _Idle:
         )
 
     def _connect(self, handle: ConnectHandle) -> Any:
-        session = _Stub(self.logout_error)
+        session = _Stub(self.logout_error, self.stall)
         self.sessions.append(session)
         return session
 
@@ -644,7 +658,98 @@ def test_a_late_timer_is_covered_by_the_clock_at_the_start_of_a_call() -> None:
     idle.call()
     assert len(idle.sessions) == 2
     assert idle.authenticated == 2
-    assert idle.sessions[0].logouts == 1
+    assert (idle.sessions[0].logouts, idle.sessions[0].closed) == (0, 1)
+
+
+def test_a_stale_session_is_closed_in_a_call_without_waiting_on_a_logout() -> None:
+    idle = _Idle(stall=True)
+    idle.call()
+    idle.clock.now += 900
+    started = time.monotonic()
+    idle.call()
+    assert time.monotonic() - started < 2
+    assert idle.sessions[0].logouts == 0
+    assert len(idle.sessions) == 2
+
+
+def test_a_hanging_idle_logout_is_bounded_by_its_own_timer() -> None:
+    idle = _Idle(stall=True)
+    idle.call()
+    idle.clock.now += 900
+    worker = threading.Thread(target=idle.live.function)
+    worker.start()
+    assert idle.sessions[0].entered.wait(2)
+    bound = idle.live
+    assert bound.interval == Limits().imap_read_seconds
+    bound.function()
+    worker.join(2)
+    assert not worker.is_alive()
+    assert idle.sessions[0].closed == 1
+
+
+def test_close_interrupts_a_hanging_idle_logout() -> None:
+    idle = _Idle(stall=True)
+    idle.call()
+    idle.clock.now += 900
+    worker = threading.Thread(target=idle.live.function)
+    worker.start()
+    assert idle.sessions[0].entered.wait(2)
+    idle.pool.close()
+    worker.join(2)
+    assert not worker.is_alive()
+    assert idle.sessions[0].expired == 1
+
+
+def test_a_call_waits_for_an_idle_logout_and_then_uses_a_fresh_session() -> None:
+    idle = _Idle(stall=True)
+    idle.call()
+    idle.clock.now += 900
+    worker = threading.Thread(target=idle.live.function)
+    worker.start()
+    assert idle.sessions[0].entered.wait(2)
+    seen: list[Any] = []
+    caller = threading.Thread(target=lambda: idle.pool.call(seen.append))
+    caller.start()
+    caller.join(0.3)
+    assert caller.is_alive()
+    idle.sessions[0].release.set()
+    caller.join(2)
+    worker.join(2)
+    assert seen == [idle.sessions[1]]
+
+
+def test_the_timer_does_not_wait_for_a_running_command() -> None:
+    idle = _Idle()
+    idle.call()
+    stale = idle.live
+    idle.clock.now += 5000
+
+    def run(session: Any) -> None:
+        firing = threading.Thread(target=stale.function)
+        firing.start()
+        firing.join(2)
+        assert not firing.is_alive()
+
+    idle.pool.call(run)
+    assert idle.sessions[0].logouts == 0
+
+
+def test_a_call_that_ran_out_of_time_for_the_lock_still_rearms_the_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idle = _Idle()
+    idle.call()
+    first = idle.live
+    ticks = iter([0.0, 10_000.0])
+    monkeypatch.setattr(
+        "mailferret.imap.lifecycle.time", SimpleNamespace(monotonic=lambda: next(ticks))
+    )
+    with pytest.raises(DeadlineExceeded):
+        idle.call()
+    assert first.cancelled
+    assert idle.live is not first
+    assert idle.live.started
+    assert not idle.live.cancelled
 
 
 def test_a_session_idle_for_less_than_the_timeout_is_reused() -> None:
