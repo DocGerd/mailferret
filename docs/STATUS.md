@@ -1,6 +1,6 @@
 # Status
 
-Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that folds the spike results into the design (issue #7). Phase 2b–2d under way: B1–B7, C0–C5, D0–D7, E1, E2, F1 merged; E3 in review.
+Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that folds the spike results into the design (issue #7). Phase 2b–2d under way: B1–B7, C0–C5, D0–D7, E1, E2, E3, F1 merged; E4 in review.
 
 ## Done
 
@@ -9,12 +9,12 @@ Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that fo
 - Phase 2a: F0 scaffold; spikes V1–V4 (notes in `docs/research/v1-…` to `v4-…`); the architecture update (ARCHITECTURE §10 marks every item resolved, decided or open).
 - Phase 2b–2d: B1 (#17), B3 (#15), B7 (#16), C0 (#18), D0 (#19), B2 (#22), B6 (#23), F1 (#24), D4 (#25), D1 (#29), C1 (#31), B4 (#33, replacing #32), B5 (#37), C2 (#36), C4 (#40), C5 (#35), D2 (#43, replacing #39), D3 (#46), C3 (#58, replacing #38), D5 (#54), the `mcp` dependency (#61), E1 (#63); Windows backup-name fix (#28); Python 3.13 floor (#44).
 - GitHub hygiene: community files, templates, Dependabot grouping and changelog (#56, #57). Issue #48 stays open for rulesets and the release workflow.
-- In flight: E3, the `cli/` package (`serve`, `accounts list`, `auth set`, `auth retry`).
+- In flight: E4, `setup` (preset or manual entry, secret via `auth set`'s gate, read-only connection test).
 
 ## Next
 
 1. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-2. E4 (`setup`) and E5 (`doctor`), then P1.
+2. E5 (`doctor`), then P1.
 3. Start other unblocked PLAN tasks (see `docs/PLAN.md` §2), each in its own worktree (§5).
 
 ## Open
