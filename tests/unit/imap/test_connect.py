@@ -14,12 +14,12 @@ from typing import Any
 
 import pytest
 
-from mailferret.imap import ConnectError, TlsMode
+from mailferret.imap import ConnectError, LimitBreach, TlsMode
 from mailferret.imap import connect as _connect
 from mailferret.imap.probe import NoProbe as _NoProbe
 from mailferret.imap.probe import bytes_pending as _bytes_pending
 from mailferret.imap.probe import client_buffer as _client_buffer
-from mailferret.imap.transport import GuardedPlain, _Client
+from mailferret.imap.transport import GuardedPlain, _Client, _map
 from mailferret.limits import KIB, Limits
 from tests.support.imap_fake import FakeImapServer, Stall, TlsMaterial
 
@@ -387,6 +387,11 @@ def test_a_breach_during_connect_names_its_limit(tls_material: TlsMaterial) -> N
     assert err.value.code == "limit_exceeded"
     assert err.value.limit == "L-20"
     assert "L-20" in str(err.value)
+
+
+def test_the_mapping_keeps_the_limit_of_a_connect_error_and_of_a_breach() -> None:
+    assert _map(ConnectError("limit_exceeded", "L-26")).limit == "L-26"
+    assert _map(LimitBreach("response_over_total", "L-26")).limit == "L-26"
 
 
 @pytest.mark.parametrize("limit", [None, "", "L-2", "the server said so", "L-20\r\n*"])
