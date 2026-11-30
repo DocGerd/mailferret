@@ -18,6 +18,7 @@ from tests.support.imap_fake import FakeImapServer, Literal
 from tests.unit.imap import support
 from tests.unit.imap.conftest import Opener
 from tests.unit.imap.support import arm, make_sink
+from tests.unit.imap.test_read_caps import BUDGET_PER_LINE_BYTE, _peak
 
 OK = "{tag} OK done\r\n"
 HUGE = 10**12
@@ -130,6 +131,21 @@ def test_an_honest_expunge_burst_far_past_the_line_total_completes(
     session.noop()
     assert session.usable
     assert len(session._imap.untagged_responses["EXPUNGE"]) == lines
+
+
+def test_the_largest_expunge_burst_under_the_response_total_stays_within_the_memory_budget(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits()
+    lines = (limits.max_command_response_bytes - 2 * KIB) // (
+        len(b"* 5 EXPUNGE\r\n") + LINE_OVERHEAD_BYTES
+    )
+    server.on("NOOP", [_expunges(lines), OK])
+    session = _logged_in(server, opener, limits)
+    peak, failure = _peak(session.noop)
+    assert failure is None
+    assert len(session._imap.untagged_responses["EXPUNGE"]) == lines
+    assert peak <= BUDGET_PER_LINE_BYTE * limits.max_response_line_bytes
 
 
 def test_an_expunge_flood_still_stops_at_the_response_total(
