@@ -31,7 +31,7 @@ def _is_tty() -> bool:
     return sys.stdin.isatty()
 
 
-def _read_stdin(limit: int) -> Secret:
+def read_stdin(limit: int) -> Secret:
     raw = sys.stdin.buffer.read(limit + 1)
     try:
         if len(raw) > limit:
@@ -41,7 +41,7 @@ def _read_stdin(limit: int) -> Secret:
         raise click.ClickException(REFUSED) from None
 
 
-def _prompt(limit: int) -> Secret:
+def prompt_secret(limit: int) -> Secret:
     first = getpass.getpass("Password: ")
     if getpass.getpass("Repeat: ") != first:
         raise click.ClickException("the two entries differ; nothing stored")
@@ -51,7 +51,7 @@ def _prompt(limit: int) -> Secret:
         raise click.ClickException(REFUSED) from None
 
 
-def _check_channel(use_stdin: bool) -> None:
+def check_channel(use_stdin: bool) -> None:
     if use_stdin:
         if _under_agent():
             raise click.ClickException(
@@ -64,14 +64,14 @@ def _check_channel(use_stdin: bool) -> None:
         )
 
 
-def _unbind(data_dir: Path, info: Resolved, command: bool) -> None:
+def unbind(data_dir: Path, info: Resolved, command: bool) -> None:
     """A write that did not read back leaves no binding; a keyring entry is not ours to delete."""
     if command:
         with contextlib.suppress(CredentialError):
             remove_binding(data_dir, info.key)
 
 
-def _retry_gate(prompt: str) -> None:
+def terminal_gate(prompt: str) -> None:
     """Clearing a rejection is terminal-only: refused under the agent variables or off a TTY."""
     if _under_agent():
         raise click.ClickException("refused inside Claude Code; run this in your own terminal")
@@ -81,9 +81,24 @@ def _retry_gate(prompt: str) -> None:
         raise click.ClickException("nothing changed")
 
 
-def _bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) -> None:
+def store_secret(
+    backend: CredentialBackend, data_dir: Path, info: Resolved, secret: Secret, command: bool
+) -> None:
+    """Write the secret and read it back; a write that does not read back leaves no binding."""
+    try:
+        backend.set(info.key, secret)
+        stored = backend.get(info.key)
+    except CredentialError as exc:
+        unbind(data_dir, info, command)
+        raise click.ClickException(str(exc)) from None
+    if stored != secret:
+        unbind(data_dir, info, command)
+        raise click.ClickException("the stored value did not read back; run `mailferret doctor`")
+
+
+def bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) -> None:
     """A get-only command account: the user's own tool stores the secret; bind it once it reads."""
-    _retry_gate(f"Bind {info.account_id} to the secret its command returns and allow a login?")
+    terminal_gate(f"Bind {info.account_id} to the secret its command returns and allow a login?")
     try:
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError:
@@ -92,11 +107,11 @@ def _bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) -
         write_binding(data_dir, info.key)
         backend.get(info.key)
     except CredentialError as exc:
-        _unbind(data_dir, info, True)
+        unbind(data_dir, info, True)
         raise click.ClickException(str(exc)) from None
 
 
-def _clear(markers: AuthMarkers, info: Resolved) -> None:
+def clear_markers(markers: AuthMarkers, info: Resolved) -> None:
     try:
         markers.clear(info.key)
         cleared = markers.blocked(info.key) is None
@@ -120,7 +135,7 @@ def auth() -> None:
 @click.pass_context
 def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: Path | None) -> None:
     """Store the password for ACCOUNT and clear its login markers."""
-    _check_channel(use_stdin)
+    check_channel(use_stdin)
     config = load_config(config_path)
     info = resolve(config, account)
     deps = deps_of(ctx)
@@ -132,22 +147,12 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
         info.account.credential_command is None or info.account.credential_command.set is None
     )
     if get_only:
-        _bind_existing(backend, data_dir, info)
+        bind_existing(backend, data_dir, info)
     else:
         limit = limits.credential_command_output_bytes
-        secret = _read_stdin(limit) if use_stdin else _prompt(limit)
-        try:
-            backend.set(info.key, secret)
-            stored = backend.get(info.key)
-        except CredentialError as exc:
-            _unbind(data_dir, info, command)
-            raise click.ClickException(str(exc)) from None
-        if stored != secret:
-            _unbind(data_dir, info, command)
-            raise click.ClickException(
-                "the stored value did not read back; run `mailferret doctor`"
-            )
-    _clear(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
+        secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
+        store_secret(backend, data_dir, info, secret, command)
+    clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
     click.echo(f"{'Bound' if get_only else 'Stored'} the credential for {account}.")
 
 
@@ -159,7 +164,7 @@ def retry(ctx: click.Context, account: str, config_path: Path | None) -> None:
     """Allow one more login for ACCOUNT after changing its secret outside mailferret."""
     config = load_config(config_path)
     info = resolve(config, account)
-    _retry_gate(f"Allow one more login attempt for {account}?")
+    terminal_gate(f"Allow one more login attempt for {account}?")
     pause = config.limits.resolve().auth_pause_seconds
-    _clear(AuthMarkers(deps_of(ctx).directory(), pause_seconds=pause), info)
+    clear_markers(AuthMarkers(deps_of(ctx).directory(), pause_seconds=pause), info)
     click.echo(f"Cleared the login markers for {account}; the next tool call logs in once.")
