@@ -3,10 +3,15 @@ scans the index git names while the tests run without git's env."""
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
 
-from .support import EMAIL, ENV, HOME, REPO, RepoCase, run
+from .support import EMAIL, ENV, HOME, REPO, RepoCase, git, run
 
 
 class CommitMsg(RepoCase):
@@ -50,3 +55,87 @@ class PreCommit(RepoCase):
         res = run(["sh", str(self.repo / ".githooks" / "pre-commit")], self.repo, env=hook_env)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("exit 5", res.stdout + res.stderr)
+
+
+def load(path: Path, name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+FULL = ["tests/unit"]
+SELECTION = [
+    ([], FULL),
+    (["README.md", "LICENSE", "docs/PLAN.md", "docs/brand/banner.svg"], None),
+    (["docs/ARCHITECTURE.md"], FULL),
+    (["plugin/README.md"], FULL),
+    (["README.md", "src/mailferret/query/search.py"], ["tests/unit/query"]),
+    (["src/mailferret/query/a.py", "tests/unit/auth/test_b.py"], ["tests/unit/auth", "tests/unit/query"]),
+    (["src/mailferret/limits.py"], FULL),
+    (["src/mailferret/nopkg/a.py"], FULL),
+    (["tests/unit/query/conftest.py"], FULL),
+    (["tests/unit/query/support.py"], FULL),
+    (["tests/unit/test_limits.py"], FULL),
+    (["tests/support/x.py", "src/mailferret/query/a.py"], FULL),
+    (["pyproject.toml"], FULL),
+    (["uv.lock", "docs/PLAN.md"], FULL),
+    ([".github/workflows/ci.yml"], FULL),
+    (["scripts/pii_check.py"], FULL),
+]
+
+
+class Selection(RepoCase):
+    """Which tests a commit runs: docs-only none, one package its own, anything unsure all of tests/unit."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.copytree(REPO / ".githooks", self.repo / ".githooks")
+        self.write("pyproject.toml", "")
+        for pkg in ("query", "auth"):
+            self.write(f"tests/unit/{pkg}/test_a.py", "")
+        git(self.repo, "add", "tests")
+        git(self.repo, "commit", "-q", "-m", "tests")
+
+    def hook(self, argv: Path | None = None) -> subprocess.CompletedProcess[str]:
+        stub, out = self.uv_stub()
+        env = {**ENV, "PATH": f"{stub.parent}{os.pathsep}{ENV['PATH']}", "UV_ENV_OUT": str(out),
+               "GIT_DIR": str(self.repo / ".git")}
+        if argv:
+            env["UV_ARGV_OUT"] = str(argv)
+        return run(["sh", str(self.repo / ".githooks" / "pre-commit")], self.repo, env=env)
+
+    def argv(self, *staged: str) -> str | None:
+        for rel in staged:
+            self.write(rel, "x\n")
+        git(self.repo, "add", "-A", "--", *staged)
+        argv = self.tmp / "uv-argv"
+        res = self.hook(argv)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return argv.read_text().strip() if argv.exists() else None
+
+    def test_docs_only_skips_the_tests_but_not_the_scan(self) -> None:
+        self.assertIsNone(self.argv("README.md", "docs/a.md", "LICENSE"))
+        self.write("docs/leak.md", f"{EMAIL}\n")
+        git(self.repo, "add", "docs/leak.md")
+        self.assertNotEqual(self.hook().returncode, 0)
+
+    def test_one_package_runs_its_own_tests_on_at_most_four_workers(self) -> None:
+        self.assertEqual(self.argv("src/mailferret/query/a.py", "tests/unit/query/test_b.py"),
+                         "run pytest -q -x -n auto --maxprocesses=4 tests/unit/query")
+
+    def test_unsure_runs_every_unit_test(self) -> None:
+        for staged in ("pyproject.toml", "src/mailferret/limits.py", "src/mailferret/nopkg/a.py",
+                       "docs/ARCHITECTURE.md"):
+            with self.subTest(staged=staged):
+                self.assertEqual(self.argv(staged), "run pytest -q -x -n auto --maxprocesses=4 tests/unit")
+                git(self.repo, "reset", "-q")
+
+    def test_selection_table(self) -> None:
+        hooks = load(REPO / ".githooks" / "hooks.py", "mf_githooks")
+        unit = self.repo / "tests" / "unit"
+        for paths, expected in SELECTION:
+            with self.subTest(paths=paths):
+                self.assertEqual(hooks.targets(paths, unit), expected)

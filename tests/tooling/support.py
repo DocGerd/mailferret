@@ -31,6 +31,7 @@ ENV = {
 }
 UV_STUB = r"""#!/bin/sh
 env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p' > "$UV_ENV_OUT"
+[ -z "$UV_ARGV_OUT" ] || printf '%s\n' "$*" > "$UV_ARGV_OUT"
 exit "${UV_EXIT:-0}"
 """
 
@@ -71,7 +72,9 @@ class RepoCase(unittest.TestCase):
         return path
 
     def uv_stub(self) -> tuple[Path, Path]:
-        """A `uv` on a PATH dir that records the GIT_* names it inherits, never values; and its output file."""
+        """A `uv` on a PATH dir that records the GIT_* names it inherits, never values; and its output file.
+
+        With UV_ARGV_OUT set it also writes its arguments there."""
         stub = self.write("bin/uv", UV_STUB, root=self.tmp)
         stub.chmod(0o755)
         out = self.tmp / "uv-env"
