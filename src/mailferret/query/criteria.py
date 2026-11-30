@@ -64,10 +64,6 @@ class BuiltCriteria:
     alias_headers: tuple[str, ...]
     has_attachment: bool
 
-    @property
-    def post_filtered(self) -> bool:
-        return self.alias is not None or self.has_attachment
-
 
 def _text(value: str, limits: Limits) -> bytes:
     if not value or _CONTROL.search(value):
