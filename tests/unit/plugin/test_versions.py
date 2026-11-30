@@ -117,6 +117,35 @@ def test_constraints_follow_the_working_tree_lock_pre_release(case: Case) -> Non
     case.assert_fails("constraints.txt differs from the export of the working-tree")
 
 
+PACKAGED = "src/mailferret/registration/constraints.txt"
+
+
+def test_packaged_constraints_must_match_the_lock(case: Case) -> None:
+    generated = case.path(PACKAGED).read_bytes()
+    assert generated == case.path("plugin/constraints.txt").read_bytes()
+    case.path(PACKAGED).write_text("click==1.0\n")
+    case.assert_fails(f"{PACKAGED} differs from the export of the working-tree")
+    assert case.script("generate").returncode == 0
+    assert case.path(PACKAGED).read_bytes() == generated
+    case.path(PACKAGED).unlink()
+    case.assert_fails(PACKAGED)
+
+
+def test_packaged_constraints_follow_the_working_tree_lock_when_tagged(case: Case) -> None:
+    case.git("tag", f"v{VERSION}")
+    case.edit(
+        ".claude-plugin/marketplace.json",
+        '"plugins": []',
+        '"plugins": [{"name": "mailferret", "source": "./plugin"}]',
+    )
+    case.bump_lock()
+    case.commit()
+    case.assert_fails(f"{PACKAGED} differs")
+    assert case.script("generate").returncode == 0
+    assert b"99.0.0" in case.path(PACKAGED).read_bytes()
+    assert b"99.0.0" not in case.path("plugin/constraints.txt").read_bytes()
+
+
 def test_missing_constraints_fail(case: Case) -> None:
     case.path("plugin/constraints.txt").unlink()
     case.assert_fails("constraints.txt differs")
@@ -204,10 +233,10 @@ def test_tagged_release_uses_the_tag_lock(case: Case) -> None:
     )
     case.bump_lock()
     case.commit()
+    assert case.script("generate").returncode == 0
     res = case.script("check")
     assert res.returncode == 0, res.stderr
     assert f"lock source: tag v{VERSION}" in res.stdout
-    assert case.script("generate").returncode == 0
     assert case.git("status", "--porcelain", "plugin") == ""
 
 
