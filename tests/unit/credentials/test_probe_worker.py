@@ -25,21 +25,42 @@ def _errors() -> types.ModuleType:
 
 
 class _Backend:
-    pass
+    priority = 1
 
 
 def _fake(**overrides: Any) -> tuple[Callable[[str], types.ModuleType], types.ModuleType]:
     errors = _errors()
     kr = types.ModuleType("keyring")
+    core = types.ModuleType("keyring.core")
+    bk = types.ModuleType("keyring.backend")
+    fail = types.ModuleType("keyring.backends.fail")
     store: dict[tuple[str, str], str] = {}
-    kr.get_keyring = lambda: _Backend()  # type: ignore[attr-defined]
+    calls: list[str] = []
+    core.load_env = lambda: None  # type: ignore[attr-defined]
+    bk.get_all_keyring = lambda: [_Backend()]  # type: ignore[attr-defined]
+    bk.by_priority = lambda b: b.priority  # type: ignore[attr-defined]
+    fail.Keyring = type(  # type: ignore[attr-defined]
+        "Keyring", (), {"priority": 0, "__module__": "keyring.backends.fail"}
+    )
+    kr.set_keyring = lambda b: calls.append("set_keyring")  # type: ignore[attr-defined]
+    for name in ("get_keyring", "init_backend", "load_config"):
+        setattr(kr, name, lambda name=name: calls.append(name))
+        setattr(core, name, lambda name=name: calls.append(name))
+    kr.calls = calls  # type: ignore[attr-defined]
+    kr.core, kr.bk, kr.fail = core, bk, fail  # type: ignore[attr-defined]
     kr.get_password = lambda s, u: store.get((s, u))  # type: ignore[attr-defined]
     kr.set_password = lambda s, u, p: store.__setitem__((s, u), p)  # type: ignore[attr-defined]
     kr.delete_password = lambda s, u: store.pop((s, u))  # type: ignore[attr-defined]
     kr.store = store  # type: ignore[attr-defined]
     for name, value in overrides.items():
         setattr(kr, name, value)
-    mods = {"keyring": kr, "keyring.errors": errors}
+    mods = {
+        "keyring": kr,
+        "keyring.errors": errors,
+        "keyring.core": core,
+        "keyring.backend": bk,
+        "keyring.backends.fail": fail,
+    }
 
     def load(name: str) -> types.ModuleType:
         if name not in mods:
@@ -88,7 +109,8 @@ def test_raw_dbus_errors_are_unavailable(exc: type[Exception]) -> None:
 
     load, _ = _fake(get_password=boom)
     assert call(["get", "s", "u"], load)[0] == proto.UNAVAILABLE
-    load, _ = _fake(get_keyring=boom)
+    load, kr = _fake()
+    kr.bk.get_all_keyring = boom  # type: ignore[attr-defined]
     assert call(["describe"], load)[0] == proto.UNAVAILABLE
 
 
@@ -123,14 +145,15 @@ def test_missing_keyring_is_unavailable() -> None:
     "module", ["keyring.backends.fail", "keyring.backends.null", "keyrings.alt.file"]
 )
 def test_unusable_backends_report_unavailable_and_are_never_used(module: str) -> None:
-    backend = type("Keyring" if module != "keyrings.alt.file" else "PlaintextKeyring", (), {})
+    name = "Keyring" if module != "keyrings.alt.file" else "PlaintextKeyring"
+    backend = type(name, (), {"priority": 1})
     backend.__module__ = module
     used: list[str] = []
-    load, _ = _fake(
-        get_keyring=lambda: backend(),
+    load, kr = _fake(
         get_password=lambda *_a: used.append("get"),
         set_password=lambda *_a: used.append("set"),
     )
+    kr.bk.get_all_keyring = lambda: [backend()]  # type: ignore[attr-defined]
     assert call(["get", "s", "u"], load)[0] == proto.UNAVAILABLE
     assert call(["set", "s", "u"], load, b"pw")[0] == proto.UNAVAILABLE
     code, out = call(["describe"], load)
@@ -152,3 +175,75 @@ def test_describe_names_the_chosen_backend() -> None:
 def test_bad_usage_is_an_error(argv: list[str]) -> None:
     load, _ = _fake()
     assert call(argv, load)[0] == proto.ERROR
+
+
+@pytest.mark.parametrize("op", [["describe"], ["get", "s", "u"], ["set", "s", "u"]])
+def test_the_worker_never_runs_keyrings_own_detection(op: list[str]) -> None:
+    load, kr = _fake()
+    call(op, load, b"pw")
+    assert kr.calls == ["set_keyring"]  # type: ignore[attr-defined]
+
+
+def test_the_environment_selector_wins_over_the_installed_backends() -> None:
+    chosen = type("Chosen", (), {"priority": 0})()
+    load, kr = _fake()
+    kr.core.load_env = lambda: chosen  # type: ignore[attr-defined]
+    installed: list[object] = []
+    kr.set_keyring = installed.append  # type: ignore[attr-defined]
+    code, out = call(["describe"], load)
+    assert installed == [chosen]
+    assert json.loads(out)["backend"].endswith("Chosen")
+    assert code == proto.OK
+
+
+def test_the_highest_priority_installed_backend_is_chosen() -> None:
+    low, high = _Backend(), type("High", (), {"priority": 9})()
+    load, kr = _fake()
+    kr.bk.get_all_keyring = lambda: [low, high]  # type: ignore[attr-defined]
+    installed: list[object] = []
+    kr.set_keyring = installed.append  # type: ignore[attr-defined]
+    call(["describe"], load)
+    assert installed == [high]
+
+
+def test_no_installed_backend_selects_the_fail_backend() -> None:
+    load, kr = _fake()
+    kr.bk.get_all_keyring = lambda: []  # type: ignore[attr-defined]
+    installed: list[object] = []
+    kr.set_keyring = installed.append  # type: ignore[attr-defined]
+    code, _ = call(["get", "s", "u"], load)
+    assert code == proto.UNAVAILABLE
+    assert [type(b) for b in installed] == [kr.fail.Keyring]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [
+        ("core", "load_env"),
+        ("bk", "get_all_keyring"),
+        ("bk", "by_priority"),
+        ("fail", "Keyring"),
+        (None, "set_keyring"),
+    ],
+)
+def test_a_keyring_without_the_needed_names_fails_closed(module: str | None, name: str) -> None:
+    load, kr = _fake()
+    kr.bk.get_all_keyring = lambda: []  # type: ignore[attr-defined]
+    delattr(getattr(kr, module) if module else kr, name)
+    for op in (["describe"], ["get", "s", "u"], ["set", "s", "u"]):
+        code, out = call(op, load, b"pw")
+        assert code != proto.OK
+        assert out == b""
+    assert kr.store == {}  # type: ignore[attr-defined]
+    assert kr.calls == []  # type: ignore[attr-defined]
+
+
+def test_an_unloadable_selector_module_is_unavailable() -> None:
+    load, _ = _fake()
+
+    def missing(name: str) -> types.ModuleType:
+        if name == "keyring.core":
+            raise ImportError(name)
+        return load(name)
+
+    assert call(["describe"], missing)[0] == proto.UNAVAILABLE

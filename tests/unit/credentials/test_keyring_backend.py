@@ -27,12 +27,12 @@ from mailferret.credentials import (
 )
 from mailferret.credentials import probe as probe_module
 from mailferret.credentials.keyring_backend import KeyringBackend
-from mailferret.credentials.probe import probe_env, run_probe
+from mailferret.credentials.probe import parse_description, probe_env, run_probe
 from mailferret.imap import TlsMode, connect
 from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import CEILINGS, Limits
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
-from tests.unit.credentials.helpers import FAKE_KEYRING, py
+from tests.unit.credentials.helpers import fake_keyring, py
 
 KEY = EntryKey("work", "user", "imap.example.com")
 SECRET = 'pa"ss\\w0rd-é'  # noqa: S105
@@ -63,11 +63,15 @@ def env_for(tmp_path: Path, bus: str, **extra: str) -> dict[str, str]:
     return env
 
 
-def backend(tmp_path: Path, bus: str, code: str = FAKE_KEYRING, **kw: Any) -> KeyringBackend:
+def backend(tmp_path: Path, bus: str, code: str | None = None, **kw: Any) -> KeyringBackend:
     store = tmp_path / "store"
     store.mkdir(exist_ok=True)
-    environ = env_for(tmp_path, bus, XDG_CONFIG_HOME=str(store))
-    return KeyringBackend(tmp_path / "data", environ=environ, argv=py(code), **kw)
+    return KeyringBackend(
+        tmp_path / "data",
+        environ=env_for(tmp_path, bus),
+        argv=py(fake_keyring(store) if code is None else code),
+        **kw,
+    )
 
 
 def test_round_trip_through_a_real_probe_process(tmp_path: Path, bus: str) -> None:
@@ -264,7 +268,7 @@ def test_keyring_variables_go_to_the_probe_only(tmp_path: Path) -> None:
     }
     env = probe_env(environ, "unix:path=/run/bus")
     assert env["PYTHON_KEYRING_BACKEND"] == "some.Backend"
-    assert env["XDG_CONFIG_HOME"] == "/cfg"
+    assert "XDG_CONFIG_HOME" not in env
     assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/bus"
     assert "UNRELATED" not in env
     assert "DBUS_SESSION_BUS_ADDRESS" not in probe_env(environ, None)
@@ -277,14 +281,14 @@ def test_keyring_variables_go_to_the_probe_only(tmp_path: Path) -> None:
 def test_probe_receives_the_keyring_variables(tmp_path: Path, bus: str) -> None:
     code = (
         "import os, sys; sys.stdout.write(os.environ['PYTHON_KEYRING_BACKEND'] + '|' "
-        "+ os.environ['XDG_CONFIG_HOME'] + '|' + str('UNRELATED' in os.environ))"
+        "+ str('XDG_CONFIG_HOME' in os.environ) + '|' + str('UNRELATED' in os.environ))"
     )
     environ = env_for(tmp_path, bus, PYTHON_KEYRING_BACKEND="some.Backend", UNRELATED="v")
     outcome = run_probe(
         "get", KEY, data_dir=tmp_path / "d", limits=Limits(), environ=environ, argv=py(code)
     )
     assert outcome.status == "ok"
-    assert outcome.stdout.decode() == f"some.Backend|{tmp_path}|False"
+    assert outcome.stdout.decode() == "some.Backend|False|False"
 
 
 @linux_only
@@ -505,25 +509,73 @@ def test_real_probe_through_the_platform_keyring(tmp_path: Path) -> None:
         kb.get(key)
 
 
+_CONFIG_ROOTS = {"xdg": Path("python_keyring"), "home": Path(".config") / "python_keyring"}
+
+
 @linux_only
-@pytest.mark.xfail(
-    strict=True,
-    reason="keyringrc.cfg keyring-path extends the probe's sys.path via XDG_CONFIG_HOME: #14 H11",
-)
+@pytest.mark.parametrize("root", sorted(_CONFIG_ROOTS))
 def test_a_keyringrc_keyring_path_does_not_extend_the_probes_import_path(
-    tmp_path: Path, bus: str
+    tmp_path: Path, bus: str, root: str
 ) -> None:
-    """T-17 hardening: `-I` drops PYTHONPATH, so a config file must not add a code directory."""
+    """T-17: `-I` drops PYTHONPATH, so a keyring config file must not add a code directory."""
     pytest.importorskip("keyring")
     planted = tmp_path / "planted"
     planted.mkdir()
     marker = tmp_path / "imported"
     (planted / "planted_backend.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
-    config = tmp_path / "python_keyring"
-    config.mkdir()
+    config = tmp_path / _CONFIG_ROOTS[root]
+    config.mkdir(parents=True)
     (config / "keyringrc.cfg").write_text(
         f"[backend]\ndefault-keyring=planted_backend.Backend\nkeyring-path={planted}\n"
     )
     environ = env_for(tmp_path, bus)
-    run_probe("describe", None, data_dir=tmp_path / "data", limits=Limits(), environ=environ)
+    outcome = run_probe(
+        "describe", None, data_dir=tmp_path / "data", limits=Limits(), environ=environ
+    )
     assert not marker.exists()
+    name, _ = parse_description(outcome.stdout)
+    assert name is not None
+    assert "planted_backend" not in name
+
+
+@linux_only
+@pytest.mark.parametrize("root", sorted(_CONFIG_ROOTS))
+def test_a_keyringrc_default_keyring_does_not_choose_the_probes_backend(
+    tmp_path: Path, bus: str, root: str
+) -> None:
+    """T-17: the probe never reads a keyring config file, not even for an importable backend."""
+    pytest.importorskip("keyring")
+    config = tmp_path / _CONFIG_ROOTS[root]
+    config.mkdir(parents=True)
+    (config / "keyringrc.cfg").write_text(
+        "[backend]\ndefault-keyring=keyring.backends.null.Keyring\n"
+    )
+    environ = env_for(tmp_path, bus)
+    outcome = run_probe(
+        "describe", None, data_dir=tmp_path / "data", limits=Limits(), environ=environ
+    )
+    name, _ = parse_description(outcome.stdout)
+    assert name is not None
+    assert "null" not in name.lower()
+
+
+@linux_only
+def test_the_environment_selector_still_chooses_the_probes_backend(
+    tmp_path: Path, bus: str
+) -> None:
+    """Positive control: the launching environment picks the backend, a config file does not."""
+    pytest.importorskip("keyring")
+    config = tmp_path / _CONFIG_ROOTS["home"]
+    config.mkdir(parents=True)
+    (config / "keyringrc.cfg").write_text(
+        "[backend]\ndefault-keyring=keyring.backends.fail.Keyring\n"
+    )
+    environ = env_for(tmp_path, bus, PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+    outcome = run_probe(
+        "describe", None, data_dir=tmp_path / "data", limits=Limits(), environ=environ
+    )
+    name, secure = parse_description(outcome.stdout)
+    assert name is not None
+    assert "null" in name.lower()
+    assert not secure
+    assert outcome.status == "unavailable"

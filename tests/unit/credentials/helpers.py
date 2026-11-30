@@ -6,21 +6,19 @@ import sys
 import time
 from pathlib import Path
 
-FAKE_KEYRING = """
+_FAKE_KEYRING = """
 import hashlib, os, sys, types
-store = os.environ["XDG_CONFIG_HOME"]
+store = {store!r}
 errors = types.ModuleType("keyring.errors")
 for name, base in (("KeyringError", Exception),):
-    setattr(errors, name, type(name, (base,), {}))
+    setattr(errors, name, type(name, (base,), {{}}))
 for name in ("NoKeyringError", "KeyringLocked", "PasswordDeleteError", "InitError"):
-    setattr(errors, name, type(name, (errors.KeyringError,), {}))
+    setattr(errors, name, type(name, (errors.KeyringError,), {{}}))
 kr = types.ModuleType("keyring")
 class Backend:
-    pass
+    priority = 1
 def _path(service, username):
     return os.path.join(store, hashlib.sha256((service + "|" + username).encode()).hexdigest())
-def get_keyring():
-    return Backend()
 def get_password(service, username):
     try:
         with open(_path(service, username)) as f:
@@ -35,12 +33,28 @@ def delete_password(service, username):
         os.remove(_path(service, username))
     except FileNotFoundError:
         raise errors.PasswordDeleteError()
-kr.get_keyring, kr.get_password = get_keyring, get_password
-kr.set_password, kr.delete_password = set_password, delete_password
-sys.modules["keyring"], sys.modules["keyring.errors"] = kr, errors
+kr.set_keyring = lambda backend: None
+kr.get_password, kr.set_password = get_password, set_password
+kr.delete_password = delete_password
+core = types.ModuleType("keyring.core")
+core.load_env = lambda: None
+bk = types.ModuleType("keyring.backend")
+bk.get_all_keyring = lambda: [Backend()]
+bk.by_priority = lambda backend: backend.priority
+fail = types.ModuleType("keyring.backends.fail")
+fail.Keyring = Backend
+sys.modules.update({{
+    "keyring": kr, "keyring.errors": errors, "keyring.core": core,
+    "keyring.backend": bk, "keyring.backends.fail": fail,
+}})
 from mailferret.credentials.keyring_probe import main
 sys.exit(main())
 """
+
+
+def fake_keyring(store: Path) -> str:
+    """Code for a stand-in probe that runs the real worker over a file-backed fake ``keyring``."""
+    return _FAKE_KEYRING.format(store=str(store))
 
 
 def py(code: str) -> list[str]:
