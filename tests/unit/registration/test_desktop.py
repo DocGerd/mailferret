@@ -108,7 +108,8 @@ def test_exec_line_survives_a_space_and_shell_metacharacters(tmp_path: Path) -> 
     launcher = script(tmp_path / "launch.sh", "")
     launcher.write_text(text, encoding="utf-8")
     ran = subprocess.run(  # noqa: S603
-        ["timeout", "-k", "5", "10", "/bin/sh", str(launcher)],  # noqa: S607
+        ["/bin/sh", str(launcher)],
+        timeout=10,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

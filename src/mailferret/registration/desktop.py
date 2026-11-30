@@ -24,7 +24,7 @@ from mailferret.registration.launch import (
     prepare_data_dir,
     select_launch,
 )
-from mailferret.registration.runtime import Services
+from mailferret.registration.runtime import Services, euid, find_tool
 
 NAME = "mailferret"
 LAUNCHER_NAME = "launch-claude-desktop.sh"
@@ -61,7 +61,7 @@ def _config_target(s: Services, desktop_config: Path | None) -> Path:
 
 
 def _windows_wsl_exe(s: Services) -> str:
-    wslpath = s.which("wslpath")
+    wslpath = find_tool(s, "wslpath")
     if wslpath is None:
         raise RegistrationError("wslpath not found; cannot convert the wsl.exe path")
     try:
@@ -71,7 +71,7 @@ def _windows_wsl_exe(s: Services) -> str:
     for drive in drives:
         exe = drive / "Windows" / "System32" / "wsl.exe"
         if exe.is_file():
-            out = s.run([os.path.abspath(wslpath), "-w", str(exe)], None).stdout.strip()
+            out = s.run([wslpath, "-w", str(exe)], None).stdout.strip()
             if PureWindowsPath(out).is_absolute():
                 return out
             raise RegistrationError("wslpath did not return an absolute Windows path")
@@ -90,7 +90,7 @@ def _check_script(path: Path, text: str) -> None:
     info = path.lstat()
     if (
         stat.S_ISLNK(info.st_mode)
-        or info.st_uid != os.geteuid()
+        or info.st_uid != euid()
         or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
         or path.read_text("utf-8") != text
     ):
@@ -105,7 +105,7 @@ def write_launcher(path: Path, text: str) -> Path | None:
     backup: Path | None = None
     if path.exists():
         before = path.stat()
-        if before.st_uid != os.geteuid():
+        if before.st_uid != euid():
             raise RegistrationError(f"{path.name} is owned by another user; not replacing it")
         if path.read_text("utf-8") == text and not before.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             return None

@@ -92,7 +92,12 @@ def _venv(root: Path) -> Path:
 
 def test_persistent_install_needs_a_venv_outside_the_uv_cache(tmp_path: Path) -> None:
     venv = _venv(tmp_path / "tools" / "mailferret")
-    kwargs = {"base_prefix": "/usr", "env": {}, "cache_dirs": [tmp_path / "cache"]}
+    kwargs = {
+        "base_prefix": "/usr",
+        "env": {},
+        "cache_dirs": [tmp_path / "cache"],
+        "platform": "linux",
+    }
     assert persistent_mailferret(prefix=str(venv), **kwargs) == venv / "bin" / "mailferret"
     assert persistent_mailferret(prefix="/usr", **kwargs) is None
 
@@ -101,7 +106,10 @@ def test_persistent_install_needs_a_venv_outside_the_uv_cache(tmp_path: Path) ->
 def test_uv_cache_layouts_are_not_persistent(tmp_path: Path, part: str) -> None:
     venv = _venv(tmp_path / part / "abc")
     assert (
-        persistent_mailferret(prefix=str(venv), base_prefix="/usr", env={}, cache_dirs=[]) is None
+        persistent_mailferret(
+            prefix=str(venv), base_prefix="/usr", env={}, cache_dirs=[], platform="linux"
+        )
+        is None
     )
 
 
@@ -112,6 +120,7 @@ def test_uv_cache_dir_override_is_not_persistent(tmp_path: Path) -> None:
         base_prefix="/usr",
         env={"UV_CACHE_DIR": str(tmp_path / "mycache")},
         cache_dirs=[],
+        platform="linux",
     )
     assert result is None
 
@@ -140,3 +149,28 @@ def test_data_dir_is_private_and_a_group_writable_one_is_refused(tmp_path: Path)
     with pytest.raises(RegistrationError):
         prepare_data_dir(shared)
     assert not any(shared.iterdir())
+
+
+def test_windows_looks_for_the_scripts_directory(tmp_path: Path) -> None:
+    exe = tmp_path / "venv" / "Scripts" / "mailferret.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    result = persistent_mailferret(
+        prefix=str(tmp_path / "venv"),
+        base_prefix=str(tmp_path / "base"),
+        env={},
+        cache_dirs=[],
+        platform="win32",
+    )
+    assert result == exe
+
+
+def test_windows_binaries_under_the_wsl_mount_are_not_found(tmp_path: Path) -> None:
+    from mailferret.registration.runtime import find_tool
+
+    inside = str(tmp_path / "mnt" / "c" / "claude.exe")
+    outside = str(tmp_path / "bin" / "claude")
+    wsl = services(tmp_path, which=lambda _n: inside)
+    assert find_tool(wsl, "claude") is None
+    assert find_tool(services(tmp_path, which=lambda _n: outside), "claude") == outside
+    assert find_tool(services(tmp_path, which=lambda _n: None), "claude") is None
