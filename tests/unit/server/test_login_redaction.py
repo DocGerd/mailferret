@@ -72,3 +72,19 @@ def test_login_redaction(
     for text in (shown, stderr.out, stderr.err, " ".join(seen.messages)):
         for form in (SECRET, QUOTED, blob):
             assert form not in text
+
+
+@pytest.mark.parametrize(
+    "form", [SECRET, QUOTED, sasl(LOGIN, SECRET)], ids=["raw", "quoted", "blob"]
+)
+def test_a_registered_form_is_replaced_in_a_record_that_is_not_a_login_line(
+    capfd: pytest.CaptureFixture[str], form: str
+) -> None:
+    mflog.register_secret(SECRET, LOGIN)
+    mflog.configure_logging(logging.DEBUG)
+    logger = mflog.get_logger("imap")
+    logger.debug("echoed value %s end", form)
+    logger.debug(f"echoed value {form} end")
+    stderr = capfd.readouterr().err
+    assert form not in stderr
+    assert stderr.count("echoed value *** end") == 2
