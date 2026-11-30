@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 import tempfile
 import tomllib
 from collections.abc import Mapping, MutableMapping
@@ -14,6 +16,8 @@ from pydantic import ValidationError
 
 from mailferret.config.paths import resolve_location
 from mailferret.config.schema import Config
+
+_TOML_POSITION = re.compile(r"line (\d+), column (\d+)")
 
 
 class ConfigError(Exception):
@@ -32,7 +36,11 @@ def parse(text: str) -> Config:
     try:
         config = Config.model_validate(tomllib.loads(text))
     except tomllib.TOMLDecodeError as exc:
-        message = f"config is not valid TOML: {exc}"
+        # The decoder's message can quote the offending character, so only the position is kept.
+        message = "config is not valid TOML"
+        position = _TOML_POSITION.search(str(exc))
+        if position:
+            message += f" (line {position[1]}, column {position[2]})"
     except ValidationError as exc:
         message = _describe(exc)
     else:
@@ -47,20 +55,42 @@ def parse(text: str) -> Config:
     raise ConfigError(message)
 
 
+def _read_text(path: Path) -> str | None:
+    """The file's text, or None when it does not exist. Only a regular file is opened for real.
+
+    O_NONBLOCK keeps the open of a FIFO from waiting for a writer; the type is checked on the
+    descriptor itself, so the check cannot race a swap of the path. A size cap belongs here.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        message = f"cannot read config: {type(exc).__name__}"
+    else:
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    message = "cannot read config: not a regular file"
+                else:
+                    data = handle.read()
+                    try:
+                        return data.decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        message = f"cannot read config: {type(exc).__name__}"
+        except OSError as exc:
+            message = f"cannot read config: {type(exc).__name__}"
+    # Raised outside the handlers so __context__ stays empty.
+    raise ConfigError(message)
+
+
 def load(
     flag: str | os.PathLike[str] | None = None, env: Mapping[str, str] | None = None
 ) -> Config:
     """A missing file, including one named by an override, means no accounts (A§7)."""
-    path = resolve_location(flag, env).path
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return Config()
-    except (OSError, UnicodeDecodeError) as exc:
-        message = f"cannot read config: {type(exc).__name__}"
-    else:
-        return parse(text)
-    raise ConfigError(message)
+    text = _read_text(resolve_location(flag, env).path)
+    return Config() if text is None else parse(text)
 
 
 def _merge(target: Any, data: Mapping[str, Any], full: Mapping[str, Any]) -> None:
@@ -93,13 +123,21 @@ def write(
 ) -> Path:
     """Atomic write with mode 0600, keeping the comments of an existing file."""
     path = resolve_location(flag, env).path
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     doc = tomlkit.document()
-    if path.exists():
-        try:
-            doc = tomlkit.parse(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            doc = tomlkit.document()
+    try:
+        existing = _read_text(path)
+        if existing is not None:
+            doc = tomlkit.parse(existing)
+    except ConfigError as exc:
+        message = f"{exc}; the file was left untouched"
+    except ValueError as exc:
+        message = f"cannot read config: {type(exc).__name__}; the file was left untouched"
+    else:
+        message = ""
+    # Raised outside the handlers so __context__ holds neither the file text nor its values.
+    if message:
+        raise ConfigError(message)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = {
         "schema_version": config.schema_version,
         **config.model_dump(mode="json", exclude_defaults=True),
