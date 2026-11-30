@@ -19,7 +19,15 @@ from mailferret.credentials import CredentialRejected
 from mailferret.imap import DeadlineExceeded, ReadOnlySession, SessionTimeout, TlsMode
 from mailferret.limits import Limits
 from mailferret.logging import clear_secrets, configure_logging, redact
-from tests.support.imap_fake import Close, Command, FakeImapServer, Stall, TlsMaterial
+from tests.support.imap_fake import (
+    Close,
+    Command,
+    FakeImapServer,
+    Part,
+    ReadLine,
+    Stall,
+    TlsMaterial,
+)
 from tests.unit.auth.conftest import (
     BASE,
     EXAMINE,
@@ -367,16 +375,17 @@ def _leaks_nowhere(
         server.on("EXAMINE", EXAMINE)
         rig = Rig(server, tls, Path(data) / "data")
         rig.store(secret)
-        if outcome == "rejected":
-            server.on("LOGIN", ["{tag} NO [AUTHENTICATIONFAILED] server-detail\r\n"])
-            server.on("AUTHENTICATE", ["{tag} NO [AUTHENTICATIONFAILED] server-detail\r\n"])
-        elif outcome == "dropped":
-            server.on("LOGIN", [Close()])
-            server.on("AUTHENTICATE", [Close()])
+        replies: dict[str, Part] = {
+            "rejected": "{tag} NO [AUTHENTICATIONFAILED] server-detail\r\n",
+            "dropped": Close(),
+            "timeout": Stall(),
+            "deadline": Stall(),
+        }
         limits = None
+        if outcome in replies:
+            server.on("LOGIN", [replies[outcome]])
+            server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), replies[outcome]])
         if outcome in {"timeout", "deadline"}:
-            server.on("LOGIN", [Stall()])
-            server.on("AUTHENTICATE", [Stall()])
             limits = (
                 Limits(imap_read_seconds=1)
                 if outcome == "timeout"
