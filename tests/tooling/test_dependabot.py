@@ -29,10 +29,15 @@ class DependabotTest(unittest.TestCase):
         )
 
     def test_every_directory_holds_what_its_ecosystem_reads(self) -> None:
-        compose = REPO / "tests" / "integration" / "docker-compose.yml"
-        self.assertTrue(compose.is_file())
-        self.assertTrue((REPO / "uv.lock").is_file())
-        self.assertTrue((REPO / ".github" / "workflows" / "ci.yml").is_file())
+        reads = {
+            "uv": "uv.lock",
+            "github-actions": ".github/workflows/ci.yml",
+            "docker-compose": "docker-compose.yml",
+        }
+        found = updates()
+        self.assertEqual(set(found), set(reads))
+        for ecosystem, directory in found.items():
+            self.assertTrue((REPO / directory.lstrip("/") / reads[ecosystem]).is_file(), ecosystem)
 
     def test_every_ecosystem_is_scheduled(self) -> None:
         self.assertEqual(len(re.findall(r"^    schedule:\n      interval: weekly$", TEXT, re.M)), 3)
