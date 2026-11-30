@@ -1,5 +1,8 @@
+import os
 import stat
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -180,7 +183,7 @@ def test_write_leaves_the_example_config_unchanged(tmp_path: Path) -> None:
 def test_write_keeps_inline_table_comment_when_it_changes(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(A7_EXAMPLE)
-    changed = A7_EXAMPLE.replace("--pinentry-mode=error", "--batch")
+    changed = A7_EXAMPLE.replace("--pinentry-mode=error", "--quiet")
     write(parse(changed), path)
     assert path.read_text() == changed
     assert "# allowlisted names only" in path.read_text()
@@ -239,3 +242,113 @@ def test_data_dir_lives_with_the_config_paths(
     monkeypatch.setattr(paths, "user_data_dir", lambda *a, **k: str(tmp_path / "d"))
     assert default_data_dir() == tmp_path / "d"
     assert default_data_dir.__module__ == "mailferret.config.paths"
+
+
+CANARY = "hunter2-canary"
+NOT_REGULAR = "not a regular file"
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX special files")
+
+
+def _within(seconds: float, call: Callable[[], object], fifo: Path) -> list[BaseException | None]:
+    """Run `call` in a thread; a read that blocks on the FIFO is released afterwards."""
+    outcome: list[BaseException | None] = []
+
+    def run() -> None:
+        try:
+            call()
+        except BaseException as exc:
+            outcome.append(exc)
+        else:
+            outcome.append(None)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        os.close(os.open(fifo, os.O_RDWR))
+        thread.join(seconds)
+        pytest.fail("reading a FIFO blocked")
+    return outcome
+
+
+@posix_only
+def test_load_does_not_block_on_a_fifo(tmp_path: Path) -> None:
+    fifo = tmp_path / "config.toml"
+    os.mkfifo(fifo)
+    (error,) = _within(5, lambda: load(fifo), fifo)
+    assert isinstance(error, ConfigError)
+    assert NOT_REGULAR in str(error)
+
+
+@posix_only
+def test_write_does_not_block_on_a_fifo(tmp_path: Path) -> None:
+    fifo = tmp_path / "config.toml"
+    os.mkfifo(fifo)
+    (error,) = _within(5, lambda: write(parse(ACCOUNT), fifo), fifo)
+    assert isinstance(error, ConfigError)
+    assert NOT_REGULAR in str(error)
+    assert "left untouched" in str(error)
+    assert stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@posix_only
+def test_load_follows_a_symlink_to_a_regular_file(tmp_path: Path) -> None:
+    target = tmp_path / "real.toml"
+    target.write_text(ACCOUNT)
+    link = tmp_path / "config.toml"
+    link.symlink_to(target)
+    assert "work" in load(link).accounts
+
+
+@pytest.mark.parametrize("operation", ["load", "write"])
+def test_a_directory_is_not_a_config_file(tmp_path: Path, operation: str) -> None:
+    path = tmp_path / "config.toml"
+    path.mkdir()
+    with pytest.raises(ConfigError, match="cannot read config"):
+        load(path) if operation == "load" else write(parse(ACCOUNT), path)
+    assert path.is_dir()
+
+
+def test_write_refuses_to_replace_a_file_that_does_not_parse(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    broken = f'# my notes\n[accounts.work\nlogin = "{CANARY}"\n'
+    path.write_text(broken)
+    with pytest.raises(ConfigError, match="left untouched") as info:
+        write(parse(ACCOUNT), path)
+    assert path.read_text() == broken
+    assert CANARY not in str(info.value)
+    assert info.value.__context__ is None
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_write_refuses_to_replace_a_file_that_is_not_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"# \xff\xfe\n")
+    with pytest.raises(ConfigError, match="left untouched"):
+        write(parse(ACCOUNT), path)
+    assert path.read_bytes() == b"# \xff\xfe\n"
+
+
+def test_load_reports_a_file_that_is_not_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"\xff\xfe")
+    with pytest.raises(ConfigError, match="UnicodeDecodeError"):
+        load(path)
+
+
+@pytest.mark.parametrize(
+    "text", [f'key = "{CANARY}\x01"\n', f"{CANARY} = = 1\n", f"a = {CANARY}\n"]
+)
+def test_invalid_toml_never_echoes_file_text(text: str) -> None:
+    with pytest.raises(ConfigError, match="config is not valid TOML") as info:
+        parse(text)
+    message = str(info.value)
+    assert CANARY not in message
+    assert "x01" not in message
+    assert "Illegal" not in message
+    assert info.value.__context__ is None
+
+
+def test_invalid_toml_reports_the_position() -> None:
+    with pytest.raises(ConfigError, match=r"\(line 2, column \d+\)"):
+        parse("a = 1\nb = = 2\n")

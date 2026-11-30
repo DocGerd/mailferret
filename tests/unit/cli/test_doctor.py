@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import shlex
 import sys
 import threading
@@ -233,8 +232,7 @@ def test_a_relative_credential_executable_fails(env: Env, server: FakeImapServer
     )
     result = run(env)
     assert result.exit_code != 0
-    assert "not an absolute path" in result.output
-    assert ("`pass` recipe applies" in result.output) == (os.name == "posix")
+    assert "must be an absolute path" in result.output
 
 
 def test_gpg_options_outside_the_allowlist_fail_without_echoing_them(

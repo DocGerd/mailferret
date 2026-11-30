@@ -226,3 +226,89 @@ def test_toml_values_are_not_coerced(text: str) -> None:
 def test_empty_strings_rejected(text: str) -> None:
     with pytest.raises(ConfigError):
         parse(text)
+
+
+def _account(**fields: str) -> str:
+    body = {
+        "host": '"imap.example.com"',
+        "tls": '"implicit"',
+        "login": '"user@example.com"',
+        **fields,
+    }
+    return "[accounts.work]\n" + "".join(f"{key} = {value}\n" for key, value in body.items())
+
+
+def _command_account(command: str) -> str:
+    return (
+        _account(credential_backend='"command"') + "[accounts.work.credential_command]\n" + command
+    )
+
+
+CONTROL = ["\\r", "\\n", "\\u0000", "\\u001f", "\\u007f", "\\u0085"]
+
+
+@pytest.mark.parametrize("char", CONTROL)
+@pytest.mark.parametrize("key", ["login", "host", "ca_file"])
+def test_account_text_with_control_character_rejected(key: str, char: str) -> None:
+    with pytest.raises(ConfigError, match="control characters") as info:
+        parse(_account(**{key: f'"a{char}b"'}))
+    assert "a" + char not in str(info.value)
+
+
+@pytest.mark.parametrize("char", CONTROL)
+def test_preset_host_with_control_character_rejected(char: str) -> None:
+    with pytest.raises(ConfigError, match="control characters"):
+        parse(f'[presets.mine]\nhost = "a{char}b"\n')
+
+
+def test_empty_ca_file_rejected() -> None:
+    with pytest.raises(ConfigError):
+        parse(_account(ca_file='""'))
+
+
+@pytest.mark.parametrize("key", ["get", "set"])
+@pytest.mark.parametrize("argv", ["pass", "./pass", "bin/pass", "~/bin/pass", "C:pass"])
+def test_relative_credential_command_rejected(key: str, argv: str) -> None:
+    command = '["/usr/bin/pass", "show"]'
+    other = "set" if key == "get" else "get"
+    text = _command_account(f'{other} = {command}\n{key} = ["{argv}", "show", "hunter2-arg"]\n')
+    with pytest.raises(ConfigError, match="absolute") as info:
+        parse(text)
+    assert argv not in str(info.value)
+    assert "hunter2-arg" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "argv", ["/usr/bin/pass", "C:\\\\tools\\\\pass.exe", "\\\\\\\\host\\\\share\\\\p"]
+)
+def test_absolute_credential_command_accepted(argv: str) -> None:
+    text = _command_account(f'get = ["{argv}", "show"]\nset = ["{argv}", "insert"]\n')
+    assert parse(text).accounts["work"].credential_command is not None
+
+
+@pytest.mark.parametrize("name", ["Work", "-a", "a" * 33, "a b", ""])
+def test_account_preset_must_be_a_preset_name(name: str) -> None:
+    with pytest.raises(ConfigError):
+        parse(_account(preset=f'"{name}"'))
+
+
+def test_account_preset_name_accepted() -> None:
+    assert parse(_account(preset='"hetzner"')).accounts["work"].preset == "hetzner"
+
+
+@pytest.mark.parametrize("opts", ["--homedir=/tmp/x", "--pinentry-mode=error --output=/x", "-v"])
+def test_gpg_opts_outside_allowlist_rejected_without_echo(opts: str) -> None:
+    text = _command_account(
+        f'get = ["/usr/bin/pass", "show"]\nenv = {{ PASSWORD_STORE_GPG_OPTS = "{opts}" }}\n'
+    )
+    with pytest.raises(ConfigError, match="outside the allowlist") as info:
+        parse(text)
+    assert opts not in str(info.value)
+
+
+def test_gpg_opts_empty_and_allowed_accepted() -> None:
+    for opts in ("", "--quiet --no-tty"):
+        text = _command_account(
+            f'get = ["/usr/bin/pass", "show"]\nenv = {{ PASSWORD_STORE_GPG_OPTS = "{opts}" }}\n'
+        )
+        assert parse(text).accounts["work"].credential_command is not None
