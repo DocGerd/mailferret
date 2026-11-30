@@ -127,6 +127,30 @@ class ChainerBackend:
         self.backends = list(backends)
 
 
+def _named(module: str, name: str, *bases: type) -> object:
+    cls = type(name, bases, {})
+    cls.__module__ = module
+    return cls()
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        _named("vendor.stores", "PlaintextKeyring"),
+        _named("vendor.stores", "UnencryptedPLAINTEXTFile"),
+        _named("vendor.stores", "Wrapper", type("PlaintextBase", (), {})),
+    ],
+)
+def test_the_plaintext_name_rule_refuses_outside_keyrings_modules(backend: object) -> None:
+    verdict = classify(backend)
+    assert (verdict.usable, verdict.reason) == (False, "plaintext")
+
+
+def test_the_keyrings_module_rule_refuses_a_name_without_plaintext_in_it() -> None:
+    verdict = classify(_named("keyrings.alt.file", "EncryptedKeyring"))
+    assert (verdict.usable, verdict.reason) == (False, "plaintext")
+
+
 @pytest.mark.parametrize(
     ("backend", "reason"),
     [
