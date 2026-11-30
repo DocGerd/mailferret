@@ -304,9 +304,11 @@ def test_load_follows_a_symlink_to_a_regular_file(tmp_path: Path) -> None:
 def test_a_directory_is_not_a_config_file(tmp_path: Path, operation: str) -> None:
     path = tmp_path / "config.toml"
     path.mkdir()
-    with pytest.raises(ConfigError, match="cannot read config"):
+    with pytest.raises(ConfigError, match="cannot read config") as info:
         load(path) if operation == "load" else write(parse(ACCOUNT), path)
     assert path.is_dir()
+    if sys.platform != "win32":
+        assert NOT_REGULAR in str(info.value)
 
 
 def test_write_refuses_to_replace_a_file_that_does_not_parse(tmp_path: Path) -> None:
@@ -352,3 +354,21 @@ def test_invalid_toml_never_echoes_file_text(text: str) -> None:
 def test_invalid_toml_reports_the_position() -> None:
     with pytest.raises(ConfigError, match=r"\(line 2, column \d+\)"):
         parse("a = 1\nb = = 2\n")
+
+
+def test_crlf_files_round_trip_without_doubled_carriage_returns(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(ACCOUNT.replace("\n", "\r\n").encode())
+    assert load(path) == parse(ACCOUNT)
+    write(parse(ACCOUNT), path)
+    assert b"\r\r" not in path.read_bytes()
+
+
+def test_write_refuses_a_file_with_duplicate_keys(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    text = f'a = "{CANARY}"\na = 2\n'
+    path.write_text(text)
+    with pytest.raises(ConfigError, match="left untouched") as info:
+        write(parse(ACCOUNT), path)
+    assert CANARY not in str(info.value)
+    assert path.read_text() == text

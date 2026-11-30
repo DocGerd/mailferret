@@ -70,15 +70,18 @@ def _read_text(path: Path) -> str | None:
         message = f"cannot read config: {type(exc).__name__}"
     else:
         try:
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    message = "cannot read config: not a regular file"
-                else:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                message = "cannot read config: not a regular file"
+            else:
+                with os.fdopen(fd, "rb") as handle:
                     data = handle.read()
-                    try:
-                        return data.decode("utf-8")
-                    except UnicodeDecodeError as exc:
-                        message = f"cannot read config: {type(exc).__name__}"
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    message = f"cannot read config: {type(exc).__name__}"
+                else:
+                    return text.replace("\r\n", "\n").replace("\r", "\n")
         except OSError as exc:
             message = f"cannot read config: {type(exc).__name__}"
     # Raised outside the handlers so __context__ stays empty.
