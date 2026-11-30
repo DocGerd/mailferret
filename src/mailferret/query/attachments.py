@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Final
 
 from mailferret.content.extractors import DEFAULT_EXTRACTORS, Extractor, extract_text
 from mailferret.content.mime import (
@@ -34,7 +34,7 @@ from mailferret.limits import Limits
 from mailferret.query.attachment_meta import AttachmentMeta, attachment_meta
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
-from mailferret.query.fetch import batch_size, fetch_batched
+from mailferret.query.fetch import batch_size, fetch_batched, fetch_literal
 from mailferret.query.folders import OpenFolder, open_message_folder
 from mailferret.query.message_text import Notes
 
@@ -137,12 +137,12 @@ def _fetch_part(
         return None
     ranged = f"BODY.PEEK[{section}]<0.{cap}>"
     got = fetch_batched(session, [uid], [ranged], LiteralItem.ATTACHMENT, limits)
-    data = _literal(got.data.get(uid, {}), f"BODY[{section}]<0>".encode())
+    data = fetch_literal(got.data.get(uid, {}), f"BODY[{section}]<0>".encode())
     if data is None and uid in got.failed and part.size is not None and part.size <= cap:
         got = fetch_batched(
             session, [uid], [f"BODY.PEEK[{section}]"], LiteralItem.ATTACHMENT, limits
         )
-        data = _literal(got.data.get(uid, {}), f"BODY[{section}]".encode())
+        data = fetch_literal(got.data.get(uid, {}), f"BODY[{section}]".encode())
     if data is None:
         notes.add(Note("unreadable", part=section))
         return None
@@ -150,13 +150,6 @@ def _fetch_part(
         notes.add(Note("limit_exceeded", "L-08", part=section))
         return None
     return data
-
-
-def _literal(fields: dict[bytes, Any], key: bytes) -> bytes | None:
-    for name, value in fields.items():
-        if isinstance(name, bytes) and name.upper() == key and isinstance(value, bytes):
-            return value
-    return None
 
 
 def _text(

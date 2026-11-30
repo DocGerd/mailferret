@@ -31,7 +31,7 @@ from mailferret.limits import Limits
 from mailferret.query.attachment_meta import AttachmentMeta, attachment_meta
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
-from mailferret.query.fetch import batch_size, fetch_batched
+from mailferret.query.fetch import batch_size, fetch_batched, fetch_literal
 from mailferret.query.folders import OpenFolder, open_message_folder
 from mailferret.query.guarded import guarded_resolve_alias
 from mailferret.query.message_text import (
@@ -186,17 +186,10 @@ def _summary(session: ReadOnlySession, uid: int, limits: Limits) -> _Summary:
     fields = got.data.get(uid)
     if fields is None:
         raise QueryError("not_found")
-    header = _literal(fields, _HEADER_KEY)
+    header = fetch_literal(fields, _HEADER_KEY)
     if header is None:
         raise QueryError("server_error")
     return _Summary(fields, header, fields.get(b"BODYSTRUCTURE") if structured else None)
-
-
-def _literal(fields: dict[bytes, Any], key: bytes) -> bytes | None:
-    for name, value in fields.items():
-        if isinstance(name, bytes) and name.upper() == key and isinstance(value, bytes):
-            return value
-    return None
 
 
 def _from_structure(
@@ -227,7 +220,7 @@ def _from_structure(
     got = fetch_batched(
         session, [uid], [f"BODY.PEEK[{part.section}]<0.{end}>"], LiteralItem.PART, limits
     )
-    data = _literal(got.data.get(uid, {}), f"{key}<0>".encode())
+    data = fetch_literal(got.data.get(uid, {}), f"{key}<0>".encode())
     partial = data is not None and len(data) >= end
     if data is None and uid in got.failed and part.size is not None and part.size <= end:
         # A server that answers a range in a form imapclient cannot read: the part is small
@@ -235,7 +228,7 @@ def _from_structure(
         got = fetch_batched(
             session, [uid], [f"BODY.PEEK[{part.section}]"], LiteralItem.PART, limits
         )
-        data = _literal(got.data.get(uid, {}), key.encode())
+        data = fetch_literal(got.data.get(uid, {}), key.encode())
     if data is None:
         notes.add(Note("unreadable", part=part.section))
         return body
@@ -266,7 +259,7 @@ def _from_whole(
         notes.add(Note("limit_exceeded", "L-26"))
         return body
     got = fetch_batched(session, [uid], ["BODY.PEEK[]"], LiteralItem.MESSAGE, limits)
-    raw = _literal(got.data.get(uid, {}), _FULL_KEY)
+    raw = fetch_literal(got.data.get(uid, {}), _FULL_KEY)
     if raw is None:
         notes.add(Note("unreadable"))
         return body

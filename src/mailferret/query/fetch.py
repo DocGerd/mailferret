@@ -34,6 +34,14 @@ class FetchResult:
     skipped: list[int] = field(default_factory=list)
 
 
+def fetch_literal(fields: dict[bytes, Any], key: bytes) -> bytes | None:
+    """The literal of a fetch item, named case-insensitively; ``None`` when absent or not one."""
+    for name, value in fields.items():
+        if isinstance(name, bytes) and name.upper() == key and isinstance(value, bytes):
+            return value
+    return None
+
+
 def batch_size(limits: Limits, item: LiteralItem | None) -> int:
     """UIDs per FETCH; 0 when not even one message fits under `L-26` (a `limit_exceeded` note)."""
     return max(0, min(limits.fetch_batch_size, max_messages(limits, item)))
