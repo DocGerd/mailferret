@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
+from mailferret.content.invisible import strip_format
 from mailferret.imap import CommandRejected, ReadOnlySession
-from mailferret.limits import Limits
+from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import QueryError
 from mailferret.query.windows import MAX_UID
@@ -20,9 +22,23 @@ _SPECIAL_USE: Final = frozenset(
 _UNSELECTABLE: Final = frozenset({"\\noselect", "\\nonexistent"})
 
 
+def display_name(name: str) -> tuple[str, bool]:
+    """The name without ``Cf`` controls, and whether any went: the form shown and addressed by.
+
+    The server's own spelling is used only to talk to the server; everything the model reads or
+    sends back is this form (A§2.4).
+    """
+    return strip_format(name)
+
+
 @dataclass(frozen=True, slots=True)
 class Folder:
-    """``name`` is mail-derived (untrusted); counts are ``None`` when not asked or unreadable."""
+    """``name`` is the display form (untrusted); counts are ``None`` when not asked or unreadable.
+
+    ``selectable`` is false when the folder cannot be opened by that name: the server says so, the
+    name has a control character, it is empty once cleaned, it is over `L-41` (then ``name`` is
+    cut and ``cut`` set) or another folder has the same cleaned form.
+    """
 
     name: str
     delimiter: str | None
@@ -30,6 +46,8 @@ class Folder:
     special_use: str | None
     total: int | None = None
     unseen: int | None = None
+    stripped: bool = False
+    cut: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +64,15 @@ class OpenFolder:
     uidvalidity: int
     uidnext: int
     exists: int
+
+    @property
+    def display(self) -> str:
+        """``name`` as shown and as a ref carries it: no ``Cf`` controls."""
+        return display_name(self.name)[0]
+
+    @property
+    def stripped(self) -> bool:
+        return display_name(self.name)[1]
 
 
 def _flag(raw: object) -> str:
@@ -70,6 +97,30 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= MAX_UID else None
 
 
+def _ambiguous(entries: list[tuple[frozenset[str], str | None, str]]) -> frozenset[str]:
+    """Cleaned forms that more than one openable folder has: none of them may be opened."""
+    seen = Counter(display_name(name)[0] for flags, _, name in entries if not flags & _UNSELECTABLE)
+    return frozenset(form for form, count in seen.items() if count > 1)
+
+
+def _distinct(
+    entries: list[tuple[frozenset[str], str | None, str]],
+) -> list[tuple[frozenset[str], str | None, str]]:
+    """One entry per server-side name, so a repeated LIST line is not an ambiguity."""
+    found: dict[str, tuple[frozenset[str], str | None, str]] = {}
+    for entry in entries:
+        found.setdefault(entry[2], entry)
+    return list(found.values())
+
+
+def _cut_name(name: str) -> tuple[str, bool]:
+    """``name`` cut to `L-41` bytes at a character boundary."""
+    raw = name.encode("utf-8", "replace")
+    if len(raw) <= MAX_FOLDER_NAME_BYTES:
+        return name, False
+    return raw[:MAX_FOLDER_NAME_BYTES].decode("utf-8", "ignore"), True
+
+
 def list_folders(
     session: ReadOnlySession,
     limits: Limits | None = None,
@@ -79,22 +130,29 @@ def list_folders(
 ) -> FolderList:
     """At most `L-21` folders; ``truncated`` if more exist or the counts were cut short.
 
-    A name with a control character is listed but never sent back to the server.
+    Names are the display form (no ``Cf`` controls). A name with a control character, one over
+    `L-41`, one empty once cleaned and one that shares its cleaned form with another folder is
+    listed but not selectable, and is never sent back to the server.
     """
     limits = limits or Limits()
-    entries = _entries(session.list_folders())
+    entries = _distinct(_entries(session.list_folders()))
+    ambiguous = _ambiguous(entries)
     truncated = len(entries) > limits.max_folders
     folders: list[Folder] = []
     for flags, delimiter, name in entries[: limits.max_folders]:
-        selectable = not flags & _UNSELECTABLE
+        shown, stripped = display_name(name)
+        shown, cut = _cut_name(shown)
+        control = bool(_CONTROL.search(name))
+        server_ok = not flags & _UNSELECTABLE
+        openable = server_ok and not (control or cut or not shown or shown in ambiguous)
         use = next(iter(sorted(flags & _SPECIAL_USE)), None)
         total = unseen = None
-        if counts and selectable and not _CONTROL.search(name):
+        if counts and server_ok and not (control or cut):
             if deadline is not None and deadline.near():
                 truncated = True
             else:
                 total, unseen = _status(session, name)
-        folders.append(Folder(name, delimiter, selectable, use, total, unseen))
+        folders.append(Folder(shown, delimiter, openable, use, total, unseen, stripped, cut))
     return FolderList(tuple(folders), truncated)
 
 
@@ -109,19 +167,26 @@ def _status(session: ReadOnlySession, name: str) -> tuple[int | None, int | None
 
 
 def resolve_folder(session: ReadOnlySession, name: str, limits: Limits | None = None) -> str:
-    """``name`` as LIST knows it, or ``QueryError("not_found")``; nothing else reaches EXAMINE.
+    """``name`` (a display form) as LIST knows it, or ``QueryError("not_found")``.
 
-    Exact match over every LIST entry (`L-21` caps what ``list_folders`` shows, not what can be
-    opened), except that ``INBOX`` is case-insensitive (RFC 3501).
+    Nothing else reaches EXAMINE. Exact match over every LIST entry (`L-21` caps what
+    ``list_folders`` shows, not what can be opened) on the cleaned form, except that ``INBOX`` is
+    case-insensitive (RFC 3501). A name with a control character, one over `L-41` and one that
+    two folders share once cleaned are not found.
     """
-    limits = limits or Limits()
     if not isinstance(name, str) or not name or _CONTROL.search(name):
         raise QueryError("not_found")
+    if len(name.encode("utf-8", "replace")) > MAX_FOLDER_NAME_BYTES:
+        raise QueryError("not_found")
     wanted = "INBOX" if name.upper() == "INBOX" else name
-    for flags, _, listed in _entries(session.list_folders()):
-        if listed == wanted and not flags & _UNSELECTABLE:
-            return listed
-    raise QueryError("not_found")
+    found = {
+        listed
+        for flags, _, listed in _entries(session.list_folders())
+        if not flags & _UNSELECTABLE and display_name(listed)[0] == wanted
+    }
+    if len(found) != 1:
+        raise QueryError("not_found")
+    return found.pop()
 
 
 def open_folder(session: ReadOnlySession, name: str, limits: Limits | None = None) -> OpenFolder:

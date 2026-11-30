@@ -20,6 +20,7 @@ from mailferret.query import (
     FolderList,
     MessageResult,
     Note,
+    OpenFolder,
     SearchPage,
     ThreadResult,
 )
@@ -59,8 +60,23 @@ def one_of(allowed: frozenset[str], value: str | None) -> str | None:
     return value.lower() if value is not None and value.lower() in allowed else None
 
 
-def _ref(account: str, folder: str, uidvalidity: int, uid: int) -> str:
-    return encode_ref(MessageRef(account, folder, uidvalidity, uid))
+def _ref(account: str, folder: OpenFolder, uidvalidity: int, uid: int) -> str:
+    """The ref carries the display form of the folder: it is what ``resolve_folder`` accepts."""
+    return encode_ref(MessageRef(account, folder.display, uidvalidity, uid))
+
+
+def folder_name(display: str, *, stripped: bool = False, cut: bool = False) -> Untrusted:
+    """A folder name block; a removed control character or an `L-41` cut is noted on it."""
+    found: list[ResultNote] = []
+    if stripped:
+        found.append(ResultNote(kind="format_stripped"))
+    if cut:
+        found.append(ResultNote(kind="limit_exceeded", limit="L-41"))
+    return Untrusted(kind="folder_name", text=display, truncated=cut, notes=found)
+
+
+def _open_name(folder: OpenFolder) -> Untrusted:
+    return folder_name(folder.display, stripped=folder.stripped)
 
 
 class AccountInfo(BaseModel):
@@ -97,7 +113,7 @@ class FolderListing(ToolResult):
 def folder_listing(account: str, result: FolderList) -> FolderListing:
     folders = [
         FolderInfo(
-            name=Untrusted(kind="folder_name", text=f.name),
+            name=folder_name(f.name, stripped=f.stripped, cut=f.cut),
             selectable=f.selectable,
             special_use=one_of(_SPECIAL_USE, f.special_use),
             total=f.total,
@@ -135,7 +151,7 @@ def search_result(account: str, page: SearchPage) -> SearchResult:
     info = page.folder
     hits = [
         HitInfo(
-            message_ref=_ref(account, info.name, info.uidvalidity, h.uid),
+            message_ref=_ref(account, info, info.uidvalidity, h.uid),
             uid=h.uid,
             readable=h.readable,
             flags=system_flags(h.flags),
@@ -150,7 +166,7 @@ def search_result(account: str, page: SearchPage) -> SearchResult:
     ]
     return SearchResult(
         account=account,
-        folder=Untrusted(kind="folder_name", text=info.name),
+        folder=_open_name(info),
         hits=hits,
         next_cursor=page.next_cursor,
         considered=page.considered,
@@ -210,8 +226,8 @@ def message_out(account: str, result: MessageResult) -> MessageOut:
         body.truncated = result.truncated
     return MessageOut(
         account=account,
-        message_ref=_ref(account, info.name, info.uidvalidity, result.uid),
-        folder=Untrusted(kind="folder_name", text=info.name),
+        message_ref=_ref(account, info, info.uidvalidity, result.uid),
+        folder=_open_name(info),
         uid=result.uid,
         flags=system_flags(result.flags),
         date=result.internal_date,
@@ -264,7 +280,7 @@ def thread_out(account: str, result: ThreadResult) -> ThreadOut:
     info = result.folder
     members = [
         ThreadMemberInfo(
-            message_ref=_ref(account, info.name, info.uidvalidity, m.uid),
+            message_ref=_ref(account, info, info.uidvalidity, m.uid),
             uid=m.uid,
             readable=m.readable,
             parent_uid=m.parent_uid,
@@ -282,7 +298,7 @@ def thread_out(account: str, result: ThreadResult) -> ThreadOut:
     ]
     return ThreadOut(
         account=account,
-        folder=Untrusted(kind="folder_name", text=info.name),
+        folder=_open_name(info),
         uid=result.uid,
         messages=members,
         candidates=result.candidates,
@@ -303,7 +319,7 @@ def attachment_listing(account: str, result: AttachmentList) -> AttachmentListin
     info = result.folder
     return AttachmentListing(
         account=account,
-        message_ref=_ref(account, info.name, info.uidvalidity, result.uid),
+        message_ref=_ref(account, info, info.uidvalidity, result.uid),
         attachments=[attachment_info(a) for a in result.items],
         total=result.total,
         truncated=result.truncated,
@@ -325,7 +341,7 @@ def attachment_text_out(account: str, result: AttachmentText) -> AttachmentTextO
         text.truncated = result.truncated
     return AttachmentTextOut(
         account=account,
-        message_ref=_ref(account, info.name, info.uidvalidity, result.uid),
+        message_ref=_ref(account, info, info.uidvalidity, result.uid),
         attachment=attachment_info(result.attachment),
         text=text,
         truncated=result.truncated,
