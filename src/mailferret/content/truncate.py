@@ -47,24 +47,3 @@ def truncate_text_bytes(text: str, max_bytes: int) -> Truncated:
     if not truncated:
         return Truncated(text, False)
     return Truncated(kept.decode("utf-8", errors="ignore"), True)
-
-
-def drop_incomplete_utf8_tail(data: bytes) -> bytes:
-    """Drop a trailing UTF-8 sequence cut short, as left by a partial fetch."""
-    size = len(data)
-    for back in range(1, min(_MAX_SEQUENCE, size) + 1):
-        byte = data[size - back]
-        if byte & _CONTINUATION_MASK == _CONTINUATION:
-            continue
-        return data[: size - back] if _sequence_length(byte) > back else data
-    return data
-
-
-def _sequence_length(lead: int) -> int:
-    if 0xC2 <= lead < 0xE0:
-        return 2
-    if 0xE0 <= lead < 0xF0:
-        return 3
-    if 0xF0 <= lead < 0xF5:
-        return 4
-    return 1
