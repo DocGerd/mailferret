@@ -214,15 +214,41 @@ def test_skill_frontmatter_is_model_and_user_invocable() -> None:
     assert isinstance(fields["description"], str) and fields["description"]
 
 
-def test_skill_pre_approves_exact_strings_that_the_body_shows_verbatim() -> None:
+def expected_allowed_tools() -> list[str]:
+    args = launch_args()
+    python_range = args[args.index("--python") + 1]
+    shown = " ".join(f'"{a}"' if a == python_range else a for a in args[:-2])
+    return [
+        "Bash(command -v uvx)",
+        "PowerShell(Get-Command uvx)",
+        f"Bash(uvx {shown} mailferret --version)",
+        f"Bash(uvx {shown} mailferret doctor)",
+    ]
+
+
+def allowed_tools_errors(allowed: list[str], body: str) -> list[str]:
+    errors = []
+    if allowed != expected_allowed_tools():
+        errors.append(f"allowed-tools {allowed} != {expected_allowed_tools()}")
+    for entry in allowed:
+        match = re.fullmatch(r"(Bash|PowerShell)\((.+)\)", entry)
+        if "*" in entry or not match or match[2] not in body:
+            errors.append(f"not an exact string shown in the body: {entry}")
+    return errors
+
+
+def test_skill_pre_approves_exactly_the_four_strings_that_the_body_shows_verbatim() -> None:
+    fields, body = skill()
+    assert allowed_tools_errors(entries(fields["allowed-tools"]), body) == []
+
+
+def test_allowed_tools_check_fails_on_an_extra_entry_even_when_its_text_is_in_the_body() -> None:
     fields, body = skill()
     allowed = entries(fields["allowed-tools"])
-    assert allowed
-    for entry in allowed:
-        assert "*" not in entry, entry
-        match = re.fullmatch(r"(Bash|PowerShell)\((.+)\)", entry)
-        assert match, entry
-        assert match[2] in body, entry
+    for extra in ("Bash(claude mcp remove mailferret)", "Bash(mailferret auth set)"):
+        assert allowed_tools_errors([*allowed, extra], body + extra[len("Bash(") : -1])
+    assert allowed_tools_errors(allowed[:-1], body)
+    assert allowed_tools_errors([*allowed[:-1], allowed[-1].replace("doctor", "*")], body)
 
 
 def test_skill_pins_equal_the_plugin_version_and_the_launch_is_the_mcp_json_launch() -> None:
