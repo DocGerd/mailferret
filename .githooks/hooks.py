@@ -10,12 +10,12 @@ Honours the optional untracked .git/info/pii-patterns via scripts/pii_check.py.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 FULL = ["tests/unit"]
-NOT_PACKAGE_TESTS = {"conftest.py", "support.py"}
 
 
 def targets(paths: list[str], unit: Path) -> list[str] | None:
@@ -26,13 +26,14 @@ def targets(paths: list[str], unit: Path) -> list[str] | None:
     for path in paths:
         parts = path.split("/")
         if (parts[0] == "docs" and path != "docs/ARCHITECTURE.md") or (
-            len(parts) == 1 and (path.endswith(".md") or path == "LICENSE")
+            len(parts) == 1 and path.endswith(".md") and path != "README.md"
         ):
             continue
-        in_package = len(parts) > 3 and parts[:2] in (["src", "mailferret"], ["tests", "unit"])
-        if not in_package or not (unit / parts[2]).is_dir():
-            return FULL
-        if parts[0] == "tests" and parts[-1] in NOT_PACKAGE_TESTS:
+        owned = len(parts) > 3 and (
+            parts[:2] == ["src", "mailferret"]
+            or (parts[:2] == ["tests", "unit"] and re.fullmatch(r"test_.*\.py", parts[-1]))
+        )
+        if not owned or not (unit / parts[2]).is_dir():
             return FULL
         packages.add(parts[2])
     return [f"tests/unit/{name}" for name in sorted(packages)] or None
