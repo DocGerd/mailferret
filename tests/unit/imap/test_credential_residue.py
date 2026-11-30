@@ -6,14 +6,17 @@ import base64
 import io
 import socket
 import ssl
+import traceback
 from collections import deque
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from mailferret.imap import CommandCaps, LimitBreach, ReadOnlyViolation
 from mailferret.imap.errors import SessionError
-from tests.support.imap_fake import FakeImapServer
+from mailferret.limits import KIB
+from tests.support.imap_fake import FakeImapServer, Literal
 from tests.unit.imap.conftest import Opener
 
 OK = "{tag} OK done\r\n"
@@ -96,3 +99,52 @@ def test_a_rejected_login_leaves_no_secret_either(server: FakeImapServer, opener
     with pytest.raises(SessionError):
         session.login(USER, PASSWORD)
     _assert_clean(session._imap)
+
+
+_LIBRARY_FILES = ("imaplib.py", "imapclient", "guard.py", "grammar.py")
+
+
+def _library_frames(err: BaseException) -> list[str]:
+    return [
+        frame.f_code.co_filename
+        for frame, _ in traceback.walk_tb(err.__traceback__)
+        if any(name in frame.f_code.co_filename for name in _LIBRARY_FILES)
+    ]
+
+
+def _assert_scrubbed(err: SessionError) -> None:
+    assert _library_frames(err) == []
+    assert err.__cause__ is None
+    assert err.__context__ is None
+
+
+def test_a_gate_refusal_carries_no_library_frame(server: FakeImapServer, opener: Opener) -> None:
+    session = opener(server)
+
+    def login_line_with_a_break(client: Any) -> None:
+        imap = client._imap
+        tag = imap._new_tag()
+        imap.send(tag + f' LOGIN "{USER}" "{PASSWORD}\r\nA9 NOOP"\r\n'.encode())
+
+    with pytest.raises(ReadOnlyViolation) as err:
+        session._run(None, login_line_with_a_break, login=True)
+    _assert_scrubbed(err.value)
+    assert (err.value.code, err.value.reason) == ("read_only_violation", "line_break_in_command")
+    assert not session.usable
+
+
+def test_a_limit_breach_carries_no_library_frame(server: FakeImapServer, opener: Opener) -> None:
+    server.on("EXAMINE", [b"* 3 EXISTS\r\n", OK])
+    server.on("UID FETCH", [Literal(2 * KIB, prefix=b"* 1 FETCH (UID 1 BODY[] "), OK])
+    session = opener(server)
+    session.login(USER, PASSWORD)
+    session.examine("INBOX")
+    caps = CommandCaps(literal_cap=KIB, total=10**9, limit="L-02", line_total=10**9)
+    with pytest.raises(LimitBreach) as err:
+        session.fetch([1], ["BODY.PEEK[]"], caps=caps)
+    _assert_scrubbed(err.value)
+    assert (err.value.kind, err.value.limit, err.value.code) == (
+        "literal_over_cap",
+        "L-02",
+        "limit_exceeded",
+    )
