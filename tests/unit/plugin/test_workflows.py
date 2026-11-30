@@ -14,6 +14,7 @@ pv = load_script("plugin_versions")
 WORKFLOWS = REPO / ".github" / "workflows"
 RELEASE = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 CI = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+EVALS = (WORKFLOWS / "plugin-evals.yml").read_text(encoding="utf-8")
 PINNED = re.compile(r"^\s*(- )?uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+(\.\d+)*\s*$")
 
 
@@ -62,7 +63,7 @@ def project_uv() -> str:
     return str(required["required-version"]).removeprefix("==")
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml", "plugin-evals.yml"])
 def test_every_action_is_pinned_by_sha_with_a_version_comment(name: str) -> None:
     uses = [
         line
@@ -73,13 +74,13 @@ def test_every_action_is_pinned_by_sha_with_a_version_comment(name: str) -> None
     assert [line for line in uses if not PINNED.fullmatch(line)] == []
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml", "plugin-evals.yml"])
 def test_no_expression_is_interpolated_into_a_script(name: str) -> None:
     for script in run_scripts((WORKFLOWS / name).read_text("utf-8")):
         assert "${{" not in script, script
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml", "plugin-evals.yml"])
 def test_checkouts_keep_no_credentials(name: str) -> None:
     lines = (WORKFLOWS / name).read_text("utf-8").splitlines()
     checkouts = [i for i, line in enumerate(lines) if "actions/checkout@" in line]
@@ -240,3 +241,73 @@ def test_the_claude_cli_pin_names_its_owner() -> None:
     assert any("Owner:" in line for line in lines[pin - 3 : pin])
     assert "DISABLE_AUTOUPDATER" in CI
     assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" in CI
+
+
+def head(text: str) -> str:
+    return text.split("\njobs:")[0]
+
+
+def test_the_eval_workflow_never_runs_for_a_pull_request_and_reads_contents_only() -> None:
+    on = head(EVALS)
+    assert not re.search(
+        r"^  (pull_request|pull_request_target|schedule|workflow_run|issue_comment)", on, re.M
+    )
+    assert "workflow_dispatch:" in on
+    assert re.search(r"^  push:\n    branches: \[main\]\n    paths:", on, re.M)
+    assert re.search(r"^permissions:\n  contents: read$", on, re.M)
+    assert "write" not in on
+
+
+def test_the_eval_workflow_triggers_only_on_the_plugin_and_the_runner() -> None:
+    paths = re.findall(r'^      - "([^"]+)"$', head(EVALS), re.M)
+    assert paths == [
+        "plugin/**",
+        "scripts/run_plugin_evals.py",
+        ".github/workflows/plugin-evals.yml",
+    ]
+
+
+def test_the_eval_workflow_skips_cleanly_without_a_secret_and_gates_every_later_step() -> None:
+    job = jobs(EVALS)["evals"]
+    text = "\n".join(job)
+    assert "steps.credential.outputs.present" in text
+    steps = re.split(r"^      - ", text, flags=re.M)[1:]
+    assert len(steps) >= 4
+    assert "id: credential" in steps[0]
+    for step in steps[1:]:
+        assert "if: steps.credential.outputs.present == 'true'" in step, step
+    assert "::notice::" in steps[0]
+    assert "exit 1" not in steps[0]
+    assert "secrets." not in "".join(
+        s for s in steps if "if: steps.credential" in s and "env:" not in s
+    )
+
+
+def test_the_eval_secrets_reach_only_the_two_steps_that_read_them_and_are_never_echoed() -> None:
+    for line in EVALS.splitlines():
+        if "secrets." in line:
+            assert re.fullmatch(
+                r"          (CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY): \$\{\{ secrets\.\1 \}\}",
+                line,
+            ), line
+    assert EVALS.count("secrets.CLAUDE_CODE_OAUTH_TOKEN") == 2
+    for script in run_scripts(EVALS):
+        assert not re.search(r"echo[^\n]*\$\{?(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)", script)
+        assert "set -x" not in script
+        assert "env\n" not in script
+
+
+def test_the_eval_workflow_runs_the_runner_with_a_cost_ceiling_and_the_pinned_cli() -> None:
+    scripts = "\n".join(run_scripts(EVALS))
+    assert "scripts/run_plugin_evals.py all" in scripts
+    assert '--max-cost-usd "$MAX_COST"' in scripts
+    assert "--real-home" not in scripts
+    for flag in ("--scaffold", "--allow-real-servers", "--mocks off"):
+        assert flag not in scripts
+
+
+def test_the_eval_workflow_installs_the_same_claude_cli_as_plugin_validate() -> None:
+    pin = re.compile(r'^\s+(CLAUDE_PKG|CLAUDE_SHA512): "?([^"\n]+)"?$', re.M)
+    assert dict(pin.findall(EVALS)) == dict(pin.findall("\n".join(jobs(CI)["plugin-validate"])))
+    assert "sha512sum -c" in EVALS
+    assert 'DISABLE_AUTOUPDATER: "1"' in EVALS
