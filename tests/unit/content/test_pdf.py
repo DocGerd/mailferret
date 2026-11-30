@@ -462,7 +462,8 @@ def test_memory_hog_survives_without_a_cap() -> None:
 
 
 @pytest.mark.skipif(
-    sys.platform == "darwin" or FREE_THREADED, reason="not enforced there, pinned below"
+    sys.platform == "darwin" or (FREE_THREADED and sys.platform != "win32"),
+    reason="not enforced there, pinned below",
 )
 def test_memory_cap_stops_the_hog() -> None:
     result = hog(CAP, CAP)
@@ -667,7 +668,7 @@ def test_missing_memory_cap_is_visible_as_a_note() -> None:
     assert body["text"] == "Hello PDF"
     result = extract_pdf(generators.plain_pdf())
     present = any(n.kind == "memory_cap_unavailable" for n in result.notes)
-    assert present == (sys.platform == "darwin" or FREE_THREADED)
+    assert present == pdf_worker.cap_unenforced_here()
 
 
 def test_a_failed_job_object_is_noted_by_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -677,6 +678,41 @@ def test_a_failed_job_object_is_noted_by_the_host(monkeypatch: pytest.MonkeyPatc
     result = extract_pdf(b"%PDF-")
     assert result.text == "ok"
     assert [n.kind for n in result.notes] == ["memory_cap_unavailable"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the host's job object caps there")
+@pytest.mark.parametrize(
+    "fake",
+    [
+        pdf_host.RunResult("timeout", None),
+        pdf_host.RunResult("output_exceeded", None),
+        pdf_host.RunResult("exited", 137),
+        pdf_host.RunResult("exited", 0, b"not json"),
+        pdf_host.RunResult("exited", 0, b'{"v":1,"text":"ok","truncated":false,"notes":[]}'),
+        pdf_host.RunResult(
+            "exited",
+            0,
+            b'{"v":1,"text":"ok","truncated":false,"notes":[["memory_cap_unavailable",null]]}',
+        ),
+    ],
+    ids=["deadline", "overflow", "crash", "invalid-json", "ok", "worker-noted"],
+)
+def test_the_host_notes_an_unenforced_cap_on_every_path_that_ran_the_worker(
+    monkeypatch: pytest.MonkeyPatch, fake: pdf_host.RunResult
+) -> None:
+    monkeypatch.setattr(pdf_worker, "free_threaded_build", lambda: True)
+    monkeypatch.setattr(pdf_host, "run_bounded", lambda *a, **k: fake)
+    seen = [n.kind for n in extract_pdf(b"%PDF-").notes]
+    assert seen.count("memory_cap_unavailable") == 1
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="GIL Linux build")
+def test_the_host_adds_no_cap_note_where_the_cap_is_enforced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pdf_worker, "free_threaded_build", lambda: False)
+    monkeypatch.setattr(pdf_host, "run_bounded", lambda *a, **k: pdf_host.RunResult("exited", 137))
+    assert [n.kind for n in extract_pdf(b"%PDF-").notes] == ["part_failed"]
 
 
 class _FakeProc:

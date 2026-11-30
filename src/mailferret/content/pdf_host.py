@@ -27,7 +27,7 @@ from typing import IO, Any, Final, Literal, get_args
 
 from mailferret.content.mime import Note, NoteKind
 from mailferret.content.pdf_job import MemoryJob
-from mailferret.content.pdf_worker import RESULT_VERSION
+from mailferret.content.pdf_worker import RESULT_VERSION, cap_unenforced_here
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
 
@@ -311,7 +311,9 @@ def _interpret(result: RunResult, limits: Limits) -> PdfText:
 
 
 def _noting(text: PdfText, job_failed: bool) -> PdfText:
-    if not job_failed:
+    if not (job_failed or cap_unenforced_here()):
+        return text
+    if any(n.kind == "memory_cap_unavailable" for n in text.notes):
         return text
     return PdfText(text.text, text.truncated, (*text.notes, Note("memory_cap_unavailable")))
 
