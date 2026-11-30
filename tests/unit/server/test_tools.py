@@ -114,6 +114,7 @@ def test_title_stripping_keeps_a_property_named_title_and_does_not_mutate(make: 
         },
         "$defs": {"title": {"title": "T", "type": "string"}},
         "additionalProperties": {"title": "Z", "type": "integer"},
+        "dependentSchemas": {"title": {"title": "D", "type": "string"}},
     }
     before = copy.deepcopy(schema)
     stripped = _without_titles(schema)
@@ -127,6 +128,7 @@ def test_title_stripping_keeps_a_property_named_title_and_does_not_mutate(make: 
         },
         "$defs": {"title": {"type": "string"}},
         "additionalProperties": {"type": "integer"},
+        "dependentSchemas": {"title": {"type": "string"}},
     }
 
 
