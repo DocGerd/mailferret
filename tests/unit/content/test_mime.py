@@ -210,6 +210,38 @@ def test_l06_1000_deep_mail_is_bounded() -> None:
     assert peak < 2 * MIB
 
 
+def _depth_walks(leaf_depth: int, limits: Limits | None = None) -> list[MimeTree]:
+    """Both walks over a tree whose only leaf sits at ``leaf_depth`` (the root is depth 1)."""
+    return [
+        walk_message(generators.deep_nesting_mail(leaf_depth - 2), limits or Limits()),
+        parse_bodystructure(mime_generators.deep_bodystructure(leaf_depth - 1), limits or Limits()),
+    ]
+
+
+def test_l06_a_part_at_exactly_the_depth_limit_is_kept() -> None:
+    limit = Limits().max_mime_depth
+    for tree in _depth_walks(limit):
+        assert ("limit_exceeded", "L-06") not in _notes(tree)
+        assert [(p.content_type, p.depth) for p in tree.parts] == [("text/plain", limit)]
+
+
+def test_l06_a_part_one_past_the_depth_limit_is_dropped_and_noted() -> None:
+    for tree in _depth_walks(Limits().max_mime_depth + 1):
+        assert ("limit_exceeded", "L-06") in _notes(tree)
+        assert tree.parts == ()
+        assert tree.usable
+
+
+def test_l06_the_limit_is_exact_for_a_lowered_depth() -> None:
+    limits = Limits(max_mime_depth=3)
+    for tree in _depth_walks(3, limits):
+        assert ("limit_exceeded", "L-06") not in _notes(tree)
+        assert len(tree.parts) == 1
+    for tree in _depth_walks(4, limits):
+        assert ("limit_exceeded", "L-06") in _notes(tree)
+        assert tree.parts == ()
+
+
 def test_l05_10_mib_header_is_bounded() -> None:
     raw = generators.huge_header_mail(10 * MIB)
     limits = Limits()
