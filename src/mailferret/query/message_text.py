@@ -8,24 +8,14 @@ cut counts what the reader would see. Notes use the fixed vocabulary of ``query.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 from typing import Final
 
 from mailferret.content.charset import decode_text
+from mailferret.content.extractors import HTML_NOTES
 from mailferret.content.headers import decode_header_value, format_address
-from mailferret.content.html import (
-    NOTE_COMMENTS,
-    NOTE_FORMAT,
-    NOTE_HIDDEN,
-    NOTE_LIMIT_BODY,
-    NOTE_LIMIT_PART,
-    NOTE_NESTING,
-    NOTE_PARSE_FAILED,
-    NOTE_STRUCTURE,
-    html_to_text,
-    strip_body_text,
-)
+from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text, strip_body_text
 from mailferret.content.mime import Note as ContentNote
 from mailferret.content.mime import PartInfo, decode_transfer
 from mailferret.content.truncate import truncate_chars
@@ -41,16 +31,11 @@ _PARTS: Final[dict[str, NoteKind]] = {
     "extra_text": "extra_text",
     "format_stripped": "format_stripped",
     "memory_cap_unavailable": "memory_cap_unavailable",
+    "hidden_content_removed": "hidden_content_removed",
+    "html_structure_removed": "html_structure_removed",
+    "html_comments_removed": "html_comments_removed",
+    "html_nesting_limit": "html_nesting_limit",
 }
-_HTML: Final[dict[str, NoteKind]] = {
-    NOTE_HIDDEN: "hidden_content_removed",
-    NOTE_STRUCTURE: "html_structure_removed",
-    NOTE_COMMENTS: "html_comments_removed",
-    NOTE_FORMAT: "format_stripped",
-    NOTE_PARSE_FAILED: "part_failed",
-    NOTE_NESTING: "html_nesting_limit",
-}
-_HTML_LIMITS: Final = {NOTE_LIMIT_PART: "L-02", NOTE_LIMIT_BODY: "L-03"}
 
 
 class Notes:
@@ -82,9 +67,7 @@ def content_note(note: ContentNote) -> Note:
 
 
 def _html_note(text: str, section: str) -> Note:
-    if text in _HTML_LIMITS:
-        return Note("limit_exceeded", _HTML_LIMITS[text], part=section)
-    return Note(_HTML.get(text, "unsupported"), part=section)
+    return content_note(replace(HTML_NOTES.get(text, ContentNote("unsupported")), part=section))
 
 
 @dataclass(frozen=True, slots=True)

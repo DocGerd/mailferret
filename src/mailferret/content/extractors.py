@@ -40,7 +40,7 @@ from mailferret.limits import Limits
 
 _DEFAULT_LIMITS: Final = Limits()
 
-_HTML_NOTES: Final[Mapping[str, Note]] = MappingProxyType(
+HTML_NOTES: Final[Mapping[str, Note]] = MappingProxyType(
     {
         NOTE_HIDDEN: Note("hidden_content_removed"),
         NOTE_STRUCTURE: Note("html_structure_removed"),
@@ -102,7 +102,7 @@ def extract_html(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
         raw = data
     html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
     for name in html.notes:
-        known = _HTML_NOTES.get(name, Note("unsupported"))
+        known = HTML_NOTES.get(name, Note("unsupported"))
         add(known.kind, known.limit)
     if NOTE_PARSE_FAILED in html.notes:
         return DecodedPart(part.section, None, None, incomplete, tuple(notes))
