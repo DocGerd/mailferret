@@ -1,18 +1,12 @@
 from __future__ import annotations
 
-import importlib.util
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[3]
 PLUGIN = REPO / "plugin"
-_spec = importlib.util.spec_from_file_location(
-    "plugin_versions", REPO / "scripts/plugin_versions.py"
-)
-assert _spec and _spec.loader
-versions = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(versions)
 
 
 def load(path: Path) -> Any:
@@ -27,7 +21,10 @@ def test_plugin_manifest() -> None:
 
 
 def test_mcp_json_is_the_a9_2_launch() -> None:
+    """The `--python` bounds are the release's; scripts/plugin_versions.py checks them."""
     version = load(PLUGIN / ".claude-plugin" / "plugin.json")["version"]
+    launch = load(PLUGIN / ".mcp.json")["mcpServers"]["mailferret"]["args"]
+    assert re.fullmatch(r">=3\.[0-9]+,<3\.[0-9]+", launch[2])
     assert load(PLUGIN / ".mcp.json") == {
         "mcpServers": {
             "mailferret": {
@@ -35,7 +32,7 @@ def test_mcp_json_is_the_a9_2_launch() -> None:
                 "args": [
                     "--no-build",
                     "--python",
-                    f">=3.13,<3.{max(versions.ci_minors(REPO)) + 1}",
+                    launch[2],
                     "--constraints",
                     "${CLAUDE_PLUGIN_ROOT}/constraints.txt",
                     "--from",

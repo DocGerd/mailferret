@@ -3,11 +3,11 @@
 
   check     every mailferret pin under plugin/ equals plugin.json `version`, which is
             <= the pyproject version; plugin/.mcp.json args are the A§9.2 launch, with the
-            `--python` range from the release's requires-python floor to the newest CI
+            `--python` range from the release's requires-python floor to its newest CI
             test-matrix minor + 1; plugin/constraints.txt equals the export of the lock
   generate  write plugin/constraints.txt from that lock
 
-The lock is the one at tag v<plugin version>. Pre-release (a full clone with no v* tag
+The lock (with pyproject.toml and ci.yml) is the one at tag v<plugin version>. Pre-release (a full clone with no v* tag
 at all) the working-tree lock is used instead, and the marketplace must list no plugin.
 Any other missing tag, or a shallow clone, fails.
 
@@ -91,25 +91,24 @@ def plugin_version(repo: Path) -> str:
     return version
 
 
-def lock_source(repo: Path, version: str) -> tuple[str, str, str]:
-    """(label, pyproject text, uv.lock text) of the lock the plugin version refers to."""
+CI = ".github/workflows/ci.yml"
+
+
+def lock_source(repo: Path, version: str) -> tuple[str, str, str, str]:
+    """(label, pyproject, uv.lock, ci.yml) texts of the release the plugin version refers to."""
     if run(["git", "rev-parse", "--is-shallow-repository"], repo).strip() != "false":
         raise CannotCheck("shallow clone: release tags cannot be trusted to be complete")
     tags = run(["git", "tag", "--list", "v*"], repo).split()
     tag = f"v{version}"
+    names = ("pyproject.toml", "uv.lock", CI)
     if tag in tags:
-        return (
-            f"tag {tag}",
-            run(["git", "show", f"refs/tags/{tag}:pyproject.toml"], repo),
-            run(["git", "show", f"refs/tags/{tag}:uv.lock"], repo),
-        )
+        return (f"tag {tag}", *(run(["git", "show", f"refs/tags/{tag}:{n}"], repo) for n in names))
     if tags:
         raise CannotCheck(f"tag {tag} not found, but release tags exist")
     try:
         return (
             "working-tree uv.lock (pre-release: no v* tag)",
-            (repo / "pyproject.toml").read_text(encoding="utf-8"),
-            (repo / "uv.lock").read_text(encoding="utf-8"),
+            *((repo / n).read_text(encoding="utf-8") for n in names),
         )
     except OSError as exc:
         raise CannotCheck(str(exc)) from exc
@@ -135,23 +134,27 @@ def pins(plugin: Path) -> list[tuple[str, str, str]]:
     return found
 
 
-def ci_minors(repo: Path) -> list[int]:
+def ci_minors(text: str) -> list[int]:
     """The CPython minors of the `test` job's matrix in ci.yml; free-threaded legs add none."""
-    try:
-        text = (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    except OSError as exc:
-        raise CannotCheck(str(exc)) from exc
     job = re.search(r"^  test:\n(.*?)(?=^  \S|\Z)", text, re.MULTILINE | re.DOTALL)
     if not job:
         raise CannotCheck("ci.yml: no test job")
+    if re.search(r"^[ \t]*exclude:", job[1], re.MULTILINE):
+        raise CannotCheck("ci.yml: the test matrix has `exclude:` entries, which are not parsed")
     lists, scalars = [], []
     for value in re.findall(r"^[ \t-]*python:[ \t]*(.*?)[ \t]*$", job[1], re.MULTILINE):
-        if value.startswith("[") and value.endswith("]"):
+        if "#" in value:
+            raise CannotCheck("ci.yml: a test `python:` line has a trailing comment")
+        if not value:
+            raise CannotCheck("ci.yml: the test `python:` list is multi-line; use `[...]`")
+        if value.startswith("["):
+            if not value.endswith("]"):
+                raise CannotCheck("ci.yml: the test `python:` list is not a one-line `[...]`")
             lists.append([v.strip().strip("\"'") for v in value[1:-1].split(",")])
         else:
             scalars.append(value.strip("\"'"))
     if len(lists) != 1:
-        raise CannotCheck("ci.yml: the test job needs exactly one `python: [...]` matrix list")
+        raise CannotCheck(f"ci.yml: the test job has {len(lists)} `python: [...]` lists, not one")
     minors = []
     for item in lists[0]:
         m = MINOR.fullmatch(item)
@@ -165,12 +168,12 @@ def ci_minors(repo: Path) -> list[int]:
     return sorted(minors)
 
 
-def launch_errors(repo: Path, version: str, pyproject: str) -> list[str]:
+def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str]:
     floor = tomllib.loads(pyproject).get("project", {}).get("requires-python")
     m = re.fullmatch(r">=3\.(0|[1-9][0-9]*)", floor) if isinstance(floor, str) else None
     if not m:
         raise CannotCheck(f"pyproject.toml: requires-python {floor!r} is not >=3.N")
-    lo, minors = int(m[1]), ci_minors(repo)
+    lo, minors = int(m[1]), ci_minors(ci)
     errors = []
     if minors != list(range(lo, minors[-1] + 1)):
         errors.append(f"ci.yml: test matrix minors {minors} skip a minor from 3.{lo} on")
@@ -215,8 +218,8 @@ def check(repo: Path) -> list[str]:
         if op not in ("==", "@") or pinned != version:
             errors.append(f"{rel}: pin mailferret{op}{pinned} != mailferret=={version}")
 
-    label, lock_pyproject, lock = lock_source(repo, version)
-    errors += launch_errors(repo, version, lock_pyproject)
+    label, lock_pyproject, lock, ci = lock_source(repo, version)
+    errors += launch_errors(repo, version, lock_pyproject, ci)
     if label.startswith("working-tree"):
         listed = marketplace.get("plugins")
         if listed != []:
@@ -234,7 +237,7 @@ def check(repo: Path) -> list[str]:
 
 
 def generate(repo: Path) -> None:
-    label, lock_pyproject, lock = lock_source(repo, plugin_version(repo))
+    label, lock_pyproject, lock, _ = lock_source(repo, plugin_version(repo))
     out = repo / "plugin" / "constraints.txt"
     out.write_text(export(lock_pyproject, lock), encoding="utf-8", newline="\n")
     print(f"wrote {out.relative_to(repo).as_posix()} from the {label}")

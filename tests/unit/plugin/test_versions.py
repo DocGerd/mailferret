@@ -289,3 +289,35 @@ def test_unparseable_ci_matrix_cannot_be_checked(case: Case, matrix: str) -> Non
 def test_floor_comes_from_requires_python(case: Case) -> None:
     case.edit("pyproject.toml", 'requires-python = ">=3.13"', 'requires-python = ">=3.13,<4"')
     case.assert_fails("requires-python", code=2)
+
+
+def test_tagged_release_takes_the_matrix_from_the_tag(case: Case) -> None:
+    case.git("tag", f"v{VERSION}")
+    case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.13", "3.14", "3.15", "3.16"]')
+    case.commit()
+    res = case.script("check")
+    assert res.returncode == 0, res.stderr
+
+
+def test_floor_follows_requires_python(case: Case) -> None:
+    case.edit("pyproject.toml", 'requires-python = ">=3.13"', 'requires-python = ">=3.14"')
+    case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.14", "3.15"]')
+    case.assert_fails(">=3.14,<3.16")
+    case.edit("plugin/.mcp.json", ">=3.13,<3.16", ">=3.14,<3.16")
+    res = case.script("check")
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    ("matrix", "message"),
+    [
+        (f'{MATRIX}\n        python2: x\n        python: ["3.13"]', "has 2 `python: [...]` lists"),
+        (f"{MATRIX} # newest", "trailing comment"),
+        ('python:\n          - "3.13"', "multi-line"),
+        (f'{MATRIX}\n        exclude:\n          - python: "3.13"', "`exclude:`"),
+        ('python: ["3.13", "3.14",', "not a one-line"),
+    ],
+)
+def test_ci_matrix_constructs_fail_by_name(case: Case, matrix: str, message: str) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, matrix)
+    case.assert_fails(message, code=2)
