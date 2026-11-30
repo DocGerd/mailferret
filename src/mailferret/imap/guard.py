@@ -366,6 +366,11 @@ class GuardMixin(imaplib.IMAP4):
         tagre = tagre_of(self)
         if tagre is None:
             self._bypassed("tagre")
+        if s.expect_trailer:
+            # Whatever follows a literal is its trailer, as imaplib reads it, even when empty.
+            s.expect_trailer = False
+            self._announce(text)
+            return
         match = tagre.match(text)
         if match is not None:
             tag = match.group("tag")
@@ -378,15 +383,19 @@ class GuardMixin(imaplib.IMAP4):
                 s.phase = "closed"
         elif s.phase == "await" and text.startswith(b"+"):
             s.phase = "literal"
-        elif text.startswith(b"*") or (s.expect_trailer and text):
-            announced = _LITERAL_END.search(text)
-            s.pending_literal = None
-            if announced is not None:
-                digits = announced.group(1).lstrip(b"0") or b"0"
-                if len(digits) > _MAX_LITERAL_DIGITS:
-                    self._breach("literal_over_cap", s.caps.limit)
-                s.pending_literal = int(digits)
-            s.expect_trailer = False
+        elif text.startswith(b"*"):
+            self._announce(text)
+
+    def _announce(self, text: bytes) -> None:
+        """A line ending in ``{n}`` is followed by ``n`` literal bytes."""
+        s = self._mf
+        s.pending_literal = None
+        announced = _LITERAL_END.search(text)
+        if announced is not None:
+            digits = announced.group(1).lstrip(b"0") or b"0"
+            if len(digits) > _MAX_LITERAL_DIGITS:
+                self._breach("literal_over_cap", s.caps.limit)
+            s.pending_literal = int(digits)
 
     def _command_complete(self, name: str, tag: bytes) -> Any:
         self._alive()

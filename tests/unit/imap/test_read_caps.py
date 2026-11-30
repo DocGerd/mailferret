@@ -417,6 +417,60 @@ def test_a_literal_chain_is_followed_through_its_trailer() -> None:
     assert imap._mf.pending_literal is None
 
 
+def test_a_plus_trailer_is_not_taken_for_the_continuation() -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {3}\r\n", b"abc", b"+ go ahead\r\n"])
+    tag = arm(imap)
+    imap.send(line(tag, b"UID SEARCH TEXT"))
+    imap.send(b" {2}\r\n")
+    imap.readline()
+    imap.read(3)
+    imap.readline()
+    assert imap._mf.phase == "await"
+    sent = list(imap.sent)
+    with pytest.raises(ReadOnlyViolation) as err:
+        imap.send(b"ab")
+    assert err.value.reason == "literal_before_continuation"
+    assert imap.sent == sent
+
+
+def test_a_trailer_that_looks_tagged_does_not_close_the_command() -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {3}\r\n", b"abc"])
+    tag = arm(imap)
+    imap.incoming.append(tag + b" OK x\r\n")
+    imap.send(line(tag, b"UID FETCH 1 (BODY.PEEK[])\r\n"))
+    imap.readline()
+    imap.read(3)
+    imap.readline()
+    assert imap._mf.completion is None
+    assert imap._mf.phase == "response"
+    assert tag in imap._mf.vetted
+
+
+def test_an_empty_trailer_ends_the_response_line_and_clears_the_expectation() -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {3}\r\n", b"abc", b"\r\n"])
+    tag = arm(imap)
+    imap.incoming.append(tag + b" OK done\r\n")
+    imap.send(line(tag, b"UID FETCH 1 (BODY.PEEK[])\r\n"))
+    imap.readline()
+    imap.read(3)
+    imap.readline()
+    assert not imap._mf.expect_trailer
+    assert imap._mf.pending_literal is None
+    imap.readline()
+    assert imap._mf.completion == "OK"
+    assert imap._mf.phase == "closed"
+
+
+def test_a_trailer_announcing_a_literal_is_read_whatever_it_starts_with() -> None:
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {3}\r\n", b"abc", b"+ x {2}\r\n", b"de"])
+    tag = arm(imap)
+    imap.send(line(tag, b"UID FETCH 1 (BODY.PEEK[])\r\n"))
+    imap.readline()
+    imap.read(3)
+    imap.readline()
+    assert imap._mf.pending_literal == 2
+
+
 def test_the_unvetted_tag_tripwire_fires_on_a_foreign_tagged_completion() -> None:
     imap = make_sink(incoming=[b"A7 OK sneaked\r\n"])
     arm(imap)
