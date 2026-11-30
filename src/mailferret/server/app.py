@@ -14,6 +14,7 @@ from pydantic import Field, ValidationError
 
 from mailferret import __version__
 from mailferret.imap import ReadOnlySession
+from mailferret.limits import CEILINGS
 from mailferret.query import (
     Deadline,
     SearchFilters,
@@ -94,6 +95,10 @@ _REF = Annotated[
         )
     ),
 ]
+_PAGE_SIZE_TEXT = f"Results per page, for example 10; at most {CEILINGS['max_page_size']}."
+_PERIOD_DAYS_TEXT = (
+    f"Look back this many days, for example 30; at most {CEILINGS['max_alias_period_days']}."
+)
 _MAX_CHARS = Annotated[
     int | None,
     Field(
@@ -261,7 +266,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         ] = None,
         page_size: Annotated[
             int | None,
-            Field(ge=1, description="Results per page, for example 10; the server caps it."),
+            Field(ge=1, description=_PAGE_SIZE_TEXT),
         ] = None,
         cursor: Annotated[
             str | None,
@@ -407,9 +412,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         folder: Annotated[str, Field(description="Folder to scan, for example 'INBOX'.")] = "INBOX",
         period_days: Annotated[
             int | None,
-            Field(
-                ge=1, description="Look back this many days, for example 30; the server caps it."
-            ),
+            Field(ge=1, description=_PERIOD_DAYS_TEXT),
         ] = None,
     ) -> CallToolResult:
         """Recipient aliases seen in a period, with message counts."""
