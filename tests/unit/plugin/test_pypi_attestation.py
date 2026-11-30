@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -203,3 +205,222 @@ def test_main_refuses_after_the_last_attempt(monkeypatch: pytest.MonkeyPatch) ->
     argv = ["--project", "sigstore", "--version", "4.6.0", "--attempts", "2"]
     argv += ["--repository", "attacker/x", "--workflow", WORKFLOW]
     assert pa.main(argv) == 1
+
+
+# --- the build's digests ---------------------------------------------------------------------
+
+
+def make_dist(tmp_path: Path) -> Path:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / WHEEL).write_bytes(b"wheel")
+    (dist / SDIST).write_bytes(b"sdist")
+    (dist / ".gitignore").write_text("*\n", encoding="utf-8")
+    return dist
+
+
+def printed_digests(dist: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    assert pa.main(["--dist", str(dist), "--print-digests"]) == 0
+    return capsys.readouterr().out.strip()
+
+
+def expect(dist: Path, digests: str) -> int:
+    return int(pa.main(["--dist", str(dist), "--expect-digests", digests]))
+
+
+def test_the_digests_print_as_one_json_line_of_every_dist_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = printed_digests(make_dist(tmp_path), capsys)
+    assert "\n" not in out
+    assert json.loads(out) == {
+        WHEEL: hashlib.sha256(b"wheel").hexdigest(),
+        SDIST: hashlib.sha256(b"sdist").hexdigest(),
+    }
+
+
+def test_the_printed_digests_are_accepted_for_the_same_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = make_dist(tmp_path)
+    assert expect(dist, printed_digests(dist, capsys)) == 0
+
+
+def test_a_swapped_added_or_removed_file_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = make_dist(tmp_path)
+    digests = printed_digests(dist, capsys)
+    (dist / WHEEL).write_bytes(b"swapped")
+    assert expect(dist, digests) == 1
+    assert WHEEL in capsys.readouterr().err
+    (dist / WHEEL).write_bytes(b"wheel")
+    (dist / "extra-4.6.0.tar.gz").write_bytes(b"x")
+    assert expect(dist, digests) == 1
+    assert "extra-4.6.0.tar.gz" in capsys.readouterr().err
+    (dist / "extra-4.6.0.tar.gz").unlink()
+    (dist / SDIST).unlink()
+    assert expect(dist, digests) == 1
+    assert SDIST in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("digests", ["", "not json", "[]", "{}", '{"a": 1}', "null"])
+def test_unusable_expected_digests_cannot_be_checked(tmp_path: Path, digests: str) -> None:
+    assert expect(make_dist(tmp_path), digests) == 2
+
+
+def test_an_empty_or_missing_dist_cannot_be_checked(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert pa.main(["--dist", str(empty), "--print-digests"]) == 2
+    assert pa.main(["--dist", str(tmp_path / "missing"), "--print-digests"]) == 2
+    assert expect(empty, '{"a": "b"}') == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--print-digests"],
+        ["--dist", "d", "--print-digests", "--expect-digests", "{}"],
+        ["--dist", "d", "--print-digests", "--version", "1.0.0"],
+        [],
+        ["--version", "1.0.0", "--marketplace", "m.json"],
+        ["--marketplace", "m.json", "--dist", "d"],
+    ],
+)
+def test_contradictory_arguments_are_refused(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        pa.main(argv)
+    assert exc.value.code == 2
+
+
+# --- unparseable file names ------------------------------------------------------------------
+
+
+def test_a_file_name_that_cannot_be_parsed_is_refused() -> None:
+    index = {"files": [*FIXTURE["files"], {"filename": "sigstore-4.6.0.zip"}]}
+    with pytest.raises(pa.Refused, match=r"sigstore-4\.6\.0\.zip"):
+        pa.release_files(index, "sigstore", "4.6.0")
+    for odd in ({}, {"filename": 3}, "sigstore-4.6.0.tar.gz"):
+        with pytest.raises(pa.Refused):
+            pa.release_files({"files": [odd]}, "sigstore", "4.6.0")
+
+
+def test_main_refuses_at_once_on_an_unparseable_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index = {"files": [*FIXTURE["files"], {"filename": "sigstore-4.6.0.zip"}]}
+    monkeypatch.setattr(pa, "fetch_json", lambda _u, _a: index)
+
+    def no_sleep(_s: float) -> None:
+        raise AssertionError("a refusal must not be retried")
+
+    monkeypatch.setattr(pa.time, "sleep", no_sleep)
+    argv = ["--project", "sigstore", "--version", "4.6.0", "--attempts", "3"]
+    argv += ["--repository", REPOSITORY, "--workflow", WORKFLOW]
+    assert pa.main(argv) == 1
+    assert "sigstore-4.6.0.zip" in capsys.readouterr().err
+
+
+# --- the marketplace pin -----------------------------------------------------------------------
+
+
+def marketplace(tmp_path: Path, plugins: Any, manifest: Any = "4.6.0") -> Path:
+    path = tmp_path / ".claude-plugin" / "marketplace.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"name": "m", "plugins": plugins}), encoding="utf-8")
+    if manifest is not None:
+        plugin = tmp_path / "plugin" / ".claude-plugin"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text(json.dumps({"version": manifest}), encoding="utf-8")
+    return path
+
+
+def check_marketplace(
+    monkeypatch: pytest.MonkeyPatch, path: Path, files: list[Any], provenance: dict[str, Any]
+) -> tuple[int, list[str]]:
+    asked: list[str] = []
+
+    def fetch(_project: str, version: str) -> tuple[list[Any], dict[str, Any]]:
+        asked.append(version)
+        return ([f for f in files if version in f["filename"]], provenance)
+
+    monkeypatch.setattr(pa, "fetch_release", fetch)
+    argv = ["--project", "sigstore", "--marketplace", str(path)]
+    argv += ["--repository", REPOSITORY, "--workflow", WORKFLOW]
+    return int(pa.main(argv)), asked
+
+
+def test_an_empty_marketplace_has_nothing_to_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, asked = check_marketplace(monkeypatch, marketplace(tmp_path, []), *fixture())
+    assert (code, asked) == (0, [])
+    assert "marketplace lists no plugin; nothing to check" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pinned_in_entry", [False, True])
+def test_a_listed_plugin_pin_must_be_attested(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pinned_in_entry: bool
+) -> None:
+    entry = {"name": "m", **({"version": "4.6.0"} if pinned_in_entry else {"source": "./plugin"})}
+    path = marketplace(tmp_path, [entry], manifest=None if pinned_in_entry else "4.6.0")
+    files, provenance = fixture()
+    assert check_marketplace(monkeypatch, path, files, provenance) == (0, ["4.6.0"])
+    del provenance[WHEEL]
+    code, _ = check_marketplace(monkeypatch, path, files, provenance)
+    assert code == 1
+
+
+def test_an_entry_version_wins_over_the_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = marketplace(tmp_path, [{"name": "m", "version": "4.6.0"}], manifest="9.9.9")
+    assert check_marketplace(monkeypatch, path, *fixture()) == (0, ["4.6.0"])
+
+
+def test_a_custom_source_dir_is_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    path = marketplace(tmp_path, [{"name": "m", "source": "./other"}], manifest="9.9.9")
+    other = tmp_path / "other" / ".claude-plugin"
+    other.mkdir(parents=True)
+    (other / "plugin.json").write_text('{"version": "4.6.0"}', encoding="utf-8")
+    assert check_marketplace(monkeypatch, path, *fixture()) == (0, ["4.6.0"])
+
+
+def test_the_marketplace_pin_is_checked_against_the_publisher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = marketplace(tmp_path, [{"name": "m", "version": "4.6.0"}])
+    files, provenance = fixture()
+    provenance[WHEEL]["attestation_bundles"][0]["publisher"]["repository"] = "attacker/x"
+    assert check_marketplace(monkeypatch, path, files, provenance)[0] == 1
+
+
+@pytest.mark.parametrize(
+    "plugins",
+    [
+        {"name": "m"},
+        ["not an object"],
+        [{"name": "m", "version": 1}],
+        [{"name": "m", "version": ""}],
+        [{"name": "m", "source": {"source": "github", "repo": "a/b"}}],
+        [{"name": "m", "source": "../outside"}],
+        [{"name": "m", "source": "./missing"}],
+    ],
+)
+def test_an_odd_marketplace_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plugins: Any
+) -> None:
+    path = marketplace(tmp_path, plugins, manifest=None)
+    assert check_marketplace(monkeypatch, path, *fixture()) == (2, [])
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", '{"name": "m"}'])
+def test_an_unreadable_marketplace_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / ".claude-plugin" / "marketplace.json"
+    path.parent.mkdir()
+    path.write_text(text, encoding="utf-8")
+    assert check_marketplace(monkeypatch, path, *fixture()) == (2, [])
+    assert check_marketplace(monkeypatch, tmp_path / "missing.json", *fixture()) == (2, [])

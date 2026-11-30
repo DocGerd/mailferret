@@ -9,6 +9,8 @@ digests must also equal the locally built distributions, and PyPI must hold no o
 
 The publisher field is PyPI's own record of the identity it verified at upload; the Sigstore
 bundles are not re-verified here (no vetted verifier is a dependency).
+`--print-digests` and `--expect-digests` hand the build's file digests to the publish and attest
+jobs. `--marketplace` checks the version each listed plugin pins the same way as `--version`.
 Exit: 0 ok, 1 refused, 2 cannot check (including a release that is not visible yet).
 """
 
@@ -39,6 +41,10 @@ class CannotCheck(Exception):
     pass
 
 
+class Refused(Exception):
+    pass
+
+
 def file_version(project: str, filename: str) -> str | None:
     stem = re.escape(project.replace("-", "_"))
     m = re.fullmatch(rf"{stem}-([^-]+)(?:-[^-]+-[^-]+-[^-]+(?:-[^-]+)?\.whl|\.tar\.gz)", filename)
@@ -49,11 +55,15 @@ def release_files(index: dict[str, object], project: str, version: str) -> list[
     files = index.get("files")
     if not isinstance(files, list):
         raise CannotCheck("simple index: no files list")
-    return [
-        f
-        for f in files
-        if isinstance(f, dict) and file_version(project, str(f.get("filename", ""))) == version
-    ]
+    found = []
+    for f in files:
+        name = str(f.get("filename", "")) if isinstance(f, dict) else repr(f)
+        file_ver = file_version(project, name) if isinstance(f, dict) else None
+        if file_ver is None:
+            raise Refused(f"{project}: file {name!r} has a name this check cannot parse")
+        if file_ver == version:
+            found.append(f)
+    return found
 
 
 def statement_errors(name: str, attestation: object, sha256: str) -> list[str]:
@@ -191,29 +201,90 @@ def default_workflow() -> str | None:
     return m[1] if m else None
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--project", default="mailferret")
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
-    parser.add_argument("--workflow", default=default_workflow(), help="workflow file name")
-    parser.add_argument("--environment", help="the PyPI trusted publisher's environment")
-    parser.add_argument("--dist", type=Path, help="built distributions the release must equal")
-    parser.add_argument("--attempts", type=int, default=1)
-    parser.add_argument("--wait", type=float, default=30.0, help="seconds between attempts")
-    args = parser.parse_args(argv)
-    if not args.repository or not args.workflow:
-        print("cannot check: set --repository and --workflow", file=sys.stderr)
-        return 2
+def digests_from(text: str) -> dict[str, str]:
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise CannotCheck(f"digests are not JSON: {exc}") from exc
+    if (
+        not isinstance(data, dict)
+        or not data
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items())
+    ):
+        raise CannotCheck("digests are not a non-empty JSON object of file name to sha256")
+    return data
+
+
+def dist_digests(dist: Path) -> dict[str, str]:
+    try:
+        found = local_digests(dist)
+    except OSError as exc:
+        raise CannotCheck(f"{dist}: {exc}") from exc
+    if not found:
+        raise CannotCheck(f"{dist} holds no files")
+    return found
+
+
+def digest_differences(expected: dict[str, str], actual: dict[str, str]) -> list[str]:
+    errors = [f"{n}: not in the built files" for n in sorted(actual.keys() - expected.keys())]
+    errors += [f"{n}: built file is missing" for n in sorted(expected.keys() - actual.keys())]
+    errors += [
+        f"{n}: sha256 {actual[n]} != built {expected[n]}"
+        for n in sorted(expected.keys() & actual.keys())
+        if expected[n] != actual[n]
+    ]
+    return errors
+
+
+def read_marketplace(path: Path) -> list[str]:
+    """The pinned version of every plugin the marketplace lists; empty when it lists none."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CannotCheck(f"{path}: {exc}") from exc
+    listed = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        raise CannotCheck(f"{path}: no `plugins` list")
+    root = path.resolve().parent.parent
+    versions = []
+    for entry in listed:
+        if not isinstance(entry, dict):
+            raise CannotCheck(f"{path}: a plugin entry is not an object")
+        pinned = entry.get("version")
+        if pinned is None:
+            pinned = manifest_version(root, entry.get("source", "./plugin"))
+        if not isinstance(pinned, str) or not pinned:
+            raise CannotCheck(f"{path}: a plugin entry has no string version")
+        versions.append(pinned)
+    return sorted(set(versions))
+
+
+def manifest_version(root: Path, source: object) -> object:
+    if not isinstance(source, str):
+        raise CannotCheck("a plugin entry without `version` has a non-local source")
+    manifest = (root / source / ".claude-plugin" / "plugin.json").resolve()
+    if not manifest.is_relative_to(root.resolve()):
+        raise CannotCheck(f"plugin source {source!r} leaves the repository")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CannotCheck(f"{source}: plugin.json: {exc}") from exc
+    return data.get("version") if isinstance(data, dict) else None
+
+
+def check_release(args: argparse.Namespace, version: str, dist: Path | None) -> int:
     for attempt in range(1, args.attempts + 1):
         try:
-            files, provenance = fetch_release(args.project, args.version)
+            files, provenance = fetch_release(args.project, version)
             if not files:
-                raise CannotCheck(f"{args.project}=={args.version} is not on PyPI yet")
-            local = local_digests(args.dist) if args.dist else None
+                raise CannotCheck(f"{args.project}=={version} is not on PyPI yet")
+            local = local_digests(dist) if dist else None
             errors = verify(
                 files, provenance, args.repository, args.workflow, args.environment, local
             )
+        except Refused as exc:
+            print(exc, file=sys.stderr)
+            return 1
         except (CannotCheck, OSError) as exc:
             if attempt == args.attempts:
                 print(f"cannot check: {exc}", file=sys.stderr)
@@ -230,9 +301,63 @@ def main(argv: list[str] | None = None) -> int:
         for err in errors:
             print(err, file=sys.stderr)
         if not errors:
-            print(f"{args.project}=={args.version}: attested by {args.repository} {args.workflow}")
+            print(f"{args.project}=={version}: attested by {args.repository} {args.workflow}")
         return 1 if errors else 0
     return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--project", default="mailferret")
+    parser.add_argument("--version")
+    parser.add_argument("--marketplace", type=Path, help="check the versions its plugins pin")
+    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
+    parser.add_argument("--workflow", default=default_workflow(), help="workflow file name")
+    parser.add_argument("--environment", help="the PyPI trusted publisher's environment")
+    parser.add_argument("--dist", type=Path, help="built distributions the release must equal")
+    parser.add_argument("--print-digests", action="store_true", help="print the --dist digests")
+    parser.add_argument("--expect-digests", help="JSON from --print-digests; --dist must equal it")
+    parser.add_argument("--attempts", type=int, default=1)
+    parser.add_argument("--wait", type=float, default=30.0, help="seconds between attempts")
+    args = parser.parse_args(argv)
+    local_mode = args.print_digests or args.expect_digests is not None
+    if local_mode:
+        if args.print_digests == (args.expect_digests is not None) or not args.dist:
+            parser.error("give --dist with exactly one of --print-digests and --expect-digests")
+        if args.version or args.marketplace:
+            parser.error("--print-digests and --expect-digests take no --version or --marketplace")
+        try:
+            actual = dist_digests(args.dist)
+            if args.print_digests:
+                print(json.dumps(actual, sort_keys=True, separators=(",", ":")))
+                return 0
+            errors = digest_differences(digests_from(args.expect_digests), actual)
+        except CannotCheck as exc:
+            print(f"cannot check: {exc}", file=sys.stderr)
+            return 2
+        for err in errors:
+            print(err, file=sys.stderr)
+        if not errors:
+            print(f"{args.dist}: equals the built files")
+        return 1 if errors else 0
+    if (args.version is None) == (args.marketplace is None):
+        parser.error("give exactly one of --version and --marketplace")
+    if args.marketplace and args.dist:
+        parser.error("--marketplace takes no --dist")
+    if not args.repository or not args.workflow:
+        print("cannot check: set --repository and --workflow", file=sys.stderr)
+        return 2
+    if args.version:
+        return check_release(args, args.version, args.dist)
+    try:
+        versions = read_marketplace(args.marketplace)
+    except CannotCheck as exc:
+        print(f"cannot check: {exc}", file=sys.stderr)
+        return 2
+    if not versions:
+        print("marketplace lists no plugin; nothing to check")
+        return 0
+    return max(check_release(args, version, None) for version in versions)
 
 
 if __name__ == "__main__":
