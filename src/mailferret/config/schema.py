@@ -16,7 +16,14 @@ from pydantic import (
     model_validator,
 )
 
-from mailferret.limits import CEILINGS, FLOORS, floor_violation, merge, violation
+from mailferret.limits import (
+    CEILINGS,
+    FETCH_LINE_ALLOWANCE_BYTES,
+    FLOORS,
+    floor_violation,
+    merge,
+    violation,
+)
 from mailferret.limits import Limits as EffectiveLimits
 
 ACCOUNT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
@@ -95,6 +102,13 @@ class Limits(_Strict):
             problem = None if value is None else floor_violation(key, value)
             if problem:
                 raise ValueError(problem)
+        line = self.max_line_bytes or CEILINGS["max_line_bytes"]
+        lines = self.max_response_line_bytes or CEILINGS["max_response_line_bytes"]
+        if lines < line + FETCH_LINE_ALLOWANCE_BYTES:
+            raise ValueError(
+                "max_response_line_bytes must hold one line and one fetched message's lines "
+                "(max_line_bytes plus the per-message allowance)"
+            )
         return self
 
     def resolve(self) -> EffectiveLimits:

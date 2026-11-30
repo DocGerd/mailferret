@@ -6,6 +6,7 @@ from pydantic import ConfigDict, ValidationError
 from mailferret.config import ConfigError, parse
 from mailferret.config.schema import _Strict
 from mailferret.limits import CEILINGS as LIMIT_CEILINGS
+from mailferret.limits import FETCH_LINE_ALLOWANCE_BYTES
 
 ACCOUNT = """
 [accounts.work]
@@ -145,14 +146,42 @@ def test_write_section_rejects_other_keys() -> None:
         parse(ACCOUNT + "[accounts.work.write]\nenabled = false\nconfirm = false\n")
 
 
+def floor_of(key: str) -> int:
+    """The lowest value a key accepts: 1, but the line total must still hold one message."""
+    if key == "max_response_line_bytes":
+        return LIMIT_CEILINGS["max_line_bytes"] + FETCH_LINE_ALLOWANCE_BYTES
+    return 1
+
+
 @pytest.mark.parametrize(("key", "ceiling"), sorted(LIMIT_CEILINGS.items()))
 def test_limit_may_lower_but_not_raise(key: str, ceiling: int) -> None:
     parse(f"[limits]\n{key} = {ceiling}\n")
-    parse(f"[limits]\n{key} = 1\n")
+    parse(f"[limits]\n{key} = {floor_of(key)}\n")
     with pytest.raises(ConfigError):
         parse(f"[limits]\n{key} = {ceiling + 1}\n")
     with pytest.raises(ConfigError):
         parse(f"[limits]\n{key} = 0\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "max_response_line_bytes = 1",
+        f"max_response_line_bytes = {LIMIT_CEILINGS['max_line_bytes']}",
+        "max_line_bytes = 1048576\nmax_response_line_bytes = 1048577",
+    ],
+)
+def test_a_line_total_that_cannot_hold_one_message_is_a_config_error(text: str) -> None:
+    with pytest.raises(ConfigError, match="max_response_line_bytes") as err:
+        parse(f"[limits]\n{text}\n")
+    assert "Traceback" not in str(err.value)
+
+
+def test_a_lowered_line_cap_lowers_the_floor_of_the_line_total() -> None:
+    smallest = FETCH_LINE_ALLOWANCE_BYTES + 1024
+    parse(f"[limits]\nmax_line_bytes = 1024\nmax_response_line_bytes = {smallest}\n")
+    with pytest.raises(ConfigError):
+        parse(f"[limits]\nmax_line_bytes = 1024\nmax_response_line_bytes = {smallest - 1}\n")
 
 
 def test_unknown_limit_rejected() -> None:
