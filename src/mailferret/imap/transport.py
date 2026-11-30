@@ -17,7 +17,13 @@ from imapclient.imapclient import SocketTimeout  # type: ignore[import-untyped]
 from imapclient.tls import IMAP4_TLS, create_default_context  # type: ignore[import-untyped]
 
 from mailferret.imap.capabilities import Capabilities, parse_capabilities
-from mailferret.imap.errors import ConnectError, HookBypassed, LimitBreach, ReadOnlyViolation
+from mailferret.imap.errors import (
+    ConnectError,
+    DeadlineExceeded,
+    HookBypassed,
+    LimitBreach,
+    ReadOnlyViolation,
+)
 from mailferret.imap.guard import GuardMixin, apply_line_cap
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.probe import NoProbe, PreTlsBytes, client_buffer
@@ -224,7 +230,7 @@ def _map(exc: Exception) -> ConnectError:
         return ConnectError("tls_verify_failed")
     if isinstance(exc, ssl.SSLError):
         return ConnectError("tls_failed")
-    if isinstance(exc, TimeoutError):
+    if isinstance(exc, TimeoutError | DeadlineExceeded):
         return ConnectError("timeout")
     if isinstance(exc, OSError):
         return ConnectError("connect_failed")

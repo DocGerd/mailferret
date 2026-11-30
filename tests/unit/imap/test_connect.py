@@ -16,6 +16,7 @@ import pytest
 
 from mailferret.imap import ConnectError, LimitBreach, TlsMode
 from mailferret.imap import connect as _connect
+from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.probe import NoProbe as _NoProbe
 from mailferret.imap.probe import bytes_pending as _bytes_pending
 from mailferret.imap.probe import client_buffer as _client_buffer
@@ -399,6 +400,23 @@ def test_a_limit_that_is_not_an_id_is_never_echoed(limit: str | None) -> None:
     err = ConnectError("limit_exceeded", limit)
     assert err.limit is None
     assert str(err) == "the server response exceeded a limit"
+
+
+def test_a_connect_after_the_deadline_is_a_timeout_and_opens_no_session(
+    fake_imap_tls: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    handle = ConnectHandle()
+    handle.shutdown()
+    with pytest.raises(ConnectError) as err:
+        connect(
+            HOST,
+            fake_imap_tls.port,
+            TlsMode.STARTTLS,
+            ca_file=tls_material.cert_file,
+            handle=handle,
+        )
+    assert err.value.code == "timeout"
+    _no_credentials(fake_imap_tls)
 
 
 def test_connection_refused() -> None:
