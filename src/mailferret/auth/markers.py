@@ -154,11 +154,19 @@ class AuthMarkers:
         return True
 
     def clear(self, key: EntryKey) -> None:
-        """For `auth set`, `setup` and `auth retry`; raises ``OSError`` if a file stays."""
+        """For `auth set`, `setup` and `auth retry`.
+
+        Removes the rejection and every attempt record except one still in flight: that login
+        may be on the wire, so releasing it would let a second go out. ``blocked`` reports
+        what remains.
+        """
         with self._lock:
             self._unwritten.discard(key.username)
         rejection_path(self._dir, key).unlink(missing_ok=True)
+        top, state = self._top(key)
         for generation in self._generations(key)[0]:
+            if generation == top and state == "held":
+                continue
             attempt_path(self._dir, key, generation).unlink(missing_ok=True)
 
     def _rejection_in_force(self, key: EntryKey) -> bool:
