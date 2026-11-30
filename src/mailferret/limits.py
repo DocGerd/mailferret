@@ -49,6 +49,12 @@ MAX_VAR_SCAN_CHARS: Final = MIB
 # L-36: custom properties tracked in one part (those of inline styles); past it no var() resolves.
 MAX_VAR_CUSTOM_PROPERTIES: Final = 4096
 
+# L-41. Not [limits] keys. A folder name longer than the cap, in UTF-8 bytes, is listed cut and
+# cannot be opened; the ref ceiling is the encoded `message_ref`, sized so that the longest
+# account id, a capped name and two maximum UIDs encode to fewer characters (T-14).
+MAX_FOLDER_NAME_BYTES: Final = 1024
+MAX_REF_CHARS: Final = 2048
+
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
 FLOORS: Final[Mapping[str, int]] = MappingProxyType({"auth_pause_seconds": 300})
