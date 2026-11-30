@@ -3,8 +3,8 @@
 Every extractor takes the part as fetched (transfer-encoded) and returns a :class:`DecodedPart`
 within the same byte and char limits; one failing part costs a note, never the message. Every
 result goes through the cleaner of body text (``invisible.clean_text``: control characters,
-``Cf`` and other invisibles) and a change is noted as ``format_stripped``. The HTML slot is
-filled by the HTML converter (C3); until then it reports ``unsupported``.
+``Cf`` and other invisibles) and a change is noted as ``format_stripped``. The registry covers
+PDF, plain text and HTML.
 """
 
 from __future__ import annotations
@@ -14,10 +14,22 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Final
 
+from mailferret.content.html import (
+    NOTE_COMMENTS,
+    NOTE_FORMAT,
+    NOTE_HIDDEN,
+    NOTE_LIMIT_BODY,
+    NOTE_LIMIT_PART,
+    NOTE_NESTING,
+    NOTE_PARSE_FAILED,
+    NOTE_STRUCTURE,
+    html_to_text,
+)
 from mailferret.content.invisible import clean_text
 from mailferret.content.mime import (
     DecodedPart,
     Note,
+    NoteKind,
     PartInfo,
     decode_part,
     decode_transfer,
@@ -27,6 +39,19 @@ from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
 
 _DEFAULT_LIMITS: Final = Limits()
+
+_HTML_NOTES: Final[Mapping[str, Note]] = MappingProxyType(
+    {
+        NOTE_HIDDEN: Note("hidden_content_removed"),
+        NOTE_STRUCTURE: Note("html_structure_removed"),
+        NOTE_COMMENTS: Note("html_comments_removed"),
+        NOTE_FORMAT: Note("format_stripped"),
+        NOTE_PARSE_FAILED: Note("part_failed"),
+        NOTE_NESTING: Note("html_nesting_limit"),
+        NOTE_LIMIT_PART: Note("limit_exceeded", "L-02"),
+        NOTE_LIMIT_BODY: Note("limit_exceeded", "L-03"),
+    }
+)
 
 Extractor = Callable[[PartInfo, bytes, Limits], DecodedPart]
 
@@ -59,15 +84,38 @@ def extract_pdf_part(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart
     return DecodedPart(part.section, text, None, result.truncated, notes)
 
 
-def extract_unsupported(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
-    return _failed(part, Note("unsupported", part=part.section))
+def extract_html(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
+    notes: list[Note] = []
+
+    def add(kind: NoteKind, limit: str | None = None) -> None:
+        note = Note(kind, limit, part.section)
+        if note not in notes:
+            notes.append(note)
+
+    incomplete = len(data) > limits.max_part_bytes
+    if incomplete:
+        add("limit_exceeded", "L-02")
+    data = data[: limits.max_part_bytes]
+    raw = decode_transfer(data, part.encoding, partial=incomplete)
+    if raw is None:
+        add("unsupported")
+        raw = data
+    html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
+    for name in html.notes:
+        known = _HTML_NOTES.get(name, Note("unsupported"))
+        add(known.kind, known.limit)
+    if NOTE_PARSE_FAILED in html.notes:
+        return DecodedPart(part.section, None, None, incomplete, tuple(notes))
+    text = truncate_chars(html.text, limits.max_body_chars)
+    truncated = incomplete or html.truncated or text.truncated
+    return DecodedPart(part.section, text.text, None, truncated, tuple(notes))
 
 
 DEFAULT_EXTRACTORS: Final[Mapping[str, Extractor]] = MappingProxyType(
     {
         "application/pdf": extract_pdf_part,
         "text/plain": extract_plain,
-        "text/html": extract_unsupported,
+        "text/html": extract_html,
     }
 )
 

@@ -97,7 +97,7 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
     assert network_calls == []
     assert seen["html"] >= 2 and seen["plain"] >= 10 and seen["headers"] >= 50
     assert seen["parts"] >= seen["html"] + seen["plain"] and seen["parameters"] >= 10
-    assert len(parsers) == seen["html"]
+    assert len(parsers) == 2 * seen["html"]  # the registry parses each part once more
     assert all(options["no_network"] is True for options in parsers)
 
 

@@ -609,7 +609,8 @@ def test_registry_notes_carry_the_section() -> None:
 
 def test_registry_plain_text_and_unsupported_types() -> None:
     assert extract_text(part("text/plain"), b"hello").text == "hello"
-    assert extract_text(part("text/html"), b"<p>x</p>").notes[0].kind == "unsupported"
+    html = extract_text(part("text/html"), b"<p>x</p>")
+    assert (html.text, html.notes) == ("x", ())
     assert extract_text(part("image/png"), b"\x89PNG").notes[0].kind == "unsupported"
     assert extract_text(part("application/pdf", "uuencode"), b"x").notes[0].kind == "unsupported"
     assert set(DEFAULT_EXTRACTORS) == {"application/pdf", "text/plain", "text/html"}
