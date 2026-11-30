@@ -91,15 +91,25 @@ def _structure(session: ReadOnlySession, uid: int, limits: Limits) -> MimeTree |
 
 
 def list_attachments(
-    session: ReadOnlySession, folder: str, uid: int, uidvalidity: int, limits: Limits | None = None
+    session: ReadOnlySession,
+    folder: str,
+    uid: int,
+    uidvalidity: int,
+    limits: Limits | None = None,
+    deadline: Deadline | None = None,
 ) -> AttachmentList:
     """The attachments of message ``uid``, at most `L-18`; nothing is downloaded.
 
-    A structure the server sent in a form that cannot be read lists nothing and says so.
+    A structure the server sent in a form that cannot be read lists nothing and says so, and so
+    does a call whose `L-13` budget is near before the structure is asked for.
     """
     limits = limits or Limits()
+    deadline = deadline or Deadline.from_limits(limits)
     info = open_message_folder(session, folder, uid, uidvalidity, limits)
     notes = Notes()
+    if deadline.near():
+        notes.add(Note("limit_exceeded", "L-13"))
+        return AttachmentList(info, uid, (), 0, True, tuple(notes.items))
     tree = _structure(session, uid, limits)
     if tree is None:
         notes.add(Note("unusable_structure"))

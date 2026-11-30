@@ -12,7 +12,7 @@ import pytest
 from mailferret.aliases import AliasRules
 from mailferret.imap import LimitBreach
 from mailferret.limits import Limits
-from mailferret.query import MessageResult, QueryError, get_message
+from mailferret.query import Deadline, MessageResult, QueryError, get_message
 from tests.fixtures import mime_generators as gen
 from tests.support.imap_fake import Command, FakeImapServer, Literal, Part
 from tests.unit.query.conftest import Opener
@@ -597,3 +597,27 @@ def test_a_summary_that_cannot_fit_the_response_total_fails_with_l26(
     with pytest.raises(QueryError) as caught:
         get_message(opener(server, limits), "INBOX", 1, box.uidvalidity, limits=limits)
     assert caught.value.code == "limit_exceeded" and caught.value.limit == "L-26"
+
+
+def test_a_spent_deadline_skips_the_body_fetch_and_keeps_the_headers(fetch: Fetch) -> None:
+    box = build(Stored(1, structure=plain(5), parts={"1": b"Hello"}))
+    got = fetch(box, deadline=Deadline(0.0))
+    assert got.body is None
+    assert got.headers.subject == "Hello"
+    assert "L-13" in _limits(got)
+    assert not any("BODY.PEEK[1]" in line for line in box.fetch_lines)
+
+
+def test_a_spent_deadline_skips_the_whole_message_fallback(fetch: Fetch) -> None:
+    raw = _raw()
+    box = build(Stored(1, structure=SHORT_LEAF, raw=raw, size=len(raw)))
+    got = fetch(box, deadline=Deadline(0.0))
+    assert got.body is None and "unusable_structure" in _kinds(got)
+    assert "L-13" in _limits(got)
+    assert not any("BODY.PEEK[]" in line for line in box.fetch_lines)
+
+
+def test_an_unspent_deadline_changes_nothing(fetch: Fetch) -> None:
+    box = build(Stored(1, structure=plain(5), parts={"1": b"Hello"}))
+    got = fetch(box, deadline=Deadline(90.0))
+    assert got.body == "Hello" and got.notes == ()
