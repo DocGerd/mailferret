@@ -549,13 +549,18 @@ class _Clock:
 
 
 class _Timer:
-    def __init__(self, interval: float, function: Callable[[], None]) -> None:
+    def __init__(
+        self, interval: float, function: Callable[[], None], fail_start: bool = False
+    ) -> None:
         self.interval = interval
         self.function = function
+        self.fail_start = fail_start
         self.started = False
         self.cancelled = False
 
     def start(self) -> None:
+        if self.fail_start:
+            raise RuntimeError("cannot start")
         self.started = True
 
     def cancel(self) -> None:
@@ -602,6 +607,8 @@ class _Idle:
         self.authenticated = 0
         self.logout_error = logout_error
         self.stall = stall
+        self.fail_start: float | None = None
+        self.fail_factory: float | None = None
         self.pool = AccountSession(
             self._connect,
             self._authenticate,
@@ -619,7 +626,9 @@ class _Idle:
         self.authenticated += 1
 
     def _timer(self, interval: float, function: Callable[[], None]) -> _Timer:
-        timer = _Timer(interval, function)
+        if interval == self.fail_factory:
+            raise RuntimeError("no timer")
+        timer = _Timer(interval, function, fail_start=interval == self.fail_start)
         self.timers.append(timer)
         return timer
 
@@ -681,9 +690,11 @@ def test_a_hanging_idle_logout_is_bounded_by_its_own_timer() -> None:
     assert idle.sessions[0].entered.wait(2)
     bound = idle.live
     assert bound.interval == Limits().imap_read_seconds
+    assert bound.started
     bound.function()
     worker.join(2)
     assert not worker.is_alive()
+    assert bound.cancelled
     assert idle.sessions[0].closed == 1
 
 
@@ -837,3 +848,26 @@ def test_no_timer_is_armed_without_a_cached_session() -> None:
     idle = _Idle()
     idle.pool.close()
     assert idle.timers == []
+
+
+def test_a_timer_that_cannot_start_does_not_leak_the_call_lock() -> None:
+    idle = _Idle(seconds=60)
+    idle.fail_start = 60
+    idle.call()
+    idle.call()
+    assert len(idle.sessions) == 1
+    idle.clock.now += 60
+    idle.call()
+    assert len(idle.sessions) == 2
+
+
+def test_a_logout_bound_that_cannot_be_made_still_closes_the_session() -> None:
+    for broken in ("fail_factory", "fail_start"):
+        idle = _Idle(seconds=60)
+        idle.call()
+        setattr(idle, broken, float(Limits().imap_read_seconds))
+        idle.clock.now += 60
+        idle.live.function()
+        assert idle.sessions[0].closed == 1
+        idle.call()
+        assert len(idle.sessions) == 2
