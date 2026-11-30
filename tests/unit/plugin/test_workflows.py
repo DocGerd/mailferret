@@ -317,7 +317,7 @@ def test_the_eval_secrets_reach_only_the_two_steps_that_read_them_and_are_never_
 def test_the_eval_workflow_runs_the_runner_with_a_cost_ceiling_and_the_pinned_cli() -> None:
     scripts = "\n".join(run_scripts(EVALS))
     assert "scripts/run_plugin_evals.py all" in scripts
-    assert '--max-cost-usd "$MAX_COST"' in scripts
+    assert '--max-cost-usd "$MAX_COST_USD"' in scripts
     assert "--real-home" not in scripts
     for flag in ("--scaffold", "--allow-real-servers", "--mocks off"):
         assert flag not in scripts
@@ -328,3 +328,15 @@ def test_the_eval_workflow_installs_the_same_claude_cli_as_plugin_validate() -> 
     assert dict(pin.findall(EVALS)) == dict(pin.findall("\n".join(jobs(CI)["plugin-validate"])))
     assert "sha512sum -c" in EVALS
     assert 'DISABLE_AUTOUPDATER: "1"' in EVALS
+
+
+BUILTIN_VARS = {"GITHUB_ENV", "GITHUB_OUTPUT", "RUNNER_TEMP", "HOME", "PATH"}
+
+
+def test_every_variable_a_run_step_reads_is_defined_in_env_or_by_the_step() -> None:
+    defined = set(re.findall(r"^\s+([A-Z][A-Z0-9_]*):", EVALS, re.M))
+    defined |= set(re.findall(r'echo "([A-Z][A-Z0-9_]*)=[^"]*" >> "\$GITHUB_ENV"', EVALS))
+    for script in run_scripts(EVALS):
+        assigned = set(re.findall(r"^\s*([A-Za-z_]\w*)=", script, re.M))
+        used = set(re.findall(r"\$\{?([A-Za-z_]\w*)", script))
+        assert used <= defined | assigned | BUILTIN_VARS, used - defined - assigned - BUILTIN_VARS

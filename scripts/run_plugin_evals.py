@@ -228,6 +228,13 @@ def argv_errors(argv: Sequence[str]) -> list[str]:
         "record"
     ]:
         errors.append("--mocks must be record")
+    if "--max-cost-usd" not in argv:
+        errors.append("missing --max-cost-usd")
+    else:
+        try:
+            positive_usd(argv[argv.index("--max-cost-usd") + 1])
+        except (argparse.ArgumentTypeError, IndexError):
+            errors.append("--max-cost-usd must be above zero")
     for flag in ("--trust-plugin", "--no-publish"):
         if flag not in argv:
             errors.append(f"missing {flag}")
@@ -802,6 +809,17 @@ COMMANDS: dict[str, tuple[Callable[[Context], list[str]], ...]] = {
 }
 
 
+def positive_usd(value: str) -> str:
+    """A finite cost ceiling above zero; an empty or zero one would defeat the cap."""
+    try:
+        amount = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not 0 < amount < float("inf"):
+        raise argparse.ArgumentTypeError(f"must be above zero: {value!r}")
+    return value
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "stub-server" and argv is None:
         stub_server(sys.argv[2:], sys.stdin, lambda s: (sys.stdout.write(s), sys.stdout.flush()))
@@ -810,8 +828,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("command", choices=sorted(COMMANDS))
     parser.add_argument("--claude", default=os.environ.get("CLAUDE", "claude"))
     parser.add_argument("--real-home", action="store_true", help="keep HOME (local runs only)")
-    parser.add_argument("--max-cost-usd", default="2.00", help="ceiling for the whole eval run")
-    parser.add_argument("--max-budget-usd", default="0.50", help="ceiling for each other run")
+    parser.add_argument(
+        "--max-cost-usd", type=positive_usd, default="2.00", help="ceiling for the whole eval run"
+    )
+    parser.add_argument(
+        "--max-budget-usd", type=positive_usd, default="0.50", help="ceiling for each other run"
+    )
     parser.add_argument("--judge-model", default="sonnet")
     parser.add_argument("--model", default="haiku", help="model of the tools and doctor runs")
     parser.add_argument("--timeout", type=float, default=1800)
