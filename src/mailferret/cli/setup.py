@@ -26,14 +26,15 @@ from mailferret.cli.auth import (
     store_secret,
     unbind,
 )
-from mailferret.cli.context import config_option, deps_of, load_config, resolve
+from mailferret.cli.context import Resolved, config_option, deps_of, load_config, resolve
 from mailferret.config import Account, Config, ConfigError, write
 from mailferret.config.schema import ACCOUNT_ID_PATTERN
-from mailferret.credentials import CredentialError
+from mailferret.credentials import CredentialBackend, CredentialError
 from mailferret.credentials.recipe import GPG_OPTS, is_pass_recipe
 from mailferret.credentials.wsl import is_wsl
 from mailferret.imap import ConnectError, SessionError
 from mailferret.providers import ProviderError, resolve_presets
+from mailferret.server.errors import ToolFailure
 from mailferret.server.runtime import BackendFactory, build_runtime
 
 MANUAL = "none"
@@ -142,13 +143,26 @@ def _test(config: Config, data_dir: Path, factory: BackendFactory, account_id: s
     runtime = build_runtime(config, data_dir=data_dir, backend_factory=factory)
     try:
         runtime.resolve(account_id).session.call(lambda session: session.examine("INBOX"))
-    except (AuthError, ConnectError, SessionError, CredentialError) as exc:
+    except (AuthError, ConnectError, SessionError, CredentialError, ToolFailure) as exc:
         raise click.ClickException(
             f"connection test failed: {exc}. The account is saved; fix it and run "
             "`mailferret doctor`. The login is not retried."
         ) from None
     finally:
         runtime.close()
+
+
+def _store(
+    store: CredentialBackend,
+    data_dir: Path,
+    info: Resolved,
+    limit: int,
+    use_stdin: bool,
+    command: bool,
+) -> None:
+    """The secret lives only in this frame (T-02, best effort)."""
+    secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
+    store_secret(store, data_dir, info, secret, command)
 
 
 @click.command()
@@ -194,9 +208,7 @@ def setup(
     if command and (account.credential_command is None or account.credential_command.set is None):
         bind_existing(store, data_dir, info)
     else:
-        limit = limits.credential_command_output_bytes
-        secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
-        store_secret(store, data_dir, info, secret, command)
+        _store(store, data_dir, info, limits.credential_command_output_bytes, use_stdin, command)
     try:
         write(new, config_path)
     except (OSError, ConfigError):
