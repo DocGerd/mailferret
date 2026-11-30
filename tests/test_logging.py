@@ -331,10 +331,6 @@ def test_extra_fields_are_scrubbed(name: str, configured: bool) -> None:
     assert (fields["n"], fields["f"], fields["ok"], fields["none"]) == (3, 0.5, True, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the record factory runs before extra= is copied; only filtered handlers are clean",
-)
 def test_extra_fields_are_scrubbed_for_unfiltered_handlers() -> None:
     mflog.register_secret(SECRET, LOGIN)
     log = logging.getLogger("mailferret.child")

@@ -136,7 +136,23 @@ def _install_record_factory() -> None:
     logging.setLogRecordFactory(factory)
 
 
+def _install_extra_scrubber() -> None:
+    """``makeRecord`` copies ``extra=`` after the factory ran, so scrub there for every handler."""
+    previous = logging.Logger.makeRecord
+    if getattr(previous, _factory_marker, False):
+        return
+
+    def make_record(self: logging.Logger, *args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous(self, *args, **kwargs)
+        _scrub_extras(record)
+        return record
+
+    setattr(make_record, _factory_marker, True)
+    logging.Logger.makeRecord = make_record  # type: ignore[method-assign]
+
+
 _install_record_factory()
+_install_extra_scrubber()
 
 
 def event(
