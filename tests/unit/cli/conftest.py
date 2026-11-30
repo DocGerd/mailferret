@@ -41,9 +41,13 @@ class Env:
         self, *args: str, input: str | bytes | None = None, memory: bool = True, **kwargs: Any
     ) -> Result:
         deps = Deps(self.data_dir, (lambda *_: self.backend) if memory else Deps().backend_factory)
-        return self.runner.invoke(
+        result = self.runner.invoke(
             main, [*args, "--config", str(self.config)], obj=deps, input=input, **kwargs
         )
+        assert result.exception is None or isinstance(result.exception, SystemExit), (
+            f"the command crashed: {result.exception!r}"
+        )
+        return result
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +56,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
 
 
 @pytest.fixture
