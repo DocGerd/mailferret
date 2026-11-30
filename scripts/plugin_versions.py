@@ -207,12 +207,15 @@ def ci_oses(text: str) -> list[str]:
 
 
 OS_FAMILIES = ("ubuntu", "windows", "macos")
-# A `--python` argument: `=`, whitespace (newlines, `\` continuations) or the JSON `", "` pair, then
-# a quoted or bare value. An unterminated quote leaves `close` unset. Both check and retarget use it.
+# A `--python` argument: `=`, whitespace (newlines, `\` continuations) or a `, ` pair (JSON, Python
+# lists), then a quoted or bare value; the flag itself may be quoted or in inline code. An
+# unterminated quote leaves `close` unset. Both check and retarget use it. The bare value is a run
+# of non-delimiters minus its trailing `.;:,` (a lone punctuation run keeps its first character):
+# no lookahead, so the scan stays linear.
 PYTHON_ARG = re.compile(
-    r"--python\"?(?:=|\s*,\s*|[\s\\]+)"
-    r"(?P<q>[\"'])?+"
-    r"(?P<v>(?(q)[^\"'\n]*|[^\s\"'`)\\]+?(?=[.;:,]*(?:[\s\"'`)\\]|$))))"
+    r"--python[\"'`]?(?:=|\s*,\s*|[\s\\]+)"
+    r"(?P<q>[\"'`])?+"
+    r"(?P<v>(?(q)[^\"'`\n]*|(?:[^\s\"'`)\\]*[^\s\"'`)\\.;:,]|[.;:,])))"
     r"(?(q)(?P<close>(?P=q))?)"
 )
 RANGE = re.compile(r">=3\.[0-9]+,<3\.[0-9]+")

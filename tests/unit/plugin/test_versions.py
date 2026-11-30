@@ -7,10 +7,14 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from tests.unit.plugin.support import load_script
+
+pv = load_script("plugin_versions")
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "plugin_versions.py"
 VERSION = json.loads((REPO / "plugin/.claude-plugin/plugin.json").read_text("utf-8"))["version"]
@@ -607,3 +611,117 @@ def test_generate_version_needs_the_release_tag(case: Case) -> None:
 
 def test_check_takes_no_version(case: Case) -> None:
     assert case.script("check", None, "--version", VERSION).returncode == 2
+
+
+BACKTICK_WRONG = [
+    "`--python` `>=3.12,<3.16`",
+    "`--python >=3.12,<3.14`",
+    "`--python` `3.12`",
+    "'--python', '3.12'",
+    "'--python', '>=3.12,<3.16'",
+    "'--python', '>=3.13,<3.17'",
+    "`--python` `>=3.13,<3.16",
+    "'--python', '>=3.13,<3.16",
+]
+BACKTICK_RIGHT = [
+    "`--python` `>=3.13,<3.16`",
+    "`--python >=3.13,<3.16`",
+    "'--python', '>=3.13,<3.16'",
+    "Use `--python` `>=3.13,<3.16`, then restart.",
+]
+
+
+@pytest.mark.parametrize("form", BACKTICK_WRONG)
+def test_backtick_and_single_quote_launch_forms_fail_closed(case: Case, form: str) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    case.assert_fails(f"{SKILL}: --python range")
+
+
+@pytest.mark.parametrize("form", BACKTICK_RIGHT)
+def test_backtick_and_single_quote_launch_forms_with_the_expected_range_pass(
+    case: Case, form: str
+) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+@pytest.mark.parametrize("form", BACKTICK_RIGHT[:3])
+def test_generate_version_retargets_backtick_and_single_quote_forms(case: Case, form: str) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    case.commit()
+    release_2(case)
+    res = case.script("generate", None, "--version", "0.2.0")
+    assert res.returncode == 0, res.stderr
+    text = case.path(SKILL).read_text(encoding="utf-8")
+    assert ">=3.13,<3.17" in text
+    assert ">=3.13,<3.16" not in text
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+@pytest.mark.parametrize("form", ["`--python` `>=3.13,<3.16", "'--python', '>=3.13,<3.16"])
+def test_an_unterminated_quote_is_flagged_and_never_rewritten(case: Case, form: str) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    case.commit()
+    release_2(case)
+    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert form in case.path(SKILL).read_text(encoding="utf-8")
+    case.assert_fails(f"{SKILL}: --python range")
+
+
+def python_arg_values(text: str) -> list[str]:
+    return [m["v"] for m in pv.PYTHON_ARG.finditer(text)]
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("--python >=3.13,<3.16.", [">=3.13,<3.16"]),
+        ("--python 3.13;", ["3.13"]),
+        ("--python 3.13:,", ["3.13"]),
+        ("--python ...", ["."]),
+        ("--python ;,", [";"]),
+        ("--python .a.", [".a"]),
+        ("--python a.b;c)", ["a.b;c"]),
+        ("`--python >=3.13,<3.16`", [">=3.13,<3.16"]),
+        ("`--python` `a b`", ["a b"]),
+        ("'--python', 'x'", ["x"]),
+        ("--python )", []),
+    ],
+)
+def test_the_python_arg_value_drops_only_trailing_punctuation(text: str, values: list[str]) -> None:
+    assert python_arg_values(text) == values
+
+
+def best_time(text: str) -> float:
+    times = []
+    for _ in range(3):
+        start = time.perf_counter()
+        list(pv.PYTHON_ARG.finditer(text))
+        times.append(time.perf_counter() - start)
+    return min(times)
+
+
+ADVERSARIAL = {
+    "dots": lambda n: "--python " + "." * n,
+    "dots then a letter": lambda n: "--python " + "." * n + "x",
+    "semicolons then a letter": lambda n: "--python " + ";" * n + "x",
+    "mixed then a letter": lambda n: "--python " + ",.;:" * (n // 4) + "x",
+    "mixed": lambda n: "--python " + ",.;:" * (n // 4),
+    "spaces": lambda n: "--python" + " " * n,
+    "backslashes": lambda n: "--python" + "\\" * n,
+    "repeated": lambda n: "--python " * (n // 8),
+    "repeated punctuation": lambda n: "--python ...x" * (n // 12),
+    "long bare value": lambda n: "--python " + "a" * n + " ",
+    "unterminated quote": lambda n: "--python '" + "a" * n,
+}
+
+
+@pytest.mark.parametrize("name", ADVERSARIAL)
+def test_the_python_arg_scan_is_linear(name: str) -> None:
+    small, large = 2_000, 16_000
+    t_small = best_time(ADVERSARIAL[name](small))
+    t_large = best_time(ADVERSARIAL[name](large))
+    # 8x the input: linear is about 8x; quadratic about 64x. The floor absorbs timer noise.
+    assert t_large < 20 * max(t_small, 2e-3), (t_small, t_large)
