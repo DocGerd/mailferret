@@ -13,6 +13,14 @@ $ uvx --from git+https://github.com/DocGerd/mailferret mailferret setup
 ```
 
 `uvx mailferret setup` applies after the first PyPI release.
+The one-shot leaves no `mailferret` on PATH.
+Every later command below, and `register` in particular, needs a persistent install (before the first PyPI release, `register` finds no launcher without one):
+
+```console
+$ uv tool install git+https://github.com/DocGerd/mailferret
+```
+
+pipx or a venv work too.
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13 or newer.
 
 Status: [docs/STATUS.md](docs/STATUS.md).
@@ -26,7 +34,9 @@ Status: [docs/STATUS.md](docs/STATUS.md).
 
 Residual risk: mailferret cannot stop a client from obeying instructions hidden in a mail.
 If your assistant can read mail and also run commands or fetch URLs, an injected mail may steer it to send what it has read elsewhere.
-Read mail in a context without shell or web tools (the plugin's `mail-reader` agent does this), and keep other outbound tools out of it.
+Read mail in a context without shell or web tools, and keep other outbound tools out of it.
+The plugin's `mail-reader` agent is meant for this but is not installable yet, and its runtime tool list is unverified (`T-18`).
+A residual path remains: its summary returns to a parent that may have shell and web tools.
 Details: [SECURITY.md](SECURITY.md) and `T-18` in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Set up
