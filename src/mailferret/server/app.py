@@ -132,6 +132,12 @@ def _meta(title: str) -> dict[str, Any]:
     }
 
 
+_SCHEMA_MAPS: Final = frozenset(
+    {"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"}
+)
+_DATA_KEYWORDS: Final = frozenset({"default", "const", "enum", "examples"})
+
+
 def _without_titles(schema: Any) -> Any:
     """A copy of a JSON schema without the `title` keyword; a property named `title` stays."""
     if isinstance(schema, list):
@@ -151,10 +157,6 @@ def _named_schemas(mapping: Any) -> Any:
     if not isinstance(mapping, dict):
         return _without_titles(mapping)
     return {name: _without_titles(sub) for name, sub in mapping.items()}
-
-
-_SCHEMA_MAPS: Final = frozenset({"properties", "$defs", "definitions", "patternProperties"})
-_DATA_KEYWORDS: Final = frozenset({"default", "const", "enum", "examples"})
 
 
 def _ref_for(account: AccountRuntime, text: str) -> MessageRef:
