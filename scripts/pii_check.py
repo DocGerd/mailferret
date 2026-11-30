@@ -423,9 +423,9 @@ def locate(name: str) -> tuple[str, str | None]:
 
 
 def scan_paths(report: Report, names: Iterable[str]) -> None:
-    seps = {"/", os.sep, os.altsep} - {None}
     for name in names:
-        if name[-1:] in seps:  # Path() drops the separator, which would hide a symlinked directory
+        # Judged on the raw name: Path() drops a trailing `/` or `.`, which would hide a symlinked directory.
+        if os.path.isdir(name) and not os.path.islink(name):
             raise ScanError("cannot scan a directory")
         data = read_file(Path(name), strict=True)
         if data is not None:
