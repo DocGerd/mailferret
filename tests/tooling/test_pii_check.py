@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import re
 import unittest
 import zlib
 from unittest import mock
@@ -182,7 +183,7 @@ TABLES = {
     "PATH_RULES": {
         OK: (frozenset({"brand"}), None),
         "docs/brand/r.md": (frozenset({"brand", "copyright"}), None),
-        "README.md": (frozenset({"brand"}), "docs/brand/a.svg"),
+        "README.md": (frozenset({"brand"}), re.compile(r"""<img\b[^<>]*?\bsrc=(["'])docs/brand/a\.svg\1[^<>]*>""")),
     },
 }
 
@@ -194,7 +195,11 @@ class Digests(unittest.TestCase):
             set(pii.PATH_RULES),
             {"docs/brand/banner.svg", "docs/brand/social-card.svg", "README.md", "docs/brand/identity-rationale.md"},
         )
-        self.assertEqual(pii.PATH_RULES["README.md"], (frozenset({"brand"}), "docs/brand/banner.svg"))
+        kinds, scope = pii.PATH_RULES["README.md"]
+        self.assertEqual(kinds, {"brand"})
+        assert scope is not None
+        self.assertTrue(scope.search('<img src="docs/brand/banner.svg" alt="x">'))
+        self.assertFalse(scope.search('<!-- docs/brand/banner.svg --> <img src="other.svg">'))
         self.assertEqual(pii.PATH_RULES["docs/brand/identity-rationale.md"][0], {"brand", "copyright"})
         self.assertEqual({k: len(v[1]) for k, v in pii.TOKEN_KINDS.items()}, {"brand": 1, "copyright": 1})
 
@@ -202,8 +207,9 @@ class Digests(unittest.TestCase):
         line = f"see {EMAIL}"
         self.assertEqual(list(pii.scan_line(line, [])), list(pii.scan_line(line, [], False, "x.md")))
         with mock.patch.multiple(pii, **TABLES):
-            self.assertEqual(pii.excuse("x.md", BRAND), BRAND)
-            self.assertEqual(pii.excuse(None, BRAND), BRAND)
+            self.assertEqual(pii.excused_spans("x.md", BRAND), [])
+            self.assertEqual(pii.excused_spans(None, BRAND), [])
+            self.assertEqual(pii.excused_spans(OK, BRAND), [(0, len(BRAND))])
 
 
 class Allow(RepoCase):
@@ -212,7 +218,8 @@ class Allow(RepoCase):
     def setUp(self) -> None:
         super().setUp()
         patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()
-        self.write(patterns, f"{BRAND}\n{NEAR}\nJane Roe\nJane Doe\nother-word\n", root=self.repo)
+        self.write(patterns, f"{BRAND}\n{NEAR}\nJane Roe\nJane Doe\nother-word\n"
+            f"{BRAND} gmbh\n{BRAND}-labs\nmail.{BRAND}.de\nroe, springfield\n", root=self.repo)
 
     def run_scan(self, *args: str) -> tuple[int, str]:
         err = io.StringIO()
@@ -271,12 +278,40 @@ class Allow(RepoCase):
         self.assertIn(f"{OK}:2: email-address", err)
         self.assertIn(f"{OK}:3: home-path", err)
 
-    def test_required_substring_rule(self) -> None:
-        self.write("README.md", f"![{BRAND}]({OK})\nplain {BRAND} line\n")
+    def test_pattern_extending_past_the_token_is_flagged(self) -> None:
+        self.write(OK, f"{BRAND} gmbh\n{BRAND}-labs\nmail.{BRAND}.de\n{BRAND} fine\n")
+        code, err = self.run_scan(OK)
+        self.assertEqual(code, 1)
+        for no in (1, 2, 3):
+            self.assertIn(f"{OK}:{no}: local-pattern", err)
+        self.assertNotIn(f"{OK}:4:", err)
+
+    def test_copyright_pattern_extending_past_the_token_is_flagged(self) -> None:
+        self.write("docs/brand/r.md", f"{COPY}-Smith\n{COPY}, Springfield\n{COPY}\n".encode())
+        code, err = self.run_scan("docs/brand/r.md")
+        self.assertEqual(code, 1)
+        self.assertIn("docs/brand/r.md:1: local-pattern", err)
+        self.assertIn("docs/brand/r.md:2: local-pattern", err)
+        self.assertNotIn("docs/brand/r.md:3:", err)
+
+    def test_one_occurrence_inside_and_one_outside_is_flagged(self) -> None:
+        self.write(OK, f"{BRAND} x{BRAND}\n{BRAND} {BRAND}\n")
+        code, err = self.run_scan(OK)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{OK}:1: local-pattern", err)
+        self.assertNotIn(f"{OK}:2:", err)
+
+    def test_required_scope_rule(self) -> None:
+        tag = f'<img src="{OK}" alt="{BRAND}">'
+        self.write(
+            "README.md",
+            f"{tag}\n{tag} {BRAND}\n<!-- {OK} --> {BRAND}\n![{BRAND}]({OK})\nplain {BRAND} line\n",
+        )
         code, err = self.run_scan("README.md")
         self.assertEqual(code, 1)
         self.assertNotIn("README.md:1:", err)
-        self.assertIn("README.md:2: local-pattern", err)
+        for no in (2, 3, 4, 5):
+            self.assertIn(f"README.md:{no}: local-pattern", err)
 
     def test_wrong_kind_is_not_excused(self) -> None:
         self.write(OK, f"{COPY}\n".encode())

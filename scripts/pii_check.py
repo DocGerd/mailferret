@@ -87,7 +87,7 @@ HOME_POSIX = re.compile(r"(?:^|[^\w.-])(?:/var)?/(?:home|Users)/" + _NAME)
 HOME_WSL = re.compile(r"(?i)/mnt/[a-z]/Users/" + _NAME)
 HOME_WIN = re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + _NAME)
 
-# Narrow exception for the brand files: a recognised token is blanked for the local-pattern check in the listed files only.
+# Narrow exception for the brand files: a recognised token is excused for the local-pattern check in the listed files only.
 # A kind is a candidate regex plus the sha256 of the normalised candidate; the digests are for exactness, not secrecy.
 TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
     "brand": (
@@ -95,15 +95,18 @@ TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
         frozenset({"5f7302e94f085af82b415a6c923a9f7b0552af5d08d85f269a9ed9e8f18b2fd2"}),
     ),
     "copyright": (
-        re.compile(r"\u00a9\s*\d{4}\s+[^\W\d_]+\s+[^\W\d_]+"),
+        re.compile(r"\u00a9\s*\d{4}\s+[^\W\d_]+\s+[^\W\d_]+(?![\w'\u2019\u2010-\u2015-])"),
         frozenset({"d512ec0b3517ba468d39a10e60be103dac48a52fdcbb6839e7d645958034982f"}),
     ),
 }
-# Exact repo-relative POSIX path -> (kinds allowed, substring the line must contain or None).
-PATH_RULES: dict[str, tuple[frozenset[str], str | None]] = {
+# Exact repo-relative POSIX path -> (kinds allowed, regex whose matches must contain the token, or None).
+PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None]] = {
     "docs/brand/banner.svg": (frozenset({"brand"}), None),
     "docs/brand/social-card.svg": (frozenset({"brand"}), None),
-    "README.md": (frozenset({"brand"}), "docs/brand/banner.svg"),
+    "README.md": (
+        frozenset({"brand"}),
+        re.compile(r"""<img\b[^<>]*?\bsrc=(["'])docs/brand/banner\.svg\1[^<>]*>"""),
+    ),
     "docs/brand/identity-rationale.md": (frozenset({"brand", "copyright"}), None),
 }
 
@@ -112,15 +115,32 @@ def digest(candidate: str) -> str:
     return hashlib.sha256(" ".join(candidate.lower().split()).encode()).hexdigest()
 
 
-def excuse(path: str | None, line: str) -> str:
-    """Blank the allowed tokens of `line` when `path` is exactly a listed file; anything else is unchanged."""
+def excused_spans(path: str | None, line: str) -> list[tuple[int, int]]:
+    """Spans of the allowed tokens in `line`; empty unless `path` is exactly a listed file."""
     rule = PATH_RULES.get(path) if path is not None else None
-    if rule is None or (rule[1] is not None and rule[1] not in line):
-        return line
-    for kind in rule[0]:
+    if rule is None:
+        return []
+    kinds, scope = rule
+    scopes = [(0, len(line))] if scope is None else [m.span() for m in scope.finditer(line)]
+    spans = []
+    for kind in kinds:
         pattern, digests = TOKEN_KINDS[kind]
-        line = pattern.sub(lambda m: " " if digest(m.group()) in digests else m.group(), line)
-    return line
+        for m in pattern.finditer(line):
+            if digest(m.group()) in digests and any(a <= m.start() and m.end() <= b for a, b in scopes):
+                spans.append(m.span())
+    return spans
+
+
+def _local_hit(lowered: str, local: list[str], spans: list[tuple[int, int]]) -> bool:
+    """A pattern is a hit unless every occurrence lies wholly inside an excused span."""
+    for pattern in local:
+        start = lowered.find(pattern)
+        while start != -1:
+            end = start + len(pattern)
+            if not any(a <= start and end <= b for a, b in spans):
+                return True
+            start = lowered.find(pattern, start + 1)
+    return False
 
 
 def _email_ok(match: re.Match[str]) -> bool:
@@ -153,8 +173,10 @@ def scan_line(line: str, local: list[str], code: bool = False, path: str | None 
         if any(m.group(1).lower() not in PLACEHOLDER_NAMES for m in pattern.finditer(line)):
             yield "home-path"
             break
-    lowered = excuse(path, line).lower()  # only here: an excused token must not hide a built-in match
-    if any(p in lowered for p in local):
+    lowered = line.lower()
+    # Offsets only carry over when lowercasing keeps the length; otherwise nothing is excused.
+    spans = excused_spans(path, line) if len(lowered) == len(line) else []
+    if _local_hit(lowered, local, spans):
         yield "local-pattern"
 
 
