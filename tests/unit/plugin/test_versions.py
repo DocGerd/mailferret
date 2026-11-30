@@ -265,9 +265,14 @@ def test_ci_matrix_must_cover_every_minor(case: Case) -> None:
     case.assert_fails("skip a minor")
 
 
-def test_free_threaded_leg_is_not_a_new_minor(case: Case) -> None:
-    case.edit(".github/workflows/ci.yml", 'python: "3.15t"', 'python: "3.16t"')
-    case.assert_fails("not a free-threaded matrix minor", code=2)
+@pytest.mark.parametrize(("leg", "code"), [("3.15t", 0), ("3.16t", 2), ("3.16", 2)])
+def test_free_threaded_leg_is_not_a_new_minor(case: Case, leg: str, code: int) -> None:
+    include = (
+        f'{MATRIX}\n        include:\n          - os: ubuntu-latest\n            python: "{leg}"'
+    )
+    case.edit(".github/workflows/ci.yml", MATRIX, include)
+    res = case.script("check")
+    assert res.returncode == code, res.stdout + res.stderr
 
 
 @pytest.mark.parametrize(
