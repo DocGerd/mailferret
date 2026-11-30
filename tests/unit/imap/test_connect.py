@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
+from enum import StrEnum
 from typing import Any
 
 import pytest
@@ -417,6 +418,25 @@ def test_a_connect_after_the_deadline_is_a_timeout_and_opens_no_session(
         )
     assert err.value.code == "timeout"
     _no_credentials(fake_imap_tls)
+
+
+def test_the_tls_modes_are_exactly_implicit_and_starttls() -> None:
+    """A third member would need its own TLS handling; the pin makes adding one a decision."""
+    assert {mode.value for mode in TlsMode} == {"implicit", "starttls"}
+
+
+def test_a_mode_that_is_neither_implicit_nor_starttls_never_connects(
+    tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Widened(StrEnum):
+        IMPLICIT = "implicit"
+        STARTTLS = "starttls"
+        PLAIN = "plain"
+
+    monkeypatch.setattr("mailferret.imap.transport.TlsMode", Widened)
+    with FakeImapServer(tls=tls_material) as server, pytest.raises(ValueError, match="TLS mode"):
+        connect(HOST, server.port, "plain", ca_file=tls_material.cert_file)
+    assert server.connections == 0
 
 
 def test_connection_refused() -> None:
