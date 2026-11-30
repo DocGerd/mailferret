@@ -20,7 +20,7 @@ from mailferret.imap import ReadOnlySession, TlsMode
 from mailferret.imap import connect as mf_connect
 from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import Limits
-from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail
+from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 
 ALICE = "alice@example.com"
 WRONG = "wrong-password-7f3a"  # pii-check: ignore
@@ -81,7 +81,7 @@ def _process(data_dir: Path, greenmail: Greenmail, secret: str, calls: int) -> d
             str(data_dir),
             str(greenmail.ca_file),
             HOST,
-            str(IMAPS_PORT),
+            str(greenmail.imaps_port),
             ALICE,
             secret,
             str(calls),
@@ -106,7 +106,7 @@ def test_password_auth_logs_in_with_login(greenmail: Greenmail, tmp_path: Path) 
 
     def open_session(handle: object) -> ReadOnlySession:
         return mf_connect(
-            HOST, IMAPS_PORT, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
+            HOST, greenmail.imaps_port, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
         )
 
     pool = AccountSession(
@@ -149,7 +149,7 @@ def test_the_failure_is_typed_and_names_the_command(greenmail: Greenmail, tmp_pa
     auth = PasswordAuth(AuthMarkers(tmp_path))
     limits = Limits()
     session = mf_connect(
-        HOST, IMAPS_PORT, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
+        HOST, greenmail.imaps_port, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
     )
     try:
         with pytest.raises(AuthFailed) as err:

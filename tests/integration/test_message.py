@@ -18,7 +18,7 @@ from mailferret.query import (
     resolve_folder,
 )
 from tests.fixtures.corpus import CANARY, committed
-from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail, connect
+from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 
 ALICE = "alice@example.com"
 FOLDER = "messages"
@@ -64,7 +64,7 @@ UIDS = {name: i for i, name in enumerate(MESSAGES, start=1)}
 
 @pytest.fixture(scope="module")
 def seeded(greenmail: Greenmail) -> Greenmail:
-    alice = connect(greenmail.ca_file, ALICE)
+    alice = greenmail.connect(ALICE)
     try:
         alice.create(FOLDER)
         for raw in MESSAGES.values():
@@ -77,7 +77,7 @@ def seeded(greenmail: Greenmail) -> Greenmail:
 @pytest.fixture
 def alice(seeded: Greenmail) -> Iterator[ReadOnlySession]:
     session = mf_connect(
-        HOST, IMAPS_PORT, TlsMode.IMPLICIT, ca_file=seeded.ca_file, limits=Limits()
+        HOST, seeded.imaps_port, TlsMode.IMPLICIT, ca_file=seeded.ca_file, limits=Limits()
     )
     try:
         session.login(ALICE, ACCOUNTS[ALICE])
@@ -145,7 +145,7 @@ def test_a_missing_uid_and_a_stale_uidvalidity_are_refused(alice: ReadOnlySessio
 def test_no_message_is_marked_seen(alice: ReadOnlySession, seeded: Greenmail) -> None:
     for name in MESSAGES:
         _get(alice, name)
-    check = connect(seeded.ca_file, ALICE)
+    check = seeded.connect(ALICE)
     try:
         assert check.select(FOLDER, readonly=True)[0] == "OK"
         status, data = check.fetch(f"1:{len(MESSAGES)}", "(FLAGS)")

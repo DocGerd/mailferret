@@ -12,7 +12,7 @@ import pytest
 
 from mailferret import logging as mflog
 from tests.fixtures.corpus import charset_cases, committed
-from tests.integration.conftest import ACCOUNTS, Greenmail, connect
+from tests.integration.conftest import ACCOUNTS, Greenmail
 from tests.integration.test_server import Served, served  # noqa: F401
 from tests.unit.server.test_wire import _captured
 
@@ -24,7 +24,7 @@ CORPUS = [*committed(), *charset_cases()]
 
 @pytest.fixture(scope="module")
 def seeded(greenmail: Greenmail) -> Greenmail:
-    conn = connect(greenmail.ca_file, ALICE)
+    conn = greenmail.connect(ALICE)
     try:
         conn.create(f'"{FOLDER_WIRE}"')
         for fixture in CORPUS:

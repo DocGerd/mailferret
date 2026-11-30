@@ -21,10 +21,7 @@ from tests.fixtures.corpus import committed
 from tests.integration.conftest import (
     ACCOUNTS,
     HOST,
-    IMAP_PORT,
-    IMAPS_PORT,
     Greenmail,
-    connect,
 )
 
 ALICE = "alice@example.com"
@@ -42,14 +39,14 @@ def _flags(conn: imaplib.IMAP4, uid_range: str = "1:*") -> list[bytes]:
 def test_ca_file_required_and_sufficient(greenmail: Greenmail) -> None:
     """T-07: verification fails without the CA and passes with it, through the context builder."""
     with pytest.raises(ssl.SSLCertVerificationError):
-        connect(None)
+        greenmail.connect(trusted=False)
     with pytest.raises(ConnectError) as err:
-        mf_connect(HOST, IMAPS_PORT, TlsMode.IMPLICIT, limits=Limits())
+        mf_connect(HOST, greenmail.imaps_port, TlsMode.IMPLICIT, limits=Limits())
     assert err.value.code == "tls_verify_failed"
     mf_connect(
-        HOST, IMAPS_PORT, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=Limits()
+        HOST, greenmail.imaps_port, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=Limits()
     ).close()
-    conn = connect(greenmail.ca_file)
+    conn = greenmail.connect()
     try:
         assert conn.login(ALICE, ACCOUNTS[ALICE])[0] == "OK"
     finally:
@@ -60,19 +57,19 @@ def test_hostname_mismatch_rejected(greenmail: Greenmail) -> None:
     """T-07: the CA is trusted but the certificate does not cover this name."""
     with (
         pytest.raises(ssl.SSLCertVerificationError),
-        socket.create_connection(("127.0.0.1", IMAPS_PORT), timeout=10) as raw,
+        socket.create_connection(("127.0.0.1", greenmail.imaps_port), timeout=10) as raw,
     ):
         build_context(greenmail.ca_file).wrap_socket(raw, server_hostname="example.com")
 
 
 def test_auth_enabled_rejects_bad_credentials(greenmail: Greenmail) -> None:
-    conn = connect(greenmail.ca_file)
+    conn = greenmail.connect()
     try:
         with pytest.raises(imaplib.IMAP4.error):
             conn.login(ALICE, "wrong")
     finally:
         conn.logout()
-    conn = connect(greenmail.ca_file)
+    conn = greenmail.connect()
     try:
         with pytest.raises(imaplib.IMAP4.error):
             conn.login("nobody@example.com", "pw")
@@ -81,9 +78,9 @@ def test_auth_enabled_rejects_bad_credentials(greenmail: Greenmail) -> None:
 
 
 def test_failed_login_does_not_disturb_other_session(greenmail: Greenmail) -> None:
-    bob = connect(greenmail.ca_file, BOB)
+    bob = greenmail.connect(BOB)
     try:
-        bad = connect(greenmail.ca_file)
+        bad = greenmail.connect()
         try:
             with pytest.raises(imaplib.IMAP4.error):
                 bad.login(ALICE, "wrong")
@@ -97,8 +94,8 @@ def test_failed_login_does_not_disturb_other_session(greenmail: Greenmail) -> No
 
 def test_seeded_corpus_and_account_isolation(greenmail: Greenmail) -> None:
     corpus = committed()
-    alice = connect(greenmail.ca_file, ALICE)
-    bob = connect(greenmail.ca_file, BOB)
+    alice = greenmail.connect(ALICE)
+    bob = greenmail.connect(BOB)
     try:
         _, count = alice.select("INBOX", readonly=True)
         assert int(count[0]) == len(corpus)
@@ -111,7 +108,7 @@ def test_seeded_corpus_and_account_isolation(greenmail: Greenmail) -> None:
 
 def test_no_mutation_baseline(greenmail: Greenmail) -> None:
     """EXAMINE plus BODY.PEEK leaves flags alone; the snapshot is the before/after pair."""
-    conn = connect(greenmail.ca_file, ALICE)
+    conn = greenmail.connect(ALICE)
     try:
         conn.select("INBOX", readonly=True)
         before = _flags(conn)
@@ -130,7 +127,7 @@ def test_seen_control_fetch_body_sets_seen(greenmail: Greenmail) -> None:
 
     Raw connection in its own folder, outside the INBOX snapshot above.
     """
-    conn = connect(greenmail.ca_file, ALICE)
+    conn = greenmail.connect(ALICE)
     try:
         assert conn.create("control")[0] == "OK"
         assert conn.append("control", "", None, CONTROL_MESSAGE)[0] == "OK"  # type: ignore[arg-type]
@@ -174,7 +171,7 @@ def test_plaintext_port_has_no_starttls_and_no_login_sent(
             auth,
             key,
             lambda handle: mf_connect(
-                HOST, IMAP_PORT, TlsMode.STARTTLS, limits=limits, handle=handle
+                HOST, greenmail.imap_port, TlsMode.STARTTLS, limits=limits, handle=handle
             ),
         ),
         lambda session: auth.authenticate(session, key, backend),
@@ -190,7 +187,7 @@ def test_plaintext_port_has_no_starttls_and_no_login_sent(
     assert not re.search(rb"(?i)\bLOGIN\b|\bAUTHENTICATE\b", wire)
     assert backend.gets == 0
 
-    conn = imaplib.IMAP4(HOST, IMAP_PORT, timeout=10)
+    conn = imaplib.IMAP4(HOST, greenmail.imap_port, timeout=10)
     try:
         assert "STARTTLS" not in conn.capabilities
         assert "IMAP4REV1" in conn.capabilities
@@ -203,7 +200,7 @@ def test_plaintext_port_has_no_starttls_and_no_login_sent(
 
 def test_corpus_is_all_fetchable(greenmail: Greenmail) -> None:
     corpus = committed()
-    conn = connect(greenmail.ca_file, ALICE)
+    conn = greenmail.connect(ALICE)
     try:
         conn.select("INBOX", readonly=True)
         for i, fixture in enumerate(corpus, start=1):

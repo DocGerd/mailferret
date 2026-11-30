@@ -25,7 +25,7 @@ from mailferret.limits import Limits
 from mailferret.server.app import build_server
 from mailferret.server.runtime import Runtime, build_runtime
 from tests.fixtures.corpus import committed
-from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail, connect
+from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 from tests.integration.test_thread_attachments import (
     MESSAGES as THREAD_MESSAGES,
 )
@@ -42,7 +42,7 @@ BOB_ONLY = (
 @pytest.fixture(scope="module")
 def seeded(greenmail: Greenmail) -> Greenmail:
     for user, messages in ((ALICE, list(THREAD_MESSAGES.values())), (BOB, [BOB_ONLY])):
-        conn = connect(greenmail.ca_file, user)
+        conn = greenmail.connect(user)
         try:
             conn.create(FOLDER)
             for raw in messages:
@@ -87,7 +87,7 @@ def served(seeded: Greenmail, tmp_path: Path) -> Iterator[Any]:
                 "accounts": {
                     name: {
                         "host": HOST,
-                        "port": IMAPS_PORT,
+                        "port": seeded.imaps_port,
                         "tls": "implicit",
                         "login": users[name],
                         "ca_file": str(seeded.ca_file),
@@ -114,8 +114,8 @@ def served(seeded: Greenmail, tmp_path: Path) -> Iterator[Any]:
         runtime.close()
 
 
-def _flags(ca_file: Path, user: str) -> list[bytes]:
-    conn = connect(ca_file, user)
+def _flags(gm: Greenmail, user: str) -> list[bytes]:
+    conn = gm.connect(user)
     try:
         assert conn.select(FOLDER, readonly=True)[0] == "OK"
         status, data = conn.fetch("1:*", "(FLAGS)")
@@ -134,12 +134,12 @@ def _folder_name(line: bytes) -> str:
 Snapshot = dict[str, tuple[tuple[str, ...], list[tuple[int, tuple[str, ...]]]]]
 
 
-def _snapshot(ca_file: Path, user: str) -> Snapshot:
+def _snapshot(gm: Greenmail, user: str) -> Snapshot:
     """Per folder: STATUS (counts, UIDNEXT, UIDVALIDITY) and every message's UID and FLAGS.
 
     ``\\Recent`` is session state that EXAMINE reports, not stored flag state.
     """
-    conn = connect(ca_file, user)
+    conn = gm.connect(user)
     try:
         status, listing = conn.list()
         assert status == "OK"
@@ -193,7 +193,7 @@ def test_every_tool_works_and_nothing_is_marked_seen(served: Any, seeded: Greenm
     aliases = alice.data("list_aliases", {"folder": FOLDER})
     assert aliases["scanned"] >= 1
 
-    flags = _flags(seeded.ca_file, ALICE)
+    flags = _flags(seeded, ALICE)
     assert flags and all(b"\\Seen" not in f for f in flags)
 
 
@@ -233,8 +233,8 @@ def test_an_account_without_a_secret_is_not_configured_and_the_other_works(serve
 def test_no_mutation(served: Any, seeded: Greenmail) -> None:
     """T-10: the whole read tool suite leaves every folder's flags, counts and UIDs as found."""
     users = {"alice": ALICE, "bob": BOB}
-    before = {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
-    assert before == {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
+    before = {name: _snapshot(seeded, user) for name, user in users.items()}
+    assert before == {name: _snapshot(seeded, user) for name, user in users.items()}
     assert len(before["alice"]["INBOX"][1]) == len(committed())
     assert {FOLDER, "INBOX"} <= before["alice"].keys()
 
@@ -256,7 +256,7 @@ def test_no_mutation(served: Any, seeded: Greenmail) -> None:
             both.data("list_aliases", {"account": account, "folder": folder})
     assert touched >= len(committed())
 
-    after = {name: _snapshot(seeded.ca_file, user) for name, user in users.items()}
+    after = {name: _snapshot(seeded, user) for name, user in users.items()}
     assert after == before
 
 
