@@ -80,7 +80,7 @@ def test_runtime_dependencies_keep_their_pins_and_no_extras() -> None:
     project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dependencies = project["dependencies"]
     assert any(re.fullmatch(r"imapclient==\d+(\.\d+)*", d) for d in dependencies)
-    assert any(re.fullmatch(r"mcp>=2\.\d+,<3", d) for d in dependencies)
+    assert "mcp>=2.3,<3" in dependencies
     assert not any("[" in d for d in dependencies)
     assert "optional-dependencies" not in project
 
