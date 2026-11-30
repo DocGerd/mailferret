@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -63,3 +64,21 @@ def test_constraints_pin_exactly_without_hashes() -> None:
     assert all("==" in r for r in reqs)
     names = {r.split("==")[0] for r in reqs}
     assert "mailferret" not in names
+
+
+def test_constraints_exclude_dev_dependencies() -> None:
+    text = (PLUGIN / "constraints.txt").read_text(encoding="utf-8")
+    names = {line.split("==")[0] for line in text.splitlines() if re.match(r"[a-z0-9]", line)}
+    dev = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    for requirement in dev["dependency-groups"]["dev"]:
+        assert re.split(r"[<>=!~ ]", requirement)[0] not in names
+    assert not {"mailferret", "ruff", "mypy", "pytest"} & names
+
+
+def test_runtime_dependencies_keep_their_pins_and_no_extras() -> None:
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    dependencies = project["dependencies"]
+    assert any(re.fullmatch(r"imapclient==\d+(\.\d+)*", d) for d in dependencies)
+    assert any(re.fullmatch(r"mcp>=2\.\d+,<3", d) for d in dependencies)
+    assert not any("[" in d for d in dependencies)
+    assert "optional-dependencies" not in project

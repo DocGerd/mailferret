@@ -197,6 +197,12 @@ def test_uvx_at_version_and_plugin_id_pass(case: Case) -> None:
     assert res.returncode == 0, res.stderr
 
 
+def test_generated_constraints_exclude_dev_dependencies_and_the_project(case: Case) -> None:
+    text = case.path("plugin/constraints.txt").read_text(encoding="utf-8")
+    names = {line.split("==")[0] for line in text.splitlines() if line[:1].isalnum()}
+    assert {"pytest", "ruff", "mypy", "hypothesis", "mailferret"}.isdisjoint(names)
+
+
 def test_generated_constraints_carry_no_hashes(case: Case) -> None:
     assert "--hash" not in case.path("plugin/constraints.txt").read_text(encoding="utf-8")
 
