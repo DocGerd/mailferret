@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from mailferret.config.paths import resolve_location
 from mailferret.config.schema import Config
+from mailferret.limits import MAX_CONFIG_BYTES
 
 _TOML_POSITION = re.compile(r"line (\d+), column (\d+)")
 
@@ -59,7 +60,7 @@ def _read_text(path: Path) -> str | None:
     """The file's text, or None when it does not exist. Only a regular file is opened for real.
 
     O_NONBLOCK keeps the open of a FIFO from waiting for a writer; the type is checked on the
-    descriptor itself, so the check cannot race a swap of the path. A size cap belongs here.
+    descriptor itself, so the check cannot race a swap of the path.
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
@@ -75,13 +76,16 @@ def _read_text(path: Path) -> str | None:
                 message = "cannot read config: not a regular file"
             else:
                 with os.fdopen(fd, "rb") as handle:
-                    data = handle.read()
-                try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    message = f"cannot read config: {type(exc).__name__}"
+                    data = handle.read(MAX_CONFIG_BYTES + 1)
+                if len(data) > MAX_CONFIG_BYTES:
+                    message = f"cannot read config: larger than L-45 ({MAX_CONFIG_BYTES} bytes)"
                 else:
-                    return text.replace("\r\n", "\n").replace("\r", "\n")
+                    try:
+                        text = data.decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        message = f"cannot read config: {type(exc).__name__}"
+                    else:
+                        return text.replace("\r\n", "\n").replace("\r", "\n")
         except OSError as exc:
             message = f"cannot read config: {type(exc).__name__}"
     # Raised outside the handlers so __context__ stays empty.

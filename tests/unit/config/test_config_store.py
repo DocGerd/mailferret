@@ -17,6 +17,7 @@ from mailferret.config import (
     write,
 )
 from mailferret.config.paths import default_config_path as real_default_config_path
+from mailferret.limits import MAX_CONFIG_BYTES
 
 ACCOUNT = """# keep me
 [accounts.work]
@@ -372,3 +373,28 @@ def test_write_refuses_a_file_with_duplicate_keys(tmp_path: Path) -> None:
         write(parse(ACCOUNT), path)
     assert CANARY not in str(info.value)
     assert path.read_text() == text
+
+
+def _padded(size: int) -> bytes:
+    body = ACCOUNT.encode()
+    return body + b"#" * (size - len(body) - 1) + b"\n"
+
+
+def test_a_config_of_exactly_l45_loads(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(_padded(MAX_CONFIG_BYTES))
+    assert path.stat().st_size == MAX_CONFIG_BYTES
+    assert "work" in load(path).accounts
+
+
+def test_a_config_over_l45_is_refused_by_load_and_write(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    data = _padded(MAX_CONFIG_BYTES + 1)
+    path.write_bytes(data)
+    with pytest.raises(ConfigError, match="L-45") as loaded:
+        load(path)
+    with pytest.raises(ConfigError, match="L-45") as written:
+        write(parse(ACCOUNT), path)
+    assert "left untouched" in str(written.value)
+    assert path.read_bytes() == data
+    assert "work" not in str(loaded.value)
