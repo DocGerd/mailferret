@@ -13,11 +13,10 @@ from mailferret.credentials.errors import CredentialBackendError
 from mailferret.subproc import BoundedError, BoundedResult
 from mailferret.subproc import run_bounded as _run_bounded
 
-__all__ = ["BoundedResult", "minimal_env", "run_bounded", "session_env_names"]
+__all__ = ["BoundedResult", "minimal_env", "run_bounded"]
 
 _POSIX_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
 _WINDOWS_ENV = ("SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "TEMP", "TMP")
-_LINUX_ENV = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 
 
 def minimal_env(
@@ -31,10 +30,6 @@ def minimal_env(
     if extra:
         env.update(extra)
     return env
-
-
-def session_env_names() -> tuple[str, ...]:
-    return _LINUX_ENV if sys.platform.startswith("linux") else ()
 
 
 def run_bounded(

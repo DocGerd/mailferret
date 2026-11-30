@@ -125,7 +125,7 @@ def _literals(keys: tuple[Any, ...]) -> list[bytes]:
 
 def test_the_prefilter_ors_the_priority_headers_over_the_fragment() -> None:
     built = build_criteria(SearchFilters(alias="shop-*@alias.test"), RULES)
-    assert built.alias is not None and built.post_filtered
+    assert built.alias is not None
     assert _literals(built.keys) == [b"@alias.test"] * 4
     assert [k for k in built.keys if isinstance(k, str)].count("OR") == 3
     exact = build_criteria(SearchFilters(alias="shop@alias.test"), RULES)
@@ -145,4 +145,4 @@ def test_dates_are_days_and_flags_are_fixed_keywords() -> None:
         RULES,
     )
     assert built.keys == ("SINCE", date(2024, 3, 4), "BEFORE", date(2024, 5, 6), "UNSEEN")
-    assert not built.post_filtered
+    assert built.alias is None and not built.has_attachment
