@@ -25,6 +25,11 @@ class LiteralItem(Enum):
     def limit_id(self) -> str:
         return str(self.value[0])
 
+    @classmethod
+    def for_limit(cls, limit_id: str) -> LiteralItem | None:
+        """The item an `L-nn` bounds; anything that is not exactly one of their IDs is none."""
+        return next((item for item in cls if item.limit_id == limit_id), None)
+
     def cap(self, limits: Limits) -> int:
         return int(getattr(limits, str(self.value[1])))
 

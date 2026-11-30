@@ -9,6 +9,7 @@ import pytest
 from mailferret.imap import (
     CommandCaps,
     LimitBreach,
+    LiteralItem,
     ReadOnlyViolation,
     ServerError,
     SessionTimeout,
@@ -53,13 +54,27 @@ def test_arm_caps_clamps_every_cap_to_the_limit_of_its_own_item(named: str, fiel
     assert caps.line_total == limits.max_response_line_bytes
 
 
-def test_a_cap_that_names_no_item_limit_is_held_to_l01() -> None:
+@pytest.mark.parametrize("name", ["L-99", "l-01", "L-1", "L-01 ", "", None])
+@pytest.mark.parametrize("literal_cap", [HUGE, KIB])
+def test_a_cap_that_names_no_item_limit_is_held_to_l01(name: str | None, literal_cap: int) -> None:
     limits = Limits(max_message_bytes=MIB)
     imap = make_sink(limits)
-    imap.arm_caps(CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-99", line_total=HUGE))
+    imap.arm_caps(
+        CommandCaps(
+            literal_cap=literal_cap,
+            total=HUGE,
+            limit=name,  # type: ignore[arg-type]
+            line_total=HUGE,
+        )
+    )
     arm(imap)
-    assert imap._mf.caps.literal_cap == MIB
+    assert imap._mf.caps.literal_cap == min(literal_cap, MIB)
     assert imap._mf.caps.limit == "L-01"
+
+
+def test_every_literal_item_is_found_by_its_own_limit_id() -> None:
+    assert all(LiteralItem.for_limit(item.limit_id) is item for item in LiteralItem)
+    assert LiteralItem.for_limit("L-26") is None
 
 
 def test_an_honest_part_between_a_lowered_l01_and_l02_is_fetched(

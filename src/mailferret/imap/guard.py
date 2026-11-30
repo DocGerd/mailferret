@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final, NoReturn
 
 from mailferret.imap import grammar
-from mailferret.imap.caps import CommandCaps, default_caps
+from mailferret.imap.caps import CommandCaps, LiteralItem, default_caps
 from mailferret.imap.errors import (
     BreachKind,
     HookBypassed,
@@ -29,13 +29,6 @@ from mailferret.limits import LINE_OVERHEAD_BYTES, Limits
 
 _LITERAL_END: Final = re.compile(rb"\{(\d+)\}\Z")
 _MAX_LITERAL_DIGITS: Final = 10
-# The `Limits` field that bounds each fetched literal item (`caps.LiteralItem`).
-_ITEM_LIMITS: Final = {
-    "L-01": "max_message_bytes",
-    "L-02": "max_part_bytes",
-    "L-05": "max_header_bytes",
-    "L-08": "max_attachment_bytes",
-}
 # The phases in which ``_new_tag`` may arm a command; every other one is a command still in
 # flight, until its tagged completion has been read.
 _REARMABLE: Final = frozenset({"closed", "armed"})
@@ -132,15 +125,12 @@ class GuardMixin(imaplib.IMAP4):
         `L-02`, `L-05`, `L-08`; any other name is held to `L-01`), nor `L-26` and `L-32`.
         """
         limits = self._mf.limits
-        own = _ITEM_LIMITS.get(caps.limit, "max_message_bytes")
-        literal_cap, limit = caps.literal_cap, caps.limit
-        if literal_cap > getattr(limits, own):
-            literal_cap = getattr(limits, own)
-            limit = caps.limit if caps.limit in _ITEM_LIMITS else "L-01"
+        item = LiteralItem.for_limit(caps.limit) or LiteralItem.MESSAGE
+        literal_cap = min(caps.literal_cap, item.cap(limits))
         self._mf.next_caps = replace(
             caps,
             literal_cap=literal_cap,
-            limit=limit,
+            limit=item.limit_id,
             total=min(caps.total, limits.max_command_response_bytes),
             line_total=min(caps.line_total, limits.max_response_line_bytes),
         )
