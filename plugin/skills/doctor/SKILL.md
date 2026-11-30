@@ -27,7 +27,7 @@ Use the shell tool you have. In Bash run `command -v uvx`. In PowerShell run `Ge
 
 ## 3. The plugin launch
 
-Time this command (the `--python` range is quoted because `<` and `>` are shell metacharacters):
+Run this command unchanged and alone, with no `time`, pipe or chaining, which would stop the pre-approval from matching. Take the duration from the elapsed time the tool result reports; if it reports none, say the duration is unknown. The `--python` range is quoted because `<` and `>` are shell metacharacters:
 
 ```
 uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.0 mailferret --version
@@ -36,6 +36,8 @@ uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/const
 - Slower than the client's MCP startup timeout (environment variable `MCP_TIMEOUT`, in milliseconds; unset means the client default, see the Claude Code documentation): the first-run download timed out the launch. The cache is warm now: tell the user to reconnect with `/mcp` or restart the client.
 - Fast success: the launcher works, so suspect the PATH the client inherits (step 2).
 - Failure: show the error and stop.
+
+In PowerShell the command text is the same. Its pre-approval, and whether `${CLAUDE_PLUGIN_ROOT}` expands there, are unverified: expect a permission prompt, and if the variable stays literal, substitute the plugin's install directory.
 
 Then run `mailferret doctor` with the same pins:
 
