@@ -10,9 +10,36 @@ import pytest
 
 from mailferret.imap import ReadOnlyViolation
 from mailferret.imap.errors import VIOLATION_MESSAGES
+from mailferret.imap.grammar import ALLOWED_VERBS, RAW_VERBS, UID_VERBS
 from tests.unit.imap.support import Sink, arm, line, make_sink
 
 CRLF = b"\r\n"
+
+
+def test_the_verb_sets_are_exactly_the_a6_sets() -> None:
+    """Written out here, never derived from the guard, so a widened list fails."""
+    assert {
+        "CAPABILITY",
+        "NOOP",
+        "LOGOUT",
+        "STARTTLS",
+        "LOGIN",
+        "AUTHENTICATE",
+        "ID",
+        "NAMESPACE",
+        "LIST",
+        "LSUB",
+        "STATUS",
+        "EXAMINE",
+        "CLOSE",
+        "UNSELECT",
+        "SEARCH",
+        "FETCH",
+        "SORT",
+        "THREAD",
+    } == ALLOWED_VERBS
+    assert {"SEARCH", "FETCH", "SORT", "THREAD"} == UID_VERBS
+    assert {"SEARCH", "SORT", "THREAD"} == RAW_VERBS
 
 
 def _denied(imap: Sink, *sends: bytes, reason: str | None = None) -> None:
@@ -276,8 +303,15 @@ def test_the_issue_7_probe_never_reaches_the_wire_as_a_command() -> None:
     plus = make_sink()
     tag = arm(plus)
     plus.send(line(tag, b"UID SEARCH TEXT"))
-    _denied(plus, b" {%d+}\r\n" % len(probe) + probe)
+    # The announcement alone: only the `{n+}` refusal stops it, no line-break check applies.
+    _denied(plus, b" {%d+}\r\n" % len(probe), reason="literal_plus_refused")
+    _denied(plus, probe, reason="session_discarded")
     assert probe not in b"".join(plus.sent)
+    one_send = make_sink()
+    tag = arm(one_send)
+    one_send.send(line(tag, b"UID SEARCH TEXT"))
+    _denied(one_send, b" {%d+}\r\n" % len(probe) + probe, reason="line_break_in_command")
+    assert probe not in b"".join(one_send.sent)
 
     sync = make_sink(incoming=[b"A0 BAD no literals\r\n"])
     tag = arm(sync)

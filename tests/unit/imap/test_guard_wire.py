@@ -6,7 +6,6 @@ The wire is compared with the allowlist, not with the guard's own log.
 from __future__ import annotations
 
 import re
-import sys
 import traceback
 from typing import Any
 
@@ -241,24 +240,37 @@ def test_a_search_literal_carrying_a_store_never_reaches_the_wire_as_a_command(
         assert not any("STORE" in w for w in server.wire if w.startswith("<literal"))
 
 
-def test_embedded_crlf_in_a_login_never_becomes_a_second_command(
+def test_embedded_crlf_in_a_login_is_stopped_by_the_gate_not_by_imaplib(
     server: FakeImapServer, opener: Opener, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    """At imaplib's own level: 3.13+ refuses control characters itself, below the gate does."""
+    """Straight through ``_new_tag`` + ``send`` of a live session: imaplib's own control-character
+    refusal (``login``, 3.13 and later) is never reached, so only the gate can stop the line."""
     _script(server)
     session = opener(server)
     secret = "hunter2-CANARY"  # noqa: S105  # pii-check: ignore
-    with pytest.raises((ReadOnlyViolation, ValueError)) as err:
-        session._imap.login("user", f"{secret}\r\nA9 NOOP")
-    assert not any(c.verb == "NOOP" for c in server.commands)
+    imap = session._imap
+    tag = imap._new_tag()
+    with pytest.raises(ReadOnlyViolation) as err:
+        imap.send(tag + f' LOGIN "user" "{secret}\r\nA9 NOOP"\r\n'.encode())
     shown = "".join(traceback.format_exception(err.value)) + repr(err.value) + str(err.value)
-    if isinstance(err.value, ReadOnlyViolation):
-        assert secret not in shown
-        assert err.value.reason == "line_break_in_command"
-    else:
-        assert sys.version_info >= (3, 13)
+    assert secret not in shown
+    assert err.value.reason == "line_break_in_command"
+    assert not any(c.verb in ("NOOP", "LOGIN") for c in server.commands)
     captured = capfd.readouterr()
     assert secret not in captured.out + captured.err
+    assert server.wire_of(1).count("A9 NOOP") == 0
+    assert not session.usable
+
+
+def test_embedded_crlf_in_a_login_via_imaplib_never_becomes_a_second_command(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """Imaplib's own refusal (3.13 and later, the floor); the gate above is the guarantee."""
+    _script(server)
+    session = opener(server)
+    with pytest.raises((ReadOnlyViolation, ValueError)):
+        session._imap.login("user", "pw\r\nA9 NOOP")
+    assert not any(c.verb == "NOOP" for c in server.commands)
     assert server.wire_of(1).count("A9 NOOP") == 0
 
 
