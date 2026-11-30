@@ -10,7 +10,7 @@ Phase: 2 (modules, CLI, plugin, evals, README and user docs and the release work
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a fork dry run of the release workflow (issue #120).
-- Hardening since: the architecture series, security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
+- Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
 
 ## Next
 
