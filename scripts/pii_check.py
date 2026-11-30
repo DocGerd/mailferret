@@ -22,6 +22,7 @@ Exit: 0 clean, 1 findings, 2 usage, 3 scan error. Callers block on any non-zero.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import os
 import re
@@ -131,15 +132,25 @@ def excused_spans(path: str | None, line: str) -> list[tuple[int, int]]:
     return spans
 
 
+@functools.lru_cache(maxsize=None)
+def _spaced(pattern: str) -> re.Pattern[str]:
+    return re.compile(r"\s+".join(re.escape(part) for part in pattern.split()))
+
+
 def _local_hit(lowered: str, local: list[str], spans: list[tuple[int, int]]) -> bool:
-    """A pattern is a hit unless every occurrence lies wholly inside an excused span."""
+    """A pattern is a hit unless every occurrence lies wholly inside an excused span.
+
+    With spans, whitespace runs match as `\\s+`, as they do when a token is recognised.
+    """
+    if not spans:
+        return any(p in lowered for p in local)
     for pattern in local:
-        start = lowered.find(pattern)
-        while start != -1:
-            end = start + len(pattern)
-            if not any(a <= start and end <= b for a, b in spans):
+        regex = _spaced(pattern)
+        m = regex.search(lowered)
+        while m:
+            if not any(a <= m.start() and m.end() <= b for a, b in spans):
                 return True
-            start = lowered.find(pattern, start + 1)
+            m = regex.search(lowered, m.start() + 1)
     return False
 
 

@@ -218,7 +218,7 @@ class Allow(RepoCase):
     def setUp(self) -> None:
         super().setUp()
         patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()
-        self.write(patterns, f"{BRAND}\n{NEAR}\nJane Roe\nJane Doe\nother-word\n"
+        self.write(patterns, f"{BRAND}\n{NEAR}\nJane Roe\nJane Doe\nJane Roe Smith\nother-word\n"
             f"{BRAND} gmbh\n{BRAND}-labs\nmail.{BRAND}.de\nroe, springfield\n", root=self.repo)
 
     def run_scan(self, *args: str) -> tuple[int, str]:
@@ -285,6 +285,18 @@ class Allow(RepoCase):
         for no in (1, 2, 3):
             self.assertIn(f"{OK}:{no}: local-pattern", err)
         self.assertNotIn(f"{OK}:4:", err)
+
+    def test_whitespace_variants_of_a_spaced_pattern_are_flagged(self) -> None:
+        for gap in ("  ", "\t", "\u00a0"):
+            with self.subTest(gap=repr(gap)):
+                self.write(OK, f"{BRAND}{gap}gmbh\n")
+                self.assertIn(f"{OK}:1: local-pattern", self.run_scan(OK)[1])
+                self.write("docs/brand/r.md", f"{COPY.replace(' ', gap)}{gap}smith\n".encode())
+                self.assertIn("docs/brand/r.md:1: local-pattern", self.run_scan("docs/brand/r.md")[1])
+
+    def test_overlapping_occurrence_outside_a_span_is_found(self) -> None:
+        self.write(OK, f"{BRAND} gmbh {BRAND}\n")
+        self.assertIn(f"{OK}:1: local-pattern", self.run_scan(OK)[1])
 
     def test_copyright_pattern_extending_past_the_token_is_flagged(self) -> None:
         self.write("docs/brand/r.md", f"{COPY}-Smith\n{COPY}, Springfield\n{COPY}\n".encode())
