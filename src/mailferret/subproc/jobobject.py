@@ -1,6 +1,7 @@
-"""Windows job object with a per-process memory limit and kill-on-close, via ``ctypes`` (T-06).
+"""Windows job object with kill-on-close and an optional process memory limit (A§2.1, T-06).
 
-Own copy: ``content/`` never imports ``credentials/``. Every method is inert off Windows.
+Breakaway is not permitted, so a descendant cannot leave the job. Every method is inert off
+Windows.
 """
 
 from __future__ import annotations
@@ -58,22 +59,24 @@ if sys.platform == "win32":
         return k32
 
 
-class MemoryJob:
+class JobObject:
     """Create with :meth:`create`; ``None`` means no job object could be made."""
 
     def __init__(self, handle: Any) -> None:
         self._handle = handle
 
     @classmethod
-    def create(cls, memory_bytes: int) -> MemoryJob | None:
+    def create(cls, memory_bytes: int | None = None) -> JobObject | None:
         if sys.platform == "win32":
             k32 = _kernel32()
             handle = k32.CreateJobObjectW(None, None)
             if not handle:
                 return None
             info = _ExtendedLimits()
-            info.BasicLimitInformation.LimitFlags = _LIMIT_PROCESS_MEMORY | _KILL_ON_JOB_CLOSE
-            info.ProcessMemoryLimit = memory_bytes
+            info.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
+            if memory_bytes is not None:
+                info.BasicLimitInformation.LimitFlags |= _LIMIT_PROCESS_MEMORY
+                info.ProcessMemoryLimit = memory_bytes
             ok = k32.SetInformationJobObject(
                 handle, _EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)
             )

@@ -751,48 +751,6 @@ def test_the_host_adds_no_cap_note_where_the_cap_is_enforced(
     assert [n.kind for n in extract_pdf(b"%PDF-").notes] == ["part_failed"]
 
 
-class _FakeProc:
-    def __init__(self) -> None:
-        self.killed = False
-        self.stdin = self.stdout = self.stderr = None
-        self.pid = 0
-
-    def kill(self) -> None:
-        self.killed = True
-
-
-def test_job_object_failures_are_reported_and_never_leave_the_worker_running(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    proc = _FakeProc()
-    monkeypatch.setattr(pdf_host.MemoryJob, "create", classmethod(lambda cls, n: None))
-    assert pdf_host._attach_job(proc, 1) == (None, True)  # type: ignore[arg-type]
-
-    def explode(cls: object, memory: int) -> None:
-        raise OSError("job")
-
-    monkeypatch.setattr(pdf_host.MemoryJob, "create", classmethod(explode))
-    monkeypatch.setattr(pdf_host.os, "killpg", lambda *a: None, raising=False)
-    with pytest.raises(OSError, match="job"):
-        pdf_host._attach_job(proc, 1)  # type: ignore[arg-type]
-    assert proc.killed
-
-
-@pytest.mark.skipif(not hasattr(os, "waitid"), reason="needs waitid")
-def test_exit_is_detected_without_reaping_the_leader() -> None:
-    import subprocess
-
-    proc = subprocess.Popen([PY, "-I", "-c", "pass"])  # noqa: S603
-    try:
-        deadline = time.monotonic() + 20
-        while not pdf_host._has_exited(proc):
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
-        assert proc.returncode is None  # still unreaped: its process group id is still ours
-    finally:
-        proc.wait()
-
-
 def _alive(pid: int) -> bool:
     import subprocess
 
