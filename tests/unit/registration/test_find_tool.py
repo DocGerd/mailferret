@@ -53,9 +53,18 @@ def test_relative_path_entries_are_dropped(tmp_path: Path) -> None:
 
 
 @posix_only
-def test_an_entry_below_the_cwd_is_dropped(tmp_path: Path) -> None:
-    _exe(tmp_path / "project" / ".venv" / "bin" / "uvx")
-    assert find_tool(_s(tmp_path, str(tmp_path / "project" / ".venv" / "bin")), "uvx") is None
+def test_an_absolute_entry_below_the_cwd_is_kept(tmp_path: Path) -> None:
+    uvx = _exe(tmp_path / ".local" / "bin" / "uvx")
+    s = _s(tmp_path, str(tmp_path / ".local" / "bin"), cwd=tmp_path)
+    assert find_tool(s, "uvx") == uvx
+
+
+@posix_only
+def test_the_cwd_entry_is_dropped_even_when_spelled_differently(tmp_path: Path) -> None:
+    _exe(tmp_path / "project" / "uvx")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "project")
+    assert find_tool(_s(tmp_path, str(link)), "uvx") is None
 
 
 def test_a_relative_result_is_rejected(tmp_path: Path) -> None:
@@ -63,9 +72,10 @@ def test_a_relative_result_is_rejected(tmp_path: Path) -> None:
     assert find_tool(_fixed(tmp_path, os.path.join(".", "uvx")), "uvx") is None
 
 
-def test_a_result_below_the_cwd_is_rejected(tmp_path: Path) -> None:
-    inside = str(tmp_path / "project" / "bin" / "uvx")
-    assert find_tool(_fixed(tmp_path, inside), "uvx") is None
+def test_a_result_in_the_cwd_is_rejected_but_one_below_it_is_not(tmp_path: Path) -> None:
+    assert find_tool(_fixed(tmp_path, str(tmp_path / "project" / "uvx")), "uvx") is None
+    below = str(tmp_path / "project" / "bin" / "uvx")
+    assert find_tool(_fixed(tmp_path, below), "uvx") == below
 
 
 def test_windows_binaries_under_the_wsl_mount_are_not_found(tmp_path: Path) -> None:
