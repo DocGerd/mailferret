@@ -63,6 +63,7 @@ class AccountSession:
         self._idle_timer: IdleTimer | None = None
         self._idle_token = 0
         self._idle_since: float | None = None
+        self._closing: ReadOnlySession | None = None
         self._connect = connect
         self._authenticate = authenticate
         self._limits = limits
@@ -84,7 +85,7 @@ class AccountSession:
             raise DeadlineExceeded
         try:
             self._disarm_idle()
-            self._close_if_idle()
+            self._close_if_idle(logout=False)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DeadlineExceeded
@@ -97,8 +98,8 @@ class AccountSession:
             finally:
                 timer.cancel()
                 self._end()
-                self._arm_idle()
         finally:
+            self._arm_idle()
             self._call.release()
 
     def expire(self, token: int | None = None) -> None:
@@ -118,6 +119,10 @@ class AccountSession:
         self._disarm_idle()
         with self._state:
             session, self._session = self._session, None
+            self._idle_since = None
+            closing = self._closing
+        if closing is not None:
+            closing.expire()
         if session is not None:
             session.close()
 
@@ -149,11 +154,17 @@ class AccountSession:
             with self._state:
                 if token != self._idle_token:
                     return
-            self._close_if_idle()
+            self._close_if_idle(logout=True)
         finally:
             self._call.release()
 
-    def _close_if_idle(self) -> None:
+    def _close_if_idle(self, *, logout: bool) -> None:
+        """Close a session idle for `L-44`.
+
+        ``logout`` only from the timer: inside ``call`` the socket is closed without any I/O, so
+        nothing runs outside `L-13`. The LOGOUT is bounded by `L-12` (and `L-13`), and ``close``
+        reaches it through ``_closing``.
+        """
         with self._state:
             since = self._idle_since
             session = self._session
@@ -165,6 +176,17 @@ class AccountSession:
                 return
             self._session = None
             self._idle_since = None
+            if logout:
+                self._closing = session
+        if not logout:
+            session.close()
+            event(_LOG, logging.INFO, "idle_closed")
+            return
+        bound = self._timer_factory(
+            min(self._limits.imap_read_seconds, self._limits.tool_deadline_seconds),
+            session.expire,
+        )
+        bound.start()
         try:
             session.logout()
         except Exception:
@@ -172,6 +194,9 @@ class AccountSession:
         else:
             event(_LOG, logging.INFO, "idle_closed")
         finally:
+            bound.cancel()
+            with self._state:
+                self._closing = None
             session.close()
 
     def _begin(self) -> int:
@@ -249,6 +274,7 @@ class AccountSession:
         with self._state:
             if self._session is session:
                 self._session = None
+                self._idle_since = None
         session.close()
 
     def _release(self, session: ReadOnlySession) -> None:
