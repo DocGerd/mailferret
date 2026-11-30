@@ -30,7 +30,7 @@ from mailferret.content.mime import (
 from mailferret.content.mime import list_attachments as list_parts
 from mailferret.content.truncate import truncate_chars
 from mailferret.imap import LiteralItem, ReadOnlySession
-from mailferret.limits import Limits
+from mailferret.limits import Limits, merge
 from mailferret.query.attachment_meta import AttachmentMeta, attachment_meta
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
@@ -220,7 +220,7 @@ def get_attachment_text(
             if seconds < 1:
                 notes.add(Note("limit_exceeded", "L-13", part=part.section))
             else:
-                bounded = limits.model_copy(update={"pdf_worker_seconds": seconds})
+                bounded = merge({**limits.model_dump(), "pdf_worker_seconds": seconds})
                 text, truncated = _text(part, data, cap, bounded, notes, extractors)
     return AttachmentText(info, uid, meta, text, truncated, tuple(notes.items))
 
