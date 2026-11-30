@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import imaplib
+import inspect
 import socket
 import ssl
 import threading
@@ -17,6 +19,7 @@ from mailferret.imap import connect as _connect
 from mailferret.imap.probe import NoProbe as _NoProbe
 from mailferret.imap.probe import bytes_pending as _bytes_pending
 from mailferret.imap.probe import client_buffer as _client_buffer
+from mailferret.imap.transport import GuardedPlain, _Client
 from mailferret.limits import Limits
 from tests.support.imap_fake import FakeImapServer, Stall, TlsMaterial
 
@@ -273,6 +276,76 @@ def test_missing_buffer_probe_fails_before_starttls_is_sent(
         connect(HOST, fake_imap_tls.port, TlsMode.STARTTLS, ca_file=tls_material.cert_file)
     assert err.value.code == "hook_unavailable"
     assert "STARTTLS" not in _verbs(fake_imap_tls)
+
+
+_IMAPLIB_HAS_READBUF = "self._readbuf = " in inspect.getsource(imaplib.IMAP4)
+
+
+class _WithoutPeek:
+    """A file object that delegates everything except ``peek``."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "peek":
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+def _unbuffered_class(base: type[Any], *, drop_readbuf: bool, drop_peek: bool) -> type[Any]:
+    """The real guarded class, minus the probe's buffers where this interpreter has them.
+
+    ``_readbuf`` goes after the greeting was read (3.14 reads through it); ``file`` is a plain
+    attribute up to 3.13 and a property from 3.14, so it is replaced by a property that hides
+    ``peek``.
+    """
+
+    class Unbuffered(base):  # type: ignore[misc, valid-type]
+        def _connect(self) -> None:
+            super()._connect()
+            if drop_readbuf and hasattr(self, "_readbuf"):
+                del self._readbuf
+
+        if drop_peek:
+
+            @property
+            def file(self) -> Any:
+                return _WithoutPeek(self.__dict__.get("_mf_file") or self._file)
+
+            @file.setter
+            def file(self, value: Any) -> None:
+                self.__dict__["_mf_file"] = value
+
+    return Unbuffered
+
+
+def test_removing_both_read_buffers_from_a_real_instance_fails_before_starttls(
+    fake_imap_tls: FakeImapServer, tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cls = _unbuffered_class(GuardedPlain, drop_readbuf=True, drop_peek=True)
+    monkeypatch.setattr(_Client, "_plain_cls", cls)
+    with pytest.raises(ConnectError) as err:
+        connect(HOST, fake_imap_tls.port, TlsMode.STARTTLS, ca_file=tls_material.cert_file)
+    assert err.value.code == "hook_unavailable"
+    assert "STARTTLS" not in _verbs(fake_imap_tls)
+    _no_credentials(fake_imap_tls)
+
+
+def test_removing_peek_alone_fails_exactly_where_there_is_no_other_buffer(
+    fake_imap_tls: FakeImapServer, tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cls = _unbuffered_class(GuardedPlain, drop_readbuf=False, drop_peek=True)
+    monkeypatch.setattr(_Client, "_plain_cls", cls)
+    if _IMAPLIB_HAS_READBUF:
+        conn = connect(HOST, fake_imap_tls.port, TlsMode.STARTTLS, ca_file=tls_material.cert_file)
+        conn.close()
+        assert "STARTTLS" in _verbs(fake_imap_tls)
+    else:
+        with pytest.raises(ConnectError) as err:
+            connect(HOST, fake_imap_tls.port, TlsMode.STARTTLS, ca_file=tls_material.cert_file)
+        assert err.value.code == "hook_unavailable"
+        assert "STARTTLS" not in _verbs(fake_imap_tls)
 
 
 def test_connection_refused() -> None:

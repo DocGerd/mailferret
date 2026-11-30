@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import imaplib
+import io
 import tracemalloc
 from collections.abc import Callable
 from typing import Any
@@ -16,7 +17,9 @@ from mailferret.imap import (
     LimitBreach,
     LiteralItem,
     ReadOnlySession,
+    ReadOnlyViolation,
     SessionError,
+    TlsMode,
     fetch_caps,
     max_messages,
 )
@@ -29,8 +32,8 @@ from mailferret.limits import (
     MIB,
     Limits,
 )
-from tests.support.imap_fake import FakeImapServer, Flood, Literal
-from tests.unit.imap.conftest import Opener
+from tests.support.imap_fake import FakeImapServer, Flood, Literal, TlsMaterial
+from tests.unit.imap.conftest import CAPS, Opener
 from tests.unit.imap.support import arm, line, make_sink
 
 OK = "{tag} OK done\r\n"
@@ -131,6 +134,62 @@ def test_a_line_over_l20_is_a_typed_breach_not_imaplibs_abort(
         session.noop()
     assert (err.value.kind, err.value.limit) == ("line_over_limit", "L-20")
     assert not session.usable
+
+
+def _count_socket_reads(sock: Any) -> list[int]:
+    """Sizes of the reads the client makes from the TLS socket, whichever way imaplib reads."""
+    reads: list[int] = []
+    recv, recv_into = sock.recv, sock.recv_into
+
+    def counting_recv(size: int, *args: Any) -> bytes:
+        data: bytes = recv(size, *args)
+        reads.append(len(data))
+        return data
+
+    def counting_recv_into(buffer: Any, *args: Any) -> int:
+        count: int = recv_into(buffer, *args)
+        reads.append(count)
+        return count
+
+    sock.recv, sock.recv_into = counting_recv, counting_recv_into
+    return reads
+
+
+# imaplib checks ``_MAXLINE`` after a read: it stops at the first read that crosses it, so the
+# overshoot is one read, and the whole line is never pulled.
+_OVERSHOOT = max(getattr(imaplib, "DEFAULT_BUFFER_SIZE", 0), io.DEFAULT_BUFFER_SIZE)
+
+
+@pytest.mark.parametrize("mode", [TlsMode.IMPLICIT, TlsMode.STARTTLS])
+def test_an_over_long_line_is_read_only_to_l20_plus_the_overshoot_then_discarded(
+    tls_material: TlsMaterial, opener: Opener, mode: TlsMode
+) -> None:
+    limit = 4 * KIB
+    flood = 8 * _OVERSHOOT
+    with FakeImapServer(
+        tls=tls_material, implicit_tls=mode is TlsMode.IMPLICIT, capabilities=CAPS
+    ) as server:
+        server.on("EXAMINE", [b"* 3 EXISTS\r\n", OK])
+        server.on("NOOP", [Flood(flood, terminate=True), OK])
+        session = opener(server, Limits(max_line_bytes=limit), mode)
+        session.login("user@example.com", "secret")
+        session.examine("INBOX")
+        reads = _count_socket_reads(session._imap.sock)
+        with pytest.raises(LimitBreach) as err:
+            session.noop()
+        assert (err.value.kind, err.value.limit, err.value.code) == (
+            "line_over_limit",
+            "L-20",
+            "limit_exceeded",
+        )
+        assert sum(reads) > limit
+        assert sum(reads[:-1]) <= limit + 1
+        assert reads[-1] <= _OVERSHOOT < flood
+        assert not session.usable
+        sent = len(server.commands)
+        with pytest.raises(ReadOnlyViolation):
+            session.noop()
+        assert len(server.commands) == sent
 
 
 def test_the_readline_hook_checks_l20_even_if_imaplib_ignores_maxline(
