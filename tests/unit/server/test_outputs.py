@@ -100,3 +100,16 @@ def test_a_note_about_a_message_keeps_its_uid_and_a_plain_note_has_none() -> Non
         {"kind": "format_stripped", "limit": None, "part": None, "uid": 4},
         {"kind": "sort_unavailable", "limit": None, "part": None},
     ]
+
+
+def test_a_folder_name_with_format_controls_is_cleaned_wherever_it_is_built() -> None:
+    from mailferret.query import Folder, FolderList
+    from mailferret.server.result import build_result
+
+    dirty = "Inbox‮txt.exe​"
+    listing = outputs.folder_listing("one", FolderList((Folder(dirty, "/", True, None),), False))
+    result = build_result(listing)
+    text = str(result.content[0].text)  # type: ignore[union-attr]
+    assert "‮" not in text and "​" not in text
+    name = listing.folders[0].name
+    assert name.text == "Inboxtxt.exe" and [n.kind for n in name.notes] == ["format_stripped"]
