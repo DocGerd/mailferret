@@ -30,6 +30,8 @@ from tests.unit.auth.conftest import key_for
 
 PAUSE_SECONDS = FLOORS["auth_pause_seconds"]
 USER = key_for().username
+GATE_SECONDS = 15
+RESULT_SECONDS = 25
 
 
 class Clock:
@@ -358,7 +360,7 @@ class _SeesFreeTogether(AuthMarkers):
         top = super()._top(key)
         if self._gate is not None:
             gate, self._gate = self._gate, None
-            gate.wait(30)
+            gate.wait(GATE_SECONDS)
         return top
 
 
@@ -380,12 +382,24 @@ def _race_processes(data: Path, count: int, now: float | None = None) -> list[st
     procs = [
         ctx.Process(target=_begin_in_process, args=(data, gate, results, now)) for _ in range(count)
     ]
-    for proc in procs:
-        proc.start()
-    outcomes = [results.get(timeout=60) for _ in procs]
-    for proc in procs:
-        proc.join(30)
-        assert proc.exitcode == 0
+    try:
+        for proc in procs:
+            proc.start()
+        outcomes = [results.get(timeout=RESULT_SECONDS) for _ in procs]
+        for proc in procs:
+            proc.join(RESULT_SECONDS)
+            assert proc.exitcode == 0
+    finally:
+        for proc in procs:
+            if proc.is_alive():
+                proc.terminate()
+        for proc in procs:
+            proc.join(5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(5)
+        results.close()
+        results.cancel_join_thread()
     return outcomes
 
 
