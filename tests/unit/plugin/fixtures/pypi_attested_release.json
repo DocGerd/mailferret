@@ -1,0 +1,77 @@
+{
+ "_note": "Captured from the PyPI simple and integrity APIs for a public attested release; certificates and transparency entries trimmed.",
+ "project": "sigstore",
+ "version": "4.6.0",
+ "files": [
+  {
+   "filename": "sigstore-4.6.0-py3-none-any.whl",
+   "hashes": {
+    "sha256": "df10bc2b87b821df0922405377305b875894e6ce6007175b3eddb3bcc9b23cfa"
+   },
+   "provenance": "https://pypi.org/integrity/sigstore/4.6.0/sigstore-4.6.0-py3-none-any.whl/provenance",
+   "yanked": false
+  },
+  {
+   "filename": "sigstore-4.6.0.tar.gz",
+   "hashes": {
+    "sha256": "dc9a7bd0e35ee381a6f70281f520f858d12b34a997c023f7dec835c0095a5067"
+   },
+   "provenance": "https://pypi.org/integrity/sigstore/4.6.0/sigstore-4.6.0.tar.gz/provenance",
+   "yanked": false
+  }
+ ],
+ "provenance": {
+  "sigstore-4.6.0-py3-none-any.whl": {
+   "attestation_bundles": [
+    {
+     "attestations": [
+      {
+       "envelope": {
+        "signature": "MEUCIDxk8pJNKCfPtz2v9C5YXh/IEf6Hvj+bwA6dZUVRlljfAiEA++fp2tfkhBH8N4EPWch5XGegFSBnAvNZZCMko0u/+7U=",
+        "statement": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoic2lnc3RvcmUtNC42LjAtcHkzLW5vbmUtYW55LndobCIsImRpZ2VzdCI6eyJzaGEyNTYiOiJkZjEwYmMyYjg3YjgyMWRmMDkyMjQwNTM3NzMwNWI4NzU4OTRlNmNlNjAwNzE3NWIzZWRkYjNiY2M5YjIzY2ZhIn19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vZG9jcy5weXBpLm9yZy9hdHRlc3RhdGlvbnMvcHVibGlzaC92MSIsInByZWRpY2F0ZSI6bnVsbH0="
+       },
+       "verification_material": {
+        "certificate": "<trimmed>",
+        "transparency_entries": []
+       },
+       "version": 1
+      }
+     ],
+     "publisher": {
+      "environment": null,
+      "kind": "GitHub",
+      "repository": "sigstore/sigstore-python",
+      "workflow": "release.yml"
+     }
+    }
+   ],
+   "version": 1
+  },
+  "sigstore-4.6.0.tar.gz": {
+   "attestation_bundles": [
+    {
+     "attestations": [
+      {
+       "envelope": {
+        "signature": "MEUCIADXUGNDtgowaRQFFl7QCODZlKRMBvYwVLVjkxCRaeNXAiEAsYrddBFfQw55gDilOUTuNooEy1+HxRF2LK02cWUnIiE=",
+        "statement": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoic2lnc3RvcmUtNC42LjAudGFyLmd6IiwiZGlnZXN0Ijp7InNoYTI1NiI6ImRjOWE3YmQwZTM1ZWUzODFhNmY3MDI4MWY1MjBmODU4ZDEyYjM0YTk5N2MwMjNmN2RlYzgzNWMwMDk1YTUwNjcifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9kb2NzLnB5cGkub3JnL2F0dGVzdGF0aW9ucy9wdWJsaXNoL3YxIiwicHJlZGljYXRlIjpudWxsfQ=="
+       },
+       "verification_material": {
+        "certificate": "<trimmed>",
+        "transparency_entries": []
+       },
+       "version": 1
+      }
+     ],
+     "publisher": {
+      "environment": null,
+      "kind": "GitHub",
+      "repository": "sigstore/sigstore-python",
+      "workflow": "release.yml"
+     }
+    }
+   ],
+   "version": 1
+  }
+ }
+}
