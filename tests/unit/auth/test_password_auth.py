@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import base64
 import logging
+import tempfile
 import traceback
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
 
+from mailferret import logging as mflog
 from mailferret.auth import AuthFailed
 from mailferret.credentials import CredentialRejected
 from mailferret.imap import DeadlineExceeded, ReadOnlySession, SessionTimeout, TlsMode
 from mailferret.limits import Limits
-from mailferret.logging import clear_secrets, redact
-from tests.support.imap_fake import Close, Command, FakeImapServer, Stall
+from mailferret.logging import clear_secrets, configure_logging, redact
+from tests.support.imap_fake import Close, Command, FakeImapServer, Stall, TlsMaterial
 from tests.unit.auth.conftest import (
     BASE,
+    EXAMINE,
     LOGIN,
     NON_ASCII,
     OK,
@@ -35,6 +41,8 @@ PLAIN_OFFERED = [*BASE, "AUTH=PLAIN"]
 def _clean_redaction_set() -> Iterator[None]:
     yield
     clear_secrets()
+    logging.getLogger("mailferret").handlers.clear()
+    mflog._handler = None
 
 
 def _verbs(server: FakeImapServer, conn: int = 1) -> list[str]:
@@ -330,3 +338,114 @@ def test_records_logged_during_authenticate_are_redacted_whole(
     assert "AUTHENTICATE" in _verbs(rig.server)
     assert "unregistered-form-9c1e" not in caplog.text
     assert any("redacted" in record.getMessage() for record in caplog.records)
+
+
+MARKER = "Zq9k7w"
+SECRETS = st.text(st.characters(codec="utf-8"), max_size=12)
+
+
+def _path_forms(secret: str) -> list[str]:
+    quoted = secret.replace("\\", "\\\\").replace('"', '\\"')
+    return [*_forms(secret), quoted, sasl(LOGIN, secret)]
+
+
+def _leaks_nowhere(
+    tls: TlsMaterial,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+    caps: list[str],
+    outcome: str,
+    secret: str,
+) -> None:
+    clear_secrets()
+    capfd.readouterr()
+    caplog.clear()
+    with (
+        tempfile.TemporaryDirectory() as data,
+        FakeImapServer(tls=tls, implicit_tls=True, capabilities=caps) as server,
+    ):
+        server.on("EXAMINE", EXAMINE)
+        rig = Rig(server, tls, Path(data) / "data")
+        rig.store(secret)
+        if outcome == "rejected":
+            server.on("LOGIN", ["{tag} NO [AUTHENTICATIONFAILED] server-detail\r\n"])
+            server.on("AUTHENTICATE", ["{tag} NO [AUTHENTICATIONFAILED] server-detail\r\n"])
+        elif outcome == "dropped":
+            server.on("LOGIN", [Close()])
+            server.on("AUTHENTICATE", [Close()])
+        limits = None
+        if outcome in {"timeout", "deadline"}:
+            server.on("LOGIN", [Stall()])
+            server.on("AUTHENTICATE", [Stall()])
+            limits = (
+                Limits(imap_read_seconds=1)
+                if outcome == "timeout"
+                else Limits(tool_deadline_seconds=1)
+            )
+        configure_logging(logging.DEBUG)
+        caplog.set_level(logging.DEBUG)
+        pool = rig.pool(limits=limits)
+        failure: Exception | None = None
+        try:
+            pool.call(lambda s: s.noop())
+        except Exception as exc:
+            failure = exc
+        finally:
+            for opened in rig.pools:
+                opened.close()
+        forms = _path_forms(secret)
+        if failure is not None:
+            _assert_exception_clean(failure, secret)
+            assert not any(form in str(failure) for form in forms)
+            assert "server-detail" not in str(failure)
+        sent = logins(server) > 0
+        if sent:
+            assert _outside_the_command(server, secret) == []
+        else:
+            assert not any(form in line for line in server.wire for form in forms)
+        captured = capfd.readouterr()
+        for text in (caplog.text, captured.out, captured.err):
+            assert not any(form in text for form in forms)
+
+
+@pytest.mark.parametrize("outcome", ["ok", "rejected", "dropped"])
+@pytest.mark.parametrize("caps", [BASE, PLAIN_OFFERED, PLAIN_ONLY], ids=["base", "plain", "only"])
+@settings(
+    max_examples=12, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@example(tail='"\\')
+@example(tail="é")
+@example(tail="a\nb")
+@given(tail=SECRETS)
+def test_login_redaction_property(
+    tls_material: TlsMaterial,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+    caps: list[str],
+    outcome: str,
+    tail: str,
+) -> None:
+    """T-03: whatever the capabilities, the secret and the reply, no form of it leaves the command.
+
+    Covers acceptance, rejection, a dropped connection, the non-ASCII refusal without PLAIN and
+    the refusal of a secret with CR, LF or NUL.
+    """
+    _leaks_nowhere(tls_material, caplog, capfd, caps, outcome, MARKER + tail)
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "deadline"])
+@settings(
+    max_examples=2, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@example(tail='"\\')
+@example(tail="é")
+@example(tail="a\nb")
+@given(tail=SECRETS)
+def test_login_redaction_property_when_the_reply_never_comes(
+    tls_material: TlsMaterial,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+    outcome: str,
+    tail: str,
+) -> None:
+    _leaks_nowhere(tls_material, caplog, capfd, PLAIN_OFFERED, outcome, MARKER + tail)
