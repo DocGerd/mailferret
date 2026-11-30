@@ -14,23 +14,24 @@ from mailferret.server.envelope import Untrusted
 from mailferret.server.models import ResultNote
 from mailferret.server.outputs import OUTPUT_MODELS
 
+# Per model, so a new bare string field cannot hide behind another model's name.
 # Server-made or shape-validated: ids from the config, refs and cursors the server encodes, IMAP
 # system flags (a fixed pattern), a fixed set of special-use flags, MIME tokens (a fixed pattern),
 # BODYSTRUCTURE section numbers, the config's host and tls, the grouping method.
 # Disposition and body type are cut to a fixed set; a MIME type is an `Untrusted` header.
-PLAIN_STRINGS = {
-    "account",
-    "id",
-    "host",
-    "tls",
-    "message_ref",
-    "next_cursor",
-    "special_use",
-    "flags",
-    "section",
-    "disposition",
-    "body_type",
-    "method",
+PLAIN_STRINGS: dict[str, set[str]] = {
+    "AccountInfo": {"id", "host", "tls"},
+    "FolderListing": {"account"},
+    "FolderInfo": {"special_use"},
+    "SearchResult": {"account", "next_cursor"},
+    "HitInfo": {"message_ref", "flags"},
+    "MessageOut": {"account", "message_ref", "flags", "body_type"},
+    "AttachmentInfo": {"section", "disposition"},
+    "ThreadOut": {"account", "method"},
+    "ThreadMemberInfo": {"message_ref", "flags"},
+    "AttachmentListing": {"account", "message_ref"},
+    "AttachmentTextOut": {"account", "message_ref"},
+    "AliasList": {"account"},
 }
 
 
@@ -64,14 +65,12 @@ def _leaves(annotation: Any) -> list[Any]:
 
 
 def test_every_bare_string_field_is_a_known_server_made_one() -> None:
-    models = _models()
-    assert {m.__name__ for m in models} >= {"MessageOut", "AttachmentInfo", "HitInfo"}
-    for model in models:
-        if model is ResultNote:
-            continue
-        for name, field in model.model_fields.items():
-            if str in _leaves(field.annotation):
-                assert name in PLAIN_STRINGS, f"{model.__name__}.{name}"
+    found = {
+        model.__name__: {n for n, f in model.model_fields.items() if str in _leaves(f.annotation)}
+        for model in _models()
+        if model is not ResultNote
+    }
+    assert {n: names for n, names in found.items() if names} == PLAIN_STRINGS
 
 
 def test_mail_text_fields_are_untrusted_models() -> None:
