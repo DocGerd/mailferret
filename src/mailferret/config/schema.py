@@ -91,6 +91,7 @@ class Limits(_Strict):
     max_header_values: int | None = None
     max_header_addresses: int | None = None
     max_thread_ids: int | None = None
+    idle_timeout_seconds: int | None = None
     auth_pause_seconds: int | None = None
 
     @model_validator(mode="after")

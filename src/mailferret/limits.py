@@ -105,6 +105,7 @@ CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
         "max_header_values": 16,
         "max_header_addresses": 64,
         "max_thread_ids": 64,
+        "idle_timeout_seconds": 900,
     }
 )
 
@@ -170,6 +171,7 @@ class Limits(BaseModel):
     max_header_values: int = CEILINGS["max_header_values"]
     max_header_addresses: int = CEILINGS["max_header_addresses"]
     max_thread_ids: int = CEILINGS["max_thread_ids"]
+    idle_timeout_seconds: int = CEILINGS["idle_timeout_seconds"]
     auth_pause_seconds: int = FLOORS["auth_pause_seconds"]
 
     @model_validator(mode="after")
