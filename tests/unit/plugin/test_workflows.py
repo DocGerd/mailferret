@@ -134,7 +134,7 @@ def test_job_order_gates_the_bump_on_smoke_and_attestation() -> None:
     assert needs(release_jobs["uv-floor"]) == {"build"}
     assert needs(release_jobs["publish"]) == {"build", "uv-floor"}
     assert needs(release_jobs["smoke"]) == {"publish"}
-    assert needs(release_jobs["attest"]) == {"publish"}
+    assert needs(release_jobs["attest"]) == {"build", "publish"}
     assert needs(release_jobs["bump"]) == {"smoke", "attest"}
 
 
@@ -150,6 +150,52 @@ def test_the_attestation_job_checks_the_built_files_against_pypi() -> None:
     assert "scripts/pypi_attestation.py" in attest
     assert "--dist dist" in attest
     assert "--environment pypi" in attest
+
+
+def test_the_build_hands_its_file_digests_to_publish_and_attest() -> None:
+    release_jobs = jobs(RELEASE)
+    build = "\n".join(release_jobs["build"])
+    assert "digests: ${{ steps.digests.outputs.digests }}" in build
+    assert "--dist dist --print-digests" in build
+    assert '>> "$GITHUB_OUTPUT"' in build
+    assert build.index("--print-digests") < build.index("actions/upload-artifact@")
+    assert {"build"} <= needs(release_jobs["attest"]) and {"build"} <= needs(
+        release_jobs["publish"]
+    )
+
+
+def test_publish_and_attest_compare_the_artifact_to_the_build_digests_first() -> None:
+    release_jobs = jobs(RELEASE)
+    publish = "\n".join(release_jobs["publish"])
+    attest = "\n".join(release_jobs["attest"])
+    check = '--dist dist --expect-digests "$EXPECTED_DIGESTS"'
+    for job in (publish, attest):
+        assert "EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}" in job
+        assert job.index("actions/download-artifact@") < job.index(check)
+    assert publish.index(check) < publish.index("gh-action-pypi-publish@")
+    assert attest.index(check) < attest.index("--version")
+    assert "--dist dist" in attest.split("--version")[1]
+    assert "actions/checkout@" in publish
+    assert "scripts/pypi_attestation.py" in publish
+
+
+def test_the_attestation_job_checks_the_marketplace_pin_after_the_release() -> None:
+    attest = "\n".join(jobs(RELEASE)["attest"])
+    assert attest.index("--version") < attest.index("--marketplace .claude-plugin/marketplace.json")
+    assert "--environment pypi" in attest.split("--marketplace")[1]
+
+
+def test_the_bump_is_rerun_safe() -> None:
+    bump = "\n".join(jobs(RELEASE)["bump"])
+    assert "plugin already at $version; nothing to bump" in bump
+    listing = bump.index("gh pr list --head")
+    assert "--state all" in bump[listing : listing + 120]
+    probe = bump.index("git ls-remote --exit-code --heads origin")
+    create = bump.index("gh pr create")
+    assert listing < probe < bump.index("git push origin") < create
+    assert bump.index("exit 0", listing) < probe
+    assert bump.index("commit -m") > probe and bump.index("git switch -c") > probe
+    assert "-eq 2" in bump[probe:create]
 
 
 def test_the_bump_job_opens_a_pr_without_a_token_of_its_own() -> None:
