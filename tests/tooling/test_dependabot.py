@@ -41,3 +41,15 @@ class DependabotTest(unittest.TestCase):
 
     def test_every_ecosystem_is_scheduled(self) -> None:
         self.assertEqual(len(re.findall(r"^    schedule:\n      interval: weekly$", TEXT, re.M)), 3)
+
+    def test_commit_message_prefixes_are_conventional(self) -> None:
+        found = re.findall(
+            r"^  - package-ecosystem: (\S+)\n(?:    .*\n|      .*\n)*?    commit-message:\n      prefix: (\S+)$",
+            TEXT,
+            re.M,
+        )
+        self.assertEqual(
+            dict(found),
+            {"uv": "chore(deps)", "github-actions": "ci(deps)", "docker-compose": "ci(deps)"},
+        )
+        self.assertEqual(TEXT.count("commit-message:"), 3)
