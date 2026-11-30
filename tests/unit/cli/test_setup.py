@@ -398,7 +398,7 @@ def test_windows_splitting_keeps_backslash_paths(text: str, expected: list[str])
 
 @pytest.mark.parametrize("text", ['"C:\\a\\t.exe show', 'C:\\a\\t"x.exe show', "a 'b"])
 def test_windows_splitting_fails_closed_on_ambiguous_quotes(text: str) -> None:
-    with pytest.raises(ValueError, match=".*"):
+    with pytest.raises(ValueError):
         setup_cli.split_command(text, posix=False)
 
 
