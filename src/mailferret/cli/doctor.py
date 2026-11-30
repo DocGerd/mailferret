@@ -6,6 +6,7 @@ the exit status is non-zero when any is a failure.
 
 from __future__ import annotations
 
+import os
 import platform
 import shlex
 import sys
@@ -93,6 +94,10 @@ def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path
         report.ok(f"config {path} ({source})")
         _check_tree(report, "config file", path, _owner())
         _check_tree(report, "config directory", path.parent, _owner())
+        target = Path(os.path.realpath(path))
+        if target.parent != Path(os.path.realpath(path.parent)):
+            report.info(f"config is a symlink to {target}")
+            _check_tree(report, "config target directory", target.parent, _owner())
     else:
         report.info(f"no config file at {path} ({source})")
     if data_dir.is_dir():

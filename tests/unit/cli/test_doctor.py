@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from mailferret.credentials import (
 )
 from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.keyring_backend import KeyringBackend
+from mailferret.imap import ConnectError
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.cli.conftest import LOGIN, PASSWORD, Env
 from tests.unit.cli.test_serve import BREAKS
@@ -132,7 +134,8 @@ def test_r5_a_removed_or_reshaped_hook_makes_doctor_fail_and_refuse_to_connect(
     break_hook(monkeypatch)
     result = run(env)
     assert result.exit_code != 0
-    assert "hooks are unavailable" in result.output
+    assert "[FAIL] imaplib hook self-check (R5)" in result.output
+    assert "connection test skipped" in result.output
     assert server.connections == 0
     assert not {"LOGIN", "AUTHENTICATE"} & verbs(server)
     assert PASSWORD not in result.output
@@ -414,3 +417,50 @@ def test_the_output_has_no_control_characters(env: Env) -> None:
     result = run(env, "--desktop-config", str(nasty))
     assert "\x1b" not in result.output
     assert all(c.isprintable() or c == "\n" for c in result.output)
+
+
+def test_a_connect_that_never_returns_is_cut_off_at_the_deadline(
+    env: Env,
+    server: FakeImapServer,
+    tls_material: TlsMaterial,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    accounts_module = importlib.import_module("mailferret.cli.doctor_accounts")
+    release = threading.Event()
+    seen: list[object] = []
+
+    def stuck(*_: object, handle: object = None, **__: object) -> None:
+        seen.append(handle)
+        release.wait(10)
+        raise ConnectError("connect_failed")
+
+    monkeypatch.setattr(accounts_module, "connect", stuck)
+    write_config(
+        env, server, extra="[limits]\ntool_deadline_seconds = 1\n", ca=tls_material.cert_file
+    )
+    env.backend.set(KEY, Secret(PASSWORD))
+    try:
+        result = run(env)
+    finally:
+        release.set()
+    assert result.exit_code != 0
+    assert "cannot connect (timeout)" in result.output
+    assert seen and seen[0] is not None
+
+
+@posix_only
+def test_t11_a_config_symlinked_into_a_group_writable_directory_is_warned(
+    env: Env, tmp_path: Path
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "config.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    (shared / "config.toml").chmod(0o600)
+    env.config.unlink()
+    env.config.symlink_to(shared / "config.toml")
+    shared.chmod(0o777)
+    try:
+        result = run(env)
+    finally:
+        shared.chmod(0o700)
+    assert "config target directory: shared is writable by group or others" in result.output

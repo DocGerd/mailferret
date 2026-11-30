@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import threading
 from pathlib import Path
 from typing import Final
 
@@ -26,7 +27,8 @@ from mailferret.credentials import (
     EntryKey,
 )
 from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_recipe
-from mailferret.imap import ConnectError, TlsMode, connect
+from mailferret.imap import ConnectError, ReadOnlySession, TlsMode, connect
+from mailferret.imap.handle import ConnectHandle
 from mailferret.limits import Limits
 from mailferret.providers import ProviderError, apply_preset, resolve_presets
 from mailferret.server.runtime import BackendFactory
@@ -128,12 +130,44 @@ def _lookup(
         report.ok(f"{name}: a secret is stored (value not shown)")
 
 
+def _bounded_connect(
+    host: str, port: int, mode: TlsMode, limits: Limits, ca_file: Path | None
+) -> ReadOnlySession:
+    """``connect`` under the L-13 deadline: DNS and the TCP connect are not otherwise bounded."""
+    handle = ConnectHandle()
+    done = threading.Event()
+    abandoned = threading.Event()
+    outcome: list[ReadOnlySession | ConnectError] = []
+
+    def work() -> None:
+        try:
+            session = connect(host, port, mode, limits=limits, ca_file=ca_file, handle=handle)
+        except ConnectError as exc:
+            outcome.append(exc)
+        else:
+            outcome.append(session)
+            if abandoned.is_set():
+                session.close()
+        finally:
+            done.set()
+
+    threading.Thread(target=work, daemon=True).start()
+    if not done.wait(limits.tool_deadline_seconds):
+        abandoned.set()
+        handle.shutdown()
+        raise ConnectError("timeout")
+    result = outcome[0]
+    if isinstance(result, ConnectError):
+        raise result
+    return result
+
+
 def _connect(
     report: Report, name: str, host: str, port: int, tls: str, limits: Limits, ca_file: Path | None
 ) -> None:
     mode = TlsMode.IMPLICIT if tls == "implicit" else TlsMode.STARTTLS
     try:
-        session = connect(host, port, mode, limits=limits, ca_file=ca_file)
+        session = _bounded_connect(host, port, mode, limits, ca_file)
     except ConnectError as exc:
         hint = _CONNECT_HINTS.get(exc.code)
         report.fail(f"{name}: cannot connect ({exc.code}): {exc}" + (f"; {hint}" if hint else ""))

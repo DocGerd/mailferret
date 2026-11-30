@@ -48,12 +48,19 @@ def uid_of(user: str) -> int | None:
 
 def _read_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_FILE_BYTES + 1)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None, None
     except OSError:
         return None, "cannot be read"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, "is not a regular file"
+        raw = os.read(fd, MAX_FILE_BYTES + 1)
+    except OSError:
+        return None, "cannot be read"
+    finally:
+        os.close(fd)
     if len(raw) > MAX_FILE_BYTES:
         return None, "is too large to read"
     try:
@@ -255,16 +262,6 @@ def _check_entry(s: Services, report: Report, found: Found) -> None:
     _check_constraints(s, report, label, args)
 
 
-def _plugin_form(entry: dict[str, Any]) -> bool:
-    args = entry.get("args")
-    return (
-        entry.get("command") == "uvx"
-        and isinstance(args, list)
-        and "--no-build" in args
-        and "--from" in args
-    )
-
-
 def _remove_hint(found: Found) -> str:
     where = f" (run it in {shlex.quote(found.where)})" if found.where else ""
     return f"`claude mcp remove {NAME} -s {found.scope}`{where}"
@@ -278,17 +275,12 @@ def _check_duplicates(
     if installs and manual:
         ids = ", ".join(sorted({i.id for i in installs}))
         for found in manual:
-            if _plugin_form(found.entry):
-                report.warn(
-                    f"{found.label} has the plugin's own command and args: it suppresses the "
-                    "plugin server, leaving only mcp__mailferret__* tools that the plugin "
-                    f"agent's allowlist does not name; remove it with {_remove_hint(found)}"
-                )
-            else:
-                report.warn(
-                    f"{found.label} duplicates the installed plugin ({ids}): two servers and two "
-                    f"tool sets; remove it with {_remove_hint(found)} or disable the plugin"
-                )
+            report.warn(
+                f"{found.label} duplicates the installed plugin ({ids}): two servers and two "
+                "tool sets, or, if its command and args are exactly the plugin's, it suppresses "
+                "the plugin server and leaves only mcp__mailferret__* tools (A§9.5); remove it "
+                f"with {_remove_hint(found)} or disable the plugin"
+            )
     elif len(scopes) > 1:
         report.warn(
             f"{NAME} is registered in {len(scopes)} Claude Code scopes here: keep one "
