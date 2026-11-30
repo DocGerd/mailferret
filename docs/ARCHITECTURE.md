@@ -16,7 +16,7 @@ MCP client ──stdio──► server/ ──► query/ ──► imap/ (ReadOn
 CLI ──► config/, credentials/, registration/, doctor (reuses imap/ + credentials/)
 ```
 
-Dependency rule: arrows point one way. The limits table (`limits.py`, top level) is the one module every layer may import. `content/` and `aliases/` are pure (bytes and str in, models out, no I/O), which keeps them fuzzable and fixture-testable. Only `imap/` touches sockets. Only `credentials/` touches secrets. Only `registration/` writes client config files.
+Dependency rule: arrows point one way. The limits table (`limits.py`, top level) is the one module every layer may import. `content/` and `aliases/` are pure (bytes and str in, models out, no I/O), which keeps them fuzzable and fixture-testable. Only `imap/` touches sockets. Only `credentials/` touches secrets. Only `registration/` writes client config files. The wiring (account resolver, backend factory) lives in `providers/`, which `server/` and the CLI import. `config/` imports `credentials/` for the env allowlist, `providers/` imports `credentials/` and `config/`, and `config/store.py` imports `providers/` lazily to reject a user preset that shadows a built-in; `credentials/` never imports `config/`.
 
 ## 2. Modules
 
@@ -152,7 +152,7 @@ The alias and has-attachment filters cannot be fully expressed in IMAP SEARCH, s
 | Point | Mechanism |
 |---|---|
 | Provider presets | Data entries in `providers/presets.toml` or `[presets.<name>]` in user config |
-| Credential backends | `CredentialBackend` protocol; new backends are registered in `credentials/registry.py` (no plugin loading via entry points, so arbitrary installed packages cannot inject a backend) |
+| Credential backends | `CredentialBackend` protocol; new backends are registered in `credentials/registry.py`, which chooses from primitives (kind, argv, env), never from `Account` (no plugin loading via entry points, so arbitrary installed packages cannot inject a backend) |
 | Auth mechanisms | `Authenticator` protocol (`XOAuth2Auth` next, with token storage through `credentials/`) |
 | Attachment extractors | `content/extractors` registry keyed by MIME type; each one runs under the same byte, char and time limits (the attachment fetch's literal cap is `L-08`, §2.2) |
 | Notifications | `SessionFactory` + `IdleWatcher` (§2.2) |
