@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shlex
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -213,7 +214,7 @@ def test_ca_file_and_the_credential_argv_are_reported(env: Env, server: FakeImap
     )
     result = run(env)
     assert f"ca_file {env.config.parent / 'ca.pem'}" in result.output
-    assert f"credential command get: {tool} show it" in result.output
+    assert f"credential command get: {shlex.join([str(tool), 'show', 'it'])}" in result.output
     assert "executable is missing" in result.output
     assert result.exit_code != 0
 
@@ -348,6 +349,33 @@ def test_on_wsl_an_unavailable_keyring_points_at_the_pass_backend(
         factory=lambda *_: KeyringBackend(env.data_dir, environ={"WSL_DISTRO_NAME": "d"}),
     )
     assert "`pass` command backend" in result.output
+
+
+def test_the_chosen_backend_is_reported(
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    class Chosen(_Failing):
+        def get(self, key: EntryKey) -> Secret:
+            return Secret(PASSWORD)
+
+        def describe(self) -> BackendDescription:
+            return BackendDescription("keyring", "SecretService.Keyring", True, "ok", bus="ok")
+
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: Chosen(CredentialBackendError()))
+    assert result.exit_code == 0, result.output
+    assert "credential backend keyring (SecretService.Keyring), secure, ok" in result.output
+    assert PASSWORD not in result.output
+
+
+def test_inconsistent_limits_are_a_failure_not_a_traceback(
+    env: Env, server: FakeImapServer
+) -> None:
+    write_config(env, server, extra="[limits]\nmax_response_line_bytes = 1\n")
+    result = run(env)
+    assert result.exit_code != 0
+    assert "[limits] " in result.output
+    assert server.connections == 0
 
 
 def test_a_rejected_login_marker_is_reported_with_the_retry_command(

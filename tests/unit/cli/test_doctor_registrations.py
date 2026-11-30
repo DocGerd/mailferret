@@ -122,7 +122,8 @@ def test_a_bare_launcher_is_a_warning_not_a_failure(env: Env, root: Path) -> Non
 def test_project_local_and_user_scope_entries_are_all_listed(env: Env, root: Path) -> None:
     uvx, constraints = _launchers(root)
     entry = _entry(uvx, constraints)
-    _user_file(root, entry, {"/work/app": {"mcpServers": {"mailferret": entry}}})
+    here = {"mcpServers": {"mailferret": entry}}
+    _user_file(root, entry, {"/work/app": here, str(root / "project"): here})
     (root / "project" / ".mcp.json").write_text(
         json.dumps({"mcpServers": {"mailferret": entry}}), encoding="utf-8"
     )
@@ -130,8 +131,8 @@ def test_project_local_and_user_scope_entries_are_all_listed(env: Env, root: Pat
     assert "Claude Code user scope" in result.output
     assert "Claude Code local scope, project /work/app" in result.output
     assert "Claude Code project scope" in result.output
-    assert "registered in 3 Claude Code scopes" in result.output
-    assert "claude mcp remove mailferret -s local` (run it in /work/app)" in result.output
+    assert "registered in 3 Claude Code scopes here" in result.output
+    assert "run it in /work/app" not in result.output
 
 
 @posix_only

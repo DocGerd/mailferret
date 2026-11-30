@@ -146,13 +146,13 @@ def check_account(
     report: Report,
     config: Config,
     account_id: str,
+    limits: Limits,
     data_dir: Path,
     factory: BackendFactory,
     *,
     connect_allowed: bool,
 ) -> None:
     name = f"account {account_id}"
-    limits = config.limits.resolve()
     try:
         account = apply_preset(config.accounts[account_id], resolve_presets(config.presets))
     except ProviderError as exc:
