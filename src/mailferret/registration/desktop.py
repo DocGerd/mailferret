@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import stat
 from collections.abc import Callable
@@ -32,8 +33,11 @@ LAUNCHER_NAME = "launch-claude-desktop.sh"
 _SCRIPT_MODE = 0o700
 
 
-class NoSpaceFreePathError(RegistrationError):
-    """The launcher script path has whitespace; `--exec` quoting is undocumented."""
+_SAFE_ARG = re.compile(r"[A-Za-z0-9._/+@-]+")
+
+
+class UnsafeArgumentError(RegistrationError):
+    """A `wsl.exe` argument is outside the allowlist; its quoting is undocumented."""
 
 
 def _is_wsl(s: Services) -> bool:
@@ -83,18 +87,24 @@ def launcher_text(launch: Launch) -> str:
     return "#!/bin/sh\nexec " + shlex.join(launch.argv) + "\n"
 
 
-def has_whitespace(path: Path) -> bool:
-    return any(c.isspace() for c in str(path))
+def unsafe_arguments(script: Path, distro: str, user: str) -> list[str]:
+    """The `wsl.exe` argument values outside `[A-Za-z0-9._/+@-]`, named by role."""
+    values = (("launcher path", str(script)), ("distribution name", distro), ("user name", user))
+    return [role for role, value in values if not _SAFE_ARG.fullmatch(value)]
 
 
 def _check_script(path: Path, text: str) -> None:
-    info = path.lstat()
-    if (
-        stat.S_ISLNK(info.st_mode)
-        or info.st_uid != euid()
-        or stat.S_IMODE(info.st_mode) != _SCRIPT_MODE
-        or path.read_text("utf-8") != text
-    ):
+    try:
+        info = path.lstat()
+        matches = (
+            not stat.S_ISLNK(info.st_mode)
+            and info.st_uid == euid()
+            and stat.S_IMODE(info.st_mode) == _SCRIPT_MODE
+            and path.read_text("utf-8") == text
+        )
+    except (OSError, UnicodeDecodeError):
+        matches = False
+    if not matches:
         raise RegistrationError(f"{path.name} does not match what was written")
 
 
@@ -104,11 +114,18 @@ def write_launcher(path: Path, text: str) -> Path | None:
     if path.is_symlink():
         raise RegistrationError(f"{path.name} is a symlink; not writing it")
     backup: Path | None = None
-    if path.exists():
-        before = path.stat()
+    try:
+        present = path.exists()
+        if present and not path.is_file():
+            raise RegistrationError(f"{path.name} is not a regular file; not writing it")
+        before = path.stat() if present else None
+        current = path.read_text("utf-8") if present else None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RegistrationError(f"cannot read {path.name}: {type(exc).__name__}") from None
+    if before is not None:
         if before.st_uid != euid():
             raise RegistrationError(f"{path.name} is owned by another user; not replacing it")
-        same = path.read_text("utf-8") == text
+        same = current == text
         if same and stat.S_IMODE(before.st_mode) == _SCRIPT_MODE:
             return None
         backup = None if same else backup_file(path)
@@ -130,27 +147,40 @@ def register_claude_desktop(
     target = _config_target(s, desktop_config)
     launch = select_launch(s, print_only=print_only)
     script: Path | None = None
+    unsafe: list[str] = []
     text = ""
     entry: dict[str, Any] = {"command": launch.command, "args": list(launch.args)}
     if _is_wsl(s):
         script = Path(os.path.abspath(s.data_dir)) / LAUNCHER_NAME
-        if has_whitespace(script) and not print_only:
-            raise NoSpaceFreePathError(
-                f"launcher path {str(script)!r} contains whitespace and wsl.exe argument quoting "
-                "is undocumented; point XDG_DATA_HOME at a directory without spaces, or use --print"
+        distro = s.env["WSL_DISTRO_NAME"]
+        user = s.user()
+        unsafe = unsafe_arguments(script, distro, user)
+        if unsafe and not print_only:
+            hint = (
+                "; point XDG_DATA_HOME at a directory whose path uses only those characters"
+                if "launcher path" in unsafe
+                else ""
+            )
+            raise UnsafeArgumentError(
+                f"the {' and the '.join(unsafe)} passed to wsl.exe has characters outside "
+                f"[A-Za-z0-9._/+@-] and its argument quoting is undocumented{hint}; "
+                "use --print"
             )
         text = launcher_text(launch)
         entry = {
             "command": _windows_wsl_exe(s),
-            "args": ["-d", s.env["WSL_DISTRO_NAME"], "-u", s.user(), "--exec", str(script)],
+            "args": ["-d", distro, "-u", user, "--exec", str(script)],
         }
 
     if print_only:
         out = [f"Add to {target}:", json.dumps({"mcpServers": {NAME: entry}}, indent=2)]
         if script is not None:
             out += [f"Launcher script {script}:", text.rstrip("\n")]
-            if has_whitespace(script):
-                out.append("This path has whitespace: a real run refuses it (see XDG_DATA_HOME).")
+            if unsafe:
+                out.append(
+                    f"A real run refuses this entry: the {' and the '.join(unsafe)} has "
+                    "characters outside [A-Za-z0-9._/+@-] (see XDG_DATA_HOME)."
+                )
         if not launch.absolute:
             out.append(
                 "Nothing is registered and this launcher is not an absolute path: a real run "
