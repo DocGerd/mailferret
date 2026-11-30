@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -82,3 +83,15 @@ def test_runtime_dependencies_keep_their_pins_and_no_extras() -> None:
     assert any(re.fullmatch(r"mcp>=2\.\d+,<3", d) for d in dependencies)
     assert not any("[" in d for d in dependencies)
     assert "optional-dependencies" not in project
+
+
+def test_the_a9_6_launcher_line_carries_the_a9_2_args_verbatim() -> None:
+    text = (REPO / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    block = re.search(r'^\{"mcpServers": .*\}\}\}$', text, re.M)
+    line = re.search(r"\(`(--no-build [^`]*?)` for the `uvx` launcher", text)
+    assert block
+    assert line
+    args = json.loads(block[0])["mcpServers"]["mailferret"]["args"]
+    constraints = ["<constraints>" if a.endswith("/constraints.txt") else a for a in args]
+    documented = line[1].replace("<absolute constraints path>", "<constraints>")
+    assert shlex.split(documented) == constraints
