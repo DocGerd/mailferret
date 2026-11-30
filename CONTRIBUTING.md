@@ -5,6 +5,7 @@ Thanks for helping. Please read the [Code of Conduct](CODE_OF_CONDUCT.md) first.
 ## Where things are
 
 - Requirements: `docs/REQUIREMENTS.md`; design: `docs/ARCHITECTURE.md`; threat model and limits: `docs/SECURITY.md`; task plan: `docs/PLAN.md`; current state: `docs/STATUS.md`.
+- User docs: `docs/user/`.
 - Open an issue before a large change so the approach can be agreed first.
 
 ## Setup

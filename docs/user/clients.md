@@ -1,0 +1,79 @@
+# Clients
+
+mailferret is a stdio MCP server: `mailferret serve`.
+Add an account first ([getting started](getting-started.md)).
+
+## Claude Code, manual registration
+
+```console
+$ mailferret register claude-code
+```
+
+- `--scope user|project|local` (default `user`) is passed to `claude mcp add-json`, which owns its own file format.
+- `--print` shows the entry and the launch command and changes nothing.
+- It needs the `claude` CLI and an absolute launcher on the PATH. Without them it writes nothing, prints the command and exits non-zero.
+- It backs up the file it changes before the change.
+- It refuses when the mailferret plugin is installed, because two servers would start. `--force` registers anyway.
+
+The tools then appear as `mcp__mailferret__<tool>`.
+
+## Claude Code plugin
+
+The plugin lives in `plugin/` and the repository is its own marketplace (`.claude-plugin/marketplace.json`).
+It adds the `mail-reader` agent and the `doctor` skill.
+The plugin pins a PyPI release, so it can launch only after the first release.
+The marketplace does not list it yet; this section gains the install commands then.
+
+`mail-reader` is allowed only the mailferret read tools, so mail text is read in a context without shell or web tools.
+Use it for any task that reads mail.
+
+The plugin's tools appear as `mcp__plugin_mailferret_mailferret__<tool>`.
+If tools are missing or doubled, run the `doctor` skill.
+
+## Claude Desktop
+
+```console
+$ mailferret register claude-desktop
+```
+
+- It edits `claude_desktop_config.json`, with a backup first and an atomic write.
+- `--desktop-config FILE` is required for a Windows MSIX install or when no config is found.
+- From WSL it edits the Windows-side config and writes a launcher script into the mailferret data directory.
+- `--print` shows the entry; `--force` replaces a different existing entry.
+
+Restart Claude Desktop afterwards.
+
+## Any other MCP client
+
+Add a stdio server whose command is `mailferret` with the argument `serve`:
+
+```json
+{
+  "mcpServers": {
+    "mailferret": {
+      "command": "mailferret",
+      "args": ["serve"]
+    }
+  }
+}
+```
+
+- Use an absolute path for `command` if the client's PATH lacks it.
+- `serve` takes `--config FILE`; `MAILFERRET_CONFIG` also works.
+- Give the entry no secrets: the server reads its own config and credential store.
+
+## claude.ai (zip upload)
+
+Unverified: [ARCHITECTURE](../ARCHITECTURE.md#10-phase-2-verification-items) item 9 lists it as open, and the plugin cannot launch before the first PyPI release.
+The documented rule is that a zip upload accepts the plugin manifest in one top-level directory and refuses a top-level `bin/`; the plugin layout has no `bin/`.
+So: zip the `plugin/` directory so that `.claude-plugin/plugin.json` sits in one top-level directory of the archive, and upload that zip where your claude.ai plan accepts plugins.
+Cowork stays unsupported.
+
+## Check registrations
+
+```console
+$ mailferret doctor
+```
+
+It lists every registration it can see.
+For a Claude Desktop config in a non-default place add `--desktop-config FILE` (repeatable).
