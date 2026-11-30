@@ -204,10 +204,10 @@ def test_uv_is_pinned_to_the_project_version_where_exports_are_compared() -> Non
 
 def test_ci_audits_the_shipped_constraints_on_every_run() -> None:
     head = CI.split("\njobs:")[0]
-    assert "schedule:" in head
+    assert re.search(r'^  schedule:\n    - cron: "[^"]+"$', head, re.M)
     assert "pull_request:" in head
     job = "\n".join(jobs(CI)["audit-constraints"])
-    assert "scripts/audit_constraints.py plugin/constraints.txt" in job
+    assert run_scripts(job) == ["python3 -I scripts/audit_constraints.py plugin/constraints.txt"]
     assert "if:" not in job
 
 
