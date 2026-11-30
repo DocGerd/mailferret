@@ -885,15 +885,6 @@ class _MathParser:
             return (_CONSTANTS[text], True) if text in _CONSTANTS else _UNKNOWN
         raise _Bail
 
-    def _skip_group(self) -> None:
-        open_groups = 1
-        while open_groups:
-            kind, text, _ = self._next()
-            if kind == "fn" or (kind == "op" and text == "("):
-                open_groups += 1
-            elif kind == "op" and text == ")":
-                open_groups -= 1
-
     def _number(self, text: str, unit: str) -> _Val:
         try:
             number = float(text)
