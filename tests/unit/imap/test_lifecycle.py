@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import threading
 import time
@@ -536,3 +537,198 @@ def test_a_partial_response_left_behind_is_not_attributed_to_the_next_command(
     assert not err.value.session_usable
     assert pool._session is None
     assert list(pool.call(fetch)) == [1]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Timer:
+    def __init__(self, interval: float, function: Callable[[], None]) -> None:
+        self.interval = interval
+        self.function = function
+        self.started = False
+        self.cancelled = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _Stub:
+    usable = True
+
+    def __init__(self, logout_error: Exception | None = None) -> None:
+        self.logout_error = logout_error
+        self.logouts = 0
+        self.closed = 0
+
+    def logout(self) -> None:
+        self.logouts += 1
+        if self.logout_error is not None:
+            raise self.logout_error
+
+    def close(self) -> None:
+        self.closed += 1
+
+    def expire(self) -> None:
+        pass
+
+
+class _Idle:
+    def __init__(self, seconds: int = 900, logout_error: Exception | None = None) -> None:
+        self.clock = _Clock()
+        self.timers: list[_Timer] = []
+        self.sessions: list[_Stub] = []
+        self.authenticated = 0
+        self.logout_error = logout_error
+        self.pool = AccountSession(
+            self._connect,
+            self._authenticate,
+            Limits(idle_timeout_seconds=seconds),
+            clock=self.clock,
+            timer_factory=self._timer,
+        )
+
+    def _connect(self, handle: ConnectHandle) -> Any:
+        session = _Stub(self.logout_error)
+        self.sessions.append(session)
+        return session
+
+    def _authenticate(self, session: Any) -> None:
+        self.authenticated += 1
+
+    def _timer(self, interval: float, function: Callable[[], None]) -> _Timer:
+        timer = _Timer(interval, function)
+        self.timers.append(timer)
+        return timer
+
+    def call(self) -> None:
+        self.pool.call(lambda s: None)
+
+    @property
+    def live(self) -> _Timer:
+        return self.timers[-1]
+
+
+def test_an_idle_session_is_logged_out_and_closed_when_the_timer_fires() -> None:
+    idle = _Idle(seconds=60)
+    idle.call()
+    assert idle.live.started
+    assert idle.live.interval == 60
+    idle.clock.now += 60
+    idle.live.function()
+    assert (idle.sessions[0].logouts, idle.sessions[0].closed) == (1, 1)
+
+
+def test_the_next_call_after_expiry_is_a_fresh_connect_and_login() -> None:
+    idle = _Idle()
+    idle.call()
+    idle.clock.now += 900
+    idle.live.function()
+    idle.call()
+    assert len(idle.sessions) == 2
+    assert idle.authenticated == 2
+
+
+def test_a_late_timer_is_covered_by_the_clock_at_the_start_of_a_call() -> None:
+    idle = _Idle()
+    idle.call()
+    idle.clock.now += 901
+    idle.call()
+    assert len(idle.sessions) == 2
+    assert idle.authenticated == 2
+    assert idle.sessions[0].logouts == 1
+
+
+def test_a_session_idle_for_less_than_the_timeout_is_reused() -> None:
+    idle = _Idle()
+    idle.call()
+    idle.clock.now += 899
+    idle.call()
+    assert len(idle.sessions) == 1
+
+
+def test_expiry_during_a_running_command_leaves_the_session_alone_and_rearms() -> None:
+    idle = _Idle()
+    idle.call()
+    stale = idle.live
+    seen: list[_Stub] = []
+
+    def run(session: Any) -> str:
+        idle.clock.now += 5000
+        stale.function()
+        seen.append(session)
+        return "done"
+
+    assert idle.pool.call(run) == "done"
+    assert seen == idle.sessions
+    assert (idle.sessions[0].logouts, idle.sessions[0].closed) == (0, 0)
+    assert len(idle.timers) == 2
+    assert idle.live is not stale
+    assert stale.cancelled
+
+
+def test_a_stale_timer_after_a_later_call_is_a_no_op() -> None:
+    idle = _Idle()
+    idle.call()
+    stale = idle.live
+    idle.clock.now += 700
+    idle.call()
+    idle.clock.now += 300
+    stale.function()
+    assert idle.sessions[0].logouts == 0
+    idle.clock.now += 600
+    idle.live.function()
+    assert idle.sessions[0].logouts == 1
+
+
+def test_a_call_in_between_resets_the_idle_clock() -> None:
+    idle = _Idle()
+    idle.call()
+    idle.clock.now += 800
+    idle.call()
+    idle.clock.now += 800
+    idle.call()
+    assert len(idle.sessions) == 1
+
+
+def test_a_logout_failure_at_expiry_is_swallowed_and_logged_without_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    idle = _Idle(logout_error=OSError("secret mail subject"))
+    idle.call()
+    idle.clock.now += 900
+    with caplog.at_level(logging.DEBUG):
+        idle.live.function()
+    assert idle.sessions[0].closed == 1
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "idle_logout_failed" in text
+    assert "secret mail subject" not in text
+    assert all(r.exc_info is None for r in caplog.records)
+    idle.call()
+    assert len(idle.sessions) == 2
+
+
+def test_close_cancels_the_idle_timer() -> None:
+    idle = _Idle()
+    idle.call()
+    timer = idle.live
+    idle.pool.close()
+    assert timer.cancelled
+    assert idle.sessions[0].closed == 1
+    idle.clock.now += 900
+    timer.function()
+    assert idle.sessions[0].logouts == 0
+
+
+def test_no_timer_is_armed_without_a_cached_session() -> None:
+    idle = _Idle()
+    idle.pool.close()
+    assert idle.timers == []
