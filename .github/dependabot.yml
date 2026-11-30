@@ -7,6 +7,8 @@ updates:
     groups:
       uv-minor-patch:
         update-types: [minor, patch]
+    commit-message:
+      prefix: chore(deps)
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -14,6 +16,8 @@ updates:
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
+    commit-message:
+      prefix: ci(deps)
   - package-ecosystem: docker-compose
     directory: /tests/integration
     schedule:
@@ -21,3 +25,5 @@ updates:
     groups:
       compose-minor-patch:
         update-types: [minor, patch]
+    commit-message:
+      prefix: ci(deps)
