@@ -24,6 +24,9 @@ Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that fo
   - Confirm the proposed limits (L-nn marked proposed in `docs/SECURITY.md`).
   - Rulesets (deferred, issue #48).
   - The OpenSSF maintainer answers on issue #50.
+- Before the first tag (A§9.4): the PyPI pending trusted publisher (this repository, `release.yml`, environment `pypi`), the `pypi` environment restricted to `v*` tags, a `v*` tag ruleset, and the repository setting that lets Actions create pull requests.
+- The Claude Code CLI pin of `plugin-validate` is owned by the post-release bump PR checklist.
+- The fork dry run from #90's "Done when" is still open.
 - Decisions left to their owning task:
   - P3: whether P3 still needs D0 now that evals use MCP mocks (PLAN P3).
 - Verification owned by agent tasks (ARCHITECTURE §10): item 7, the `gpg2`/`GPG_AGENT_INFO` branch warm and expired (B5); items 17 and 18 (the P3 runtime parts only: the agent's runtime tool list and prompt-free `doctor` execution); item 23, the job object and the keyring probe on Windows and macOS (B4, B5); item 24, no server starts in an eval run (P3).
