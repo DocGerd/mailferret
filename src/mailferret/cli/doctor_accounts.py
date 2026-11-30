@@ -27,8 +27,7 @@ from mailferret.credentials import (
     EntryKey,
 )
 from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_recipe
-from mailferret.imap import ConnectError, ReadOnlySession, TlsMode, connect
-from mailferret.imap.handle import ConnectHandle
+from mailferret.imap import ConnectError, ConnectHandle, ReadOnlySession, TlsMode, connect
 from mailferret.limits import Limits
 from mailferret.providers import BackendFactory, ProviderError, resolve_account
 

@@ -14,8 +14,7 @@ from mailferret.aliases import AliasRules
 from mailferret.auth import AuthMarkers, PasswordAuth, guard_connect
 from mailferret.config import Account, Config, default_data_dir
 from mailferret.credentials import CredentialRejected, EntryKey
-from mailferret.imap import AccountSession, ReadOnlySession, TlsMode, connect
-from mailferret.imap.handle import ConnectHandle
+from mailferret.imap import AccountSession, ConnectHandle, ReadOnlySession, TlsMode, connect
 from mailferret.limits import Limits
 from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 from mailferret.server.errors import NO_ACCOUNTS, ToolFailure, broken_account
