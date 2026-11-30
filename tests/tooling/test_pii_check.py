@@ -8,8 +8,10 @@ import importlib.util
 import io
 import os
 import re
+import subprocess
 import unittest
 import zlib
+from pathlib import Path
 from unittest import mock
 
 from .support import AT, EMAIL, ENV, HOME, SCANNER, RepoCase, git
@@ -170,6 +172,85 @@ class Diffs(RepoCase):
         self.assert_clean_output(res)
 
 
+class Subdir(RepoCase):
+    """Run from a subdirectory, every mode sees the whole repo and reports repo-relative paths."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sub = self.repo / "sub"
+        self.sub.mkdir()
+
+    def plant(self) -> None:
+        self.write("other/z.txt", f"{HOME}\n")
+        self.write("sub/y.txt", f"{EMAIL}\n")
+
+    def assert_found(self, res: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("other/z.txt:1: home-path", res.stderr)
+        self.assertIn("sub/y.txt:1: email-address", res.stderr)
+        self.assert_clean_output(res)
+
+    def test_staged(self) -> None:
+        self.plant()
+        git(self.repo, "add", ".")
+        self.assert_found(self.scan("--staged", cwd=self.sub))
+
+    def test_unstaged(self) -> None:
+        self.write("other/z.txt", "clean\n")
+        self.write("sub/y.txt", "clean\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "files")
+        self.plant()
+        self.assert_found(self.scan("--unstaged", cwd=self.sub))
+
+    def test_full_tree(self) -> None:
+        self.plant()
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "files")
+        self.assert_found(self.scan(cwd=self.sub))
+
+    def test_include_untracked(self) -> None:
+        self.plant()
+        self.assert_found(self.scan("--include-untracked", cwd=self.sub))
+
+    def test_force_added(self) -> None:
+        self.write(".env", f"{HOME}\n")
+        res = self.scan("--force-added", ".env", cwd=self.sub)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(".env:1: home-path", res.stderr)
+
+    def test_commits(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        self.plant()
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-q", "-m", "files")
+        res = self.scan("--commits", f"{base}..HEAD", cwd=self.sub)
+        self.assertRegex(res.stderr, r"commit [0-9a-f]{12}:other/z.txt:1: home-path")
+        self.assertRegex(res.stderr, r"commit [0-9a-f]{12}:sub/y.txt:1: email-address")
+
+    def test_explicit_paths_are_reported_repo_relative(self) -> None:
+        self.plant()
+        res = self.scan("y.txt", "../other/z.txt", cwd=self.sub)
+        self.assert_found(res)
+
+    def test_message_file_is_working_directory_relative(self) -> None:
+        self.write("sub/msg.txt", f"fix: {EMAIL}\n")
+        res = self.scan("--message-file", "msg.txt", cwd=self.sub)
+        self.assertIn("commit message #1:1: email-address", res.stderr)
+
+    def test_local_patterns_are_read_from_a_subdirectory(self) -> None:
+        self.write(git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip(), "zzlocal\n")
+        self.write("other/z.txt", "ZZLocal\n")
+        git(self.repo, "add", ".")
+        self.assertIn("other/z.txt:1: local-pattern", self.scan("--staged", cwd=self.sub).stderr)
+
+    def test_outside_a_repository_fails_closed(self) -> None:
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        self.write("f.txt", "clean\n", root=outside)
+        self.assertEqual(self.scan("f.txt", cwd=outside).returncode, 3)
+
+
 BRAND = "exam" + "plesoft"
 NEAR = "oth" + "ersoft"
 COPY = "\u00a9 2026 Jane" + " Roe"
@@ -221,11 +302,11 @@ class Allow(RepoCase):
         self.write(patterns, f"{BRAND}\n{NEAR}\nJane Roe\nJane Doe\nJane Roe Smith\nother-word\n"
             f"{BRAND} gmbh\n{BRAND}-labs\nmail.{BRAND}.de\nroe, springfield\n", root=self.repo)
 
-    def run_scan(self, *args: str) -> tuple[int, str]:
+    def run_scan(self, *args: str, cwd: Path | None = None) -> tuple[int, str]:
         err = io.StringIO()
         with (
             mock.patch.dict(os.environ, ENV, clear=True),
-            contextlib.chdir(self.repo),
+            contextlib.chdir(cwd or self.repo),
             mock.patch.multiple(pii, **TABLES),
             contextlib.redirect_stderr(err),
         ):
@@ -252,6 +333,36 @@ class Allow(RepoCase):
         self.write(OK, f"{BRAND}\n")
         self.assertEqual(self.run_scan("--include-untracked"), (0, ""))
         self.assertEqual(self.run_scan("--force-added", "docs"), (0, ""))
+
+    def test_allow_is_the_same_from_a_subdirectory(self) -> None:
+        sub = self.repo / "docs"
+        self.write(OK, f"{BRAND}\n")
+        self.write("docs/other.svg", f"{BRAND}\n")
+        for mode in (["--include-untracked"], ["--force-added", "docs"]):
+            with self.subTest(mode=mode):
+                code, err = self.run_scan(*mode, cwd=sub)
+                self.assertEqual(code, 1)
+                self.assertIn("docs/other.svg:1: local-pattern", err)
+                self.assertNotIn(f"{OK}:", err)
+        git(self.repo, "add", "-A")
+        for mode in (["--staged"], []):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_scan(*mode, cwd=sub), self.run_scan(*mode))
+        self.assertIn("docs/other.svg:1: local-pattern", self.run_scan("--staged", cwd=sub)[1])
+        self.assertNotIn(f"{OK}:", self.run_scan("--staged", cwd=sub)[1])
+        git(self.repo, "commit", "-q", "-m", "docs")
+        self.write(OK, f"{BRAND}\n{BRAND} other-word\n")
+        self.assertEqual(self.run_scan("--unstaged", cwd=sub), self.run_scan("--unstaged"))
+        self.assertIn(f"{OK}:2: local-pattern", self.run_scan("--unstaged", cwd=sub)[1])
+        self.assertNotIn(f"{OK}:1:", self.run_scan("--unstaged", cwd=sub)[1])
+
+    def test_explicit_path_rule_needs_the_plain_repo_relative_name(self) -> None:
+        self.write(OK, f"{BRAND}\n")
+        self.assertEqual(self.run_scan(OK), (0, ""))
+        self.assertEqual(self.run_scan("brand/a.svg", cwd=self.repo / "docs"), (0, ""))
+        for given in ("../docs/brand/a.svg", "./brand/a.svg"):
+            with self.subTest(path=given):
+                self.assertEqual(self.run_scan(given, cwd=self.repo / "docs")[0], 1)
 
     def test_same_token_elsewhere_is_flagged(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()

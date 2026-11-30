@@ -10,6 +10,10 @@ Modes (combinable; none given and no PATH = every tracked file):
   --commits RANGE        every commit in RANGE: added lines, file names, message, author/committer email
   PATH ...               the given files
 
+Git runs from the repository root, so modes behave the same from any subdirectory; the
+--force-added SPEC is relative to the root. PATH and --message-file are relative to the
+working directory; PATH is reported as its repo-relative path when inside the repo.
+
 Extra fixed-string patterns (case-insensitive, one per line, `#` comments) come
 from the untracked `.git/info/pii-patterns` when present. Findings print only
 `file:line: category`, never the matched text; a file name that itself matches
@@ -231,8 +235,25 @@ def extract_lines(data: bytes) -> list[tuple[int, str]]:
     return [(0, s) for s in _strings(data)]
 
 
+TOP: Path | None = None  # repository root; set once per run by `main`
+
+
+def toplevel() -> Path:
+    if TOP is None:
+        raise ScanError("repository root unknown")
+    return TOP
+
+
+def find_toplevel() -> Path:
+    out = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], capture_output=True, check=True, timeout=120)
+    top = out.stdout.decode("utf-8", "replace").rstrip("\n")
+    if not top:
+        raise ScanError("no repository root")
+    return Path(top).resolve()
+
+
 def git_bytes(*args: str) -> bytes:
-    return subprocess.run([*GIT, *args], capture_output=True, check=True, timeout=120).stdout or b""
+    return subprocess.run([*GIT, *args], capture_output=True, check=True, timeout=120, cwd=toplevel()).stdout or b""
 
 
 def git(*args: str) -> str:
@@ -269,9 +290,9 @@ class Report:
             for category in dict.fromkeys(scan_line(line, self.local, code, allow_path)):
                 self.add(where, no, category)
 
-    def file(self, path: str, data: bytes) -> None:
+    def file(self, path: str, data: bytes, rule_path: str | None) -> None:
         self.path(path)
-        self.text(self.label(path), extract_lines(data), is_code(path), path)
+        self.text(self.label(path), extract_lines(data), is_code(path), rule_path)
 
 
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -362,22 +383,48 @@ def scan_commits(report: Report, rev_range: str) -> None:
 
 def load_local_patterns() -> list[str]:
     try:
-        path = Path(git("rev-parse", "--git-path", "info/pii-patterns").strip())
+        path = toplevel() / git("rev-parse", "--git-path", "info/pii-patterns").strip()
         text = path.read_text(encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return []
     return [p.strip().lower() for p in text.splitlines() if p.strip() and not p.lstrip().startswith("#")]
 
 
-def scan_files(report: Report, paths: Iterable[str]) -> None:
-    for name in paths:
-        path = Path(name)
-        try:
-            # A symlink's committed content is its target string; never follow it out of the tree.
-            data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
-        except (IsADirectoryError, FileNotFoundError):
-            continue
-        report.file(name, data)
+def read_file(path: Path) -> bytes | None:
+    try:
+        # A symlink's committed content is its target string; never follow it out of the tree.
+        return os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+    except (IsADirectoryError, FileNotFoundError):
+        return None
+
+
+def scan_files(report: Report, names: Iterable[str]) -> None:
+    """Repo-relative names, as git lists them."""
+    for name in names:
+        data = read_file(toplevel() / name)
+        if data is not None:
+            report.file(name, data, name)
+
+
+def locate(name: str) -> tuple[str, str | None]:
+    """(reported path, path for PATH_RULES) of a working-directory-relative name.
+
+    Only a plain relative name (no `.`, `..` or empty segments) can match a rule.
+    """
+    inside = Path(os.path.normpath(Path.cwd() / name))
+    if not inside.is_relative_to(toplevel()):
+        return name, None
+    shown = inside.relative_to(toplevel()).as_posix()
+    plain = not Path(name).is_absolute() and all(part not in ("", ".", "..") for part in name.split("/"))
+    return shown, shown if plain else None
+
+
+def scan_paths(report: Report, names: Iterable[str]) -> None:
+    for name in names:
+        data = read_file(Path(name))
+        if data is not None:
+            shown, rule_path = locate(name)
+            report.file(shown, data, rule_path)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -391,7 +438,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
 
+    global TOP
     try:
+        TOP = find_toplevel()
         local = load_local_patterns()
         report = Report(local)
         if args.staged:
@@ -408,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.commits:
             scan_commits(report, args.commits)
         if args.paths:
-            scan_files(report, args.paths)
+            scan_paths(report, args.paths)
         if not (args.staged or args.unstaged or args.include_untracked or args.force_added
                 or args.message_file or args.commits or args.paths):
             scan_files(report, [p for p in git("ls-files", "-z").split("\0") if p])
