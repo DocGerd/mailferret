@@ -270,7 +270,11 @@ def _remove_hint(found: Found) -> str:
     return f"`claude mcp remove {NAME} -s {found.scope}`{where}"
 
 
-def _check_duplicates(report: Report, installs: list[PluginInstall], manual: list[Found]) -> None:
+def _check_duplicates(
+    report: Report, installs: list[PluginInstall], manual: list[Found], cwd: Path
+) -> None:
+    here = os.path.realpath(cwd)
+    scopes = [f for f in manual if f.scope != "local" or os.path.realpath(f.where) == here]
     if installs and manual:
         ids = ", ".join(sorted({i.id for i in installs}))
         for found in manual:
@@ -285,10 +289,10 @@ def _check_duplicates(report: Report, installs: list[PluginInstall], manual: lis
                     f"{found.label} duplicates the installed plugin ({ids}): two servers and two "
                     f"tool sets; remove it with {_remove_hint(found)} or disable the plugin"
                 )
-    elif len(manual) > 1:
+    elif len(scopes) > 1:
         report.warn(
-            f"{NAME} is registered in {len(manual)} Claude Code scopes: keep one "
-            f"({', '.join(_remove_hint(f) for f in manual)})"
+            f"{NAME} is registered in {len(scopes)} Claude Code scopes here: keep one "
+            f"({', '.join(_remove_hint(f) for f in scopes)})"
         )
 
 
@@ -305,6 +309,6 @@ def check_registrations(s: Services, report: Report, desktop_config: tuple[Path,
     found = [*_claude_code(s, report), *_desktop(s, report, desktop_config)]
     for item in found:
         _check_entry(s, report, item)
-    _check_duplicates(report, installs, [f for f in found if f.scope in _CLAUDE_CODE_SCOPES])
+    _check_duplicates(report, installs, [f for f in found if f.scope in _CLAUDE_CODE_SCOPES], s.cwd)
     if not installs and not found:
         report.info("no mailferret registration was found in any client config")

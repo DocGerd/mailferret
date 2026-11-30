@@ -6,7 +6,6 @@ the exit status is non-zero when any is a failure.
 
 from __future__ import annotations
 
-import os
 import platform
 import shlex
 import sys
@@ -14,17 +13,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import click
+from pydantic import ValidationError
 
 from mailferret.cli.context import Deps, config_option, deps_of
 from mailferret.cli.doctor_accounts import check_account
 from mailferret.cli.doctor_registrations import check_registrations
 from mailferret.cli.doctor_report import Report, permission_problems
-from mailferret.config import ConfigError, load, resolve_location
+from mailferret.config import Config, ConfigError, load, resolve_location
 from mailferret.content.pdf_worker import cap_unenforced_here, free_threaded_build
 from mailferret.imap import ConnectError
 from mailferret.imap.selfcheck import check_hooks
+from mailferret.limits import Limits
 from mailferret.registration.launch import PYTHON_RANGE
-from mailferret.registration.runtime import Services
+from mailferret.registration.runtime import Services, euid
 
 
 @dataclass
@@ -66,13 +67,22 @@ def _check_hooks(report: Report) -> bool:
     return True
 
 
+def _limits(report: Report, config: Config) -> Limits | None:
+    try:
+        return config.limits.resolve()
+    except ValidationError as exc:
+        for item in exc.errors(include_input=False, include_url=False):
+            report.fail(f"[limits] {item['msg']}")
+        return None
+
+
 def _check_tree(report: Report, label: str, path: Path, owner: int | None) -> None:
     for problem in permission_problems(path, owner=owner):
         report.warn(f"{label}: {problem} (T-11)")
 
 
 def _owner() -> int | None:
-    return os.geteuid() if sys.platform != "win32" else None
+    return None if sys.platform == "win32" else euid()
 
 
 def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path | None) -> None:
@@ -115,15 +125,18 @@ def doctor(ctx: click.Context, config_path: Path | None, desktop_config: tuple[P
     else:
         if not config.accounts:
             report.warn("no account is configured; run `mailferret setup`")
-        for account_id in sorted(config.accounts):
-            check_account(
-                report,
-                config,
-                account_id,
-                data_dir,
-                deps.backend_factory,
-                connect_allowed=hooks_ok,
-            )
+        limits = _limits(report, config)
+        if limits is not None:
+            for account_id in sorted(config.accounts):
+                check_account(
+                    report,
+                    config,
+                    account_id,
+                    limits,
+                    data_dir,
+                    deps.backend_factory,
+                    connect_allowed=hooks_ok,
+                )
     check_registrations(services, report, desktop_config)
     for line in report.lines():
         click.echo(line)
