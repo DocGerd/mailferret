@@ -36,12 +36,18 @@ def free_threaded_build() -> bool:
     return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
+def cap_unenforced_here() -> bool:
+    """Whether this platform and build cannot enforce the worker's own memory cap."""
+    return sys.platform == "darwin" or (sys.platform != "win32" and free_threaded_build())
+
+
 def apply_memory_limit(memory_bytes: int) -> bool:
     """Cap the address space of this process; whether the cap is enforced.
 
-    ``False`` if the OS did not take the limit, and on free-threaded builds, whose allocator
-    reserves address space at start-up that ``RLIMIT_AS`` does not count: the limit is still
-    set, as it bounds what exceeds that reservation. Windows is capped by the host's job object.
+    ``False`` if the OS did not take the limit, and on free-threaded builds: their allocator
+    reserves address space at start-up and serves allocations from it without creating a new
+    mapping, so the limit is not reached. It is still set, as it bounds what exceeds that
+    reservation. Windows is capped by the host's job object.
     """
     if sys.platform == "win32":
         return False
