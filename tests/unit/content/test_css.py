@@ -13,6 +13,7 @@ from mailferret.content.css import (
     Backdrop,
     ColorValue,
     Flag,
+    Props,
     Scope,
     Style,
     compose,
@@ -1763,3 +1764,11 @@ def test_fill_opacity_and_filter(css: str, hides: bool) -> None:
 )
 def test_the_svg_fill_colours_the_text(value: str, expected: ColorValue) -> None:
     assert evaluate(parse_declarations(f"fill:{value}")[0]).fill == expected
+
+
+def test_an_image_without_a_known_colour_is_compared_as_white() -> None:
+    assert Style(normal=Props(image=True)).background == WHITE
+    assert Style(important=Props(image=True)).background == WHITE
+    assert Style().background is None
+    assert Style(normal=Props(background=(0, 0, 0), image=True)).background == (0, 0, 0)
+    assert Style(important=Props(background=(0, 0, 0), image=True)).background == (0, 0, 0)
