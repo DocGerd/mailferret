@@ -8,7 +8,7 @@ import pytest
 
 from mailferret.aliases import AliasRules
 from mailferret.limits import Limits
-from mailferret.query import QueryError, list_aliases, list_folders, resolve_folder
+from mailferret.query import QueryError, list_aliases, list_folders, open_folder, resolve_folder
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import FakeMailbox, Msg
@@ -107,3 +107,75 @@ def test_list_aliases_bounds_its_inputs(server: FakeImapServer, opener: Opener) 
         list_aliases(session, "INBOX", RULES, period_days=0)
     with pytest.raises(QueryError):
         list_aliases(session, "INBOX", AliasRules.create())
+
+
+HOSTILE = ['a"b', "a)b", "a{3}b", "a\\b", 'a\\"b', 'x") (MESSAGES', "a{3+}\\"]
+
+
+def _quoted_list(names: list[str]) -> list[str]:
+    def quote(name: str) -> str:
+        return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    return [f'* LIST (\\HasNoChildren) "/" {quote(n)}\r\n' for n in names]
+
+
+def _wire_after_tag(server: FakeImapServer, verb: str) -> list[str]:
+    return [c.line.split(" ", 1)[1] for c in server.commands if c.verb == verb]
+
+
+def test_hostile_folder_names_are_each_one_quoted_command_on_the_wire(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    """T-09: `"`, `)`, `{n}` and `\\` in a LIST-validated name stay inside one quoted string."""
+    server.on("LIST", [*_quoted_list(HOSTILE), "{tag} OK done\r\n"])
+    server.on("STATUS", ['* STATUS "s" (MESSAGES 1 UNSEEN 1 UIDNEXT 2)\r\n', "{tag} OK done\r\n"])
+    server.on(
+        "EXAMINE",
+        [
+            "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n",
+            "{tag} OK [READ-ONLY] done\r\n",
+        ],
+    )
+    session = opener(server)
+    assert [f.name for f in list_folders(session).folders] == HOSTILE
+    for name in HOSTILE:
+        assert resolve_folder(session, name) == name
+        open_folder(session, name)
+    assert _wire_after_tag(server, "STATUS") == [
+        'STATUS "a\\"b" (MESSAGES UNSEEN)',
+        'STATUS "a)b" (MESSAGES UNSEEN)',
+        'STATUS "a{3}b" (MESSAGES UNSEEN)',
+        'STATUS "a\\\\b" (MESSAGES UNSEEN)',
+        'STATUS "a\\\\\\"b" (MESSAGES UNSEEN)',
+        'STATUS "x\\") (MESSAGES" (MESSAGES UNSEEN)',
+        'STATUS "a{3+}\\\\" (MESSAGES UNSEEN)',
+    ]
+    assert _wire_after_tag(server, "EXAMINE") == [
+        'EXAMINE "a\\"b"',
+        'EXAMINE "a)b"',
+        'EXAMINE "a{3}b"',
+        'EXAMINE "a\\\\b"',
+        'EXAMINE "a\\\\\\"b"',
+        'EXAMINE "x\\") (MESSAGES"',
+        'EXAMINE "a{3+}\\\\"',
+    ]
+
+
+def test_a_folder_name_with_a_line_break_never_reaches_the_wire(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on(
+        "LIST",
+        [
+            '* LIST () "/" "INBOX"\r\n',
+            '* LIST () "/" {4}\r\na\r\nb\r\n',
+            "{tag} OK done\r\n",
+        ],
+    )
+    server.on("STATUS", ['* STATUS "s" (MESSAGES 1 UNSEEN 1)\r\n', "{tag} OK done\r\n"])
+    session = opener(server)
+    assert [f.name for f in list_folders(session).folders] == ["INBOX", "a\r\nb"]
+    with pytest.raises(QueryError):
+        resolve_folder(session, "a\r\nb")
+    assert _wire_after_tag(server, "STATUS") == ['STATUS "INBOX" (MESSAGES UNSEEN)']
+    assert _wire_after_tag(server, "EXAMINE") == []
