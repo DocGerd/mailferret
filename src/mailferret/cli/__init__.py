@@ -5,6 +5,7 @@ import click
 from mailferret import __version__
 from mailferret.cli.accounts import accounts
 from mailferret.cli.auth import auth
+from mailferret.cli.register import register
 from mailferret.cli.serve import serve
 
 
@@ -17,5 +18,6 @@ def main() -> None:
 main.add_command(serve)
 main.add_command(accounts)
 main.add_command(auth)
+main.add_command(register)
 
 __all__ = ["main"]
