@@ -1,0 +1,338 @@
+"""`doctor` registrations (A§9.5, A§9.6, T-11, T-12): every visible entry, read-only."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import shlex
+from pathlib import Path
+from typing import Any
+
+import pytest
+from click.testing import Result
+
+from mailferret.cli import main
+from mailferret.cli.context import Deps
+from tests.unit.cli.conftest import Env
+from tests.unit.cli.test_doctor import DoctorEnv, _no_process, snapshot
+from tests.unit.registration.support import posix_only, script, services
+
+registrations = importlib.import_module("mailferret.cli.doctor_registrations")
+WSL_EXE = "C:\\Windows\\System32\\wsl.exe"
+
+
+@pytest.fixture
+def root(env: Env) -> Path:
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    services(env.config.parent)
+    return env.config.parent
+
+
+def run(env: Env, root: Path, *args: str, environ: dict[str, str] | None = None) -> Result:
+    s = services(root, run=_no_process, env=environ or {})
+    obj = DoctorEnv(Deps(env.data_dir, lambda *_: env.backend), s)
+    return env.runner.invoke(
+        main, ["doctor", *args, "--config", str(env.config)], obj=obj, catch_exceptions=False
+    )
+
+
+def _launchers(root: Path) -> tuple[Path, Path]:
+    uvx = script(root / "tools" / "uvx", "exit 0\n")
+    constraints = root / "data" / "constraints.txt"
+    constraints.parent.mkdir(exist_ok=True)
+    constraints.write_text("x==1\n", encoding="utf-8")
+    return uvx, constraints
+
+
+def _entry(uvx: Path | str, constraints: Path | str) -> dict[str, Any]:
+    return {
+        "type": "stdio",
+        "command": str(uvx),
+        "args": ["--no-build", "--constraints", str(constraints), "--from", "mailferret==1", "x"],
+    }
+
+
+def _user_file(root: Path, entry: dict[str, Any], projects: dict[str, Any] | None = None) -> Path:
+    path = root / "home" / ".claude.json"
+    path.write_text(
+        json.dumps({"mcpServers": {"mailferret": entry}, "projects": projects or {}}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _plugin_record(root: Path) -> None:
+    record = root / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps({"plugins": {"mailferret@mailferret": [{"scope": "user", "enabled": True}]}}),
+        encoding="utf-8",
+    )
+
+
+def test_without_a_registration_doctor_says_so(env: Env, root: Path) -> None:
+    result = run(env, root)
+    assert result.exit_code == 0
+    assert "no mailferret registration was found" in result.output
+
+
+@posix_only
+def test_a_good_user_scope_entry_has_its_launcher_and_constraints_checked(
+    env: Env, root: Path
+) -> None:
+    uvx, constraints = _launchers(root)
+    _user_file(root, _entry(uvx, constraints))
+    result = run(env, root)
+    assert result.exit_code == 0, result.output
+    assert f"launcher {uvx}" in result.output
+    assert f"constraints file {constraints}" in result.output
+
+
+@posix_only
+def test_a_missing_launcher_or_constraints_file_is_a_failure(env: Env, root: Path) -> None:
+    uvx, constraints = _launchers(root)
+    _user_file(root, _entry(root / "tools" / "gone", root / "data" / "gone.txt"))
+    result = run(env, root)
+    assert result.exit_code != 0
+    assert "gone does not exist" in result.output
+    assert "gone.txt does not exist" in result.output
+    assert str(uvx) not in result.output
+    assert constraints.exists()
+
+
+@posix_only
+def test_a_launcher_that_is_not_executable_fails(env: Env, root: Path) -> None:
+    uvx, constraints = _launchers(root)
+    uvx.chmod(0o600)
+    _user_file(root, _entry(uvx, constraints))
+    result = run(env, root)
+    assert result.exit_code != 0
+    assert "is not executable" in result.output
+
+
+def test_a_bare_launcher_is_a_warning_not_a_failure(env: Env, root: Path) -> None:
+    _user_file(root, {"command": "uvx", "args": ["serve"]})
+    result = run(env, root)
+    assert result.exit_code == 0
+    assert "launcher uvx is not an absolute path" in result.output
+
+
+@posix_only
+def test_project_local_and_user_scope_entries_are_all_listed(env: Env, root: Path) -> None:
+    uvx, constraints = _launchers(root)
+    entry = _entry(uvx, constraints)
+    _user_file(root, entry, {"/work/app": {"mcpServers": {"mailferret": entry}}})
+    (root / "project" / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"mailferret": entry}}), encoding="utf-8"
+    )
+    result = run(env, root)
+    assert "Claude Code user scope" in result.output
+    assert "Claude Code local scope, project /work/app" in result.output
+    assert "Claude Code project scope" in result.output
+    assert "registered in 3 Claude Code scopes" in result.output
+    assert "claude mcp remove mailferret -s local` (run it in /work/app)" in result.output
+
+
+@posix_only
+def test_a_manual_entry_beside_the_plugin_is_reported_as_a_duplicate(env: Env, root: Path) -> None:
+    uvx, constraints = _launchers(root)
+    _user_file(root, _entry(uvx, constraints))
+    _plugin_record(root)
+    result = run(env, root)
+    assert "plugin mailferret@mailferret scope=user" in result.output
+    assert "duplicates the installed plugin" in result.output
+    assert "claude mcp remove mailferret -s user" in result.output
+
+
+def test_an_entry_with_the_plugins_command_is_reported_as_suppressing_it(
+    env: Env, root: Path
+) -> None:
+    _user_file(root, _entry("uvx", "/p/constraints.txt"))
+    _plugin_record(root)
+    result = run(env, root)
+    assert "suppresses the plugin server" in result.output
+    assert "mcp__mailferret__*" in result.output
+
+
+def test_an_entry_never_shows_its_env_values(env: Env, root: Path) -> None:
+    _user_file(root, {"command": "uvx", "args": [], "env": {"EXTRA_VAR": "env-canary-value"}})
+    result = run(env, root)
+    assert "sets env (EXTRA_VAR)" in result.output
+    assert "env-canary-value" not in result.output
+
+
+def test_a_malformed_entry_fails(env: Env, root: Path) -> None:
+    _user_file(root, {"command": 1})
+    assert run(env, root).exit_code != 0
+
+
+def test_a_broken_registration_file_is_a_warning(env: Env, root: Path) -> None:
+    (root / "home" / ".claude.json").write_text("{not json", encoding="utf-8")
+    result = run(env, root)
+    assert "is not valid JSON" in result.output
+    assert result.exit_code == 0
+
+
+def test_an_msix_install_asks_for_its_config_path(env: Env, root: Path) -> None:
+    package = root / "mnt" / "c" / "Users" / "u" / "AppData" / "Local" / "Packages" / "Claude_x"
+    package.mkdir(parents=True)
+    result = run(env, root, environ={"WSL_DISTRO_NAME": "d"})
+    assert "MSIX install" in result.output
+    assert "--desktop-config" in result.output
+
+
+def _desktop(
+    root: Path, *, script_path: Path, user: str = "tester", command: str = WSL_EXE
+) -> Path:
+    config = root / "mnt" / "c" / "Users" / "u" / "AppData" / "Roaming" / "Claude"
+    config.mkdir(parents=True)
+    path = config / "claude_desktop_config.json"
+    entry = {
+        "command": command,
+        "args": ["-d", "d", "-u", user, "--exec", str(script_path)],
+    }
+    path.write_text(json.dumps({"mcpServers": {"mailferret": entry}}), encoding="utf-8")
+    return path
+
+
+def _launcher_script(root: Path, uvx: Path, constraints: Path) -> Path:
+    directory = root / "data"
+    directory.mkdir(exist_ok=True)
+    directory.chmod(0o700)
+    path = directory / "launch-claude-desktop.sh"
+    path.write_text(
+        f"#!/bin/sh\nexec {shlex.join([str(uvx), '--constraints', str(constraints), 'x'])}\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o700)
+    return path
+
+
+@pytest.fixture
+def wsl_script(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    uvx, constraints = _launchers(root)
+    path = _launcher_script(root, uvx, constraints)
+    _desktop(root, script_path=path)
+    monkeypatch.setattr(registrations, "uid_of", lambda _user: os.geteuid())
+    return path
+
+
+def _wsl(env: Env, root: Path) -> Result:
+    return run(env, root, environ={"WSL_DISTRO_NAME": "d"})
+
+
+@posix_only
+def test_a_wsl_desktop_entry_has_its_script_and_the_launcher_it_execs_checked(
+    env: Env, root: Path, wsl_script: Path
+) -> None:
+    result = _wsl(env, root)
+    assert result.exit_code == 0, result.output
+    assert f"launcher script {wsl_script}" in result.output
+    assert "script: launcher" in result.output
+    assert "script: constraints file" in result.output
+    assert "(T-11)" not in result.output
+
+
+@posix_only
+def test_t11_a_script_owned_by_another_user_is_warned(
+    env: Env, root: Path, wsl_script: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(registrations, "uid_of", lambda _user: os.geteuid() + 1)
+    result = _wsl(env, root)
+    assert "owned by another user than tester" in result.output
+
+
+@posix_only
+def test_t11_a_group_writable_script_is_warned(env: Env, root: Path, wsl_script: Path) -> None:
+    wsl_script.chmod(0o770)
+    assert "launcher script is writable by group or others" in _wsl(env, root).output
+
+
+@posix_only
+def test_t11_a_group_writable_parent_directory_is_warned(
+    env: Env, root: Path, wsl_script: Path
+) -> None:
+    wsl_script.parent.chmod(0o770)
+    try:
+        result = _wsl(env, root)
+    finally:
+        wsl_script.parent.chmod(0o700)
+    assert "launcher script's directory: data is writable by group or others" in result.output
+
+
+@posix_only
+def test_a_wsl_script_that_is_missing_or_a_symlink_fails(
+    env: Env, root: Path, wsl_script: Path
+) -> None:
+    target = wsl_script.with_name("real.sh")
+    wsl_script.rename(target)
+    assert "does not exist" in _wsl(env, root).output
+    wsl_script.symlink_to(target)
+    result = _wsl(env, root)
+    assert result.exit_code != 0
+    assert "not a regular file" in result.output
+
+
+@posix_only
+def test_a_wsl_script_whose_launcher_is_gone_fails(env: Env, root: Path, wsl_script: Path) -> None:
+    (root / "tools" / "uvx").unlink()
+    result = _wsl(env, root)
+    assert result.exit_code != 0
+    assert "script: launcher" in result.output
+    assert "does not exist" in result.output
+
+
+@posix_only
+def test_a_wsl_script_with_other_content_is_warned(env: Env, root: Path, wsl_script: Path) -> None:
+    wsl_script.write_text("#!/bin/sh\necho hi\nexec x\n", encoding="utf-8")
+    wsl_script.chmod(0o700)
+    assert "not `#!/bin/sh` and one `exec` line" in _wsl(env, root).output
+
+
+@posix_only
+def test_a_script_exec_line_with_spaces_and_metacharacters_is_read_back(
+    env: Env, root: Path, wsl_script: Path
+) -> None:
+    uvx = script(root / "to ols" / "uv;x", "exit 0\n")
+    constraints = root / "data" / "c o;n.txt"
+    constraints.write_text("x\n", encoding="utf-8")
+    _launcher_script(root, uvx, constraints)
+    result = _wsl(env, root)
+    assert result.exit_code == 0, result.output
+    assert f"launcher {uvx}" in result.output
+    assert f"constraints file {constraints}" in result.output
+
+
+@posix_only
+def test_t12_doctor_writes_nothing_and_leaves_no_backup(
+    env: Env, root: Path, wsl_script: Path
+) -> None:
+    _user_file(root, _entry("uvx", "/p/constraints.txt"))
+    before = snapshot(root)
+    modes = {p: p.stat().st_mode for p in root.rglob("*")}
+    _wsl(env, root)
+    assert snapshot(root) == before
+    assert {p: p.stat().st_mode for p in root.rglob("*")} == modes
+    assert not list(root.rglob("*.bak"))
+
+
+@posix_only
+def test_desktop_config_option_checks_a_given_file(env: Env, root: Path) -> None:
+    path = root / "desktop.json"
+    path.write_text(
+        json.dumps({"mcpServers": {"mailferret": {"command": "/nowhere/uvx", "args": []}}}),
+        encoding="utf-8",
+    )
+    result = run(env, root, "--desktop-config", str(path))
+    assert result.exit_code != 0
+    assert "/nowhere/uvx does not exist" in result.output
+
+
+def test_a_windows_launcher_is_not_checked_from_another_platform(env: Env, root: Path) -> None:
+    path = root / "desktop.json"
+    entry = {"command": "C:\\Tools\\uvx.exe", "args": []}
+    path.write_text(json.dumps({"mcpServers": {"mailferret": entry}}), encoding="utf-8")
+    result = run(env, root, "--desktop-config", str(path))
+    assert result.exit_code == 0
+    assert "is a Windows path; not checked from here" in result.output
