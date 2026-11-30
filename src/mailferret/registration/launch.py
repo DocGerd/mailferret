@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 
 from mailferret.registration.files import RegistrationError, atomic_write_text, backup_file
-from mailferret.registration.runtime import Services, euid, find_tool
+from mailferret.registration.runtime import Services, euid, lookup_tool
 
 PYTHON_RANGE = ">=3.13,<3.16"
 _PRIVATE_DIR = 0o700
@@ -53,7 +53,8 @@ def uvx_args(constraints: Path, version: str) -> tuple[str, ...]:
 def select_launch(s: Services, *, print_only: bool) -> Launch:
     """Pick the launcher without writing anything (A§9.5 rungs 1-3)."""
     target = constraints_target(s)
-    found = find_tool(s, "uvx")
+    uvx = lookup_tool(s, "uvx", exe_only=True)
+    found = uvx.path
     if found and s.is_release(s.version):
         return Launch(found, uvx_args(target, s.version), target)
     persistent = s.persistent()
@@ -61,9 +62,10 @@ def select_launch(s: Services, *, print_only: bool) -> Launch:
         return Launch(str(persistent), ("serve",))
     if print_only:
         return Launch("uvx", uvx_args(target, s.version), target, absolute=False)
+    refused = f" (uvx found but not used: {uvx.excluded})" if uvx.excluded else ""
     raise LaunchError(
         "no usable launcher: need uvx with this version on PyPI, or a pipx, `uv tool` or venv "
-        "install of mailferret; use --print for a snippet"
+        f"install of mailferret{refused}; use --print for a snippet"
     )
 
 

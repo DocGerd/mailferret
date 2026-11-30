@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -302,3 +303,21 @@ def test_regular_config_is_created_at_the_documented_path(tmp_path: Path) -> Non
     entry = json.loads((config / "claude_desktop_config.json").read_text("utf-8"))
     assert entry["mcpServers"]["mailferret"]["command"] == str(tmp_path / "uvx")
     assert not (tmp_path / "data" / LAUNCHER_NAME).exists()
+
+
+@posix_only
+def test_uvx_in_the_home_bin_is_used_when_run_from_home(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    uvx = script(bin_dir / "uvx", "exit 0\n")
+    s = services(
+        tmp_path,
+        platform="darwin",
+        cwd=home,
+        env={"PATH": str(bin_dir)},
+        which=shutil.which,
+    )
+    target = tmp_path / "desktop.json"
+    register_claude_desktop(s, desktop_config=target)
+    entry = json.loads(target.read_text("utf-8"))["mcpServers"]["mailferret"]
+    assert entry["command"] == str(uvx)

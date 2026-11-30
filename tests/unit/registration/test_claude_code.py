@@ -1,17 +1,30 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import shutil
 from pathlib import Path
 
 import pytest
 
 from mailferret.registration import RegistrationError
-from mailferret.registration.claude_code import PluginPresentError, register_claude_code
+from mailferret.registration.claude_code import (
+    NotRegisteredError,
+    PluginPresentError,
+    register_claude_code,
+)
 from mailferret.registration.desktop import launcher_text, register_claude_desktop
 from mailferret.registration.launch import Launch, LaunchError, select_launch
 from mailferret.registration.runtime import Services
-from tests.unit.registration.support import VERSION, fake_claude, posix_only, services, tools_of
+from tests.unit.registration.support import (
+    VERSION,
+    fake_claude,
+    posix_only,
+    script,
+    services,
+    tools_of,
+)
 
 pytestmark = posix_only
 
@@ -101,12 +114,18 @@ def test_a_missing_backup_would_make_the_fake_fail(tmp_path: Path) -> None:
     assert result.returncode == 9
 
 
-def test_without_the_cli_it_prints_and_writes_nothing(tmp_path: Path) -> None:
-    out = register_claude_code(_s(tmp_path), scope="user")
-    command = shlex.split(out[-2])
+def test_without_the_cli_it_explains_exits_and_shows_only_an_absolute_entry(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(NotRegisteredError, match=r"nothing was registered.*not found") as raised:
+        register_claude_code(_s(tmp_path), scope="user")
+    command = shlex.split(raised.value.lines[-1])
     assert command[:6] == ["claude", "mcp", "add-json", "--scope", "user", "mailferret"]
-    assert json.loads(command[6])["args"][2] == ">=3.13,<3.16"
-    assert not (tmp_path / "data").exists()
+    entry = json.loads(command[6])
+    assert entry["command"] == str(tmp_path / "bin" / "uvx")
+    constraints = Path(entry["args"][entry["args"].index("--constraints") + 1])
+    assert constraints.is_file()
+    assert not (tmp_path / "claude.log").exists()
 
 
 def test_print_writes_nothing_even_with_the_cli(tmp_path: Path) -> None:
@@ -147,10 +166,55 @@ def test_print_with_the_plugin_installed_shows_the_duplicate_without_refusing(
     assert "claude plugin disable mailferret@mailferret" in "\n".join(out)
 
 
-def test_without_the_cli_and_without_a_launcher_it_still_prints(tmp_path: Path) -> None:
-    out = register_claude_code(services(tmp_path), scope="user")
-    assert "printing the command" in "\n".join(out)
+def test_without_the_cli_and_without_a_launcher_it_refuses_and_prints_nothing(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(LaunchError):
+        register_claude_code(services(tmp_path), scope="user")
     assert not (tmp_path / "data").exists()
+
+
+def test_print_without_a_launcher_flags_the_entry_as_not_absolute(tmp_path: Path) -> None:
+    out = "\n".join(register_claude_code(services(tmp_path), scope="user", print_only=True))
+    assert "not an absolute path" in out
+    assert "Nothing is registered" in out
+    assert not (tmp_path / "data").exists()
+
+
+def test_print_works_without_the_cli_when_a_launcher_resolves(tmp_path: Path) -> None:
+    out = register_claude_code(_s(tmp_path), scope="user", print_only=True)
+    assert shlex.split(out[0])[:2] == ["claude", "mcp"]
+    assert not any("not an absolute path" in line for line in out)
+    assert not (tmp_path / "data").exists()
+
+
+@posix_only
+def test_a_claude_in_the_cwd_is_reported_as_found_but_not_used(tmp_path: Path) -> None:
+    planted = fake_claude(tmp_path)
+    cwd = planted.parent
+    uvx = script(tmp_path / "trusted" / "uvx", "exit 0\n")
+    s = services(
+        tmp_path,
+        cwd=cwd,
+        env={"PATH": os.pathsep.join([str(cwd), str(uvx.parent)])},
+        which=shutil.which,
+    )
+    with pytest.raises(NotRegisteredError, match=r"found but not used: found in the current"):
+        register_claude_code(s, scope="user", print_only=False)
+
+
+@posix_only
+def test_tools_in_the_home_bin_are_used_when_run_from_home(tmp_path: Path) -> None:
+    fake = fake_claude(tmp_path)
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    shutil.copy(fake, bin_dir / "claude")
+    script(bin_dir / "uvx", "exit 0\n")
+    s = services(tmp_path, cwd=home, env={"PATH": str(bin_dir)}, which=shutil.which)
+    register_claude_code(s, scope="user")
+    entry = json.loads(_logged(tmp_path)[6])
+    assert entry["command"] == str(bin_dir / "uvx")
 
 
 def test_the_server_command_is_announced_before_anything_is_written(tmp_path: Path) -> None:

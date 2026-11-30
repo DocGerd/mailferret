@@ -6,7 +6,7 @@ import click
 
 from mailferret.cli.context import deps_of
 from mailferret.registration import RegistrationError, VerificationError
-from mailferret.registration.claude_code import register_claude_code
+from mailferret.registration.claude_code import NotRegisteredError, register_claude_code
 from mailferret.registration.desktop import register_claude_desktop
 from mailferret.registration.discovery import Scope
 from mailferret.registration.runtime import Services
@@ -47,6 +47,9 @@ def claude_code(ctx: click.Context, scope: Scope, print_only: bool, force: bool)
         lines = register_claude_code(
             s, scope=scope, print_only=print_only, force=force, announce=click.echo
         )
+    except NotRegisteredError as exc:
+        click.echo("\n".join(exc.lines))
+        raise click.ClickException(str(exc)) from None
     except RegistrationError as exc:
         raise click.ClickException(str(exc)) from None
     click.echo("\n".join(lines))

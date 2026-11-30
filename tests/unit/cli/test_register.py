@@ -49,3 +49,11 @@ def test_desktop_print(tmp_path: Path) -> None:
     code, output = _invoke(tmp_path, "claude-desktop", "--print", "--desktop-config", "c.json")
     assert code == 0
     assert '"mcpServers"' in output
+
+
+def test_without_the_cli_the_command_is_shown_and_the_exit_is_nonzero(tmp_path: Path) -> None:
+    code, output = _invoke(tmp_path, "claude-code")
+    assert code != 0
+    assert "nothing was registered" in output
+    assert "mcp add-json" in output
+    assert (tmp_path / "data").is_dir()

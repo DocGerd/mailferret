@@ -151,8 +151,13 @@ def register_claude_desktop(
             out += [f"Launcher script {script}:", text.rstrip("\n")]
             if has_whitespace(script):
                 out.append("This path has whitespace: a real run refuses it (see XDG_DATA_HOME).")
+        if not launch.absolute:
+            out.append(
+                "Nothing is registered and this launcher is not an absolute path: a real run "
+                "needs uvx or a persistent mailferret install."
+            )
         if launch.constraints is not None:
-            out.append(f"Constraints file copied by a real run: {launch.constraints}")
+            out.append(f"Constraints file (copied by a real run): {launch.constraints}")
         return out
 
     try:

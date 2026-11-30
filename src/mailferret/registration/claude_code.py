@@ -15,13 +15,21 @@ from mailferret.registration.launch import (
     select_launch,
 )
 from mailferret.registration.plugin import describe, detect_plugins
-from mailferret.registration.runtime import Services, find_tool, plain
+from mailferret.registration.runtime import Services, lookup_tool, plain
 
 NAME = "mailferret"
 
 
 class PluginPresentError(RegistrationError):
     """The plugin is installed and `--force` was not given."""
+
+
+class NotRegisteredError(RegistrationError):
+    """Nothing was registered; `lines` is what to show first (a full absolute command)."""
+
+    def __init__(self, message: str, lines: list[str]) -> None:
+        super().__init__(message)
+        self.lines = lines
 
 
 def register_claude_code(
@@ -32,26 +40,26 @@ def register_claude_code(
     force: bool = False,
     announce: Callable[[str], None] | None = None,
 ) -> list[str]:
-    claude = find_tool(s, "claude", exe_only=True)
+    cli = lookup_tool(s, "claude", exe_only=True)
+    claude = cli.path
     installs = detect_plugins(claude, s)
     notes = describe(installs) if installs else []
     if installs and not force and not print_only:
         raise PluginPresentError("\n".join([*notes, "Re-run with --force to register anyway."]))
 
-    print_only = print_only or claude is None
     launch = select_launch(s, print_only=print_only)
     entry = {"type": "stdio", "command": launch.command, "args": list(launch.args)}
     argv = [claude or "claude", "mcp", "add-json", "--scope", scope, NAME, json.dumps(entry)]
     out = [*notes]
     if print_only:
-        if claude is None:
-            out.append(
-                "No claude CLI was run (not found, or on Windows not a claude.exe); "
-                "printing the command instead."
-            )
         out.append(shlex.join(argv))
         if s.platform == "win32":
             out.append("The quoting above is for POSIX shells; quote the JSON for your own shell.")
+        if not launch.absolute:
+            out.append(
+                "Nothing is registered and this launcher is not an absolute path: a real run "
+                "needs uvx or a persistent mailferret install."
+            )
         if launch.constraints is not None:
             out.append(f"Constraints file (copied by a real run): {launch.constraints}")
         return out
@@ -64,6 +72,17 @@ def register_claude_code(
     if launch.constraints is not None:
         prepare_data_dir(launch.constraints.parent)
         install_constraints(launch.constraints)
+    if claude is None:
+        why = f"found but not used: {cli.excluded}" if cli.excluded else "not found"
+        shown = [*out, shlex.join(argv)]
+        if s.platform == "win32":
+            shown.append(
+                "The quoting above is for POSIX shells; quote the JSON for your own shell."
+            )
+        raise NotRegisteredError(
+            f"nothing was registered: the claude CLI was {why}. Run the command above yourself",
+            shown,
+        )
     scope_file = claude_code_scope_file(scope, s.home, s.cwd)
     if scope_file.exists():
         out.append(f"Backup: {backup_file(scope_file)}")

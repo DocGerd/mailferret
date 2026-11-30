@@ -65,36 +65,59 @@ def _inside(path: str, root: str) -> bool:
 
 
 def search_path(s: Services) -> str:
-    """PATH without empty or relative entries and without the cwd itself."""
+    """PATH without empty or relative entries, the cwd itself and WSL mount entries."""
     cwd = os.path.realpath(s.cwd)
+    mount = os.path.realpath(s.wsl_mount)
     keep = []
     for entry in (s.env.get("PATH") or "").split(os.pathsep):
         if not entry or not os.path.isabs(entry):
             continue
-        if os.path.realpath(entry) == cwd:
+        real = os.path.realpath(entry)
+        if real == cwd or (s.platform == "linux" and _inside(real, mount)):
             continue
         keep.append(entry)
     return os.pathsep.join(keep)
 
 
-def find_tool(s: Services, name: str, *, exe_only: bool = False) -> str | None:
-    """The one tool lookup of `register`: an absolute path from a trusted PATH, or None.
+@dataclass(frozen=True)
+class Lookup:
+    path: str | None
+    excluded: str | None = None
 
-    Never the cwd, a relative PATH entry or a result in the cwd; never a Windows binary
-    under the WSL mount (also through a symlink). `exe_only` accepts `.exe` on Windows only.
+
+def _exclusion(s: Services, found: str, *, exe_only: bool) -> str | None:
+    if not os.path.isabs(found):
+        return f"found at a relative path ({plain(found)})"
+    if os.path.realpath(os.path.dirname(found)) == os.path.realpath(s.cwd):
+        return "found in the current directory"
+    if s.platform == "linux" and _inside(os.path.realpath(found), os.path.realpath(s.wsl_mount)):
+        return "a Windows binary under the WSL mount"
+    if exe_only and s.platform == "win32" and not found.lower().endswith(".exe"):
+        return f"{plain(Path(found).name)} is not an .exe"
+    return None
+
+
+def lookup_tool(s: Services, name: str, *, exe_only: bool = False) -> Lookup:
+    """The one tool lookup of `register`: an absolute path from a trusted PATH, else why not.
+
+    Never the cwd, a relative or empty PATH entry, a result in the cwd or a Windows binary
+    under the WSL mount (also through a symlink); `exe_only` accepts `.exe` on Windows only.
+    `excluded` is set when the tool exists but was refused, to tell it from a missing one.
     """
     found = s.which(name, path=search_path(s))
-    if found is None or not os.path.isabs(found):
-        return None
-    real = os.path.realpath(found)
-    cwd = os.path.realpath(s.cwd)
-    if os.path.realpath(os.path.dirname(found)) == cwd:
-        return None
-    if s.platform == "linux" and _inside(real, os.path.realpath(s.wsl_mount)):
-        return None
-    if exe_only and s.platform == "win32" and not found.lower().endswith(".exe"):
-        return None
-    return found
+    if found is not None:
+        reason = _exclusion(s, found, exe_only=exe_only)
+        return Lookup(found) if reason is None else Lookup(None, reason)
+    raw = s.which(name, path=s.env.get("PATH"))
+    if raw is None:
+        return Lookup(None)
+    return Lookup(
+        None, _exclusion(s, raw, exe_only=exe_only) or "only in a PATH entry that is not trusted"
+    )
+
+
+def find_tool(s: Services, name: str, *, exe_only: bool = False) -> str | None:
+    return lookup_tool(s, name, exe_only=exe_only).path
 
 
 def plain(text: str) -> str:
