@@ -63,23 +63,32 @@ def entry_state(config: dict[str, Any], name: str, entry: dict[str, Any]) -> Ent
     return EntryState.IDENTICAL if key(current) == key(entry) else EntryState.DIFFERENT
 
 
-def backup_file(path: Path, *, now: datetime | None = None) -> Path:
-    """Copy `path` to a timestamped sibling with mode 0600 (POSIX)."""
-    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%S%fZ")
+def _create_backup(path: Path, stamp: str) -> tuple[Path, int]:
     for attempt in range(_BACKUP_ATTEMPTS):
         suffix = f".{attempt}" if attempt else ""
         target = path.with_name(f"{path.name}.{stamp}{suffix}.bak")
         try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _PRIVATE_MODE)
-            break
+            return target, os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _PRIVATE_MODE)
         except FileExistsError:
             continue
-    else:
-        raise FileExistsError(f"no free backup name for {path.name}")
-    with path.open("rb") as src, os.fdopen(fd, "wb") as dst:
-        shutil.copyfileobj(src, dst)
-    if os.name == "posix":
-        target.chmod(_PRIVATE_MODE)
+    raise RegistrationError(f"no free backup name for {path.name}")
+
+
+def backup_file(path: Path, *, now: datetime | None = None) -> Path:
+    """Copy `path` to a timestamped sibling with mode 0600 (POSIX)."""
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%S%fZ")
+    target: Path | None = None
+    try:
+        with path.open("rb") as src:
+            target, fd = _create_backup(path, stamp)
+            with os.fdopen(fd, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        if os.name == "posix":
+            target.chmod(_PRIVATE_MODE)
+    except OSError as exc:
+        if target is not None:
+            target.unlink(missing_ok=True)
+        raise RegistrationError(f"cannot back up {path.name}: {type(exc).__name__}") from None
     return target
 
 
@@ -146,7 +155,7 @@ def atomic_write_text(
 def _load(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise RegistrationError(f"{path.name} is not readable JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise RegistrationError(f"{path.name}: top level is not an object")

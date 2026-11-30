@@ -21,7 +21,7 @@ from mailferret.registration.launch import (
     select_launch,
 )
 from mailferret.registration.runtime import persistent_mailferret
-from tests.unit.registration.support import VERSION, posix_only, services, tools_of
+from tests.unit.registration.support import VERSION, posix_only, services, tools_of, unprivileged
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -159,6 +159,41 @@ def test_constraints_are_copied_once_and_a_changed_file_is_backed_up(tmp_path: P
     assert backup is not None
     assert backup.read_text("utf-8") == "stale"
     assert target.read_text("utf-8") == packaged_constraints()
+
+
+def test_constraints_target_that_is_a_directory_is_a_registration_error(tmp_path: Path) -> None:
+    target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
+    target.mkdir()
+    with pytest.raises(RegistrationError):
+        install_constraints(target)
+    assert target.is_dir()
+
+
+@unprivileged
+def test_an_unreadable_constraints_file_is_a_registration_error(tmp_path: Path) -> None:
+    target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
+    target.write_text("stale", encoding="utf-8")
+    target.chmod(0)
+    with pytest.raises(RegistrationError, match="cannot read"):
+        install_constraints(target)
+    target.chmod(0o600)
+    assert target.read_text("utf-8") == "stale"
+    assert not list(target.parent.glob("*.bak"))
+
+
+@posix_only
+def test_a_symlinked_constraints_target_is_refused_and_its_target_unchanged(
+    tmp_path: Path,
+) -> None:
+    data = prepare_data_dir(tmp_path / "data")
+    real = tmp_path / "real.txt"
+    real.write_text("keep", encoding="utf-8")
+    target = data / f"constraints-{VERSION}.txt"
+    target.symlink_to(real)
+    with pytest.raises(RegistrationError, match="symlink"):
+        install_constraints(target)
+    assert real.read_text("utf-8") == "keep"
+    assert target.is_symlink()
 
 
 @posix_only

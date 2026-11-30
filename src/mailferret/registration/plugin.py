@@ -42,7 +42,7 @@ def _install(item: Any, scope_fallback: str = "unknown") -> PluginInstall | None
 def _from_list(text: str) -> list[PluginInstall] | None:
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, list):
         return None
@@ -52,7 +52,7 @@ def _from_list(text: str) -> list[PluginInstall] | None:
 def _from_record(path: Path) -> list[PluginInstall]:
     try:
         data = json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     plugins = data.get("plugins") if isinstance(data, dict) else None
     if not isinstance(plugins, dict):
