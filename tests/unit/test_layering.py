@@ -1,0 +1,405 @@
+"""Package layering (A§1, A§2): the import graph over every module in `src/mailferret`.
+
+Covers function-local and `TYPE_CHECKING` imports and resolves relative ones. The `write/` and
+`smtp/` interface-only rules live in `tests/interfaces/test_write_smtp_isolation.py`; here they
+are only nodes with no edges.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+SRC: Final = Path(__file__).resolve().parents[2] / "src"
+PKG: Final = SRC / "mailferret"
+
+# Nodes: top-level packages, plus `limits`, `logging` and the root `__init__`/`__main__` modules.
+# `__init__` is the version import (`from mailferret import __version__`).
+SHARED: Final = frozenset({"limits", "logging"})
+LEAVES: Final = frozenset({"limits", "logging", "subproc", "__init__", "write", "smtp"})
+
+# Each node -> nodes it may import, besides SHARED (which every non-leaf may import).
+ALLOWED: Final[dict[str, frozenset[str]]] = {
+    "__init__": frozenset(),
+    "__main__": frozenset({"cli"}),
+    "limits": frozenset(),
+    "logging": frozenset(),
+    "subproc": frozenset(),
+    "write": frozenset(),
+    "smtp": frozenset(),
+    "aliases": frozenset({"content"}),
+    "auth": frozenset({"credentials", "imap"}),
+    "cli": frozenset(
+        {
+            "__init__",
+            "auth",
+            "config",
+            "content",
+            "credentials",
+            "imap",
+            "providers",
+            "registration",
+            "server",
+        }
+    ),
+    # config.schema takes the env allowlist from credentials.recipe.
+    "config": frozenset({"credentials", "providers"}),
+    "content": frozenset({"subproc"}),
+    "credentials": frozenset({"subproc"}),
+    "imap": frozenset(),
+    "providers": frozenset({"config", "credentials"}),
+    "query": frozenset({"aliases", "content", "imap"}),
+    "registration": frozenset({"__init__"}),
+    "server": frozenset(
+        {
+            "__init__",
+            "aliases",
+            "auth",
+            "config",
+            "content",
+            "credentials",
+            "imap",
+            "providers",
+            "query",
+        }
+    ),
+}
+
+# config/store.py imports providers inside a function: providers imports config.schema.
+LAZY_ONLY: Final = frozenset({("config", "providers")})
+
+# Third-party or stdlib module prefix -> nodes that may import it.
+EXTERNAL_OWNERS: Final[dict[str, frozenset[str]]] = {
+    "socket": frozenset({"imap"}),
+    "ssl": frozenset({"imap"}),
+    "imaplib": frozenset({"imap"}),
+    "imapclient": frozenset({"imap"}),
+    "smtplib": frozenset(),
+    "ftplib": frozenset(),
+    "poplib": frozenset(),
+    # Known exception: registration/runtime.py `pypi_has_release` makes one HTTPS request to
+    # decide which launcher version `register` writes; A§1 says only IMAP uses the network.
+    "http.client": frozenset({"registration"}),
+    "urllib.request": frozenset(),
+    "requests": frozenset(),
+    "httpx": frozenset(),
+    "aiohttp": frozenset(),
+    "keyring": frozenset({"credentials"}),
+    "secretstorage": frozenset({"credentials"}),
+    "jeepney": frozenset({"credentials"}),
+    "subprocess": frozenset({"subproc", "registration"}),
+    "ctypes": frozenset({"subproc"}),
+    "mcp": frozenset({"server"}),
+    "pypdf": frozenset({"content"}),
+}
+
+PURE: Final = frozenset({"content", "aliases"})
+IO_MODULES: Final = frozenset(
+    {
+        "ctypes",
+        "getpass",
+        "io",
+        "multiprocessing",
+        "os",
+        "pathlib",
+        "shutil",
+        "signal",
+        "socket",
+        "ssl",
+        "subprocess",
+        "sys",
+        "tempfile",
+        "threading",
+    }
+)
+# File -> I/O modules a pure package's file may still import.
+PURE_EXCEPTIONS: Final[dict[str, frozenset[str]]] = {
+    # Spawns the PDF worker through subproc/: environment, scratch files, interpreter path.
+    "content/pdf_host.py": frozenset({"os", "pathlib", "sys", "tempfile"}),
+    # Runs inside the subprocess: reads the payload from stdin and writes the result to stdout.
+    "content/pdf_worker.py": frozenset({"io", "sys"}),
+}
+SUBPROC_IMPORTERS_IN_PURE: Final = frozenset({"content/pdf_host.py"})
+
+# The only module that loads a module by name; the keyring probe runs in a subprocess.
+DYNAMIC_IMPORT_FILES: Final = frozenset({"credentials/keyring_probe.py"})
+CLIENT_CONFIG_NAMES: Final = ("claude_desktop_config.json", ".claude.json")
+
+
+@dataclass(frozen=True)
+class Import:
+    file: str
+    line: int
+    node: str
+    module: str
+    target: str | None
+    lazy: bool
+
+    @property
+    def where(self) -> str:
+        return f"src/mailferret/{self.file}:{self.line}"
+
+
+def _node_of(rel: Path) -> str:
+    return rel.parts[0] if len(rel.parts) > 1 else rel.stem
+
+
+def _nodes() -> set[str]:
+    return {_node_of(p.relative_to(PKG)) for p in PKG.rglob("*.py")}
+
+
+def _is_type_checking(test: ast.expr) -> bool:
+    name = test.attr if isinstance(test, ast.Attribute) else getattr(test, "id", "")
+    return name == "TYPE_CHECKING"
+
+
+class _Collector(ast.NodeVisitor):
+    def __init__(self, rel: Path, nodes: set[str]) -> None:
+        self.rel = rel
+        self.file = rel.as_posix()
+        self.node = _node_of(rel)
+        self.nodes = nodes
+        self.package = ["mailferret", *rel.parts[:-1]]
+        self.depth = 0
+        self.imports: list[Import] = []
+
+    def _add(self, line: int, module: str, target: str | None) -> None:
+        self.imports.append(Import(self.file, line, self.node, module, target, lazy=self.depth > 0))
+
+    def _function(self, node: ast.AST) -> None:
+        self.depth += 1
+        self.generic_visit(node)
+        self.depth -= 1
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = _function
+
+    def visit_If(self, node: ast.If) -> None:
+        guarded = _is_type_checking(node.test)
+        self.depth += guarded
+        for child in node.body:
+            self.visit(child)
+        self.depth -= guarded
+        for child in node.orelse:
+            self.visit(child)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self._add(node.lineno, alias.name, "__init__" if alias.name == "mailferret" else None)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level:
+            base = self.package[: len(self.package) - (node.level - 1)]
+            module = ".".join([*base, *([node.module] if node.module else [])])
+        else:
+            module = node.module or ""
+        if module != "mailferret":
+            self._add(node.lineno, module, None)
+            return
+        for alias in node.names:
+            target = alias.name if alias.name in self.nodes else "__init__"
+            self._add(node.lineno, f"mailferret.{alias.name}", target)
+
+
+def _all_imports() -> list[Import]:
+    nodes = _nodes()
+    found: list[Import] = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG)
+        collector = _Collector(rel, nodes)
+        collector.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+        found.extend(collector.imports)
+    return found
+
+
+def _internal_edges() -> Iterator[tuple[Import, str]]:
+    for imp in _all_imports():
+        parts = imp.module.split(".")
+        if parts[0] != "mailferret":
+            continue
+        dst = imp.target or (parts[1] if len(parts) > 1 else "__init__")
+        if dst != imp.node:
+            yield imp, dst
+
+
+def _external(imp: Import) -> str | None:
+    return None if imp.module.split(".")[0] == "mailferret" else imp.module
+
+
+def _matches(module: str, prefix: str) -> bool:
+    return module == prefix or module.startswith(prefix + ".")
+
+
+def _fail(title: str, lines: list[str]) -> str:
+    return title + ":\n" + "\n".join(sorted(set(lines)))
+
+
+def test_every_package_and_top_level_module_is_in_the_table() -> None:
+    nodes = _nodes()
+    missing = sorted(nodes - ALLOWED.keys())
+    stale = sorted(ALLOWED.keys() - nodes)
+    assert not missing, f"add deliberately to ALLOWED in {Path(__file__).name}: {missing}"
+    assert not stale, f"not in src/mailferret: {stale}"
+    assert nodes >= SHARED
+    assert nodes >= LEAVES
+
+
+def test_imports_follow_the_allowed_edges() -> None:
+    bad = []
+    for imp, dst in _internal_edges():
+        allowed = ALLOWED.get(imp.node, frozenset())
+        if imp.node not in LEAVES:
+            allowed = allowed | SHARED
+        if dst not in allowed:
+            bad.append(f"{imp.where}: {imp.node} -> {dst} ({imp.module})")
+    assert not bad, _fail("edge not in ALLOWED (A§1)", bad)
+
+
+def test_the_allowed_table_has_no_unused_edges() -> None:
+    used = {(imp.node, dst) for imp, dst in _internal_edges()}
+    unused = [
+        f"{src} -> {dst}" for src, dsts in ALLOWED.items() for dst in dsts if (src, dst) not in used
+    ]
+    assert not unused, _fail("remove from ALLOWED", unused)
+
+
+def test_leaves_import_nothing_from_mailferret() -> None:
+    assert {n for n in LEAVES if ALLOWED[n]} == set()
+    bad = [
+        f"{imp.where}: {imp.node} -> {dst}" for imp, dst in _internal_edges() if imp.node in LEAVES
+    ]
+    assert not bad, _fail("a shared leaf imports another module", bad)
+
+
+def test_shared_leaves_are_implicit_in_the_table() -> None:
+    assert SHARED.isdisjoint(set().union(*ALLOWED.values()))
+
+
+def test_lazy_only_edges_are_function_local_and_the_rest_is_acyclic() -> None:
+    lazy_only_bad = [
+        f"{imp.where}: {imp.node} -> {dst} must be function-local"
+        for imp, dst in _internal_edges()
+        if (imp.node, dst) in LAZY_ONLY and not imp.lazy
+    ]
+    assert not lazy_only_bad, _fail("module-level import closes a cycle", lazy_only_bad)
+
+    graph: dict[str, set[str]] = {}
+    for imp, dst in _internal_edges():
+        if not imp.lazy:
+            graph.setdefault(imp.node, set()).add(dst)
+    state: dict[str, int] = {}
+
+    def visit(node: str, path: list[str]) -> list[str] | None:
+        state[node] = 1
+        for nxt in sorted(graph.get(node, ())):
+            if state.get(nxt) == 1:
+                return [*path[path.index(nxt) :], nxt] if nxt in path else [node, nxt]
+            if nxt not in state and (cycle := visit(nxt, [*path, nxt])):
+                return cycle
+        state[node] = 2
+        return None
+
+    for start in sorted(graph):
+        if start not in state:
+            cycle = visit(start, [start])
+            assert cycle is None, f"import-time package cycle: {' -> '.join(cycle or [])}"
+
+
+def test_external_modules_are_imported_only_by_their_owners() -> None:
+    bad = []
+    for imp in _all_imports():
+        module = _external(imp)
+        if module is None:
+            continue
+        for prefix, owners in EXTERNAL_OWNERS.items():
+            if _matches(module, prefix) and imp.node not in owners:
+                bad.append(f"{imp.where}: {imp.node} imports {module}, owned by {sorted(owners)}")
+    assert not bad, _fail("module outside its owner (A§1)", bad)
+
+
+def test_content_and_aliases_are_pure() -> None:
+    bad = []
+    for imp in _all_imports():
+        module = _external(imp)
+        if module is None or imp.node not in PURE:
+            continue
+        top = module.split(".")[0]
+        if top in IO_MODULES and top not in PURE_EXCEPTIONS.get(imp.file, frozenset()):
+            bad.append(f"{imp.where}: {imp.node} imports {module}")
+    assert not bad, _fail("I/O import in a pure package", bad)
+
+
+def test_pure_exceptions_are_all_used() -> None:
+    used = {
+        (imp.file, (_external(imp) or "").split(".")[0])
+        for imp in _all_imports()
+        if imp.node in PURE
+    }
+    unused = [
+        f"{file}: {name}"
+        for file, names in PURE_EXCEPTIONS.items()
+        for name in names
+        if (file, name) not in used
+    ]
+    assert not unused, _fail("remove from PURE_EXCEPTIONS", unused)
+
+
+def test_content_spawns_only_from_pdf_host() -> None:
+    bad = [
+        f"{imp.where}: {imp.module}"
+        for imp, dst in _internal_edges()
+        if imp.node in PURE and dst == "subproc" and imp.file not in SUBPROC_IMPORTERS_IN_PURE
+    ]
+    assert not bad, _fail("subproc import in a pure module", bad)
+    assert {imp.node for imp, dst in _internal_edges() if dst == "subproc"} <= {
+        "content",
+        "credentials",
+    }
+
+
+def test_pure_packages_do_not_open_files() -> None:
+    bad = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG)
+        if _node_of(rel) not in PURE or rel.as_posix() in PURE_EXCEPTIONS:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in {"open", "read_text", "read_bytes", "write_text", "write_bytes"}:
+                    bad.append(f"src/mailferret/{rel.as_posix()}:{node.lineno}: {name}()")
+    assert not bad, _fail("file I/O in a pure package", bad)
+
+
+def test_modules_are_not_loaded_by_name_outside_the_probe() -> None:
+    bad = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG).as_posix()
+        if rel in DYNAMIC_IMPORT_FILES:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Attribute | ast.Name):
+                continue
+            name = node.attr if isinstance(node, ast.Attribute) else node.id
+            if name in {"import_module", "__import__"}:
+                bad.append(f"src/mailferret/{rel}:{node.lineno}: {name}")
+    assert not bad, _fail("dynamic import hides an edge", bad)
+
+
+def test_client_config_files_are_named_only_by_registration() -> None:
+    bad = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG)
+        if _node_of(rel) == "registration":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and any(name in node.value for name in CLIENT_CONFIG_NAMES)
+            ):
+                bad.append(f"src/mailferret/{rel.as_posix()}:{node.lineno}: {node.value!r}")
+    assert not bad, _fail("client config file named outside registration/", bad)
