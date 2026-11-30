@@ -37,6 +37,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }} # publish and attest check dist/ against it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +47,11 @@ jobs:
       - run: uv build
       - run: python3 -I scripts/check_dist.py
       - run: python3 -I scripts/wheel_coverage.py
+      - id: digests
+        run: |
+          set -eu
+          digests="$(python3 -I scripts/pypi_attestation.py --dist dist --print-digests)"
+          echo "digests=$digests" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -106,12 +113,21 @@ jobs:
       name: pypi
       url: https://pypi.org/project/mailferret/
     permissions:
+      contents: read
       id-token: write # trusted publishing and attestations; no other job has it
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
+      - name: The artifact is the build's files
+        env:
+          EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}
+        run: python3 -I scripts/pypi_attestation.py --dist dist --expect-digests "$EXPECTED_DIGESTS"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
@@ -152,7 +168,7 @@ jobs:
   attest:
     # Gates the bump PR, and with it the marketplace entry (A§9.4).
     if: github.event_name == 'push'
-    needs: publish
+    needs: [build, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -165,9 +181,17 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: The artifact is the build's files
+        env:
+          EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}
+        run: python3 -I scripts/pypi_attestation.py --dist dist --expect-digests "$EXPECTED_DIGESTS"
       - run: |
           python3 -I scripts/pypi_attestation.py --version "${GITHUB_REF_NAME#v}" \
             --environment pypi --dist dist --attempts 10 --wait 30
+      - name: The marketplace pin is attested
+        run: |
+          python3 -I scripts/pypi_attestation.py --marketplace .claude-plugin/marketplace.json \
+            --environment pypi --attempts 3 --wait 20
 
   bump:
     # A PR created with GITHUB_TOKEN triggers no workflows: the maintainer closes and reopens it,
@@ -204,13 +228,27 @@ jobs:
             exit 0
           fi
           branch="release/plugin-$version"
-          git switch -c "$branch"
-          git add -A plugin src/mailferret/registration/constraints.txt
-          git -c user.name="github-actions[bot]" \
-            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore(plugin): pin mailferret $version"
           gh auth setup-git
-          git push origin "$branch"
+          existing="$(gh pr list --head "$branch" --state all --json number --jq '.[].number')"
+          if [ -n "$existing" ]; then
+            echo "a PR for $branch exists; nothing to do"
+            exit 0
+          fi
+          pushed=0
+          git ls-remote --exit-code --heads origin "$branch" >/dev/null || pushed=$?
+          if [ "$pushed" -eq 0 ]; then
+            echo "$branch is already pushed; opening its PR"
+          elif [ "$pushed" -eq 2 ]; then
+            git switch -c "$branch"
+            git add -A plugin src/mailferret/registration/constraints.txt
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore(plugin): pin mailferret $version"
+            git push origin "$branch"
+          else
+            echo "cannot list the remote branches" >&2
+            exit 1
+          fi
           gh pr create --base main --head "$branch" \
             --title "chore(plugin): pin mailferret $version" \
             --body "Bumps the plugin pins, the --python cap and plugin/constraints.txt to $version (A§9.4). Created by the release workflow after the smoke and attestation checks passed.
