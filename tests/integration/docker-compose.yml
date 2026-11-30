@@ -1,4 +1,4 @@
-# Integration harness; the defaults only let `down -v` run without env; the tests create the certs and set CERTS_DIR (see conftest.py).
+# Integration harness; host ports are ephemeral and the tests pass a per-run project name with -p; the defaults only let `down -v` run without env; the tests create the certs and set CERTS_DIR (see conftest.py).
 name: mailferret-it
 services:
   greenmail:
@@ -14,7 +14,7 @@ services:
         -Dgreenmail.tls.keystore.password=${KEYSTORE_PASSWORD:-}
         -Dgreenmail.tls.key.password=${KEYSTORE_PASSWORD:-}
     ports:
-      - "127.0.0.1:3143:3143"
-      - "127.0.0.1:3993:3993"
+      - "127.0.0.1::3143"
+      - "127.0.0.1::3993"
     volumes:
       - "${CERTS_DIR:-./certs}:/certs:ro"

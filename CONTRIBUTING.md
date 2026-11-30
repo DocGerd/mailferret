@@ -28,7 +28,7 @@ uv run pytest -q
 python3 scripts/pii_check.py
 ```
 
-Integration tests use GreenMail: `docker compose -f tests/integration/docker-compose.yml up -d`, and `down -v` when done. TLS tests need the `openssl` CLI. Tests never touch a real mailbox.
+Integration tests start and remove their own GreenMail container (own compose project, ephemeral ports), so runs may overlap. TLS tests need the `openssl` CLI. Tests never touch a real mailbox.
 
 ## Pull requests
 

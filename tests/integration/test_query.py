@@ -21,7 +21,7 @@ from mailferret.query import (
     search,
 )
 from tests.fixtures.corpus import committed
-from tests.integration.conftest import ACCOUNTS, HOST, IMAPS_PORT, Greenmail, connect
+from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 
 ALICE = "alice@example.com"
 BOB = "bob@example.com"
@@ -63,8 +63,8 @@ def _mail(n: int) -> bytes:
 
 @pytest.fixture(scope="module")
 def seeded(greenmail: Greenmail) -> Greenmail:
-    alice = connect(greenmail.ca_file, ALICE)
-    bob = connect(greenmail.ca_file, BOB)
+    alice = greenmail.connect(ALICE)
+    bob = greenmail.connect(BOB)
     try:
         alice.create(FOLDER)
         for n in range(1, COUNT + 1):
@@ -80,7 +80,7 @@ def seeded(greenmail: Greenmail) -> Greenmail:
 
 def _open(greenmail: Greenmail, account: str, limits: Limits) -> Iterator[ReadOnlySession]:
     session = mf_connect(
-        HOST, IMAPS_PORT, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
+        HOST, greenmail.imaps_port, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
     )
     try:
         session.login(account, ACCOUNTS[account])
@@ -200,7 +200,7 @@ def test_no_search_sets_a_flag(seeded: Greenmail, alice: ReadOnlySession) -> Non
     """R§11: EXAMINE and PEEK only; the flags are the same after every kind of search."""
 
     def flags() -> list[bytes]:
-        conn = connect(seeded.ca_file, ALICE)
+        conn = seeded.connect(ALICE)
         try:
             conn.select(FOLDER, readonly=True)
             return [d for d in conn.fetch("1:*", "(FLAGS)")[1] if isinstance(d, bytes)]

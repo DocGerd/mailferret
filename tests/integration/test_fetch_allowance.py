@@ -16,9 +16,7 @@ from tests.fixtures.generators import deep_nesting_mail, many_parts_mail
 from tests.integration.conftest import (
     ACCOUNTS,
     HOST,
-    IMAPS_PORT,
     Greenmail,
-    connect,
 )
 
 ALICE = "alice@example.com"
@@ -70,7 +68,7 @@ def _cases() -> dict[str, bytes]:
 
 def _seed(greenmail: Greenmail) -> list[str]:
     cases = _cases()
-    conn = connect(greenmail.ca_file, ALICE)
+    conn = greenmail.connect(ALICE)
     try:
         conn.create(FOLDER)
         for raw in cases.values():
@@ -92,7 +90,7 @@ def test_measured_line_bytes_stay_within_the_allowance(greenmail: Greenmail) -> 
     names = _seed(greenmail)
     limits = Limits()
     session = mf_connect(
-        HOST, IMAPS_PORT, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
+        HOST, greenmail.imaps_port, TlsMode.IMPLICIT, ca_file=greenmail.ca_file, limits=limits
     )
     try:
         session.login(ALICE, ACCOUNTS[ALICE])
