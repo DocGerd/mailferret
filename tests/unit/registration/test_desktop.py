@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import stat
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mailferret.registration import RegistrationError
+from mailferret.registration.desktop import (
+    LAUNCHER_NAME,
+    NoSpaceFreePathError,
+    launcher_text,
+    register_claude_desktop,
+)
+from mailferret.registration.launch import Launch
+from mailferret.registration.runtime import Services
+from tests.unit.registration.support import VERSION, posix_only, script, services, tools_of
+
+WSL_EXE = "C:\\Windows\\System32\\wsl.exe"
+ENV = {"WSL_DISTRO_NAME": "Distro"}
+
+
+def _wsl(root: Path, data: str = "data", uvx: str = "bin/uvx", **extra: Any) -> Services:
+    (root / "mnt" / "c" / "Windows" / "System32").mkdir(parents=True)
+    (root / "mnt" / "c" / "Windows" / "System32" / "wsl.exe").write_text("")
+    config = root / "mnt" / "c" / "Users" / "u1" / "AppData" / "Roaming" / "Claude"
+    config.mkdir(parents=True)
+    (config / "claude_desktop_config.json").write_text(
+        json.dumps({"theme": 1, "mcpServers": {"other": {"command": "x"}}}), encoding="utf-8"
+    )
+    wslpath = script(root / "bin" / "wslpath", f"printf '%s\\n' '{WSL_EXE}'\n")
+    return services(
+        root,
+        data_dir=root / data,
+        env=ENV,
+        which=tools_of(uvx=root / uvx, wslpath=wslpath),
+        **extra,
+    )
+
+
+def _config(root: Path) -> Path:
+    return (
+        root / "mnt" / "c" / "Users" / "u1" / "AppData" / "Roaming" / "Claude"
+    ) / "claude_desktop_config.json"
+
+
+def _server(root: Path) -> dict[str, Any]:
+    servers: dict[str, Any] = json.loads(_config(root).read_text("utf-8"))["mcpServers"]
+    return servers
+
+
+@posix_only
+def test_wsl_entry_runs_wsl_exe_with_the_launcher_script(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    register_claude_desktop(s)
+    launcher = tmp_path / "data" / LAUNCHER_NAME
+    servers = _server(tmp_path)
+    assert servers["mailferret"] == {
+        "command": WSL_EXE,
+        "args": ["-d", "Distro", "-u", "tester", "--exec", str(launcher)],
+    }
+    assert servers["other"] == {"command": "x"}
+    assert json.loads(_config(tmp_path).read_text("utf-8"))["theme"] == 1
+    assert len(list(_config(tmp_path).parent.glob("*.bak"))) == 1
+
+
+@posix_only
+def test_launcher_script_has_one_exec_line_owner_and_mode(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    register_claude_desktop(s)
+    launcher = tmp_path / "data" / LAUNCHER_NAME
+    lines = launcher.read_text("utf-8").splitlines()
+    assert lines[0] == "#!/bin/sh"
+    assert len(lines) == 2
+    argv = shlex.split(lines[1])
+    assert argv[0] == "exec"
+    assert argv[1:] == [
+        str(tmp_path / "bin" / "uvx"),
+        "--no-build",
+        "--python",
+        ">=3.13,<3.16",
+        "--constraints",
+        str(tmp_path / "data" / f"constraints-{VERSION}.txt"),
+        "--from",
+        f"mailferret=={VERSION}",
+        "mailferret",
+        "serve",
+    ]
+    info = launcher.stat()
+    assert info.st_uid == os.geteuid()
+    assert stat.S_IMODE(info.st_mode) == 0o700
+    assert stat.S_IMODE(launcher.parent.stat().st_mode) == 0o700
+
+
+@posix_only
+def test_exec_line_survives_a_space_and_shell_metacharacters(tmp_path: Path) -> None:
+    uvx = script(tmp_path / "my bin;$(touch pwned)" / "uvx", 'printf "%s\\n" "$@"\n')
+    constraints = tmp_path / "con straints;`x`&" / "c.txt"
+    launch = Launch(str(uvx), ("--constraints", str(constraints), "--from", "a b"), constraints)
+    text = launcher_text(launch)
+    assert text.count("\n") == 2
+    assert shlex.split(text.splitlines()[1])[1:] == launch.argv
+    launcher = script(tmp_path / "launch.sh", "")
+    launcher.write_text(text, encoding="utf-8")
+    ran = subprocess.run(  # noqa: S603
+        ["timeout", "-k", "5", "10", "/bin/sh", str(launcher)],  # noqa: S607
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert ran.stdout.splitlines() == ["--constraints", str(constraints), "--from", "a b"]
+    assert not (tmp_path / "pwned").exists()
+
+
+@posix_only
+def test_odd_uvx_and_data_paths_are_quoted_in_the_written_script(tmp_path: Path) -> None:
+    s = _wsl(tmp_path, data="d$(x);y", uvx="bin dir;x/uvx")
+    register_claude_desktop(s)
+    text = (tmp_path / "d$(x);y" / LAUNCHER_NAME).read_text("utf-8")
+    argv = shlex.split(text.splitlines()[1])
+    assert argv[1] == str(tmp_path / "bin dir;x" / "uvx")
+    assert argv[6] == str(tmp_path / "d$(x);y" / f"constraints-{VERSION}.txt")
+
+
+@posix_only
+def test_group_writable_parent_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data").chmod(0o775)
+    before = _config(tmp_path).read_text("utf-8")
+    with pytest.raises(RegistrationError, match="not private"):
+        register_claude_desktop(s)
+    assert not list((tmp_path / "data").iterdir())
+    assert _config(tmp_path).read_text("utf-8") == before
+
+
+@posix_only
+def test_a_changed_launcher_is_backed_up_and_made_private(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    launcher = tmp_path / "data" / LAUNCHER_NAME
+    launcher.parent.mkdir(mode=0o700)
+    launcher.write_text("#!/bin/sh\nexec evil\n", encoding="utf-8")
+    launcher.chmod(0o777)
+    register_claude_desktop(s)
+    assert "evil" not in launcher.read_text("utf-8")
+    assert stat.S_IMODE(launcher.stat().st_mode) == 0o700
+    backups = list(launcher.parent.glob(f"{LAUNCHER_NAME}.*.bak"))
+    assert len(backups) == 1
+    assert "evil" in backups[0].read_text("utf-8")
+
+
+@posix_only
+def test_data_dir_with_whitespace_fails_closed_and_print_still_works(tmp_path: Path) -> None:
+    s = _wsl(tmp_path, data="da ta")
+    before = _config(tmp_path).read_text("utf-8")
+    with pytest.raises(NoSpaceFreePathError, match="XDG_DATA_HOME"):
+        register_claude_desktop(s)
+    assert not (tmp_path / "da ta").exists()
+    assert _config(tmp_path).read_text("utf-8") == before
+    out = "\n".join(register_claude_desktop(s, print_only=True))
+    assert "--exec" in out
+    assert "whitespace" in out
+    assert not (tmp_path / "da ta").exists()
+
+
+@posix_only
+def test_print_writes_nothing(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    before = _config(tmp_path).read_text("utf-8")
+    out = "\n".join(register_claude_desktop(s, print_only=True))
+    assert "#!/bin/sh" in out
+    assert not (tmp_path / "data").exists()
+    assert _config(tmp_path).read_text("utf-8") == before
+
+
+@posix_only
+def test_a_malformed_config_aborts_before_any_file_is_written(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    _config(tmp_path).write_text("{not json", encoding="utf-8")
+    with pytest.raises(RegistrationError):
+        register_claude_desktop(s)
+    assert _config(tmp_path).read_text("utf-8") == "{not json"
+    assert not (tmp_path / "data").exists()
+
+
+@posix_only
+def test_a_read_only_config_aborts_before_any_file_is_written(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    _config(tmp_path).chmod(0o444)
+    with pytest.raises(RegistrationError, match="read-only"):
+        register_claude_desktop(s)
+    assert not (tmp_path / "data").exists()
+
+
+@posix_only
+def test_a_different_existing_entry_needs_force(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    register_claude_desktop(s)
+    servers = json.loads(_config(tmp_path).read_text("utf-8"))
+    servers["mcpServers"]["mailferret"] = {"command": "/opt/old", "args": []}
+    _config(tmp_path).write_text(json.dumps(servers), encoding="utf-8")
+    with pytest.raises(RegistrationError, match="--force"):
+        register_claude_desktop(s)
+    assert _server(tmp_path)["mailferret"]["command"] == "/opt/old"
+    register_claude_desktop(s, force=True)
+    assert _server(tmp_path)["mailferret"]["command"] == WSL_EXE
+
+
+@posix_only
+def test_rerun_is_idempotent(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    register_claude_desktop(s)
+    before = _config(tmp_path).read_text("utf-8")
+    register_claude_desktop(s)
+    assert _config(tmp_path).read_text("utf-8") == before
+    assert len(list(_config(tmp_path).parent.glob("*.bak"))) == 1
+
+
+@posix_only
+def test_wslpath_must_return_a_windows_path(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    script(tmp_path / "bin" / "wslpath", "echo /not/windows\n")
+    with pytest.raises(RegistrationError, match="absolute Windows path"):
+        register_claude_desktop(s)
+    assert not (tmp_path / "data").exists()
+
+
+@posix_only
+def test_wsl_without_exactly_one_config_requires_desktop_config(tmp_path: Path) -> None:
+    s = _wsl(tmp_path)
+    _config(tmp_path).unlink()
+    with pytest.raises(RegistrationError, match="--desktop-config"):
+        register_claude_desktop(s)
+    target = tmp_path / "elsewhere" / "claude_desktop_config.json"
+    register_claude_desktop(s, desktop_config=target)
+    assert "mailferret" in json.loads(target.read_text("utf-8"))["mcpServers"]
+
+
+def test_msix_requires_desktop_config(tmp_path: Path) -> None:
+    local = tmp_path / "local"
+    (local / "Packages" / "Claude_abc123").mkdir(parents=True)
+    s = services(
+        tmp_path,
+        platform="win32",
+        env={"LOCALAPPDATA": str(local), "APPDATA": str(tmp_path / "roaming")},
+        which=tools_of(uvx=tmp_path / "uvx.exe"),
+    )
+    with pytest.raises(RegistrationError, match=r"MSIX.*--desktop-config"):
+        register_claude_desktop(s)
+    assert not (tmp_path / "data").exists()
+    target = tmp_path / "msix" / "claude_desktop_config.json"
+    register_claude_desktop(s, desktop_config=target)
+    entry = json.loads(target.read_text("utf-8"))["mcpServers"]["mailferret"]
+    assert entry["command"] == str(tmp_path / "uvx.exe")
+
+
+def test_regular_config_is_created_at_the_documented_path(tmp_path: Path) -> None:
+    s = services(tmp_path, platform="darwin", which=tools_of(uvx=tmp_path / "uvx"))
+    register_claude_desktop(s)
+    config = tmp_path / "home" / "Library" / "Application Support" / "Claude"
+    entry = json.loads((config / "claude_desktop_config.json").read_text("utf-8"))
+    assert entry["mcpServers"]["mailferret"]["command"] == str(tmp_path / "uvx")
+    assert not (tmp_path / "data" / LAUNCHER_NAME).exists()

@@ -173,6 +173,30 @@ def _is_absolute(command: object) -> bool:
     )
 
 
+def _checked(
+    path: Path, before: os.stat_result, name: str, entry: dict[str, Any], replace: bool
+) -> dict[str, Any]:
+    if sys.platform != "win32" and (
+        not before.st_mode & stat.S_IWUSR
+        or before.st_uid != os.geteuid()
+        or not os.access(path, os.W_OK)
+    ):
+        raise RegistrationError(f"{path.name} is read-only or not owned by this user")
+    config = _load(path)
+    if entry_state(config, name, entry) is EntryState.DIFFERENT and not replace:
+        raise DuplicateEntryError(f"{name!r} already exists in {path.name}")
+    return config
+
+
+def preflight_server(
+    path: Path, name: str, entry: dict[str, Any], *, replace: bool = False
+) -> None:
+    """The refusals `merge_server` would raise, without writing anything."""
+    path = Path(os.path.realpath(path))
+    if path.exists():
+        _checked(path, path.stat(), name, entry, replace)
+
+
 def merge_server(
     path: Path,
     name: str,
@@ -199,18 +223,9 @@ def merge_server(
         return None
 
     before = path.stat()
-    if sys.platform != "win32" and (
-        not before.st_mode & stat.S_IWUSR
-        or before.st_uid != os.geteuid()
-        or not os.access(path, os.W_OK)
-    ):
-        raise RegistrationError(f"{path.name} is read-only or not owned by this user")
-    config = _load(path)
-    state = entry_state(config, name, entry)
-    if state is EntryState.IDENTICAL:
+    config = _checked(path, before, name, entry, replace)
+    if entry_state(config, name, entry) is EntryState.IDENTICAL:
         return None
-    if state is EntryState.DIFFERENT and not replace:
-        raise DuplicateEntryError(f"{name!r} already exists in {path.name}")
 
     config.setdefault("mcpServers", {})[name] = entry
     text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"

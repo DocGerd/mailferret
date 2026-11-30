@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import stat
+from pathlib import Path
+
+import pytest
+
+from mailferret.registration import RegistrationError
+from mailferret.registration.launch import (
+    PYTHON_RANGE,
+    LaunchError,
+    install_constraints,
+    packaged_constraints,
+    prepare_data_dir,
+    select_launch,
+)
+from mailferret.registration.runtime import persistent_mailferret
+from tests.unit.registration.support import VERSION, posix_only, services, tools_of
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def test_uvx_launch_is_the_documented_form_with_an_absolute_constraints_path(
+    tmp_path: Path,
+) -> None:
+    s = services(tmp_path, which=tools_of(uvx=tmp_path / "bin dir;x" / "uvx"))
+    launch = select_launch(s, print_only=False)
+    constraints = tmp_path / "data" / f"constraints-{VERSION}.txt"
+    assert launch.argv == [
+        str(tmp_path / "bin dir;x" / "uvx"),
+        "--no-build",
+        "--python",
+        ">=3.13,<3.16",
+        "--constraints",
+        str(constraints),
+        "--from",
+        f"mailferret=={VERSION}",
+        "mailferret",
+        "serve",
+    ]
+    assert shlex.split(shlex.join(launch.argv)) == launch.argv
+    assert launch.constraints == constraints
+
+
+def test_python_range_matches_the_plugin_launch() -> None:
+    mcp = REPO / "plugin" / ".mcp.json"
+    if not mcp.is_file():
+        pytest.skip("plugin/ not in this checkout")
+    args = json.loads(mcp.read_text("utf-8"))["mcpServers"]["mailferret"]["args"]
+    assert args[args.index("--python") + 1] == PYTHON_RANGE
+
+
+def test_unreleased_version_falls_to_the_persistent_install(tmp_path: Path) -> None:
+    exe = tmp_path / "venv" / "bin" / "mailferret"
+    s = services(
+        tmp_path,
+        which=tools_of(uvx=tmp_path / "uvx"),
+        is_release=lambda _v: False,
+        persistent=lambda: exe,
+    )
+    launch = select_launch(s, print_only=False)
+    assert launch.argv == [str(exe), "serve"]
+    assert launch.constraints is None
+
+
+def test_no_uvx_and_no_persistent_install_refuses_but_prints(tmp_path: Path) -> None:
+    s = services(tmp_path)
+    with pytest.raises(LaunchError):
+        select_launch(s, print_only=False)
+    shown = select_launch(s, print_only=True)
+    assert shown.command == "uvx"
+    assert not shown.absolute
+
+
+def test_release_check_is_skipped_without_uvx(tmp_path: Path) -> None:
+    def boom(_v: str) -> bool:
+        raise AssertionError("network used")
+
+    with pytest.raises(LaunchError):
+        select_launch(services(tmp_path, is_release=boom), print_only=False)
+
+
+def _venv(root: Path) -> Path:
+    exe = root / "bin" / "mailferret"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    return root
+
+
+def test_persistent_install_needs_a_venv_outside_the_uv_cache(tmp_path: Path) -> None:
+    venv = _venv(tmp_path / "tools" / "mailferret")
+    kwargs = {"base_prefix": "/usr", "env": {}, "cache_dirs": [tmp_path / "cache"]}
+    assert persistent_mailferret(prefix=str(venv), **kwargs) == venv / "bin" / "mailferret"
+    assert persistent_mailferret(prefix="/usr", **kwargs) is None
+
+
+@pytest.mark.parametrize("part", ["archive-v0", "environments-v2", "builds-v0"])
+def test_uv_cache_layouts_are_not_persistent(tmp_path: Path, part: str) -> None:
+    venv = _venv(tmp_path / part / "abc")
+    assert (
+        persistent_mailferret(prefix=str(venv), base_prefix="/usr", env={}, cache_dirs=[]) is None
+    )
+
+
+def test_uv_cache_dir_override_is_not_persistent(tmp_path: Path) -> None:
+    venv = _venv(tmp_path / "mycache" / "x")
+    result = persistent_mailferret(
+        prefix=str(venv),
+        base_prefix="/usr",
+        env={"UV_CACHE_DIR": str(tmp_path / "mycache")},
+        cache_dirs=[],
+    )
+    assert result is None
+
+
+def test_constraints_are_copied_once_and_a_changed_file_is_backed_up(tmp_path: Path) -> None:
+    target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
+    assert install_constraints(target) is None
+    assert target.read_text("utf-8") == packaged_constraints()
+    assert "==" in packaged_constraints()
+    assert install_constraints(target) is None
+    target.write_text("stale", encoding="utf-8")
+    backup = install_constraints(target)
+    assert backup is not None
+    assert backup.read_text("utf-8") == "stale"
+    assert target.read_text("utf-8") == packaged_constraints()
+
+
+@posix_only
+def test_data_dir_is_private_and_a_group_writable_one_is_refused(tmp_path: Path) -> None:
+    data = prepare_data_dir(tmp_path / "a" / "data")
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+    assert os.geteuid() == data.stat().st_uid
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    with pytest.raises(RegistrationError):
+        prepare_data_dir(shared)
+    assert not any(shared.iterdir())
