@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 SRC: Final = Path(__file__).resolve().parents[2] / "src"
 PKG: Final = SRC / "mailferret"
 
@@ -197,10 +199,19 @@ class _Collector(ast.NodeVisitor):
             module = node.module or ""
         if module != "mailferret":
             self._add(node.lineno, module, None)
+            if not module.startswith("mailferret."):
+                for alias in node.names:
+                    self._add(node.lineno, f"{module}.{alias.name}", None)
             return
         for alias in node.names:
             target = alias.name if alias.name in self.nodes else "__init__"
             self._add(node.lineno, f"mailferret.{alias.name}", target)
+
+
+def _imports_of(rel: Path, source: str, nodes: set[str]) -> list[Import]:
+    collector = _Collector(rel, nodes)
+    collector.visit(ast.parse(source))
+    return collector.imports
 
 
 def _all_imports() -> list[Import]:
@@ -208,9 +219,7 @@ def _all_imports() -> list[Import]:
     found: list[Import] = []
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG)
-        collector = _Collector(rel, nodes)
-        collector.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
-        found.extend(collector.imports)
+        found.extend(_imports_of(rel, path.read_text(encoding="utf-8"), nodes))
     return found
 
 
@@ -307,16 +316,29 @@ def test_lazy_only_edges_are_function_local_and_the_rest_is_acyclic() -> None:
             assert cycle is None, f"import-time package cycle: {' -> '.join(cycle or [])}"
 
 
-def test_external_modules_are_imported_only_by_their_owners() -> None:
+def _owner_violations(imports: list[Import]) -> list[str]:
     bad = []
-    for imp in _all_imports():
+    for imp in imports:
         module = _external(imp)
         if module is None:
             continue
         for prefix, owners in EXTERNAL_OWNERS.items():
             if _matches(module, prefix) and imp.node not in owners:
                 bad.append(f"{imp.where}: {imp.node} imports {module}, owned by {sorted(owners)}")
+    return bad
+
+
+def test_external_modules_are_imported_only_by_their_owners() -> None:
+    bad = _owner_violations(_all_imports())
     assert not bad, _fail("module outside its owner (A§1)", bad)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["from urllib import request", "from http import client as c", "import urllib.request"],
+)
+def test_the_owner_ban_sees_every_import_form(source: str) -> None:
+    assert _owner_violations(_imports_of(Path("query/x.py"), source, _nodes()))
 
 
 def test_content_and_aliases_are_pure() -> None:
@@ -359,19 +381,71 @@ def test_content_spawns_only_from_pdf_host() -> None:
     }
 
 
+FILE_CALLS: Final = frozenset({"open", "read_text", "read_bytes", "write_text", "write_bytes"})
+
+
+def _file_calls(tree: ast.AST) -> list[tuple[int, str]]:
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name in FILE_CALLS:
+                found.append((node.lineno, name))
+    return found
+
+
+def _file_call_violations(rel: Path, source: str) -> list[str]:
+    if _node_of(rel) not in PURE:
+        return []
+    return [
+        f"src/mailferret/{rel.as_posix()}:{line}: {name}()"
+        for line, name in _file_calls(ast.parse(source))
+    ]
+
+
 def test_pure_packages_do_not_open_files() -> None:
     bad = []
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG)
-        if _node_of(rel) not in PURE or rel.as_posix() in PURE_EXCEPTIONS:
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Call):
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name in {"open", "read_text", "read_bytes", "write_text", "write_bytes"}:
-                    bad.append(f"src/mailferret/{rel.as_posix()}:{node.lineno}: {name}()")
+        bad.extend(_file_call_violations(rel, path.read_text(encoding="utf-8")))
     assert not bad, _fail("file I/O in a pure package", bad)
+
+
+@pytest.mark.parametrize("name", sorted(PURE_EXCEPTIONS))
+def test_a_pure_exception_does_not_exempt_file_calls(name: str) -> None:
+    assert _file_call_violations(Path(name), "open(path)")
+
+
+SAFE_IMPORTLIB: Final = ("importlib.metadata", "importlib.resources")
+DYNAMIC_NAMES: Final = frozenset({"import_module", "__import__"})
+
+
+def _dynamic_import_uses(tree: ast.AST) -> list[tuple[int, str]]:
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top == "builtins" or (top == "importlib" and alias.name not in SAFE_IMPORTLIB):
+                    found.append((node.lineno, f"import {alias.name}"))
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "builtins":
+                found.append((node.lineno, "from builtins import"))
+            elif module == "importlib":
+                found.extend(
+                    (node.lineno, f"from importlib import {a.name}")
+                    for a in node.names
+                    if f"importlib.{a.name}" not in SAFE_IMPORTLIB
+                )
+            elif module.startswith("importlib.") and not module.startswith(SAFE_IMPORTLIB):
+                found.append((node.lineno, f"from {module} import"))
+        elif isinstance(node, ast.Attribute | ast.Name):
+            name = node.attr if isinstance(node, ast.Attribute) else node.id
+            if name in DYNAMIC_NAMES:
+                found.append((node.lineno, name))
+    return found
 
 
 def test_modules_are_not_loaded_by_name_outside_the_probe() -> None:
@@ -380,13 +454,32 @@ def test_modules_are_not_loaded_by_name_outside_the_probe() -> None:
         rel = path.relative_to(PKG).as_posix()
         if rel in DYNAMIC_IMPORT_FILES:
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Attribute | ast.Name):
-                continue
-            name = node.attr if isinstance(node, ast.Attribute) else node.id
-            if name in {"import_module", "__import__"}:
-                bad.append(f"src/mailferret/{rel}:{node.lineno}: {name}")
+        for line, what in _dynamic_import_uses(ast.parse(path.read_text(encoding="utf-8"))):
+            bad.append(f"src/mailferret/{rel}:{line}: {what}")
     assert not bad, _fail("dynamic import hides an edge", bad)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from importlib import import_module as im",
+        "import importlib as x\nx.import_module('socket')",
+        "from builtins import __import__ as imp",
+        "import builtins",
+        "from importlib.util import spec_from_file_location",
+        "__import__('socket')",
+    ],
+)
+def test_the_dynamic_import_ban_sees_aliased_forms(source: str) -> None:
+    assert _dynamic_import_uses(ast.parse(source))
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["from importlib import resources", "from importlib.metadata import version"],
+)
+def test_the_dynamic_import_ban_allows_package_data_and_metadata(source: str) -> None:
+    assert not _dynamic_import_uses(ast.parse(source))
 
 
 def test_client_config_files_are_named_only_by_registration() -> None:
