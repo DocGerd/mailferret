@@ -181,3 +181,9 @@ def test_the_documented_values_of_l33_and_l34_to_l36_are_pinned() -> None:
     assert limits.MAX_VAR_VALUE_CHARS == 256
     assert limits.MAX_VAR_SCAN_CHARS == MIB
     assert limits.MAX_VAR_CUSTOM_PROPERTIES == 4096
+
+
+def test_the_documented_values_of_l41_are_pinned() -> None:
+    assert limits.MAX_FOLDER_NAME_BYTES == 1024
+    assert limits.MAX_REF_CHARS == 2048
+    assert "max_folder_name_bytes" not in CEILINGS

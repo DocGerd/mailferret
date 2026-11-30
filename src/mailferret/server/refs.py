@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from typing import Final
 
 from mailferret.config.schema import ACCOUNT_ID_PATTERN
+from mailferret.limits import MAX_REF_CHARS
 from mailferret.query.windows import MAX_UID
 
-MAX_REF_CHARS: Final = 2048
 _ACCOUNT: Final = re.compile(ACCOUNT_ID_PATTERN)
 _NUMBER: Final = re.compile(r"[1-9][0-9]{0,9}")
 _ALPHABET: Final = re.compile(r"[A-Za-z0-9_-]+")
@@ -37,8 +37,12 @@ class MessageRef:
 
 
 def encode_ref(ref: MessageRef) -> str:
+    """The ref text; a ref `decode_ref` would refuse as too long is never made (`L-41`)."""
     raw = f"{ref.account}:{ref.folder}:{ref.uidvalidity}:{ref.uid}".encode()
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    text = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    if len(text) > MAX_REF_CHARS:
+        raise InvalidRef
+    return text
 
 
 def decode_ref(text: str) -> MessageRef:
