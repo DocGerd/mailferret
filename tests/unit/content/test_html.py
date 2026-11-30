@@ -1252,6 +1252,15 @@ def test_an_image_without_a_fallback_colour_is_compared_as_white(style: str, kep
     assert (NOTE_HIDDEN in result.notes) is not kept
 
 
+@pytest.mark.parametrize(("color", "kept"), [("#fff", False), ("#000", True)])
+def test_an_image_cleared_by_a_later_declaration_still_covers_the_inherited_backdrop(
+    color: str, kept: bool
+) -> None:
+    image = "background-image:url(https://example.com/x.png);background-image:none"
+    html = f'<div style="background:#000"><span style="{image};color:{color}">{CANARY}</span></div>'
+    assert (CANARY in html_to_text(html).text) is kept
+
+
 @pytest.mark.parametrize(
     "html",
     [
