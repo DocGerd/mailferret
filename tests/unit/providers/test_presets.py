@@ -152,3 +152,15 @@ def test_default_ports_table_is_shared() -> None:
         _account('host = "h.example.com"\ntls = "starttls"').effective_port
         == DEFAULT_PORTS["starttls"]
     )
+
+
+def test_preset_derived_invalid_account_is_a_provider_error() -> None:
+    bad = Preset.model_construct(host="a\nb", tls="implicit")
+    with pytest.raises(ProviderError, match="invalid account") as info:
+        apply_preset(_account('preset = "mine"'), {"mine": bad})
+    assert "a\nb" not in str(info.value)
+
+
+def test_shadowing_a_builtin_preset_in_the_config_names_it() -> None:
+    with pytest.raises(ConfigError, match=r"presets: shadows a built-in preset: hetzner"):
+        parse('[presets.hetzner]\nhost = "imap.example.com"\n')
