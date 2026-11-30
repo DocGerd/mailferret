@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from mailferret.auth import AuthMarkers, PasswordAuth, guard_connect
 from mailferret.credentials import (
     CredentialBackendError,
     CredentialBackendUnavailable,
@@ -27,7 +28,10 @@ from mailferret.credentials import (
 from mailferret.credentials import probe as probe_module
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.credentials.probe import probe_env, run_probe
+from mailferret.imap import TlsMode, connect
+from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import CEILINGS, Limits
+from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.credentials.helpers import FAKE_KEYRING, py
 
 KEY = EntryKey("work", "user", "imap.example.com")
@@ -87,6 +91,58 @@ def test_changed_host_or_login_finds_no_secret(tmp_path: Path, bus: str) -> None
     ):
         with pytest.raises(CredentialNotFound):
             kb.get(other)
+
+
+def _logins(server: FakeImapServer) -> int:
+    return sum(1 for c in server.commands if c.verb in {"LOGIN", "AUTHENTICATE"})
+
+
+@pytest.mark.parametrize(
+    "tampered",
+    [
+        EntryKey("work", "user", "evil.example.com"),
+        EntryKey("work", "other", "imap.example.com"),
+    ],
+)
+def test_a_changed_host_or_login_sends_no_login_byte(
+    tmp_path: Path, bus: str, tls_material: TlsMaterial, tampered: EntryKey
+) -> None:
+    """T-11: the keyring lookup under the new key finds nothing, so nothing is ever sent."""
+    kb = backend(tmp_path, bus)
+    kb.set(KEY, Secret("pw-7f3a"))
+
+    def drive(key: EntryKey) -> None:
+        auth = PasswordAuth(AuthMarkers(tmp_path / "markers"))
+        limits = Limits()
+        pool = AccountSession(
+            guard_connect(
+                auth,
+                key,
+                lambda handle: connect(
+                    "127.0.0.1",
+                    server.port,
+                    TlsMode.IMPLICIT,
+                    ca_file=tls_material.cert_file,
+                    limits=limits,
+                    handle=handle,
+                ),
+            ),
+            lambda session: auth.authenticate(session, key, kb),
+            limits,
+        )
+        try:
+            pool.call(lambda session: session.noop())
+        finally:
+            pool.close()
+
+    with FakeImapServer(
+        tls=tls_material, implicit_tls=True, capabilities=["IMAP4rev1", "ID"]
+    ) as server:
+        with pytest.raises(CredentialNotFound):
+            drive(tampered)
+        assert _logins(server) == 0
+        drive(KEY)
+        assert _logins(server) == 1
 
 
 def test_describe_reports_backend_and_wsl(tmp_path: Path, bus: str) -> None:
