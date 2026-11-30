@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 
 from mailferret.config import load
@@ -10,9 +11,23 @@ from mailferret.logging import configure_logging
 from mailferret.server.app import build_server
 from mailferret.server.runtime import build_runtime
 
+_FORBIDDEN_PREFIXES = ("mailferret.write", "mailferret.smtp")
+
+
+class ServeRefused(Exception):
+    """The process state breaks a guarantee ``serve`` must hold; nothing is served."""
+
+
+def check_read_only_imports() -> None:
+    """Fail closed if a write or SMTP module is loaded, however it got imported (R§9)."""
+    loaded = sorted(name for name in sys.modules if name.startswith(_FORBIDDEN_PREFIXES))
+    if loaded:
+        raise ServeRefused(f"refusing to serve: write/SMTP module loaded: {', '.join(loaded)}")
+
 
 def serve(config_path: Path | None = None) -> None:
-    """Block until the client closes stdio. ``ConfigError`` propagates: nothing is served."""
+    """Block until the client closes stdio. ``ConfigError`` and ``ServeRefused`` propagate."""
+    check_read_only_imports()
     configure_logging(logging.INFO)
     runtime = build_runtime(load(config_path))
     try:
