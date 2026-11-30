@@ -196,6 +196,19 @@ def build_server(runtime: Runtime) -> MCPServer:
             failure = failure_from(exc, chosen)
         return error_result(failure, chosen)
 
+    async def run_ref(
+        account: str | None,
+        message_ref: str,
+        work: Callable[[ReadOnlySession, AccountRuntime, MessageRef, Deadline], T],
+        render: Callable[[str, T], ToolResult],
+    ) -> CallToolResult:
+        refs: list[MessageRef] = []
+
+        def check(a: AccountRuntime) -> None:
+            refs.append(_ref_for(a, message_ref))
+
+        return await run(account, lambda s, a, d: work(s, a, refs[0], d), render, check=check)
+
     @server.tool(name="list_accounts", annotations=_annotations("List accounts"))
     async def list_accounts() -> CallToolResult:
         """The configured mail accounts: id, host and whether alias search is available."""
@@ -340,59 +353,40 @@ def build_server(runtime: Runtime) -> MCPServer:
         message_ref: _REF, account: _ACCOUNT = None, max_chars: _MAX_CHARS = None
     ) -> CallToolResult:
         """Headers and the body as clean text, with attachments listed. Marks nothing seen."""
-        refs: list[MessageRef] = []
-
-        def check(a: AccountRuntime) -> None:
-            refs.append(_ref_for(a, message_ref))
-
-        return await run(
+        return await run_ref(
             account,
-            lambda s, a, d: get_message(
+            message_ref,
+            lambda s, a, r, d: get_message(
                 s,
-                refs[0].folder,
-                refs[0].uid,
-                refs[0].uidvalidity,
+                r.folder,
+                r.uid,
+                r.uidvalidity,
                 a.rules,
                 a.limits,
                 max_chars=max_chars,
                 deadline=d,
             ),
             message_out,
-            check=check,
         )
 
     @server.tool(name="get_thread", annotations=_annotations("Read a thread"))
     async def get_thread_tool(message_ref: _REF, account: _ACCOUNT = None) -> CallToolResult:
         """The messages of the thread that contains the message, in UID order."""
-        refs: list[MessageRef] = []
-
-        def check(a: AccountRuntime) -> None:
-            refs.append(_ref_for(a, message_ref))
-
-        return await run(
+        return await run_ref(
             account,
-            lambda s, a, d: get_thread(
-                s, refs[0].folder, refs[0].uid, refs[0].uidvalidity, a.limits, d
-            ),
+            message_ref,
+            lambda s, a, r, d: get_thread(s, r.folder, r.uid, r.uidvalidity, a.limits, d),
             thread_out,
-            check=check,
         )
 
     @server.tool(name="list_attachments", annotations=_annotations("List attachments"))
     async def list_attachments_tool(message_ref: _REF, account: _ACCOUNT = None) -> CallToolResult:
         """Attachment metadata of a message; nothing is downloaded."""
-        refs: list[MessageRef] = []
-
-        def check(a: AccountRuntime) -> None:
-            refs.append(_ref_for(a, message_ref))
-
-        return await run(
+        return await run_ref(
             account,
-            lambda s, a, d: list_attachments(
-                s, refs[0].folder, refs[0].uid, refs[0].uidvalidity, a.limits, d
-            ),
+            message_ref,
+            lambda s, a, r, d: list_attachments(s, r.folder, r.uid, r.uidvalidity, a.limits, d),
             attachment_listing,
-            check=check,
         )
 
     @server.tool(name="get_attachment_text", annotations=_annotations("Read attachment text"))
@@ -411,25 +405,20 @@ def build_server(runtime: Runtime) -> MCPServer:
         max_chars: _MAX_CHARS = None,
     ) -> CallToolResult:
         """Text of a PDF, plain-text or HTML attachment."""
-        refs: list[MessageRef] = []
-
-        def check(a: AccountRuntime) -> None:
-            refs.append(_ref_for(a, message_ref))
-
-        return await run(
+        return await run_ref(
             account,
-            lambda s, a, d: get_attachment_text(
+            message_ref,
+            lambda s, a, r, d: get_attachment_text(
                 s,
-                refs[0].folder,
-                refs[0].uid,
-                refs[0].uidvalidity,
+                r.folder,
+                r.uid,
+                r.uidvalidity,
                 section,
                 a.limits,
                 max_chars=max_chars,
                 deadline=d,
             ),
             attachment_text_out,
-            check=check,
         )
 
     @server.tool(name="list_aliases", annotations=_annotations("List aliases"))
