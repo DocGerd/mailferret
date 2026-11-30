@@ -1,0 +1,436 @@
+{
+  "tools": [
+    {
+      "description": "Text of a PDF, plain-text or HTML attachment.",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          },
+          "max_chars": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Cut the text to this many characters (never more than the server limit).",
+            "title": "Max Chars"
+          },
+          "message_ref": {
+            "description": "Opaque `message_ref` from `search`, `get_thread` or `get_message`. Copy it unchanged; it works only with the account it came from.",
+            "title": "Message Ref",
+            "type": "string"
+          },
+          "section": {
+            "description": "Section of the attachment as `list_attachments` shows it, for example '2' or '1.2'.",
+            "title": "Section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_ref",
+          "section"
+        ],
+        "title": "get_attachment_text_toolArguments",
+        "type": "object"
+      },
+      "name": "get_attachment_text"
+    },
+    {
+      "description": "Headers and the body as clean text, with attachments listed. Marks nothing seen.",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          },
+          "max_chars": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Cut the text to this many characters (never more than the server limit).",
+            "title": "Max Chars"
+          },
+          "message_ref": {
+            "description": "Opaque `message_ref` from `search`, `get_thread` or `get_message`. Copy it unchanged; it works only with the account it came from.",
+            "title": "Message Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_ref"
+        ],
+        "title": "get_message_toolArguments",
+        "type": "object"
+      },
+      "name": "get_message"
+    },
+    {
+      "description": "The messages of the thread that contains the message, in UID order.",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          },
+          "message_ref": {
+            "description": "Opaque `message_ref` from `search`, `get_thread` or `get_message`. Copy it unchanged; it works only with the account it came from.",
+            "title": "Message Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_ref"
+        ],
+        "title": "get_thread_toolArguments",
+        "type": "object"
+      },
+      "name": "get_thread"
+    },
+    {
+      "description": "The configured mail accounts: id, host and whether alias search is available.",
+      "inputSchema": {
+        "properties": {},
+        "title": "list_accountsArguments",
+        "type": "object"
+      },
+      "name": "list_accounts"
+    },
+    {
+      "description": "Recipient aliases seen in a period, with message counts.",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          },
+          "folder": {
+            "default": "INBOX",
+            "description": "Folder to scan, for example 'INBOX'.",
+            "title": "Folder",
+            "type": "string"
+          },
+          "period_days": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Look back this many days, for example 30; at most 365, or fewer if the configuration lowers it.",
+            "title": "Period Days"
+          }
+        },
+        "title": "list_aliases_toolArguments",
+        "type": "object"
+      },
+      "name": "list_aliases"
+    },
+    {
+      "description": "Attachment metadata of a message; nothing is downloaded.",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          },
+          "message_ref": {
+            "description": "Opaque `message_ref` from `search`, `get_thread` or `get_message`. Copy it unchanged; it works only with the account it came from.",
+            "title": "Message Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_ref"
+        ],
+        "title": "list_attachments_toolArguments",
+        "type": "object"
+      },
+      "name": "list_attachments"
+    },
+    {
+      "description": "Folders of an account with total and unseen counts.",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          }
+        },
+        "title": "list_folders_toolArguments",
+        "type": "object"
+      },
+      "name": "list_folders"
+    },
+    {
+      "description": "Search one folder. Filters combine with AND; at least one is usually needed.\n\nCheck `truncated` and `next_cursor` before concluding that nothing matched.\n",
+      "inputSchema": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Account id from `list_accounts`, for example 'personal'. Optional only when exactly one account is configured or a default account is set.",
+            "title": "Account"
+          },
+          "alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Recipient alias, exact or with a wildcard, for example 'shop@example.com' or '*@alias.example.com'. Needs alias domains in the account config.",
+            "title": "Alias"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Received before this day, ISO format, for example 2025-02-28.",
+            "title": "Before"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Text in the message body, for example 'parcel tracking'. Slow on large folders: combine it with another filter.",
+            "title": "Body"
+          },
+          "cc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Text in the Cc header, for example 'carol@example.com'.",
+            "title": "Cc"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`next_cursor` of the previous page with the same filters, folder and order; omit for the first page.",
+            "title": "Cursor"
+          },
+          "flagged": {
+            "default": false,
+            "description": "Only starred (flagged) messages: true.",
+            "title": "Flagged",
+            "type": "boolean"
+          },
+          "folder": {
+            "default": "INBOX",
+            "description": "Folder name as `list_folders` shows it, for example 'INBOX'.",
+            "title": "Folder",
+            "type": "string"
+          },
+          "has_attachment": {
+            "default": false,
+            "description": "Only messages with an attachment: true.",
+            "title": "Has Attachment",
+            "type": "boolean"
+          },
+          "page_size": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Results per page, for example 10; at most 200, or fewer if the configuration lowers it.",
+            "title": "Page Size"
+          },
+          "reverse": {
+            "default": true,
+            "description": "Newest or largest first when true (default).",
+            "title": "Reverse",
+            "type": "boolean"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Text in the From header (name or address), for example 'alice@example.com' or 'example.com'.",
+            "title": "Sender"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Received on or after this day, ISO format, for example 2025-01-31.",
+            "title": "Since"
+          },
+          "sort": {
+            "default": "arrival",
+            "description": "Order: 'arrival' (default), 'date', 'from', 'subject' or 'size'.",
+            "enum": [
+              "arrival",
+              "date",
+              "from",
+              "subject",
+              "size"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Text in the subject, for example 'invoice'. Case-insensitive.",
+            "title": "Subject"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Text in the To header, for example 'bob@example.com'.",
+            "title": "To"
+          },
+          "unseen": {
+            "default": false,
+            "description": "Only messages not yet read: true.",
+            "title": "Unseen",
+            "type": "boolean"
+          }
+        },
+        "title": "search_toolArguments",
+        "type": "object"
+      },
+      "name": "search"
+    }
+  ]
+}
