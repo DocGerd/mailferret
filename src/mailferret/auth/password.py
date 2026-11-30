@@ -21,9 +21,13 @@ from mailferret.credentials import (
     CredentialRejected,
     EntryKey,
 )
-from mailferret.imap.capabilities import Capabilities
-from mailferret.imap.errors import LoginInputRefused, LoginRejected, SessionError
-from mailferret.imap.session import ReadOnlySession
+from mailferret.imap import (
+    Capabilities,
+    LoginInputRefused,
+    LoginRejected,
+    ReadOnlySession,
+    SessionError,
+)
 from mailferret.logging import authenticate_in_progress, event, get_logger, register_secret
 
 _LOG: Final = get_logger("auth")
