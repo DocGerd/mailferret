@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import stat
 import sys
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +24,7 @@ from mailferret.auth import (
     rejection_path,
 )
 from mailferret.auth.markers import Held
+from mailferret.credentials import EntryKey
 from mailferret.limits import FLOORS
 from tests.unit.auth.conftest import key_for
 
@@ -320,11 +325,71 @@ def _race(count: int, begin: object) -> list[object]:
 
 
 @pytest.mark.parametrize("round_", range(10))
-def test_of_racing_processes_exactly_one_claims_a_free_account(tmp_path: Path, round_: int) -> None:
+def test_of_racing_threads_exactly_one_claims_a_free_account(tmp_path: Path, round_: int) -> None:
     data = tmp_path / "data"
     results = _race(8, lambda: AuthMarkers(data).begin_attempt(key_for()))
     assert [type(r).__name__ for r in results].count("Attempt") == 1
     assert [type(r).__name__ for r in results].count("LoginPaused") == 7
+
+
+class _SeesFreeTogether(AuthMarkers):
+    """Every process reads the account as free before any of them claims it."""
+
+    def __init__(self, data: Path, clock: Callable[[], float], gate: Any) -> None:
+        super().__init__(data, clock)
+        self._gate = gate
+
+    def _top(self, key: EntryKey) -> tuple[int, Held]:
+        top = super()._top(key)
+        if self._gate is not None:
+            gate, self._gate = self._gate, None
+            gate.wait(30)
+        return top
+
+
+def _begin_in_process(data: Path, gate: Any, results: Any, now: float | None) -> None:
+    clock = time.time if now is None else lambda: now
+    markers = _SeesFreeTogether(data, clock, gate)
+    try:
+        markers.begin_attempt(key_for())
+        outcome = "Attempt"
+    except LoginPaused:
+        outcome = "LoginPaused"
+    results.put(outcome)
+
+
+def _race_processes(data: Path, count: int, now: float | None = None) -> list[str]:
+    ctx = multiprocessing.get_context("spawn")
+    gate = ctx.Barrier(count)
+    results = ctx.Queue()
+    procs = [
+        ctx.Process(target=_begin_in_process, args=(data, gate, results, now)) for _ in range(count)
+    ]
+    for proc in procs:
+        proc.start()
+    outcomes = [results.get(timeout=60) for _ in procs]
+    for proc in procs:
+        proc.join(30)
+        assert proc.exitcode == 0
+    return outcomes
+
+
+@pytest.mark.parametrize("round_", range(3))
+def test_of_racing_os_processes_exactly_one_claims_a_free_account(
+    tmp_path: Path, round_: int
+) -> None:
+    outcomes = _race_processes(tmp_path / "data", 6)
+    assert sorted(outcomes) == ["Attempt"] + ["LoginPaused"] * 5
+
+
+def test_an_expired_attempt_is_reclaimed_by_exactly_one_racing_os_process(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    clock = Clock()
+    AuthMarkers(data, clock).begin_attempt(key_for())
+    clock.now += PAUSE_SECONDS
+    outcomes = _race_processes(data, 6, now=clock.now)
+    assert sorted(outcomes) == ["Attempt"] + ["LoginPaused"] * 5
+    assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
 
 
 @pytest.mark.parametrize("round_", range(10))
