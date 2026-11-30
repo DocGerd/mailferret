@@ -24,14 +24,13 @@ from mailferret.content.headers import (
     parse_header_parameters,
 )
 from mailferret.content.truncate import truncate_chars
-from mailferret.limits import Limits
+from mailferret.limits import SCAN_FACTOR, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
 _TOKEN: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}")
 _TYPE: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}/[a-z0-9!#$&^_.+-]{1,64}")
 _MAX_BOUNDARY: Final = 128
 _PADDING: Final = re.compile(rb"=+")
-_SCAN_FACTOR: Final = 4
 _MAX_PARAM_PAIRS: Final = 64
 _MAX_ENCODING_CHARS: Final = 32
 _HEADERS: Final = frozenset(
@@ -404,7 +403,7 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
     parts: list[PartInfo] = []
     failed = False
     stack: list[tuple[int, int, int, str, str, str | None]] = [(0, end, 1, "", "text/plain", None)]
-    scan_left = _SCAN_FACTOR * limits.max_message_bytes
+    scan_left = SCAN_FACTOR * limits.max_message_bytes
     visited = 0
     while stack:
         start, stop, depth, section, default, alternative = stack.pop()

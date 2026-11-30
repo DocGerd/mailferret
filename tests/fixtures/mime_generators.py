@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .generators import _mail
+from .generators import mail
 
 Node = tuple[object, ...]
 
@@ -76,11 +76,11 @@ def declared_size_bodystructure(size: int) -> Node:
 def malformed_boundary_mails() -> dict[str, bytes]:
     body = b"--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b--\r\n"
     return {
-        "missing": _mail("multipart/mixed", body),
-        "empty": _mail('multipart/mixed; boundary=""', body),
-        "overlong": _mail(f'multipart/mixed; boundary="{"b" * 5000}"', body),
-        "absent_from_body": _mail('multipart/mixed; boundary="zz"', body),
-        "prefix_only": _mail(
+        "missing": mail("multipart/mixed", body),
+        "empty": mail('multipart/mixed; boundary=""', body),
+        "overlong": mail(f'multipart/mixed; boundary="{"b" * 5000}"', body),
+        "absent_from_body": mail('multipart/mixed; boundary="zz"', body),
+        "prefix_only": mail(
             'multipart/mixed; boundary="b"',
             b"--b1\r\nContent-Type: text/plain\r\n\r\nx\r\n--b1--\r\n",
         ),
