@@ -76,9 +76,11 @@ class Case:
             text[:start] + block + text[end:], encoding="utf-8", newline="\n"
         )
 
-    def script(self, command: str, repo: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def script(
+        self, command: str, repo: Path | None = None, *extra: str
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603
-            [sys.executable, str(SCRIPT), command, "--repo", str(repo or self.repo)],
+            [sys.executable, str(SCRIPT), command, "--repo", str(repo or self.repo), *extra],
             env=self.env,
             capture_output=True,
             text=True,
@@ -350,3 +352,122 @@ def test_floor_follows_requires_python(case: Case) -> None:
 def test_ci_matrix_constructs_fail_by_name(case: Case, matrix: str, message: str) -> None:
     case.edit(".github/workflows/ci.yml", MATRIX, matrix)
     case.assert_fails(message, code=2)
+
+
+def test_the_from_argument_carries_the_pin(case: Case) -> None:
+    case.edit(
+        "plugin/.mcp.json",
+        f'"--from",\n        "mailferret=={VERSION}",\n        "mailferret",',
+        f'"--from",\n        "mailferret",\n        "mailferret=={VERSION}",',
+    )
+    case.assert_fails("plugin/.mcp.json: launch")
+
+
+OS_AXIS = "os: [ubuntu-latest, windows-latest, macos-latest]"
+
+
+@pytest.mark.parametrize("family", ["ubuntu", "windows", "macos"])
+def test_the_os_axis_must_cover_every_platform_family(case: Case, family: str) -> None:
+    kept = [o for o in ("ubuntu", "windows", "macos") if o != family]
+    case.edit(
+        ".github/workflows/ci.yml", OS_AXIS, f"os: [{', '.join(k + '-latest' for k in kept)}]"
+    )
+    case.assert_fails(f"has no {family} runner")
+
+
+@pytest.mark.parametrize(
+    ("axis", "message"),
+    [
+        (f"{OS_AXIS}\n        os: [ubuntu-latest]", "has 2 `os: [...]` lists"),
+        (f"{OS_AXIS} # all", "`os:` line has a trailing comment"),
+        ("os:\n          - ubuntu-latest", "`os:` list is multi-line"),
+        ("os: [ubuntu-latest, windows-latest", "`os:` list is not a one-line"),
+    ],
+)
+def test_os_axis_constructs_fail_by_name(case: Case, axis: str, message: str) -> None:
+    case.edit(".github/workflows/ci.yml", OS_AXIS, axis)
+    case.assert_fails(message, code=2)
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        '        include: [{os: ubuntu-latest, python: "3.16"}]',
+        '        include:\n          - {os: ubuntu-latest, python: "3.16"}',
+        "        include: ${{ fromJSON(vars.LEGS) }}",
+    ],
+)
+def test_flow_style_include_fails_by_name(case: Case, include: str) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, f"{MATRIX}\n{include}")
+    res = case.script("check")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "flow-style" in res.stderr
+
+
+def test_flow_style_exclude_fails_by_name(case: Case) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, f"{MATRIX}\n        exclude: [{{os: x}}]")
+    case.assert_fails("`exclude:`", code=2)
+
+
+# The post-release bump: `generate --version` retargets the whole plugin version set.
+
+
+def release_2(case: Case) -> None:
+    """Tag v0.2.0 on a commit with a bumped project, a 3.16 matrix leg and a changed lock."""
+    case.edit("pyproject.toml", 'version = "0.1.0"', 'version = "0.2.0"')
+    case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.13", "3.14", "3.15", "3.16"]')
+    case.bump_lock()
+    case.git("tag", f"v{VERSION}")
+    case.commit()
+    case.git("tag", "v0.2.0")
+
+
+def test_generate_version_retargets_pins_cap_and_constraints(case: Case) -> None:
+    skill = case.path("plugin/skills/doctor/SKILL.md")
+    skill.parent.mkdir(parents=True)
+    skill.write_text(
+        f"Bash(uvx --from mailferret=={VERSION} mailferret --version)\n"
+        f"uvx mailferret@{VERSION} --version\n"
+        "claude plugin disable mailferret@mailferret\n"
+    )
+    case.commit()
+    release_2(case)
+    res = case.script("generate", None, "--version", "0.2.0")
+    assert res.returncode == 0, res.stderr
+    assert '"version": "0.2.0"' in case.path("plugin/.claude-plugin/plugin.json").read_text()
+    mcp = case.path("plugin/.mcp.json").read_text()
+    assert "mailferret==0.2.0" in mcp
+    assert ">=3.13,<3.17" in mcp
+    text = skill.read_text()
+    assert "mailferret==0.2.0" in text
+    assert "mailferret@0.2.0" in text
+    assert "mailferret@mailferret" in text
+    assert b"annotated-types==99.0.0" in case.path("plugin/constraints.txt").read_bytes()
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+    assert "lock source: tag v0.2.0" in checked.stdout
+
+
+def test_generate_version_leaves_the_released_plugin_unchanged(case: Case) -> None:
+    case.git("tag", f"v{VERSION}")
+    res = case.script("generate", None, "--version", VERSION)
+    assert res.returncode == 0, res.stderr
+    assert case.git("status", "--porcelain") == ""
+
+
+def test_generate_version_refuses_to_go_back(case: Case) -> None:
+    case.git("tag", f"v{VERSION}")
+    res = case.script("generate", None, "--version", "0.0.9")
+    assert res.returncode == 2
+    assert "older than" in res.stderr
+
+
+def test_generate_version_needs_the_release_tag(case: Case) -> None:
+    case.git("tag", f"v{VERSION}")
+    res = case.script("generate", None, "--version", "0.2.0")
+    assert res.returncode == 2
+    assert "tag v0.2.0 not found" in res.stderr
+
+
+def test_check_takes_no_version(case: Case) -> None:
+    assert case.script("check", None, "--version", VERSION).returncode == 2
