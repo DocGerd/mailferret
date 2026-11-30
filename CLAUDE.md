@@ -14,8 +14,8 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 ## Architecture (A§1–2)
 - One package `src/mailferret`: the `mailferret` CLI and `mailferret serve` (async MCP SDK v2; sync `imapclient` in worker threads, one lock per account).
 - Flow: `server/` → `query/` → `imap/` (ReadOnlySession + command guard) → TLS → IMAP; `auth/` ← `credentials/`.
-- `content/` (MIME, charset, HTML, PDF worker) and `aliases/` are pure: no I/O, fuzzable.
-- `limits.py` (the L-table) is the only module every layer may import. Only `imap/` touches sockets, only `credentials/` touches secrets, only `registration/` writes client configs.
+- `content/` (MIME, charset, HTML) and `aliases/` are pure: no I/O, fuzzable. Exception: `content/pdf_host.py` spawns the PDF worker.
+- `limits.py` (the L-table) and `logging.py` are the only modules every layer may import. Only `imap/` touches sockets, only `credentials/` touches secrets, only `registration/` writes client configs.
 - Write/SMTP exist only as interfaces (A§2.5); the config schema rejects enabling them.
 - Plugin in `plugin/` (A§9); the repo is its own marketplace.
 
@@ -25,7 +25,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Typecheck: `uv run mypy --strict src`
 - Run: `uv run mailferret serve`
 - GreenMail up/down (after D4): `docker compose -f tests/integration/docker-compose.yml up -d` / `... down -v`
-- Plugin validate (after P1): `claude plugin validate --strict .` (repo root: covers the marketplace and plugin manifests)
+- Plugin validate: `claude plugin validate --strict plugin`; repo root `claude plugin validate .`, with `--strict` only once the marketplace lists the plugin (first release).
 - PII scan: `python3 scripts/pii_check.py` (tracked files) or `--staged`
 - Test helpers: fake IMAP server `tests/support/imap_fake` (fixtures `fake_imap`, `fake_imap_tls`); MIME/charset/PDF corpus `tests/fixtures`; Hypothesis strategies `tests/strategies`. TLS tests need the `openssl` CLI (skipped locally, fail in CI).
 
@@ -69,8 +69,10 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
 - Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge; scan findings are batched for one security-reviewer triage on the final head.
 - Automated security-scan findings that arrive mid-task go to the task's current fixer, in the same round.
-- Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one verbatim at once; shepherds also read verdicts from the PR's reviews instead of waiting.
-- A shepherd can act before reading a later message: put merge holds in its brief or as a PR comment, and TaskStop it once its PR merges (a live one keeps acting and can open duplicate PRs).
+- Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one at once and forward it to its shepherd in the same turn; shepherds also read verdicts from the PR's reviews instead of waiting.
+- A shepherd can act before reading a later message: put merge holds in its brief or as a PR comment, and TaskStop it and its children once its PR merges (a live one keeps acting and can open duplicate PRs; a late push recreates the merged branch).
+- Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
+- Commit hooks run `pytest -n auto` on every core: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
 ## Review gate (PLAN §4)
