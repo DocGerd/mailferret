@@ -2,7 +2,9 @@
 
 Reads one PDF from stdin and writes one JSON result to stdout. It runs under the host's wall
 time and, per OS, a memory limit; on POSIX it applies ``RLIMIT_AS`` to itself before ``pypdf``
-is imported. Notes carry fixed kinds and L-table IDs only, never pypdf or PDF text.
+is imported. Where that limit is not enforced (macOS, free-threaded builds) every result carries
+a ``memory_cap_unavailable`` note. Notes carry fixed kinds and L-table IDs only, never pypdf or
+PDF text.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import dataclasses
 import io
 import json
 import sys
+import sysconfig
 import typing
 from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
@@ -28,8 +31,18 @@ RESULT_VERSION: Final = 1
 _OPTIONS: Final = ("pages", "chars", "stream-bytes", "memory", "input-bytes")
 
 
+def free_threaded_build() -> bool:
+    """Whether this is a free-threaded build, whatever the runtime GIL state."""
+    return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+
 def apply_memory_limit(memory_bytes: int) -> bool:
-    """Cap the address space of this process; ``False`` if the OS did not take the limit."""
+    """Cap the address space of this process; whether the cap is enforced.
+
+    ``False`` if the OS did not take the limit, and on free-threaded builds, whose allocator
+    reserves address space at start-up that ``RLIMIT_AS`` does not count: the limit is still
+    set, as it bounds what exceeds that reservation. Windows is capped by the host's job object.
+    """
     if sys.platform == "win32":
         return False
     import resource
@@ -40,7 +53,7 @@ def apply_memory_limit(memory_bytes: int) -> bool:
         resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
     except (ValueError, OSError):
         return False
-    return True
+    return not free_threaded_build()
 
 
 def _hints() -> Mapping[str, Any]:
