@@ -508,7 +508,7 @@ def test_real_probe_through_the_platform_keyring(tmp_path: Path) -> None:
 @linux_only
 @pytest.mark.xfail(
     strict=True,
-    reason="keyringrc.cfg keyring-path extends the probe's sys.path via XDG_CONFIG_HOME: #102 H11",
+    reason="keyringrc.cfg keyring-path extends the probe's sys.path via XDG_CONFIG_HOME: #14 H11",
 )
 def test_a_keyringrc_keyring_path_does_not_extend_the_probes_import_path(
     tmp_path: Path, bus: str
