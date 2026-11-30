@@ -1,0 +1,67 @@
+"""R§9: ``serve`` refuses to run once a write or SMTP module is loaded."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from mailferret.server import serve as serve_module
+
+PREFIXES = ("mailferret.write", "mailferret.smtp")
+
+
+def _forbidden() -> list[str]:
+    return [name for name in sys.modules if name.startswith(PREFIXES)]
+
+
+@pytest.fixture(autouse=True)
+def _no_forbidden_modules() -> Iterator[None]:
+    saved = {name: sys.modules.pop(name) for name in _forbidden()}
+    try:
+        yield
+    finally:
+        for name in _forbidden():
+            del sys.modules[name]
+        sys.modules.update(saved)
+
+
+@pytest.fixture
+def untouched(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise AssertionError("serve went past the import check")
+
+    for name in ("build_runtime", "configure_logging", "load", "build_server"):
+        monkeypatch.setattr(serve_module, name, fail)
+
+
+def test_clean_process_passes() -> None:
+    assert serve_module.check_read_only_imports() is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["mailferret.writer_x", "mailferret.smtp_x", "mailferret.write", "mailferret.smtp.api"],
+)
+@pytest.mark.usefixtures("untouched")
+def test_serve_refuses_before_anything_else(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    with pytest.raises(serve_module.ServeRefused, match=f"refusing to serve.*{name}"):
+        serve_module.serve(Path("unused.toml"))
+
+
+@pytest.mark.parametrize("name", ["mailferret.server.write_tools", "mailferret.rewrite"])
+def test_only_the_module_prefixes_are_refused(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    assert serve_module.check_read_only_imports() is None
+
+
+@pytest.mark.parametrize("name", ["mailferret.write", "mailferret.smtp"])
+def test_dynamic_import_of_the_interface_package_is_refused(name: str) -> None:
+    importlib.import_module(name)
+    with pytest.raises(serve_module.ServeRefused, match=name):
+        serve_module.check_read_only_imports()

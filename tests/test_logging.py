@@ -211,3 +211,198 @@ def test_redaction_without_configure(caplog: pytest.LogCaptureFixture) -> None:
 def test_secret_split_across_lines_is_redacted() -> None:
     mflog.register_secret("dummy\nsplit-NOT-REAL", LOGIN)
     assert "split-NOT-REAL" not in mflog.redact("a dummy\nsplit-NOT-REAL b")
+
+
+class _LeakInt(int):
+    def __str__(self) -> str:
+        return "LEAK"
+
+    __repr__ = __str__
+
+    def __format__(self, spec: str) -> str:
+        return "LEAK"
+
+
+class _LeakFloat(float):
+    def __str__(self) -> str:
+        return "LEAK"
+
+    __repr__ = __str__
+
+    def __format__(self, spec: str) -> str:
+        return "LEAK"
+
+
+class _LeakStr(str):
+    def __str__(self) -> str:
+        return "LEAK"
+
+    __repr__ = __str__
+
+    def __format__(self, spec: str) -> str:
+        return "LEAK"
+
+
+def _event_message(caplog: pytest.LogCaptureFixture, **fields: Any) -> str:
+    caplog.set_level(logging.INFO)
+    caplog.clear()
+    mflog.event(mflog.get_logger(), logging.INFO, "code", **fields)
+    return caplog.records[0].getMessage()
+
+
+def test_event_renders_numeric_subclasses_as_plain_numbers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    message = _event_message(caplog, n=_LeakInt(7), x=_LeakFloat(0.5), yes=True, no=False)
+    assert message == "code n=7 x=0.5 yes=True no=False"
+
+
+def test_event_renders_str_subclass_by_its_content(caplog: pytest.LogCaptureFixture) -> None:
+    assert _event_message(caplog, account=_LeakStr("work")) == "code account=work"
+
+
+def test_event_str_subclass_key_and_code_render_by_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    mflog.event(mflog.get_logger(), logging.INFO, _LeakStr("code"), **{_LeakStr("account"): "w"})
+    assert caplog.records[0].getMessage() == "code account=w"
+    assert "LEAK" not in caplog.text
+
+
+class _Opaque:
+    def __str__(self) -> str:
+        return "opaque-text-NOT-REAL"
+
+
+class _SecretStr(str):
+    def __str__(self) -> str:
+        return "other-text-NOT-REAL"
+
+    def __format__(self, spec: str) -> str:
+        return "other-text-NOT-REAL"
+
+
+def _handler_records(logger: logging.Logger) -> tuple[logging.Handler, list[dict[str, Any]]]:
+    seen: list[dict[str, Any]] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(dict(record.__dict__))
+
+    handler = _Capture()
+    handler.addFilter(mflog.RedactionFilter())
+    logger.addHandler(handler)
+    return handler, seen
+
+
+@pytest.mark.parametrize("name", ["mailferret.child", "thirdparty"])
+@pytest.mark.parametrize("configured", [False, True])
+def test_extra_fields_are_scrubbed(name: str, configured: bool) -> None:
+    mflog.register_secret(SECRET, LOGIN)
+    if configured:
+        mflog.configure_logging(logging.DEBUG)
+    log = logging.getLogger(name)
+    handler, seen = _handler_records(log)
+    log.setLevel(logging.DEBUG)
+    try:
+        log.error(
+            "x",
+            extra={
+                "tok": f"a {SECRET} b",
+                "sub": _SecretStr(f"c {SECRET} d"),
+                "obj": _Opaque(),
+                "items": [SECRET],
+                "n": 3,
+                "f": 0.5,
+                "ok": True,
+                "none": None,
+            },
+        )
+    finally:
+        log.setLevel(logging.NOTSET)
+        log.removeHandler(handler)
+    (fields,) = seen
+    assert fields["tok"] == "a *** b"
+    assert fields["sub"] == "c *** d"
+    assert type(fields["sub"]) is str
+    assert fields["obj"] == "***"
+    assert fields["items"] == "***"
+    assert (fields["n"], fields["f"], fields["ok"], fields["none"]) == (3, 0.5, True, None)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the record factory runs before extra= is copied; only filtered handlers are clean",
+)
+def test_extra_fields_are_scrubbed_for_unfiltered_handlers() -> None:
+    mflog.register_secret(SECRET, LOGIN)
+    log = logging.getLogger("mailferret.child")
+    seen: list[object] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.__dict__["tok"])
+
+    handler = _Capture()
+    log.addHandler(handler)
+    log.setLevel(logging.DEBUG)
+    try:
+        log.error("x", extra={"tok": SECRET})
+    finally:
+        log.setLevel(logging.NOTSET)
+        log.removeHandler(handler)
+    assert seen == ["***"]
+
+
+def _raising() -> ValueError:
+    return ValueError("NO server-text-NOT-REAL")
+
+
+def _log_exception_arg(log: logging.Logger) -> None:
+    log.warning("failed: %s", _raising())
+
+
+def _log_exception_dict_arg(log: logging.Logger) -> None:
+    log.warning("failed: %(e)s", {"e": _raising()})
+
+
+def _log_exception_msg(log: logging.Logger) -> None:
+    log.warning(_raising())  # type: ignore[arg-type]
+
+
+EXCEPTION_FORMS = [_log_exception_arg, _log_exception_dict_arg, _log_exception_msg]
+
+
+@pytest.mark.parametrize("emit", EXCEPTION_FORMS)
+def test_exception_as_log_argument_keeps_class_name_only_on_stderr(
+    emit: Any, capfd: pytest.CaptureFixture[str]
+) -> None:
+    mflog.configure_logging(logging.DEBUG)
+    emit(mflog.get_logger("t"))
+    err = capfd.readouterr().err
+    assert "ValueError" in err
+    assert "server-text-NOT-REAL" not in err
+
+
+@pytest.mark.parametrize("emit", EXCEPTION_FORMS)
+@pytest.mark.parametrize("name", ["mailferret.child", "thirdparty"])
+def test_exception_as_log_argument_keeps_class_name_only_in_records(
+    emit: Any, name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    emit(logging.getLogger(name))
+    assert "ValueError" in caplog.text
+    assert "server-text-NOT-REAL" not in caplog.text
+
+
+def test_stack_info_is_dropped(
+    capfd: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    mflog.configure_logging(logging.DEBUG)
+    caplog.set_level(logging.DEBUG)
+    mflog.get_logger("t").error("x", stack_info=True)
+    logging.getLogger("thirdparty").error("y", stack_info=True)
+    seen = capfd.readouterr().err + caplog.text
+    assert "Stack (most recent call last)" not in seen
+    assert "x" in seen

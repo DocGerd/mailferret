@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import imaplib
 import json
+import sys
+import types
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
@@ -113,3 +115,15 @@ def test_serve_refuses_to_connect_when_a_hook_is_missing_or_reshaped(
     assert "hooks are unavailable" in outcome[0][1]
     assert fake.connections == 0
     assert not any(c.verb in {"LOGIN", "AUTHENTICATE"} for c in fake.commands)
+
+
+def test_serve_refuses_when_a_write_module_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("config loaded")
+
+    monkeypatch.setattr(serve_module, "load", never)
+    monkeypatch.setitem(sys.modules, "mailferret.writer_x", types.ModuleType("mailferret.writer_x"))
+    result = CliRunner().invoke(main, ["serve"])
+    assert result.exit_code == 1
+    assert "refusing to serve" in result.output
+    assert "mailferret.writer_x" in result.output
