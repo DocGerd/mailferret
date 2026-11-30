@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -14,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 DEFAULT_NAMES = ("127.0.0.1", "localhost")
+DEFAULT_COMMON_NAME = "mailferret test certificate"
+_CN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]*")
 _DNS_RE = re.compile(r"[A-Za-z0-9*]([A-Za-z0-9.*-]*[A-Za-z0-9])?")
 
 _BACKDATE = timedelta(days=1)
@@ -24,13 +27,13 @@ _CONFIG = """\
 distinguished_name = dn
 prompt = no
 [dn]
-CN = mailferret test certificate
+CN = {cn}
 [ca]
 default_ca = test_ca
 [test_ca]
-database = {database}
-new_certs_dir = {certs_dir}
-serial = {serial}
+database = index.txt
+new_certs_dir = .
+serial = serial
 default_md = sha256
 policy = policy_anything
 unique_subject = no
@@ -90,30 +93,29 @@ def _utc_time(moment: datetime) -> str:
     return moment.strftime("%y%m%d%H%M%SZ")
 
 
-def _run(openssl: str, *args: str | Path) -> None:
+def _run(openssl: str, *args: str | Path, cwd: Path | None = None) -> None:
     subprocess.run(  # noqa: S603
-        [openssl, *map(str, args)], check=True, capture_output=True, timeout=60
+        [openssl, *map(str, args)], check=True, capture_output=True, timeout=60, cwd=cwd
     )
 
 
-def make_tls_material(directory: Path, names: Sequence[str] = DEFAULT_NAMES) -> TlsMaterial:
+def make_tls_material(
+    directory: Path,
+    names: Sequence[str] = DEFAULT_NAMES,
+    common_name: str = DEFAULT_COMMON_NAME,
+) -> TlsMaterial:
     """Self-signed cert whose SAN lists `names` (its CN is not a host name); trusted as a CA."""
     if not names:
         raise ValueError("names must not be empty")
+    if not _CN_RE.fullmatch(common_name):
+        raise ValueError(f"invalid common name: {common_name!r}")
+    directory = directory.resolve()
     san = ", ".join(_san_entry(name) for name in names)
     openssl = _find_openssl()
     config = directory / "openssl.cnf"
-    database, serial = directory / "index.txt", directory / "serial"
-    database.write_text("")
-    serial.write_text("01\n")
-    config.write_text(
-        _CONFIG.format(
-            san=san,
-            database=database.as_posix(),
-            certs_dir=directory.as_posix(),
-            serial=serial.as_posix(),
-        )
-    )
+    (directory / "index.txt").write_text("")
+    (directory / "serial").write_text(secrets.token_hex(16) + "\n")
+    config.write_text(_CONFIG.format(san=san, cn=common_name))
     cert, key, csr = directory / "cert.pem", directory / "key.pem", directory / "cert.csr"
     now = datetime.now(UTC)
     _run(
@@ -136,5 +138,6 @@ def make_tls_material(directory: Path, names: Sequence[str] = DEFAULT_NAMES) -> 
         *("ca", "-selfsign", "-batch", "-notext", "-config", config, "-extensions", "ext"),
         *("-keyfile", key, "-in", csr, "-out", cert),
         *("-startdate", _utc_time(now - _BACKDATE), "-enddate", _utc_time(now + _VALIDITY)),
+        cwd=directory,
     )
     return TlsMaterial(cert, key)

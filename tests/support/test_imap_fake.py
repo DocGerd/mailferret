@@ -631,3 +631,28 @@ def test_cert_keeps_its_san_ca_constraint_and_key_usage(tls_material: TlsMateria
     assert "Public-Key: (2048 bit)" in text
     issuer = _openssl_x509(tls_material.cert_file, "-issuer", "-subject")
     assert issuer.splitlines()[0].split("=", 1)[1] == issuer.splitlines()[1].split("=", 1)[1]
+
+
+@pytest.mark.parametrize("part", ["it's", 'say"hi', "a#b", "a$b", "a\\b", "a b", "a\nb", "[x]"])
+def test_directory_names_cannot_break_the_openssl_config(tmp_path: Path, part: str) -> None:
+    directory = tmp_path / part
+    try:
+        directory.mkdir()
+    except OSError:
+        pytest.skip("file system cannot create this directory name")
+    material = make_tls_material(directory)
+    assert material.cert_file.is_file()
+    assert material.key_file.is_file()
+
+
+def test_serial_numbers_differ_between_materials(tmp_path: Path) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    serials = {_openssl_x509(make_tls_material(d).cert_file, "-serial") for d in (first, second)}
+    assert len(serials) == 2
+
+
+def test_common_name_is_validated(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="invalid common name"):
+        make_tls_material(tmp_path, common_name="x\n[ext]")
