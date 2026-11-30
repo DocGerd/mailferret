@@ -24,7 +24,7 @@ Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that fo
   - Confirm the proposed limits (L-nn marked proposed in `docs/SECURITY.md`).
   - Rulesets (deferred, issue #48).
   - The OpenSSF maintainer answers on issue #50.
-- Before the first tag (A§9.4): the PyPI pending trusted publisher (this repository, `release.yml`, environment `pypi`), the `pypi` environment restricted to `v*` tags, a `v*` tag ruleset, and the repository setting that lets Actions create pull requests.
+- Before the first tag (A§9.4): the PyPI pending trusted publisher (this repository, `release.yml`, environment `pypi`); a user action.
 - The Claude Code CLI pin of `plugin-validate` is owned by the post-release bump PR checklist.
 - The fork dry run from #90's "Done when" is still open.
 - Decisions left to their owning task:
