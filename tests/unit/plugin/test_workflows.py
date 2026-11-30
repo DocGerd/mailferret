@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import textwrap
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -307,7 +313,7 @@ def test_the_changes_job_fails_closed_and_keeps_secrets_out_of_the_script() -> N
     assert "actions/checkout" not in job
     assert 'gh api --paginate "repos/$REPO/pulls/$PR/files"' in job
     assert "previous_filename" in job
-    assert "docs/ARCHITECTURE.md) code=true" in job
+    assert "docs/ARCHITECTURE.md | README.md) code=true" in job
     assert "code=true\n" in job
     assert re.search(r"^\s+docs/\*\) ;;$", job, re.M)
     assert re.search(r"^\s+\*/\*\) code=true ;;$", job, re.M)
@@ -437,3 +443,128 @@ def test_every_variable_a_run_step_reads_is_defined_in_env_or_by_the_step() -> N
         assigned = set(re.findall(r"^\s*([A-Za-z_]\w*)=", script, re.M))
         used = set(re.findall(r"\$\{?([A-Za-z_]\w*)", script))
         assert used <= defined | assigned | BUILTIN_VARS, used - defined - assigned - BUILTIN_VARS
+
+
+# Needs bash and jq: the ubuntu runners have both, the windows test-matrix legs do not.
+BASH = shutil.which("bash") or "bash"
+needs_bash = pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash") or not shutil.which("jq"),
+    reason="needs bash and jq on a POSIX runner",
+)
+
+
+def job_script(name: str) -> str:
+    """The job's single `run:` block, as bash receives it."""
+    (script,) = run_scripts("\n".join(jobs(CI)[name]))
+    return textwrap.dedent(script.split("\n", 1)[1])
+
+
+def classify(
+    tmp_path: Path, files: list[str] | None, event: str = "pull_request"
+) -> dict[str, str]:
+    """Run the `changes` script with a stub `gh` that lists `files` (None: the API call fails)."""
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    listing = tmp_path / "files"
+    listing.write_text("".join(f"{f}\n" for f in files or []))
+    command = "exit 1" if files is None else f"cat {listing}"
+    (stub / "gh").write_text(f"#!/bin/sh\n{command}\n")
+    (stub / "gh").chmod(0o755)
+    out = tmp_path / "out"
+    out.write_text("")
+    env = {
+        "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_OUTPUT": str(out),
+        "EVENT": event,
+        "REPO": "o/r",
+        "PR": "1",
+        "MATRIX_PR": "pr-matrix",
+        "MATRIX_PUSH": "push-matrix",
+    }
+    res = subprocess.run(  # noqa: S603
+        [BASH, "-c", job_script("changes")], env=env, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0, res.stderr
+    return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+CLASSIFY_CASES = {
+    "docs-only": (["docs/PLAN.md", "docs/brand/banner.svg", "CHANGELOG.md", "CLAUDE.md"], "false"),
+    "readme": (["README.md"], "true"),
+    "readme-among-docs": (["docs/PLAN.md", "README.md"], "true"),
+    "license": (["LICENSE"], "true"),
+    "architecture": (["docs/ARCHITECTURE.md"], "true"),
+    "nested-md": (["docs/PLAN.md", "plugin/README.md"], "true"),
+    "mixed": (["docs/PLAN.md", "src/mailferret/limits.py"], "true"),
+    "rename-out-of-code": (["docs/new.md", "src/mailferret/old.py"], "true"),
+    "workflow": (["docs/PLAN.md", ".github/workflows/ci.yml"], "true"),
+    "empty-list": ([], "true"),
+    "api-failure": (None, "true"),
+    "3000-files": ([f"docs/f{i}.md" for i in range(3000)], "true"),
+    "2999-files": ([f"docs/f{i}.md" for i in range(2999)], "false"),
+}
+
+
+@needs_bash
+@pytest.mark.parametrize("case", CLASSIFY_CASES)
+def test_the_changes_script_skips_the_tests_only_for_docs(tmp_path: Path, case: str) -> None:
+    files, code = CLASSIFY_CASES[case]
+    assert classify(tmp_path, files)["code"] == code
+
+
+@needs_bash
+def test_the_changes_script_picks_the_matrix_and_runs_everything_off_pull_requests(
+    tmp_path: Path,
+) -> None:
+    pr = classify(tmp_path, ["docs/PLAN.md"])
+    assert (pr["code"], pr["matrix"]) == ("false", "pr-matrix")
+    for event in ("push", "schedule", "workflow_dispatch"):
+        out = classify(tmp_path, ["docs/PLAN.md"], event)
+        assert (out["code"], out["matrix"]) == ("true", "push-matrix")
+
+
+EVENTS = ["pull_request", "push", "schedule", "workflow_dispatch"]
+SKIPPED_WITHOUT_CODE = ("test", "test-matrix", "free-threaded", "uv-floor", "install-smoke")
+
+
+def gate(event: str, code: str, results: dict[str, str]) -> int:
+    needs_json = {
+        job: {"result": result, "outputs": {"code": code} if job == "changes" else {}}
+        for job, result in results.items()
+    }
+    res = subprocess.run(  # noqa: S603
+        [BASH, "-c", job_script("ci-gate")],
+        env={**os.environ, "NEEDS": json.dumps(needs_json), "EVENT": event},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return res.returncode
+
+
+def expected_results(event: str, code: str) -> dict[str, str]:
+    other = "test" if event in ("pull_request", "push") else "test-matrix"
+    results = dict.fromkeys(needs(jobs(CI)["ci-gate"]), "success")
+    for job in SKIPPED_WITHOUT_CODE if code == "false" else (other,):
+        if job in results:
+            results[job] = "skipped"
+    return results
+
+
+@needs_bash
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("code", ["true", "false"])
+def test_the_gate_accepts_only_the_expected_outcome_of_every_job(event: str, code: str) -> None:
+    expected = expected_results(event, code)
+    assert gate(event, code, expected) == 0
+    for job, result in expected.items():
+        for other in ("success", "failure", "cancelled", "skipped"):
+            if other != result:
+                assert gate(event, code, {**expected, job: other}) == 1, (job, other)
+
+
+@needs_bash
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("code", ["", "maybe"])
+def test_the_gate_fails_without_a_verdict_from_changes(event: str, code: str) -> None:
+    assert gate(event, code, expected_results(event, "false")) == 1
