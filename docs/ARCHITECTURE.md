@@ -8,15 +8,20 @@ One Python package (`src/mailferret`) with two entry points: the `mailferret` CL
 
 ```
 MCP client ──stdio──► server/ ──► query/ ──► imap/ (ReadOnlySession) ──TLS──► IMAP server
-                         │          │            ▲
-                         │          ▼            │ auth/ ◄── credentials/
-                         │       content/ (MIME, charset, HTML, PDF worker)
-                         ▼          aliases/
-                      envelope (untrusted-content wrapping, limits)
-CLI ──► config/, credentials/, registration/, doctor (reuses imap/ + credentials/)
+
+__main__ ─► cli ─► server, auth, config, content, credentials, imap, providers, registration
+server   ─► query, auth, config, content, credentials, imap, providers, aliases
+query    ─► aliases, content, imap
+aliases  ─► content
+auth     ─► credentials, imap
+providers ─► config, credentials
+config   ─► credentials, providers (lazy, config/store.py only)
+registration ─► package version
+content, credentials ─► subproc/ (leaf)
+imap/ imports no other package; limits.py and logging.py are imported by all
 ```
 
-Dependency rule: arrows point one way. Shared leaves import nothing else from mailferret: the limits table (`limits.py`, top level) and `logging.py` may be imported by every layer, and `subproc/` (bounded helper processes) by `credentials/` and `content/` only. `content/` and `aliases/` are pure (bytes and str in, models out, no I/O), which keeps them fuzzable and fixture-testable; the one exception is `content/pdf_host.py`, which spawns the PDF worker through `subproc/`. Only `imap/` touches sockets. Only `credentials/` touches secrets. Only `registration/` writes client config files. The wiring (account resolver, backend factory) lives in `providers/`, which `server/` and the CLI import. `config/` imports `credentials/` for the env allowlist, `providers/` imports `credentials/` and `config/`, and `config/store.py` imports `providers/` lazily to reject a user preset that shadows a built-in; `credentials/` never imports `config/`.
+Dependency rule: arrows point one way, with one lazy exception (`config/` to `providers/`, function-local in `config/store.py` to reject a user preset that shadows a built-in). `tests/unit/test_layering.py` owns the exact edge table and fails on any other import, including function-local and `TYPE_CHECKING` ones. Shared leaves import nothing else from mailferret: `limits.py` and `logging.py` may be imported by every layer, and `subproc/` (bounded helper processes) by `credentials/` and `content/` only. `content/` and `aliases/` are pure (bytes and str in, models out, no I/O), which keeps them fuzzable and fixture-testable. `content/` has two I/O exceptions: `pdf_host.py` spawns the PDF worker through `subproc/`, and `pdf_worker.py` runs inside that subprocess and reads its payload from stdin and writes its result to stdout. The test still bans file calls (`open`, `read_text`, ...) in both. Only `imap/` touches IMAP sockets and TLS. The one other network use is `registration/runtime.py`, which makes a single HTTPS request (`http.client`) to the PyPI release endpoint for the running version while `register` chooses the launcher version; the layering test allows `http.client` there only. Only `credentials/` touches secrets. Only `registration/` writes client config files. The wiring (account resolver, backend factory) lives in `providers/`, which `server/` and the CLI import. `credentials/` never imports `config/`.
 
 ## 2. Modules
 
