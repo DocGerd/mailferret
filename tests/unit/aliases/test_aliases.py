@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -21,6 +19,7 @@ from mailferret.aliases import resolve_alias as _resolve
 from mailferret.config.schema import Aliases
 from mailferret.limits import Limits
 from tests.strategies import addresses, alias_headers, header_values
+from tests.unit.content.timing import cpu_budget
 
 FUZZ = settings(max_examples=200, deadline=None)
 RULES = AliasRules.create(["example.com"], "+")
@@ -270,9 +269,8 @@ def test_pattern_matching(pattern: str, address: str, expected: bool) -> None:
 
 
 def test_glob_is_linear_enough_for_hostile_patterns() -> None:
-    start = time.perf_counter()
-    assert not glob_match("*a" * 120 + "b", "a" * 5000)
-    assert time.perf_counter() - start < 5
+    with cpu_budget(5):
+        assert not glob_match("*a" * 120 + "b", "a" * 5000)
 
 
 def test_pattern_bounds_and_controls() -> None:

@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import re
 import socket
-import time
 import unicodedata
 from collections.abc import Callable
 from email import message_from_bytes
@@ -30,7 +29,7 @@ from mailferret.content.html import (
 from mailferret.content.invisible import strip_format, strip_invisible
 from mailferret.limits import MAX_VAR_CUSTOM_PROPERTIES, Limits
 from tests.fixtures import corpus
-from tests.unit.content.timing import assert_scales_linearly
+from tests.unit.content.timing import assert_scales_linearly, cpu_budget
 
 FIXTURES = {f.name: f for f in corpus.committed()}
 CANARY = corpus.CANARY
@@ -1501,9 +1500,8 @@ def test_variable_resolution_is_linear_at_the_part_limit(own: bool) -> None:
 
     full = Limits().max_part_bytes // len("color:var(--a0);")
     assert_scales_linearly(convert, full // 8, full // 2)
-    started = time.perf_counter()
-    convert(full)
-    assert time.perf_counter() - started < 20  # the flood took minutes before the memo and caps
+    with cpu_budget(20):  # the flood took minutes before the memo and caps
+        convert(full)
 
 
 def _custom_property_flood(properties: int) -> str:
@@ -1518,9 +1516,8 @@ def test_tracking_custom_properties_is_linear_at_the_part_limit() -> None:
 
     full = Limits().max_part_bytes // len("--p0:13px;")
     assert_scales_linearly(convert, full // 8, full // 2)
-    started = time.perf_counter()
-    convert(full)
-    assert time.perf_counter() - started < 20
+    with cpu_budget(20):
+        convert(full)
 
 
 def test_past_the_custom_property_limit_no_variable_resolves() -> None:
@@ -1743,9 +1740,8 @@ def test_deep_nesting_and_large_input_are_bounded() -> None:
         "rules": "<style>" + ".a{display:none}" * 100_000 + "</style><p class=a>x</p>y",
     }
     for name, html in cases.items():
-        started = time.monotonic()
-        result = html_to_text(html, limits=limits)
-        assert time.monotonic() - started < 20, name
+        with cpu_budget(20, name):
+            result = html_to_text(html, limits=limits)
         assert len(result.text) <= limits.max_body_chars, name
 
 
