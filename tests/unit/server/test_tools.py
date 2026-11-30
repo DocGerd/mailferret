@@ -8,6 +8,7 @@ from typing import Any
 from mcp import Client
 from mcp.types import Tool
 
+from mailferret.limits import CEILINGS
 from mailferret.server.app import INSTRUCTIONS, TOOL_NAMES
 from tests.unit.server.conftest import Make
 
@@ -98,3 +99,12 @@ def test_a_message_tool_requires_its_ref_and_account_is_optional(make: Make) -> 
         assert "account" not in schema["required"], name
     for tool in tools:
         assert "account" in tool.input_schema["properties"] or tool.name == "list_accounts"
+
+
+def test_ceilings_are_described_as_a_maximum_not_a_silent_cap(make: Make) -> None:
+    tools, _ = _tools(make)
+    page = _properties(tools, "search")["page_size"]["description"]
+    period = _properties(tools, "list_aliases")["period_days"]["description"]
+    assert f"at most {CEILINGS['max_page_size']}" in page
+    assert f"at most {CEILINGS['max_alias_period_days']}" in period
+    assert "caps it" not in page + period
