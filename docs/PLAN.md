@@ -93,7 +93,7 @@ V1–V4 run in parallel with each other and with F0. Each pairs `mf-researcher` 
 | ID | Task | Deps | Threats | Model / effort |
 |---|---|---|---|---|
 | G1 | README: install, setup, credentials per platform (incl. the WSL recipe and exporting `DBUS_SESSION_BUS_ADDRESS` for keyring), config reference, registration, generic MCP client setup, presets, zip-upload instructions for claude.ai (A§10 item 9), the T-18 residual risk | E5, F2, P2 | — | sonnet / low |
-| G2 | Release workflow: tag → trusted publishing → uvx smoke → plugin pin bump PR that regenerates `constraints.txt` (A§9.4); the first release claims the PyPI name and is followed by the PR that adds the marketplace entry | P1 | T-13 | sonnet / medium |
+| G2 | Release workflow `release.yml` (A§9.4): tag gate → build with dist and wheel-coverage checks → uv-floor smoke → trusted publishing → exact-launch smoke from PyPI on three OSes → PyPI attestation check → bump PR that regenerates `constraints.txt`; the first release claims the PyPI name and is followed by the PR that adds the marketplace entry. In `ci.yml`: wheel coverage (cp314t, cp315t, abi3t), uv-floor smoke per minor, audit of the shipped constraints, uv pinned in `plugin-versions`. The bump PR owns the Claude Code CLI pin of `plugin-validate`. Unverified until a fork dry run: Claude Code's own spawn of `<`, `>`, `,` on Windows, GraalPy 3.13 against the range, the first real attestation | P1 | T-13 | sonnet / medium |
 
 ## 3. Test strategy
 
