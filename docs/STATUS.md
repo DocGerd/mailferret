@@ -24,7 +24,6 @@ Phase: 2a done (scaffold F0, spikes V1–V4) and the architecture update that fo
   - Rulesets (deferred, issue #48).
   - The OpenSSF maintainer answers on issue #50.
 - Decisions left to their owning task:
-  - F2: whether `register claude-code` still refuses unless `--force`, now that the reason is a duplicate server rather than shadowing (A§9.5); where the WSL launcher script goes, and what happens when no space-free absolute path exists (A§9.6).
   - P1: `--exclude-newer` as a second pin (A§9.2).
   - P3: whether P3 still needs D0 now that evals use MCP mocks (PLAN P3).
 - Verification owned by agent tasks (ARCHITECTURE §10): item 7, the `gpg2`/`GPG_AGENT_INFO` branch warm and expired (B5); items 17 and 18 (P2 `--strict`; P3 runtime); item 23, the job object and the keyring probe on Windows and macOS (B4, B5); item 24, no server starts in an eval run (P3).
