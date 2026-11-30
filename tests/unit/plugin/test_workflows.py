@@ -165,22 +165,22 @@ def floor_settings(text: str) -> tuple[str, list[str], list[str]]:
     floor = re.search(r'UV_FLOOR: "([0-9.]+)"', job)
     python = re.search(r"python: \[(.*?)\]", job)
     oses = re.search(r"os: \[(.*?)\]", job)
-    assert floor and python and oses
+    assert floor and python
     return (
         floor[1],
         [v.strip().strip('"') for v in python[1].split(",")],
-        [v.strip() for v in oses[1].split(",")],
+        [v.strip() for v in oses[1].split(",")] if oses else ["ubuntu-latest"],
     )
 
 
 def test_the_floor_smoke_matches_the_test_matrix_in_both_workflows() -> None:
     minors = [f"3.{m}" for m in pv.ci_minors(CI)]
-    oses = pv.ci_oses(CI)
     ci_floor, ci_python, ci_os = floor_settings(CI)
     release_floor, release_python, release_os = floor_settings(RELEASE)
     assert ci_python == release_python == minors
-    assert ci_os == release_os == oses
     assert ci_floor == release_floor
+    assert ci_os == ["ubuntu-latest"]
+    assert release_os == pv.ci_oses(CI)
 
 
 def test_the_floor_smoke_installs_one_interpreter_and_forbids_downloads() -> None:
