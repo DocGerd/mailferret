@@ -5,7 +5,10 @@ None of these subclasses ``imaplib.IMAP4.error``: imaplib re-wraps those with se
 
 from __future__ import annotations
 
+import re
 from typing import Final, Literal
+
+_LIMIT_ID: Final = re.compile(r"L-[0-9]{2}")
 
 ConnectErrorCode = Literal[
     "connect_failed",
@@ -34,18 +37,24 @@ MESSAGES: Final[dict[ConnectErrorCode, str]] = {
     "pre_tls_bytes": "the server sent data before the TLS handshake",
     "hook_unavailable": "the imaplib hooks are unavailable on this interpreter",
     "hook_bypassed": "an imaplib hook did not run",
-    "limit_exceeded": "the server response exceeded a limit",
+    "limit_exceeded": "the server response exceeded {limit}",
     "read_only_violation": "a command was refused by the read-only guard",
     "protocol_error": "the server sent an unexpected response",
 }
 
 
 class ConnectError(Exception):
-    """A connection that was not, or must not be, used; ``code`` is the stable reason."""
+    """A connection that was not, or must not be, used; ``code`` is the stable reason.
 
-    def __init__(self, code: ConnectErrorCode) -> None:
-        super().__init__(MESSAGES[code])
+    ``limit_exceeded`` names its limit ID (SECURITY §5), taken from the breach and never from the
+    server; anything that is not an ID reads "a limit".
+    """
+
+    def __init__(self, code: ConnectErrorCode, limit: str | None = None) -> None:
+        named = limit if limit is not None and _LIMIT_ID.fullmatch(limit) else None
+        super().__init__(MESSAGES[code].format(limit=named or "a limit"))
         self.code: ConnectErrorCode = code
+        self.limit = named
 
 
 ViolationReason = Literal[

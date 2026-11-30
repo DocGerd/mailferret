@@ -36,7 +36,7 @@ class CredentialTimeout(CredentialError):
 
 class CredentialLimitExceeded(CredentialError):
     code = "limit_exceeded"
-    message = "credential backend output exceeded its limit"
+    message = "credential backend output exceeded L-22"
 
 
 class CredentialRejected(CredentialError):

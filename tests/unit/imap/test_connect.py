@@ -20,7 +20,7 @@ from mailferret.imap.probe import NoProbe as _NoProbe
 from mailferret.imap.probe import bytes_pending as _bytes_pending
 from mailferret.imap.probe import client_buffer as _client_buffer
 from mailferret.imap.transport import GuardedPlain, _Client
-from mailferret.limits import Limits
+from mailferret.limits import KIB, Limits
 from tests.support.imap_fake import FakeImapServer, Stall, TlsMaterial
 
 HOST = "127.0.0.1"
@@ -370,6 +370,30 @@ def test_an_unknown_tls_mode_raises_before_any_socket(
     with FakeImapServer(tls=tls_material) as server, pytest.raises(ValueError, match="TLS mode"):
         connect(HOST, server.port, value, ca_file=tls_material.cert_file)
     assert server.connections == 0
+
+
+def test_a_breach_during_connect_names_its_limit(tls_material: TlsMaterial) -> None:
+    greeting = b"* OK " + b"x" * (16 * KIB) + b"\r\n"
+    with FakeImapServer(tls=tls_material, implicit_tls=True, greeting=greeting) as server:
+        with pytest.raises(ConnectError) as err:
+            connect(
+                HOST,
+                server.port,
+                TlsMode.IMPLICIT,
+                ca_file=tls_material.cert_file,
+                limits=Limits(max_line_bytes=4 * KIB),
+            )
+        _no_credentials(server)
+    assert err.value.code == "limit_exceeded"
+    assert err.value.limit == "L-20"
+    assert "L-20" in str(err.value)
+
+
+@pytest.mark.parametrize("limit", [None, "", "L-2", "the server said so", "L-20\r\n*"])
+def test_a_limit_that_is_not_an_id_is_never_echoed(limit: str | None) -> None:
+    err = ConnectError("limit_exceeded", limit)
+    assert err.limit is None
+    assert str(err) == "the server response exceeded a limit"
 
 
 def test_connection_refused() -> None:
