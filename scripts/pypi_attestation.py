@@ -92,15 +92,19 @@ def provenance_errors(
     bundles = provenance.get("attestation_bundles")
     if not isinstance(bundles, list) or not bundles:
         return [f"{name}: provenance has no attestation bundle"]
-    expected = {"kind": "GitHub", "repository": repository, "workflow": workflow}
+    # GitHub owner and repository names are case-insensitive; the workflow file and environment are not.
+    expected = {"kind": "GitHub", "repository": repository.casefold(), "workflow": workflow}
     if environment is not None:
         expected["environment"] = environment
     errors = []
     for bundle in bundles:
         publisher = bundle.get("publisher") if isinstance(bundle, dict) else None
-        if not isinstance(publisher, dict) or any(
-            publisher.get(k) != v for k, v in expected.items()
-        ):
+        seen = (
+            {**publisher, "repository": str(publisher.get("repository")).casefold()}
+            if isinstance(publisher, dict)
+            else None
+        )
+        if seen is None or any(seen.get(k) != v for k, v in expected.items()):
             errors.append(f"{name}: publisher {json.dumps(publisher)} != {json.dumps(expected)}")
             continue
         attestations = bundle.get("attestations")

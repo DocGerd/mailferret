@@ -69,6 +69,15 @@ def test_another_repository_or_workflow_is_refused(repository: str, workflow: st
     assert all("publisher" in e for e in errors)
 
 
+def test_repository_names_compare_case_insensitively() -> None:
+    assert verify(*fixture(), repository="Sigstore/Sigstore-Python") == []
+    files, provenance = fixture()
+    for p in provenance.values():
+        p["attestation_bundles"][0]["publisher"]["repository"] = "SigStore/Sigstore-Python"
+    assert verify(files, provenance) == []
+    assert verify(files, provenance, workflow="Release.yml")
+
+
 def test_a_non_github_publisher_is_refused() -> None:
     files, provenance = fixture()
     provenance[WHEEL]["attestation_bundles"][0]["publisher"]["kind"] = "GitLab"

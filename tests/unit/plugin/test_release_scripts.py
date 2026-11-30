@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -304,9 +306,11 @@ def test_launch_args_are_the_a9_2_launch_with_version(tmp_path: Path) -> None:
     version = json.loads((REPO / "plugin/.claude-plugin/plugin.json").read_text("utf-8"))["version"]
     args = launch_smoke.launch_args(REPO, version, constraints, None)
     mcp = json.loads((REPO / "plugin/.mcp.json").read_text("utf-8"))["mcpServers"]["mailferret"]
-    expected = [a.replace("${CLAUDE_PLUGIN_ROOT}", str(tmp_path)) for a in mcp["args"]]
-    assert args == [*expected[:-1], "--version"]
-    assert any(a.startswith(">=3.") and "<3." in a for a in args)
+    shipped = [a.replace("${CLAUDE_PLUGIN_ROOT}", str(tmp_path)) for a in mcp["args"]]
+    python = args.index("--python") + 1
+    assert re.fullmatch(r">=3\.\d+,<3\.\d+", args[python])
+    shipped[python] = args[python]  # the range follows the working tree, the shipped file the tag
+    assert args == [*shipped[:-1], "--version"]
 
 
 def test_wheel_replaces_only_the_from_pin(tmp_path: Path) -> None:
@@ -382,3 +386,42 @@ def test_smoke_needs_a_constraints_file_by_that_name(tmp_path: Path) -> None:
         )
         == 2
     )
+
+
+def stand_in_uv(bin_dir: Path, version: str, interpreter: str) -> None:
+    bin_dir.mkdir(exist_ok=True)
+    script = bin_dir / "uv"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"print({f'uv {version}'!r} if sys.argv[1:] == ['--version'] else {interpreter!r})\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in uv is a POSIX script")
+@pytest.mark.parametrize(
+    ("flag", "value", "code"),
+    [
+        ("--expect-uv", "0.6.5", 2),
+        ("--expect-uv", "9.9.9", 0),
+        ("--expect-minor", "99", 2),
+        ("--expect-minor", str(sys.version_info[1]), 0),
+    ],
+)
+def test_the_floor_assertions_stop_a_run_on_the_wrong_uv_or_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str, value: str, code: int
+) -> None:
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pytest.skip("the stand-in interpreter is free-threaded")
+    stand_in_uv(tmp_path / "bin", "9.9.9", sys.executable)
+    record = fake_uvx(tmp_path / "bin2", "mailferret, version 0.1.0")
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(tmp_path / "bin"), str(record.parent), os.environ["PATH"]])
+    )
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text("click==8.5.1\n", encoding="utf-8")
+    argv = ["--repo", str(REPO), "run", "--version", "0.1.0", "--constraints", str(constraints)]
+    assert launch_smoke.main([*argv, flag, value]) == code
+    assert record.exists() == (code == 0)
