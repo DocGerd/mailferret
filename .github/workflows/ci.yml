@@ -140,6 +140,71 @@ jobs:
           python -I scripts/launch_smoke.py run --constraints "$RUNNER_TEMP/launch/constraints.txt" \
             --wheel dist/mailferret-*.whl --expect-minor "${MATRIX_PYTHON#3.}" --expect-uv "$UV_FLOOR"
 
+  install-smoke:
+    # The built sdist and wheel, installed alone into a fresh venv, run from an empty directory and home.
+    name: install smoke (${{ matrix.os }}, ${{ matrix.dist }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        dist: [wheel, sdist]
+    env:
+      UV_PYTHON_DOWNLOADS: never
+      DIST: ${{ matrix.dist }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Build and install the dist into a fresh venv
+        run: |
+          set -eu
+          uv build
+          case "$DIST" in
+            wheel) pattern="dist/mailferret-*.whl" ;;
+            sdist) pattern="dist/mailferret-*.tar.gz" ;;
+          esac
+          set -- $pattern
+          [ "$#" -eq 1 ] && [ -f "$1" ]
+          if [ "$RUNNER_OS" = Windows ]; then bin=Scripts exe=.exe; else bin=bin exe=; fi
+          uv venv "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/$bin/python$exe" "$1"
+          echo "SMOKE_BIN=$RUNNER_TEMP/venv/$bin" >> "$GITHUB_ENV"
+          echo "SMOKE_EXE=$exe" >> "$GITHUB_ENV"
+      - name: Run the installed CLI from an empty directory and home
+        run: |
+          set -eu
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home" "$RUNNER_TEMP/run"
+          export HOME="$home" USERPROFILE="$home" APPDATA="$home/AppData/Roaming" LOCALAPPDATA="$home/AppData/Local"
+          export XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share"
+          export XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache"
+          unset MAILFERRET_CONFIG
+          cd "$RUNNER_TEMP/run"
+          "$SMOKE_BIN/python$SMOKE_EXE" -I -c 'import mailferret, pathlib, sys
+          where = pathlib.Path(mailferret.__file__).resolve()
+          print(where)
+          assert pathlib.Path(sys.argv[1]).resolve() in where.parents, where' "$RUNNER_TEMP/venv"
+          smoke() {
+            status=0
+            out="$("$SMOKE_BIN/mailferret$SMOKE_EXE" "$@" 2>&1)" || status=$?
+            printf '%s\n' "$out"
+            [ "$status" -eq 0 ] || { echo "mailferret $* exited $status" >&2; exit 1; }
+            if printf '%s' "$out" | grep -q Traceback; then echo "traceback from mailferret $*" >&2; exit 1; fi
+          }
+          smoke --version
+          smoke --help
+          smoke doctor
+          printf '%s' "$out" | grep -q "no account is configured"
+
   plugin-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
