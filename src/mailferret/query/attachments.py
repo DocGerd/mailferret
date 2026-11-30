@@ -36,11 +36,10 @@ from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import batch_size, fetch_batched
 from mailferret.query.folders import OpenFolder, open_message_folder
-from mailferret.query.message_text import Notes, render_part
+from mailferret.query.message_text import Notes
 
 STRUCTURE_ITEMS: Final = ["RFC822.SIZE", "BODYSTRUCTURE"]
 _NUMBER: Final = re.compile(r"[1-9][0-9]{0,5}")
-_HTML: Final = "text/html"
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,15 +168,6 @@ def _text(
     extractors: Mapping[str, Extractor],
 ) -> tuple[str | None, bool]:
     """Extracted text cut at ``cap`` characters, and whether anything was cut."""
-    if part.content_type == _HTML:
-        try:
-            rendered = render_part(
-                part, data, partial=False, max_chars=cap, limits=limits, notes=notes
-            )
-        except Exception:  # per-part fault isolation: hostile bytes can fail any codec
-            notes.add(Note("part_failed", part=part.section))
-            return None, False
-        return rendered.text, rendered.truncated
     decoded = extract_text(part, data, limits, extractors=extractors)
     notes.content(decoded.notes)
     if decoded.text is None:
@@ -243,4 +233,4 @@ def get_attachment_text(
 
 
 def _extractable(extractors: Mapping[str, Extractor]) -> frozenset[str]:
-    return frozenset({*extractors, _HTML})
+    return frozenset(extractors)

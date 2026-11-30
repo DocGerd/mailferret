@@ -4,6 +4,7 @@ and the read-only wire (T-05, T-06, T-08, T-09)."""
 from __future__ import annotations
 
 import base64
+import quopri
 import tracemalloc
 from collections.abc import Callable
 from typing import Any
@@ -284,6 +285,47 @@ def test_an_html_attachment_loses_its_hidden_content(text_of: TextRun) -> None:
     assert "hidden_content_removed" in kinds(got)
 
 
+def test_an_html_attachment_reports_every_kind_of_removed_content(text_of: TextRun) -> None:
+    page = (
+        b"<p>Shown</p><div style='display:none'>CANARY-HIDDEN</div>"
+        b"<script>CANARY-SCRIPT</script><!-- CANARY-C -->"
+    )
+    box = build(stored(mixed(leaf("text/html", len(page), "p.html", "7BIT")), {"2": page}))
+    got = text_of(box)
+    assert got.text == "Shown"
+    assert {"hidden_content_removed", "html_structure_removed", "html_comments_removed"} <= kinds(
+        got
+    )
+    assert "unsupported" not in kinds(got)
+
+
+def encode_qp(data: bytes) -> bytes:
+    return quopri.encodestring(data)
+
+
+@pytest.mark.parametrize(
+    ("encoding", "encode", "letter", "shown"),
+    [("BASE64", b64, "a", 45), ("QUOTED-PRINTABLE", encode_qp, "é", 10)],
+)
+def test_an_encoded_html_attachment_over_l02_is_cut_before_decoding(
+    text_of: TextRun, encoding: str, encode: Callable[[bytes], bytes], letter: str, shown: int
+) -> None:
+    encoded = encode(f"<p>{letter * 200}</p>".encode())
+    limits = Limits(max_part_bytes=64)
+    assert len(encoded) > limits.max_part_bytes
+    box = build(stored(mixed(leaf("text/html", len(encoded), "p.html", encoding)), {"2": encoded}))
+    got = text_of(box, limits=limits)
+    assert got.text == letter * shown and got.truncated
+    assert limits_of(got) == {"L-02"}
+
+
+def test_a_registry_without_html_does_not_download_an_html_attachment(text_of: TextRun) -> None:
+    box = build(stored(mixed(leaf("text/html", 8, "p.html", "7BIT")), {"2": b"<p>x</p>"}))
+    got = text_of(box, extractors={"application/pdf": DEFAULT_EXTRACTORS["application/pdf"]})
+    assert got.text is None and "unsupported" in kinds(got)
+    assert part_fetches(box) == []
+
+
 def test_text_is_cut_at_max_chars_and_l03(text_of: TextRun) -> None:
     body = b"word " * 100
     box = build(stored(mixed(leaf("text/plain", len(body), "n.txt", "7BIT")), {"2": body}))
@@ -292,6 +334,14 @@ def test_text_is_cut_at_max_chars_and_l03(text_of: TextRun) -> None:
     assert "L-03" in limits_of(got)
     big = text_of(box, max_chars=10**9, limits=Limits(max_body_chars=20))
     assert big.text is not None and len(big.text) == 20
+
+
+def test_an_html_attachment_is_cut_at_max_chars_and_l03(text_of: TextRun) -> None:
+    page = b"<p>" + b"word " * 100 + b"</p>"
+    box = build(stored(mixed(leaf("text/html", len(page), "p.html", "7BIT")), {"2": page}))
+    got = text_of(box, max_chars=50)
+    assert got.text is not None and len(got.text) == 50 and got.truncated
+    assert "L-03" in limits_of(got)
 
 
 def test_a_type_without_an_extractor_is_not_downloaded(text_of: TextRun) -> None:
@@ -413,12 +463,10 @@ def test_a_failing_extractor_costs_only_that_text(text_of: TextRun) -> None:
 def test_a_failing_html_render_costs_only_that_text(
     text_of: TextRun, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import mailferret.query.attachments as module
-
     def explode(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("hostile bytes")
 
-    monkeypatch.setattr(module, "render_part", explode)
+    monkeypatch.setattr("mailferret.content.extractors.html_to_text", explode)
     box = build(stored(mixed(leaf("text/html", 10, "p.html", "7BIT")), {"2": b"<p>x</p>"}))
     got = text_of(box)
     assert got.text is None and "part_failed" in kinds(got)

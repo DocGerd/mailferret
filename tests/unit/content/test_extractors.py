@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import quopri
 import unicodedata
 from collections.abc import Callable
 
@@ -176,15 +178,31 @@ def test_html_attachment_over_the_part_limit_is_cut_and_noted() -> None:
     result = extract_text(html_part(), b"<p>" + b"a" * 200 + b"</p>", limits)
     assert result.truncated
     assert Note("limit_exceeded", "L-02", "2") in result.notes
-    assert len(result.text or "") <= 64
+    assert result.text == "a" * 61
 
 
 def test_html_attachment_over_the_char_limit_is_cut_and_noted() -> None:
     limits = Limits(max_body_chars=50)
     result = extract_text(html_part(), b"<p>" + b"a" * 400 + b"</p>", limits)
     assert result.truncated
-    assert len(result.text or "") <= 50
+    assert result.text == "a" * 50
     assert Note("limit_exceeded", "L-03", "2") in result.notes
+
+
+@pytest.mark.parametrize(
+    ("encoding", "encode", "letter", "shown"),
+    [("base64", base64.encodebytes, "a", 45), ("quoted-printable", quopri.encodestring, "é", 10)],
+)
+def test_html_attachment_over_the_part_limit_is_cut_before_decoding(
+    encoding: str, encode: Callable[[bytes], bytes], letter: str, shown: int
+) -> None:
+    limits = Limits(max_part_bytes=64)
+    encoded = encode(f"<p>{letter * 200}</p>".encode())
+    assert len(encoded) > limits.max_part_bytes
+    result = extract_text(html_part(encoding), encoded, limits)
+    assert result.text == letter * shown
+    assert result.truncated
+    assert Note("limit_exceeded", "L-02", "2") in result.notes
 
 
 def test_html_attachment_over_the_attachment_limit_is_refused() -> None:
@@ -277,7 +295,9 @@ def test_the_corpus_has_html_parts() -> None:
 def test_html_attachment_matches_the_converter_on_hostile_markup() -> None:
     data = corpus_hostile_html()
     direct = html_to_text(data, "utf-8")
-    assert extract_text(html_part(), data).text == direct.text
+    result = extract_text(html_part(), data)
+    assert result.text == direct.text
+    assert result.text is not None and CANARY not in result.text
 
 
 def corpus_hostile_html() -> bytes:
