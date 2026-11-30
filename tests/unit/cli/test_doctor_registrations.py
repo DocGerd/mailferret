@@ -146,14 +146,15 @@ def test_a_manual_entry_beside_the_plugin_is_reported_as_a_duplicate(env: Env, r
     assert "claude mcp remove mailferret -s user" in result.output
 
 
-def test_an_entry_with_the_plugins_command_is_reported_as_suppressing_it(
+def test_an_entry_in_the_plugins_form_is_reported_as_a_duplicate_without_a_guess(
     env: Env, root: Path
 ) -> None:
     _user_file(root, _entry("uvx", "/p/constraints.txt"))
     _plugin_record(root)
     result = run(env, root)
-    assert "suppresses the plugin server" in result.output
-    assert "mcp__mailferret__*" in result.output
+    assert "duplicates the installed plugin" in result.output
+    assert "if its command and args are exactly the plugin's" in result.output
+    assert "suppresses the plugin server and" in result.output
 
 
 def test_an_entry_never_shows_its_env_values(env: Env, root: Path) -> None:
@@ -337,3 +338,10 @@ def test_a_windows_launcher_is_not_checked_from_another_platform(env: Env, root:
     result = run(env, root, "--desktop-config", str(path))
     assert result.exit_code == 0
     assert "is a Windows path; not checked from here" in result.output
+
+
+@posix_only
+def test_a_fifo_as_a_registration_file_is_not_opened_for_reading(env: Env, root: Path) -> None:
+    os.mkfifo(root / "project" / ".mcp.json")
+    result = run(env, root)
+    assert "is not a regular file" in result.output
