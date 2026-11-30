@@ -476,3 +476,15 @@ def test_attachment_items_keep_their_section_and_a_blank_required_type() -> None
     assert five.filename is None and five.content_id is None
     assert five.content_type.text == "" and five.content_type.truncated
     assert data.attachments[0].content_type.text == "application/pdf"
+
+
+def test_result_notes_survive_the_drop_stage() -> None:
+    listing = _folders(40)
+    listing.notes.append(ResultNote(kind="sort_unavailable"))
+    listing.notes.append(ResultNote(kind="unreadable", uid=9))
+    result = build_result(listing, Limits(max_response_bytes=20_000), nonce=NONCE)
+    data = FolderListing.model_validate(structured_of(result))
+    assert len(data.folders) < 40
+    kept = [(n.kind, n.uid) for n in data.notes]
+    assert ("sort_unavailable", None) in kept and ("unreadable", 9) in kept
+    assert ("limit_exceeded", None) in kept
