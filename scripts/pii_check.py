@@ -22,6 +22,7 @@ Exit: 0 clean, 1 findings, 2 usage, 3 scan error. Callers block on any non-zero.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import subprocess
@@ -86,6 +87,41 @@ HOME_POSIX = re.compile(r"(?:^|[^\w.-])(?:/var)?/(?:home|Users)/" + _NAME)
 HOME_WSL = re.compile(r"(?i)/mnt/[a-z]/Users/" + _NAME)
 HOME_WIN = re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + _NAME)
 
+# Narrow exception for the brand files: a recognised token is blanked in the listed files only.
+# A kind is a candidate regex plus the sha256 of the normalised candidate; the digests are for exactness, not secrecy.
+TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
+    "brand": (
+        re.compile(r"(?i)\b[^\W\d_]*soft\b"),
+        frozenset({"5f7302e94f085af82b415a6c923a9f7b0552af5d08d85f269a9ed9e8f18b2fd2"}),
+    ),
+    "copyright": (
+        re.compile(r"\u00a9\s*\d{4}\s+[^\W\d_]+\s+[^\W\d_]+"),
+        frozenset({"d512ec0b3517ba468d39a10e60be103dac48a52fdcbb6839e7d645958034982f"}),
+    ),
+}
+# Exact repo-relative POSIX path -> (kinds allowed, substring the line must contain or None).
+PATH_RULES: dict[str, tuple[frozenset[str], str | None]] = {
+    "docs/brand/banner.svg": (frozenset({"brand"}), None),
+    "docs/brand/social-card.svg": (frozenset({"brand"}), None),
+    "README.md": (frozenset({"brand"}), "docs/brand/banner.svg"),
+    "docs/brand/identity-rationale.md": (frozenset({"brand", "copyright"}), None),
+}
+
+
+def digest(candidate: str) -> str:
+    return hashlib.sha256(" ".join(candidate.lower().split()).encode()).hexdigest()
+
+
+def excuse(path: str | None, line: str) -> str:
+    """Blank the allowed tokens of `line` when `path` is exactly a listed file; anything else is unchanged."""
+    rule = PATH_RULES.get(path) if path is not None else None
+    if rule is None or (rule[1] is not None and rule[1] not in line):
+        return line
+    for kind in rule[0]:
+        pattern, digests = TOKEN_KINDS[kind]
+        line = pattern.sub(lambda m: " " if digest(m.group()) in digests else m.group(), line)
+    return line
+
 
 def _email_ok(match: re.Match[str]) -> bool:
     address, domain = match.group(0).lower(), match.group(1).lower()
@@ -102,10 +138,10 @@ def identity_ok(address: str) -> bool:
     return address == "noreply@github.com" or domain == "users.noreply.github.com" or domain in IDENTITY_DOMAINS
 
 
-def scan_line(line: str, local: list[str], code: bool = False) -> Iterator[str]:
+def scan_line(line: str, local: list[str], code: bool = False, path: str | None = None) -> Iterator[str]:
     if IGNORE_MARK in line:
         return
-    line = line.replace("\0", "")
+    line = excuse(path, line.replace("\0", ""))
     for category, pattern in PATTERNS:
         if pattern.search(line):
             yield category
@@ -193,14 +229,16 @@ class Report:
         for category in dict.fromkeys(scan_line(path, self.local)):
             self.add(prefix + self.label(path), 0, category)
 
-    def text(self, where: str, lines: Iterable[tuple[int, str]], code: bool = False) -> None:
+    def text(
+        self, where: str, lines: Iterable[tuple[int, str]], code: bool = False, allow_path: str | None = None
+    ) -> None:
         for no, line in lines:
-            for category in dict.fromkeys(scan_line(line, self.local, code)):
+            for category in dict.fromkeys(scan_line(line, self.local, code, allow_path)):
                 self.add(where, no, category)
 
     def file(self, path: str, data: bytes) -> None:
         self.path(path)
-        self.text(self.label(path), extract_lines(data), is_code(path))
+        self.text(self.label(path), extract_lines(data), is_code(path), path)
 
 
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -250,9 +288,9 @@ def scan_patch(report: Report, path: str, patch: bytes, prefix: str = "") -> Non
     where, code = prefix + report.label(path), is_code(path)
     if b"\0" in b"".join(r for _, r in rows):
         # UTF-16 or binary: newline splitting is meaningless, scan the added bytes as one blob.
-        report.text(where, extract_lines(b"\n".join(r for _, r in rows)), code)
+        report.text(where, extract_lines(b"\n".join(r for _, r in rows)), code, path)
     else:
-        report.text(where, ((no, r.decode("utf-8", "replace")) for no, r in rows), code)
+        report.text(where, ((no, r.decode("utf-8", "replace")) for no, r in rows), code, path)
 
 
 def scan_changes(report: Report, *extra: str) -> None:
