@@ -6,7 +6,7 @@ None of these subclasses ``imaplib.IMAP4.error``: imaplib re-wraps those with se
 from __future__ import annotations
 
 import re
-from typing import Final, Literal
+from typing import Final, Literal, Self
 
 _LIMIT_ID: Final = re.compile(r"L-[0-9]{2}")
 
@@ -98,6 +98,13 @@ class SessionError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+    def scrubbed(self) -> Self:
+        """A copy without traceback, cause or context, whose frames could hold a secret."""
+        clone = type(self).__new__(type(self))
+        clone.args = self.args
+        clone.__dict__.update(self.__dict__)
+        return clone
 
 
 class ReadOnlyViolation(SessionError):
