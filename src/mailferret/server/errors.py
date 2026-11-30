@@ -53,6 +53,12 @@ NO_ACCOUNTS: Final = not_configured(
 BAD_CONFIG: Final = not_configured("The config is invalid; run `mailferret doctor` in a terminal.")
 
 
+def auth_failed(core: str) -> str:
+    """An ``auth_failed`` text: commands it names run in a terminal, and no secret is pasted."""
+    where = " Run commands in a terminal, never in the chat." if "`mailferret" in core else ""
+    return f"{core}.{where} {_NEVER_PASTE}"
+
+
 def no_secret(account: str) -> str:
     return not_configured(
         f"Account {account} has no stored secret. "
@@ -92,7 +98,9 @@ def failure_from(exc: BaseException, account: str | None = None) -> ToolFailure:
     if isinstance(exc, CredentialError):
         return ToolFailure("server_error", exc.message)
     if isinstance(exc, AuthError):
-        return ToolFailure("auth_failed" if exc.code == "auth_failed" else "server_error", str(exc))
+        if exc.code != "auth_failed":
+            return ToolFailure("server_error", str(exc))
+        return ToolFailure("auth_failed", auth_failed(str(exc)))
     if isinstance(exc, ConnectError | SessionError):
         return ToolFailure(_session_code(exc.code), str(exc))
     if isinstance(exc, ResponseTooLargeError):
@@ -111,6 +119,7 @@ def _session_code(code: str) -> ErrorCode:
 
 
 def error_result(failure: ToolFailure, account: str | None = None) -> CallToolResult:
+    """``account`` is a configured id the server resolved, never the caller's text (T-14)."""
     fields: dict[str, int | float | bool | str] = {}
     if account is not None:
         fields["account"] = account
@@ -118,7 +127,8 @@ def error_result(failure: ToolFailure, account: str | None = None) -> CallToolRe
         event(_LOG, logging.INFO, f"tool_{failure.code}", **fields)
     except (ValueError, TypeError):
         _LOG.info("tool_error")
+    named = f" (account: {account})" if account is not None else ""
     return CallToolResult(
-        content=[TextContent(type="text", text=f"[{failure.code}] {failure.text}")],
+        content=[TextContent(type="text", text=f"[{failure.code}] {failure.text}{named}")],
         is_error=True,
     )

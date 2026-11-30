@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from datetime import date
 from typing import Annotated, Any, Final, TypeVar
@@ -15,6 +16,7 @@ from pydantic import Field, ValidationError
 from mailferret import __version__
 from mailferret.imap import ReadOnlySession
 from mailferret.limits import CEILINGS
+from mailferret.logging import RedactionFilter
 from mailferret.query import (
     Deadline,
     SearchFilters,
@@ -73,7 +75,8 @@ INSTRUCTIONS: Final = (
     "`search`, `get_thread` and `get_message` return; it works only for its own account. "
     "Results can be cut by a limit: check `truncated`, `notes` and `next_cursor` before "
     "concluding that nothing matched.\n"
-    "If a tool answers `not_configured`, tell the user to run the terminal command it names. "
+    "If a tool answers `not_configured` or `auth_failed`, tell the user to run the terminal "
+    "command it names. "
     "Never ask for, accept or repeat a password in the chat."
 )
 
@@ -129,17 +132,35 @@ def _ref_for(account: AccountRuntime, text: str) -> MessageRef:
 
 
 class _Server(MCPServer):
-    """Answers arguments the SDK rejects with a typed error naming fields, never their values."""
+    """Answers a caller's mistakes with a typed error that never echoes what the caller sent.
+
+    The SDK's own answer and INFO log line for an unknown tool or a rejected argument carry the
+    tool name and the argument values.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        root = logging.getLogger()
+        before = list(root.handlers)
+        super().__init__(*args, **kwargs)
+        for handler in root.handlers:
+            if handler not in before:
+                handler.addFilter(RedactionFilter())
+        root.setLevel(max(root.level, logging.WARNING))
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         failure: ToolFailure
+        if name not in TOOL_NAMES:
+            failure = ToolFailure(
+                "invalid_input", "unknown tool; available: " + ", ".join(TOOL_NAMES)
+            )
+            return error_result(failure)
         try:
             return await super().call_tool(name, arguments, context)
         except ToolError as exc:
             cause = exc.__cause__
             if not isinstance(cause, ValidationError):
                 raise
-            fields = sorted({".".join(str(part) for part in e["loc"]) for e in cause.errors()})
+            fields = sorted({str(e["loc"][0]) for e in cause.errors() if e["loc"]})
             failure = ToolFailure("invalid_input", "invalid arguments: " + ", ".join(fields))
         return error_result(failure)
 
