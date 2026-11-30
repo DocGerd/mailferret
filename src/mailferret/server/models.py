@@ -9,13 +9,15 @@ from mailferret.query.errors import NoteKind
 
 
 class ResultNote(BaseModel):
-    """A fact about the result; ``limit`` is an L-table ID, ``part`` an IMAP section."""
+    """A fact about the result; ``limit`` is an L-table ID, ``part`` an IMAP section, ``uid`` the
+    message it is about."""
 
     model_config = ConfigDict(extra="forbid")
 
     kind: NoteKind
     limit: str | None = None
     part: str | None = None
+    uid: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @classmethod
     def from_note(cls, note: Note) -> ResultNote:

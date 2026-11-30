@@ -89,4 +89,14 @@ def test_mail_text_fields_are_untrusted_models() -> None:
 
 
 def test_result_notes_hold_only_fixed_kinds_and_ids() -> None:
-    assert set(ResultNote.model_fields) == {"kind", "limit", "part"}
+    assert set(ResultNote.model_fields) == {"kind", "limit", "part", "uid"}
+
+
+def test_a_note_about_a_message_keeps_its_uid_and_a_plain_note_has_none() -> None:
+    from mailferret.query import Note
+
+    kept = outputs.notes([Note("format_stripped", uid=4), Note("sort_unavailable")])
+    assert [n.model_dump(mode="json") for n in kept] == [
+        {"kind": "format_stripped", "limit": None, "part": None, "uid": 4},
+        {"kind": "sort_unavailable", "limit": None, "part": None},
+    ]
