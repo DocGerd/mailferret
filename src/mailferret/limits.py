@@ -37,6 +37,9 @@ REGISTER_ERROR_CHARS: Final = 300
 # Not a [limits] key.
 MAX_CURSOR_CHARS: Final = 256
 
+# Multiple of L-01 up to which a MIME walk scans a message's bytes. Not a [limits] key.
+SCAN_FACTOR: Final = 4
+
 # The most a scan stops short of the L-13 deadline, in seconds. Not a [limits] key.
 DEADLINE_MARGIN_MAX_SECONDS: Final = 5.0
 
