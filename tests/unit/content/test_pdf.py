@@ -231,6 +231,41 @@ def test_text_is_capped_at_the_char_limit() -> None:
     assert ("limit_exceeded", "L-03") in kinds(result)
 
 
+def worker_result(data: bytes, **changes: int) -> dict[str, typing.Any]:
+    """The worker's JSON as ``extract`` returns it, before the host recaps anything."""
+    body = json.loads(pdf_worker.extract(data, worker_limits(**changes)))
+    assert isinstance(body, dict)
+    return body
+
+
+def test_the_worker_caps_its_own_text_at_the_char_limit() -> None:
+    body = worker_result(generators.plain_pdf(text="x" * 200), chars=50)
+    assert body["text"] == "x" * 50
+    assert body["truncated"] is True
+    assert ["limit_exceeded", "L-03"] in body["notes"]
+    within = worker_result(generators.plain_pdf(text="x" * 50), chars=50)
+    assert within["text"] == "x" * 50
+    assert within["truncated"] is False
+    assert ["limit_exceeded", "L-03"] not in within["notes"]
+
+
+def test_the_worker_stops_reading_pages_once_the_char_limit_is_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[int] = []
+
+    def pages(*_args: object) -> typing.Iterator[str]:
+        for index in range(100):
+            read.append(index)
+            yield "x" * 30
+
+    monkeypatch.setattr(pdf_worker, "_pages", pages)
+    body = worker_result(generators.plain_pdf(), chars=50)
+    assert read == [0, 1]
+    assert body["text"] == "\n\n".join(["x" * 30, "x" * 30])[:50]
+    assert body["truncated"] is True
+
+
 def test_malformed_and_truncated_inputs_cost_a_note_only() -> None:
     for data in (b"", b"not a pdf", generators.truncated_pdf(), b"%PDF-1.4\n" + b"\0" * 1000):
         result = extract_pdf(data)
