@@ -15,6 +15,7 @@ from click.testing import Result
 from mailferret.cli import main
 from mailferret.cli.context import Deps
 from mailferret.cli.doctor_report import Report
+from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
 from tests.unit.cli.conftest import Env
 from tests.unit.cli.test_doctor import DoctorEnv, _no_process, snapshot
 from tests.unit.registration.support import posix_only, script, services
@@ -360,3 +361,32 @@ def test_a_fifo_in_place_of_the_launcher_script_is_not_read(root: Path) -> None:
     finally:
         os.close(writer)
     assert [level for level, _ in report.entries] == ["warn"]
+
+
+def _padded(head: bytes, size: int, tail: bytes = b"") -> bytes:
+    return head + b" " * (size - len(head) - len(tail)) + tail
+
+
+@pytest.mark.parametrize("size", [DOCTOR_FILE_MAX_BYTES, DOCTOR_FILE_MAX_BYTES + 1])
+def test_l42_a_registration_file_is_read_up_to_the_cap_and_refused_past_it(
+    env: Env, root: Path, size: int
+) -> None:
+    head = json.dumps({"mcpServers": {"mailferret": {"command": "uvx", "args": []}}}).encode()
+    (root / "project" / ".mcp.json").write_bytes(_padded(head, size))
+    result = run(env, root)
+    too_large = "is too large to read" in result.output
+    assert too_large == (size > DOCTOR_FILE_MAX_BYTES)
+    assert ("launcher uvx is not an absolute path" in result.output) == (not too_large)
+
+
+@posix_only
+@pytest.mark.parametrize("size", [DOCTOR_SCRIPT_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES + 1])
+def test_l43_a_launcher_script_is_read_up_to_the_cap_and_refused_past_it(
+    root: Path, size: int
+) -> None:
+    script_path = root / "script.sh"
+    script_path.write_bytes(_padded(b"#!/bin/sh\nexec /bin/sh", size, b"\n"))
+    report = Report()
+    registrations._check_script_body(services(root), report, "entry", script_path)
+    levels = [level for level, _ in report.entries]
+    assert levels == (["warn"] if size > DOCTOR_SCRIPT_MAX_BYTES else ["ok"])
