@@ -14,13 +14,21 @@ import pytest
 from mailferret.registration import RegistrationError
 from mailferret.registration.desktop import (
     LAUNCHER_NAME,
-    NoSpaceFreePathError,
+    UnsafeArgumentError,
     launcher_text,
     register_claude_desktop,
+    write_launcher,
 )
 from mailferret.registration.launch import Launch, select_launch
 from mailferret.registration.runtime import Services
-from tests.unit.registration.support import VERSION, posix_only, script, services, tools_of
+from tests.unit.registration.support import (
+    VERSION,
+    posix_only,
+    script,
+    services,
+    tools_of,
+    unprivileged,
+)
 
 WSL_EXE = "C:\\Windows\\System32\\wsl.exe"
 ENV = {"WSL_DISTRO_NAME": "Distro"}
@@ -38,9 +46,8 @@ def _wsl(root: Path, data: str = "data", uvx: str = "bin/uvx", **extra: Any) -> 
     return services(
         root,
         data_dir=root / data,
-        env=ENV,
         which=tools_of(uvx=root / uvx, wslpath=wslpath),
-        **extra,
+        **{"env": ENV, **extra},
     )
 
 
@@ -127,12 +134,12 @@ def test_exec_line_survives_a_space_and_shell_metacharacters(tmp_path: Path) -> 
 
 @posix_only
 def test_odd_uvx_and_data_paths_are_quoted_in_the_written_script(tmp_path: Path) -> None:
-    s = _wsl(tmp_path, data="d$(x);y", uvx="bin dir;x/uvx")
+    s = _wsl(tmp_path, uvx="bin dir;$(x)/uvx")
     register_claude_desktop(s)
-    text = (tmp_path / "d$(x);y" / LAUNCHER_NAME).read_text("utf-8")
+    text = (tmp_path / "data" / LAUNCHER_NAME).read_text("utf-8")
     argv = shlex.split(text.splitlines()[1])
-    assert argv[1] == str(tmp_path / "bin dir;x" / "uvx")
-    assert argv[6] == str(tmp_path / "d$(x);y" / f"constraints-{VERSION}.txt")
+    assert argv[1] == str(tmp_path / "bin dir;$(x)" / "uvx")
+    assert argv[6] == str(tmp_path / "data" / f"constraints-{VERSION}.txt")
 
 
 @posix_only
@@ -195,14 +202,73 @@ def test_script_argv_is_the_documented_launch_in_every_entry(tmp_path: Path) -> 
 def test_data_dir_with_whitespace_fails_closed_and_print_still_works(tmp_path: Path) -> None:
     s = _wsl(tmp_path, data="da ta")
     before = _config(tmp_path).read_text("utf-8")
-    with pytest.raises(NoSpaceFreePathError, match="XDG_DATA_HOME"):
+    with pytest.raises(UnsafeArgumentError, match="XDG_DATA_HOME"):
         register_claude_desktop(s)
     assert not (tmp_path / "da ta").exists()
     assert _config(tmp_path).read_text("utf-8") == before
     out = "\n".join(register_claude_desktop(s, print_only=True))
     assert "--exec" in out
-    assert "whitespace" in out
+    assert "A real run refuses" in out
+    assert "launcher path" in out
     assert not (tmp_path / "da ta").exists()
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "name",
+    ["d'q", 'd"q', "d\\q", "dä", "d\tq", "d$q", "d;q", "d\nq"],
+    ids=["squote", "dquote", "backslash", "non-ascii", "tab", "dollar", "semicolon", "newline"],
+)
+def test_a_data_dir_outside_the_allowlist_is_refused(tmp_path: Path, name: str) -> None:
+    s = _wsl(tmp_path, data=name)
+    before = _config(tmp_path).read_text("utf-8")
+    with pytest.raises(UnsafeArgumentError, match="XDG_DATA_HOME"):
+        register_claude_desktop(s)
+    assert not (tmp_path / name).exists()
+    assert _config(tmp_path).read_text("utf-8") == before
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("overrides", "role"),
+    [
+        ({"env": {"WSL_DISTRO_NAME": "Dis'tro"}}, "distribution name"),
+        ({"env": {"WSL_DISTRO_NAME": "Dis tro"}}, "distribution name"),
+        ({"user": lambda: "a user"}, "user name"),
+        ({"user": lambda: 'a"b'}, "user name"),
+    ],
+    ids=["distro-quote", "distro-space", "user-space", "user-quote"],
+)
+def test_a_distro_or_user_outside_the_allowlist_is_refused(
+    tmp_path: Path, overrides: dict[str, Any], role: str
+) -> None:
+    s = _wsl(tmp_path, **overrides)
+    before = _config(tmp_path).read_text("utf-8")
+    with pytest.raises(UnsafeArgumentError, match=role) as caught:
+        register_claude_desktop(s)
+    assert "XDG_DATA_HOME" not in str(caught.value)
+    assert not (tmp_path / "data").exists()
+    assert _config(tmp_path).read_text("utf-8") == before
+    out = "\n".join(register_claude_desktop(s, print_only=True))
+    assert f"the {role}" in out
+    assert not (tmp_path / "data").exists()
+
+
+@posix_only
+def test_allowlisted_values_pass(tmp_path: Path) -> None:
+    s = _wsl(
+        tmp_path,
+        data="d.a_t/a+b@c-1",
+        env={"WSL_DISTRO_NAME": "Ubuntu-22.04"},
+        user=lambda: "first.last_1",
+    )
+    register_claude_desktop(s)
+    assert _server(tmp_path)["mailferret"]["args"][:4] == [
+        "-d",
+        "Ubuntu-22.04",
+        "-u",
+        "first.last_1",
+    ]
 
 
 @posix_only
@@ -321,3 +387,41 @@ def test_uvx_in_the_home_bin_is_used_when_run_from_home(tmp_path: Path) -> None:
     register_claude_desktop(s, desktop_config=target)
     entry = json.loads(target.read_text("utf-8"))["mcpServers"]["mailferret"]
     assert entry["command"] == str(uvx)
+
+
+@posix_only
+def test_launcher_path_that_is_a_directory_is_a_registration_error(tmp_path: Path) -> None:
+    target = tmp_path / "data" / LAUNCHER_NAME
+    target.mkdir(parents=True)
+    target.parent.chmod(0o700)
+    with pytest.raises(RegistrationError):
+        write_launcher(target, "#!/bin/sh\n")
+    assert target.is_dir()
+
+
+@unprivileged
+def test_an_unreadable_launcher_is_a_registration_error(tmp_path: Path) -> None:
+    target = tmp_path / "data" / LAUNCHER_NAME
+    target.parent.mkdir()
+    target.parent.chmod(0o700)
+    target.write_text("old", encoding="utf-8")
+    target.chmod(0)
+    with pytest.raises(RegistrationError, match="cannot read"):
+        write_launcher(target, "#!/bin/sh\n")
+    target.chmod(0o600)
+    assert target.read_text("utf-8") == "old"
+    assert not list(target.parent.glob("*.bak"))
+
+
+@posix_only
+def test_a_symlinked_launcher_is_refused_and_its_target_unchanged(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o700)
+    real = tmp_path / "real.sh"
+    real.write_text("keep", encoding="utf-8")
+    (data / LAUNCHER_NAME).symlink_to(real)
+    with pytest.raises(RegistrationError, match="symlink"):
+        write_launcher(data / LAUNCHER_NAME, "#!/bin/sh\n")
+    assert real.read_text("utf-8") == "keep"
+    assert (data / LAUNCHER_NAME).is_symlink()
