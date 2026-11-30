@@ -99,8 +99,10 @@ class AccountSession:
                 timer.cancel()
                 self._end()
         finally:
-            self._arm_idle()
-            self._call.release()
+            try:
+                self._arm_idle()
+            finally:
+                self._call.release()
 
     def expire(self, token: int | None = None) -> None:
         """The `L-13` deadline: mark first, then shut down the session or the connect."""
@@ -134,17 +136,21 @@ class AccountSession:
             timer.cancel()
 
     def _arm_idle(self) -> None:
-        """Called with the call lock held, after every call."""
-        with self._state:
-            if self._session is None:
-                return
-            self._idle_since = self._clock()
-            self._idle_token += 1
-            timer = self._timer_factory(
-                self._limits.idle_timeout_seconds, functools.partial(self._idle, self._idle_token)
-            )
-            self._idle_timer = timer
-        timer.start()
+        """Called with the call lock held, after every call; a failure leaves the clock check."""
+        try:
+            with self._state:
+                if self._session is None:
+                    return
+                self._idle_since = self._clock()
+                self._idle_token += 1
+                timer = self._timer_factory(
+                    self._limits.idle_timeout_seconds,
+                    functools.partial(self._idle, self._idle_token),
+                )
+                self._idle_timer = timer
+            timer.start()
+        except Exception:
+            event(_LOG, logging.WARNING, "idle_timer_failed")
 
     def _idle(self, token: int) -> None:
         """The idle timer: a call in progress or since arming makes it a no-op."""
@@ -182,19 +188,21 @@ class AccountSession:
             session.close()
             event(_LOG, logging.INFO, "idle_closed")
             return
-        bound = self._timer_factory(
-            min(self._limits.imap_read_seconds, self._limits.tool_deadline_seconds),
-            session.expire,
-        )
-        bound.start()
+        bound: IdleTimer | None = None
         try:
+            bound = self._timer_factory(
+                min(self._limits.imap_read_seconds, self._limits.tool_deadline_seconds),
+                session.expire,
+            )
+            bound.start()
             session.logout()
         except Exception:
             event(_LOG, logging.WARNING, "idle_logout_failed")
         else:
             event(_LOG, logging.INFO, "idle_closed")
         finally:
-            bound.cancel()
+            if bound is not None:
+                bound.cancel()
             with self._state:
                 self._closing = None
             session.close()
