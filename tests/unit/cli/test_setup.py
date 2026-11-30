@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -231,6 +232,7 @@ def test_r5_a_removed_or_reshaped_hook_or_maxline_makes_setup_refuse_to_connect(
     break_hook(monkeypatch)
     result = env.run(*_manual(server, "--stdin"), input=PASSWORD + "\n")
     assert result.exit_code != 0
+    assert "hooks are unavailable" in result.output
     assert server.connections == 0
     assert not {"LOGIN", "AUTHENTICATE"} & set(_verbs(server))
     assert PASSWORD not in result.output
@@ -280,7 +282,8 @@ def test_a_command_backend_is_saved_with_absolute_argv_and_the_pass_recipe_env(
     command = table["credential_command"]
     assert command["get"] == [pass_path, "show", "mailferret/work"]
     assert command["set"][0] == pass_path
-    assert command["env"] == {"PASSWORD_STORE_GPG_OPTS": "--pinentry-mode=error"}
+    if sys.platform != "win32":
+        assert command["env"] == {"PASSWORD_STORE_GPG_OPTS": "--pinentry-mode=error"}
     assert PASSWORD not in env.config.read_text(encoding="utf-8")
 
 
@@ -301,6 +304,7 @@ def test_stdin_with_a_get_only_command_is_refused_off_a_tty(
     get = _tool(tmp_path, "get-tool")
     result = env.run(*_command_args(server, get, ""), input=PASSWORD + "\n")
     assert result.exit_code != 0
+    assert "stdin is not a terminal" in result.output
     assert server.connections == 0
     assert not check_binding(env.data_dir, KEY)
     _unwritten(env)
@@ -330,6 +334,7 @@ def test_a_declined_or_empty_bind_confirmation_changes_nothing(
     env.backend.set(KEY, Secret(PASSWORD))
     result = env.run(*_get_only(server, tmp_path), input=answer)
     assert result.exit_code != 0
+    assert "nothing changed" in result.output
     assert not check_binding(env.data_dir, KEY)
     assert server.connections == 0
     assert tomllib.loads(env.config.read_text(encoding="utf-8")).get("accounts", {}) == {}
@@ -350,6 +355,7 @@ def test_a_get_only_bind_is_refused_under_the_agent_variables(
     env.backend.set(KEY, Secret(PASSWORD))
     result = env.run(*_get_only(server, tmp_path), input="y\n")
     assert result.exit_code != 0
+    assert "refused inside Claude Code" in result.output
     assert not check_binding(env.data_dir, KEY)
     assert server.connections == 0
     assert tomllib.loads(env.config.read_text(encoding="utf-8")).get("accounts", {}) == {}
@@ -373,3 +379,28 @@ def test_a_failed_config_write_removes_the_binding_and_connects_nowhere(
     assert "cannot write the config" in result.output
     assert not check_binding(env.data_dir, KEY)
     assert server.connections == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (r"C:\Users\me\bin\get-tool.exe show x", [r"C:\Users\me\bin\get-tool.exe", "show", "x"]),
+        (
+            r'"C:\Program Files\Pass\pass.exe" show x',
+            [r"C:\Program Files\Pass\pass.exe", "show", "x"],
+        ),
+        ("'C:\\a b\\t.exe' -x", ["C:\\a b\\t.exe", "-x"]),
+    ],
+)
+def test_windows_splitting_keeps_backslash_paths(text: str, expected: list[str]) -> None:
+    assert setup_cli.split_command(text, posix=False) == expected
+
+
+@pytest.mark.parametrize("text", ['"C:\\a\\t.exe show', 'C:\\a\\t"x.exe show', "a 'b"])
+def test_windows_splitting_fails_closed_on_ambiguous_quotes(text: str) -> None:
+    with pytest.raises(ValueError, match=".*"):
+        setup_cli.split_command(text, posix=False)
+
+
+def test_posix_splitting_still_unquotes() -> None:
+    assert setup_cli.split_command("'/a b/t' -x", posix=True) == ["/a b/t", "-x"]
