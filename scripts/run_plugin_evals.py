@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -294,14 +295,26 @@ def read_procs(root: Path = Path("/proc")) -> tuple[list[Proc], set[int]]:
         sockets_unreadable = False
         if state not in ("Z", "X"):
             try:
-                for fd in (entry / "fd").iterdir():
-                    m = re.fullmatch(r"socket:\[(\d+)\]", os.readlink(fd))
-                    if m:
-                        sockets.add(int(m[1]))
+                fds = list((entry / "fd").iterdir())
             except VANISHED:
-                continue
+                if not entry.exists():
+                    continue
+                sockets_unreadable = True
+                fds = []
             except OSError:
                 sockets_unreadable = True
+                fds = []
+            for fd in fds:
+                try:
+                    target = os.readlink(fd)
+                except VANISHED:
+                    continue
+                except OSError:
+                    sockets_unreadable = True
+                    continue
+                m = re.fullmatch(r"socket:\[(\d+)\]", target)
+                if m:
+                    sockets.add(int(m[1]))
         procs.append(Proc(pid, ppid, argv, frozenset(sockets), sid, sockets_unreadable))
     return procs, unreadable
 
@@ -465,7 +478,12 @@ def eval_errors(result: object, expected: Mapping[str, Expected]) -> list[str]:
     for p in plugins:
         if p.get("problem") in PLUGIN_PROBLEMS:
             errors.append(f"plugin problem {p['problem']}")
-    by_name = {c.get("name"): c for c in result.get("cases") or [] if isinstance(c, dict)}
+    entries = [c for c in result.get("cases") or [] if isinstance(c, dict)]
+    counts = Counter(c.get("name") for c in entries)
+    by_name = {c.get("name"): c for c in entries if counts[c.get("name")] == 1}
+    for name, count in counts.items():
+        if count > 1:
+            errors.append(f"{name}: case appears {count} times in the result")
     for name in sorted(set(by_name) - set(expected), key=str):
         errors.append(f"{name}: unexpected case")
     mocked = set(mock_tools())

@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -1011,3 +1012,58 @@ def test_main_refuses_to_run_off_posix(
     monkeypatch.setattr(run, "is_posix", lambda: False)
     assert run.main(["tools", "--real-home"]) == 2
     assert "POSIX only" in capsys.readouterr().err
+
+
+def test_a_duplicated_case_name_is_an_error_even_when_the_last_entry_passes() -> None:
+    doc = good_result()
+    failing = json.loads(json.dumps(doc["cases"][0]))
+    failing["arms"]["with"][0]["graders"][0]["passed"] = False
+    doc["cases"].insert(0, failing)
+    assert any("2 times" in e for e in run.eval_errors(doc, expect()))
+    doc["cases"].pop(0)
+    assert run.eval_errors(doc, expect()) == []
+
+
+def test_an_fd_closed_between_listing_and_reading_costs_only_that_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = tmp_path / "30"
+    (pid / "fd").mkdir(parents=True)
+    for name in ("3", "4", "5"):
+        (pid / "fd" / name).write_text("", encoding="utf-8")
+    (pid / "cmdline").write_bytes(b"mailferret\0serve\0")
+    (pid / "stat").write_text("30 (x) S 10 30 30 0", encoding="utf-8")
+    targets = {"3": "socket:[77]", "5": "socket:[78]"}
+
+    def readlink(path: Any) -> str:
+        name = Path(path).name
+        if name not in targets:
+            raise FileNotFoundError(path)
+        return targets[name]
+
+    monkeypatch.setattr(run.os, "readlink", readlink)
+    procs, unreadable = run.read_procs(tmp_path)
+    assert unreadable == set()
+    assert [(p.pid, p.argv, p.sockets, p.sockets_unreadable) for p in procs] == [
+        (30, ("mailferret", "serve"), frozenset({77, 78}), False)
+    ]
+    assert run.watch_violations(procs, {}, 10)
+
+
+def test_a_process_whose_directory_vanished_mid_read_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = tmp_path / "31"
+    (pid / "fd").mkdir(parents=True)
+    (pid / "cmdline").write_bytes(b"x")
+    (pid / "stat").write_text("31 (x) S 10 31 31 0", encoding="utf-8")
+    real_iterdir = Path.iterdir
+
+    def gone(self: Path) -> Any:
+        if self == pid / "fd":
+            shutil.rmtree(pid)
+            raise FileNotFoundError(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", gone)
+    assert run.read_procs(tmp_path) == ([], set())
