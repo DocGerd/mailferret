@@ -160,7 +160,7 @@ def test_plugin_json_and_mcp_pin_must_agree(case: Case) -> None:
 
 def test_every_pin_under_plugin_is_checked(case: Case) -> None:
     skill = case.path("plugin/skills/doctor/SKILL.md")
-    skill.parent.mkdir(parents=True)
+    skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text("Bash(uvx --from mailferret==0.0.9 mailferret --version)\n")
     case.assert_fails("plugin/skills/doctor/SKILL.md: pin mailferret==0.0.9")
 
@@ -430,7 +430,7 @@ def release_2(case: Case) -> None:
 
 def test_generate_version_retargets_pins_cap_and_constraints(case: Case) -> None:
     skill = case.path("plugin/skills/doctor/SKILL.md")
-    skill.parent.mkdir(parents=True)
+    skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text(
         f"Bash(uvx --from mailferret=={VERSION} mailferret --version)\n"
         f"uvx mailferret@{VERSION} --version\n"
