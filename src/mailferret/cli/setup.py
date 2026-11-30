@@ -1,0 +1,208 @@
+"""``setup``: add an account from a preset or by hand, store its secret, test it read-only.
+
+The secret rules are ``auth set``'s (T-20): TTY or ``--stdin``, refused under the agent
+variables, validated before any spawn (T-02). The test is one login and an EXAMINE of the
+INBOX through the guarded session (R§9); a failed login is never retried (T-16).
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import shutil
+from pathlib import Path
+from typing import Any
+
+import click
+from pydantic import ValidationError
+
+from mailferret.auth import AuthError, AuthMarkers
+from mailferret.cli.auth import (
+    bind_existing,
+    check_channel,
+    clear_markers,
+    prompt_secret,
+    read_stdin,
+    store_secret,
+    unbind,
+)
+from mailferret.cli.context import config_option, deps_of, load_config, resolve
+from mailferret.config import Account, Config, ConfigError, write
+from mailferret.config.schema import ACCOUNT_ID_PATTERN
+from mailferret.credentials import CredentialError
+from mailferret.credentials.recipe import GPG_OPTS, is_pass_recipe
+from mailferret.credentials.wsl import is_wsl
+from mailferret.imap import ConnectError, SessionError
+from mailferret.providers import ProviderError, resolve_presets
+from mailferret.server.runtime import BackendFactory, build_runtime
+
+MANUAL = "none"
+_GPG_FLAGS = "--pinentry-mode=error"
+
+
+def _ask(label: str, value: str | None, interactive: bool, **kwargs: Any) -> Any:
+    if value is not None:
+        return value
+    if not interactive:
+        raise click.ClickException(f"--stdin needs the --{label} option")
+    return click.prompt(label, **kwargs)
+
+
+def _argv(text: str, *, name: str) -> list[str]:
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        raise click.ClickException(f"the {name} command is not valid shell-style text") from None
+    if not argv:
+        raise click.ClickException(f"the {name} command is empty")
+    found = argv[0] if Path(argv[0]).is_absolute() else shutil.which(argv[0])
+    if found is None or not Path(found).is_absolute():
+        raise click.ClickException(f"the {name} command was not found on PATH")
+    return [found, *argv[1:]]
+
+
+def _command(
+    account_id: str, get: str | None, set_: str | None, interactive: bool
+) -> dict[str, Any]:
+    hint = interactive and is_wsl()
+    default_get = f"pass show mailferret/{account_id}" if hint else None
+    default_set = f"pass insert --multiline --force mailferret/{account_id}" if hint else None
+    if hint:
+        click.echo("A desktop keyring is rarely available on WSL; `pass` works (see the README).")
+    if get is None and interactive:
+        get = click.prompt("get command (prints the secret)", default=default_get)
+    if get is None:
+        raise click.ClickException("--stdin with --backend command needs --get-command")
+    if set_ is None and interactive:
+        set_ = click.prompt(
+            "set command (reads the secret from stdin; empty if you store it yourself)",
+            default=default_set or "",
+            show_default=bool(default_set),
+        )
+    table: dict[str, Any] = {"get": _argv(get, name="get")}
+    if set_:
+        table["set"] = _argv(set_, name="set")
+    if is_pass_recipe(table["get"]):
+        table["env"] = {GPG_OPTS: _GPG_FLAGS}
+    return table
+
+
+def _account(
+    config: Config,
+    account_id: str,
+    values: dict[str, Any],
+    get: str | None,
+    set_: str | None,
+    interactive: bool,
+) -> Account:
+    try:
+        presets = resolve_presets(config.presets)
+    except ProviderError as exc:
+        raise click.ClickException(str(exc)) from None
+    choice = click.Choice([*sorted(presets), MANUAL])
+    preset = _ask("preset", values["preset"], interactive, type=choice, default="generic")
+    chosen = presets.get(preset)
+    host, tls = values["host"], values["tls"]
+    if host is None and (chosen is None or chosen.host is None):
+        host = _ask("host", None, interactive)
+    if tls is None and (chosen is None or chosen.tls is None):
+        tls = _ask(
+            "tls",
+            None,
+            interactive,
+            type=click.Choice(["implicit", "starttls"]),
+            default="implicit",
+        )
+    login = _ask("login", values["login"], interactive)
+    kind = _ask(
+        "backend",
+        values["backend"],
+        interactive,
+        type=click.Choice(["keyring", "command"]),
+        default="command" if interactive and is_wsl() else "keyring",
+    )
+    fields: dict[str, Any] = {
+        "preset": None if preset == MANUAL else preset,
+        "host": host,
+        "port": values["port"],
+        "tls": tls,
+        "login": login,
+        "credential_backend": kind,
+    }
+    if kind == "command":
+        fields["credential_command"] = _command(account_id, get, set_, interactive)
+    try:
+        return Account.model_validate({k: v for k, v in fields.items() if v is not None})
+    except ValidationError as exc:
+        where = ", ".join(".".join(str(p) for p in e["loc"]) for e in exc.errors())
+        raise click.ClickException(f"invalid account entry: {where}") from None
+
+
+def _test(config: Config, data_dir: Path, factory: BackendFactory, account_id: str) -> None:
+    runtime = build_runtime(config, data_dir=data_dir, backend_factory=factory)
+    try:
+        runtime.resolve(account_id).session.call(lambda session: session.examine("INBOX"))
+    except (AuthError, ConnectError, SessionError, CredentialError) as exc:
+        raise click.ClickException(
+            f"connection test failed: {exc}. The account is saved; fix it and run "
+            "`mailferret doctor`. The login is not retried."
+        ) from None
+    finally:
+        runtime.close()
+
+
+@click.command()
+@click.option("--stdin", "use_stdin", is_flag=True, help="Read the password from stdin.")
+@click.option("--account", "account_id", help="Account id.")
+@click.option("--preset", help="Provider preset, or `none` for a manual entry.")
+@click.option("--host")
+@click.option("--port", type=click.IntRange(1, 65535))
+@click.option("--tls", type=click.Choice(["implicit", "starttls"]))
+@click.option("--login")
+@click.option("--backend", type=click.Choice(["keyring", "command"]))
+@click.option("--get-command", help="With --backend command: prints the secret.")
+@click.option("--set-command", help="With --backend command: stores the secret from stdin.")
+@config_option
+@click.pass_context
+def setup(
+    ctx: click.Context,
+    /,
+    use_stdin: bool,
+    account_id: str | None,
+    config_path: Path | None,
+    get_command: str | None,
+    set_command: str | None,
+    **values: Any,
+) -> None:
+    """Add an account, store its password and test the connection read-only."""
+    check_channel(use_stdin)
+    interactive = not use_stdin
+    config = load_config(config_path)
+    account_id = _ask("account", account_id, interactive, default="work")
+    if not re.fullmatch(ACCOUNT_ID_PATTERN, account_id):
+        raise click.ClickException("account ids are lowercase letters, digits, `_` and `-`")
+    if account_id in config.accounts:
+        raise click.ClickException(f"account {account_id} exists; use `mailferret auth set`")
+    account = _account(config, account_id, values, get_command, set_command, interactive)
+    new = config.model_copy(update={"accounts": {**config.accounts, account_id: account}})
+    info = resolve(new, account_id)
+    deps = deps_of(ctx)
+    limits = new.limits.resolve()
+    data_dir = deps.directory()
+    store = deps.backend_factory(account_id, info.account, data_dir, limits)
+    command = account.credential_backend == "command"
+    if command and (account.credential_command is None or account.credential_command.set is None):
+        bind_existing(store, data_dir, info)
+    else:
+        limit = limits.credential_command_output_bytes
+        secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
+        store_secret(store, data_dir, info, secret, command)
+    try:
+        write(new, config_path)
+    except (OSError, ConfigError):
+        unbind(data_dir, info, command)
+        raise click.ClickException("cannot write the config file") from None
+    clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
+    click.echo(f"Saved account {account_id}; testing the connection (read-only).")
+    _test(new, data_dir, deps.backend_factory, account_id)
+    click.echo("The connection works: logged in and examined the INBOX.")
