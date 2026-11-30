@@ -99,9 +99,13 @@ _REF = Annotated[
         )
     ),
 ]
-_PAGE_SIZE_TEXT = f"Results per page, for example 10; at most {CEILINGS['max_page_size']}."
+_PAGE_SIZE_TEXT = (
+    f"Results per page, for example 10; at most {CEILINGS['max_page_size']}, or fewer if the "
+    "configuration lowers it."
+)
 _PERIOD_DAYS_TEXT = (
-    f"Look back this many days, for example 30; at most {CEILINGS['max_alias_period_days']}."
+    f"Look back this many days, for example 30; at most {CEILINGS['max_alias_period_days']}, or "
+    "fewer if the configuration lowers it."
 )
 _MAX_CHARS = Annotated[
     int | None,
