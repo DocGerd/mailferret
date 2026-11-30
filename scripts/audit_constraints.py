@@ -3,7 +3,9 @@
 
 `uv audit` takes a project or a PEP 723 script, not a constraints file, so the pins become the
 `dependencies` of a throwaway script. Every pin is exact, so the script resolves to the file's set.
-Exit: 0 clean, 1 a finding, 2 cannot audit.
+Exit: 0 clean, 1 a finding, 2 cannot audit. `uv audit` exits 1 for a finding but also for a failed
+resolution, so exit 1 counts as a finding only when its own summary line reports one; every other
+non-zero exit (a network outage is 2) cannot audit.
 """
 
 from __future__ import annotations
@@ -21,18 +23,26 @@ from pathlib import Path
 PIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?==[^\s;=<>!~]+( *;.+)?")
 
 
+INLINE_COMMENT = re.compile(r"\s+#.*")
+SUMMARY = re.compile(
+    r"^Found (no|\d+) known vulnerabilit\w+ and (no|\d+) adverse project status\w*", re.MULTILINE
+)
+
+
 class CannotAudit(Exception):
     pass
 
 
 def pins(text: str) -> list[str]:
     found = []
-    for line in text.splitlines():
-        if not line.strip() or line[0] in "# \t":
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
             continue
-        if not PIN.fullmatch(line.strip()):
-            raise CannotAudit(f"not an exact pin: {line.strip()!r}")
-        found.append(line.strip())
+        line = INLINE_COMMENT.sub("", line)
+        if not PIN.fullmatch(line):
+            raise CannotAudit(f"not an exact pin: {line!r}")
+        found.append(line)
     if not found:
         raise CannotAudit("no pins")
     return found
@@ -46,6 +56,11 @@ def script(requires_python: str, deps: list[str]) -> str:
     ]
     lines += [f"#   {json.dumps(d)}," for d in deps]
     return "\n".join([*lines, "# ]", "# ///", ""])
+
+
+def reports_finding(output: str) -> bool:
+    m = SUMMARY.search(output)
+    return m is not None and any(g != "no" and int(g) > 0 for g in m.groups())
 
 
 def audit(constraints: Path, requires_python: str) -> int:
@@ -66,10 +81,20 @@ def audit(constraints: Path, requires_python: str) -> int:
             [uv, "audit", "--script", target.name, "--preview-features", "audit-command"],
             cwd=tmp,
             env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=300,
         )
-    return 0 if res.returncode == 0 else 1
+    sys.stdout.write(res.stdout or "")
+    sys.stderr.write(res.stderr or "")
+    if res.returncode == 0:
+        return 0
+    if res.returncode == 1 and reports_finding(f"{res.stdout}\n{res.stderr}"):
+        return 1
+    raise CannotAudit(f"uv audit exited {res.returncode} without reporting a finding")
 
 
 def main(argv: list[str] | None = None) -> int:

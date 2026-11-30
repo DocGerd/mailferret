@@ -260,9 +260,15 @@ def test_an_empty_file_is_refused() -> None:
         audit_constraints.pins("# only a comment\n    # via x\n")
 
 
+CLEAN = "Found no known vulnerabilities and no adverse project statuses in 1 package\n"
+FOUND = "Found 1 known vulnerability and no adverse project statuses in 1 package\n"
+ADVERSE = "Found no known vulnerabilities and 1 adverse project status in 1 package\n"
+
+
 class FakeRun:
-    def __init__(self, code: int) -> None:
+    def __init__(self, code: int, stderr: str = "") -> None:
         self.code = code
+        self.stderr = stderr
         self.argv: list[str] = []
         self.env: dict[str, str] = {}
         self.cwd = ""
@@ -271,24 +277,109 @@ class FakeRun:
     def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.argv, self.env, self.cwd = argv, kwargs["env"], str(kwargs["cwd"])
         self.script = (Path(self.cwd) / argv[3]).read_text(encoding="utf-8")
-        return subprocess.CompletedProcess(argv, self.code)
+        return subprocess.CompletedProcess(argv, self.code, "", self.stderr)
 
 
-@pytest.mark.parametrize(("code", "expected"), [(0, 0), (1, 1), (2, 1)])
-def test_a_finding_fails_the_audit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: int, expected: int
+def write_constraints(tmp_path: Path) -> Path:
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text("click==8.5.1\n    # via mailferret\n", encoding="utf-8")
+    return constraints
+
+
+@pytest.mark.parametrize(
+    ("code", "stderr", "expected"),
+    [
+        (0, CLEAN, 0),
+        (1, FOUND, 1),
+        (1, ADVERSE, 1),
+        (1, "", None),
+        (1, CLEAN, None),
+        (1, "error: No solution found when resolving dependencies\n", None),
+        (2, "error: error sending request for url (https://api.osv.dev/v1/querybatch)\n", None),
+        (2, FOUND, None),
+        (101, "", None),
+    ],
+)
+def test_only_a_reported_finding_fails_the_audit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: int, stderr: str, expected: int | None
 ) -> None:
-    fake = FakeRun(code)
+    fake = FakeRun(code, stderr)
     monkeypatch.setattr(audit_constraints.shutil, "which", lambda _: "/bin/uv")
     monkeypatch.setattr(audit_constraints.subprocess, "run", fake)
     monkeypatch.setenv("UV_LOCKED", "1")
-    constraints = tmp_path / "constraints.txt"
-    constraints.write_text("click==8.5.1\n    # via mailferret\n", encoding="utf-8")
+    constraints = write_constraints(tmp_path)
+    if expected is None:
+        with pytest.raises(audit_constraints.CannotAudit, match=f"exited {code}"):
+            audit_constraints.audit(constraints, ">=3.13")
+        assert audit_constraints.main([str(constraints)]) == 2
+        return
     assert audit_constraints.audit(constraints, ">=3.13") == expected
     assert fake.argv[1:3] == ["audit", "--script"]
     assert "UV_LOCKED" not in fake.env
     assert '"click==8.5.1"' in fake.script
     assert Path(fake.cwd) != REPO
+
+
+def fake_uv(tmp_path: Path, code: int, stderr: str) -> Path:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    uv = bindir / "uv"
+    uv.write_text(
+        f"#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit {code}\n",
+        encoding="utf-8",
+    )
+    uv.chmod(0o755)
+    return bindir
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stub is a shell script")
+@pytest.mark.parametrize(
+    ("code", "stderr", "expected"),
+    [(0, CLEAN, 0), (1, FOUND, 1), (2, "error: network down\n", 2), (1, "error: no solution\n", 2)],
+)
+def test_the_audit_cli_distinguishes_a_finding_from_a_tool_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    code: int,
+    stderr: str,
+    expected: int,
+) -> None:
+    monkeypatch.setenv("PATH", str(fake_uv(tmp_path, code, stderr.strip())))
+    assert audit_constraints.main([str(write_constraints(tmp_path))]) == expected
+    captured = capsys.readouterr().err
+    assert stderr.strip() in captured
+    assert ("cannot audit" in captured) == (expected == 2)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "click==8.5.1\n",
+        "click==8.5.1 # via mailferret\n",
+        "click==8.5.1\t#via\n",
+        "    click==8.5.1\n",
+        "\tclick==8.5.1  # indented\n",
+        "click==8.5.1 ; sys_platform == 'win32'  # marker\n",
+        "\n   \n# c\n  # c\n\t# c\nclick==8.5.1\n",
+    ],
+)
+def test_pins_skip_only_blank_lines_and_comments(text: str) -> None:
+    assert [p.split(";")[0].strip() for p in audit_constraints.pins(text)] == ["click==8.5.1"]
+
+
+def test_an_indented_pin_is_parsed_not_skipped() -> None:
+    assert audit_constraints.pins("  click==8.5.1\n") == ["click==8.5.1"]
+    with pytest.raises(audit_constraints.CannotAudit, match="not an exact pin"):
+        audit_constraints.pins("click==8.5.1\n    click>=8\n")
+
+
+@pytest.mark.parametrize(
+    "line", ["click==8.5.1#x y", "click==8.5.1 trailing", "==1.0 # c", "click # c"]
+)
+def test_an_unparseable_line_still_cannot_be_audited(line: str) -> None:
+    with pytest.raises(audit_constraints.CannotAudit):
+        audit_constraints.pins(f"{line}\n")
 
 
 def test_a_missing_uv_cannot_audit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
