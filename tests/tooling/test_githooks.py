@@ -69,10 +69,24 @@ def load(path: Path, name: str) -> ModuleType:
 FULL = ["tests/unit"]
 SELECTION = [
     ([], FULL),
-    (["README.md", "LICENSE", "docs/PLAN.md", "docs/brand/banner.svg"], None),
+    (["CHANGELOG.md", "CLAUDE.md", "docs/PLAN.md", "docs/brand/banner.svg"], None),
+    (["README.md"], FULL),
+    (["LICENSE"], FULL),
+    (["CHANGELOG.md", "README.md"], FULL),
     (["docs/ARCHITECTURE.md"], FULL),
     (["plugin/README.md"], FULL),
-    (["README.md", "src/mailferret/query/search.py"], ["tests/unit/query"]),
+    (["CHANGELOG.md", "src/mailferret/query/search.py"], ["tests/unit/query"]),
+    (["src/mailferret/query/data/x.json"], ["tests/unit/query"]),
+    (["tests/unit/query/test_a.py", "tests/unit/query/sub/test_b.py"], ["tests/unit/query"]),
+    (["tests/unit/query/timing.py"], FULL),
+    (["tests/unit/query/boxes.py", "src/mailferret/query/a.py"], FULL),
+    (["tests/unit/query/__init__.py"], FULL),
+    (["tests/unit/query/data.json"], FULL),
+    (["tests/unit/query/helper_test.py"], FULL),
+    (["tests/unit/auth/mailbox.py"], FULL),
+    (["tests/unit/conftest.py"], FULL),
+    (["src/mailferret/query"], FULL),
+    (["src/other/query/a.py"], FULL),
     (["src/mailferret/query/a.py", "tests/unit/auth/test_b.py"], ["tests/unit/auth", "tests/unit/query"]),
     (["src/mailferret/limits.py"], FULL),
     (["src/mailferret/nopkg/a.py"], FULL),
@@ -117,7 +131,7 @@ class Selection(RepoCase):
         return argv.read_text().strip() if argv.exists() else None
 
     def test_docs_only_skips_the_tests_but_not_the_scan(self) -> None:
-        self.assertIsNone(self.argv("README.md", "docs/a.md", "LICENSE"))
+        self.assertIsNone(self.argv("CHANGELOG.md", "docs/a.md"))
         self.write("docs/leak.md", f"{EMAIL}\n")
         git(self.repo, "add", "docs/leak.md")
         self.assertNotEqual(self.hook().returncode, 0)
