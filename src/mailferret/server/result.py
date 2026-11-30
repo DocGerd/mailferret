@@ -19,6 +19,7 @@ _DEFAULT_LIMITS: Final = Limits()
 _JOINER: Final = "\u200d"
 _MAX_BACKOFF: Final = 32
 _TRIM_ORDER: Final = ("body", "attachment_text")
+_KEPT_KINDS: Final = frozenset({"folder_name"})
 
 
 class ResponseTooLargeError(Exception):
@@ -51,7 +52,10 @@ def build_result(
 ) -> CallToolResult:
     """Build the result; on an L-19 breach trim the body, then attachment text, in both channels.
 
-    Raises ``ResponseTooLargeError`` when the response still exceeds L-19 with those emptied.
+    If that is not enough, the largest list items (hits, thread members, attachments) are reduced
+    to their ids, largest first, each noted with its uid; then items are dropped from the end of
+    a list (a folder list, say), never a folder name. Raises ``ResponseTooLargeError`` when the
+    response still exceeds L-19 after all of that.
     """
     nonce = new_nonce() if nonce is None else check_nonce(nonce)
     bound = limits.max_response_bytes
@@ -81,10 +85,102 @@ def build_result(
                 high = mid - 1
         _apply(target, _cut(original, best))
         break
+    if not _fits(work, nonce, bound):
+        _degrade_items(work, nonce, bound)
+    if not _fits(work, nonce, bound):
+        _drop_items(work, nonce, bound)
     result = _make(work, nonce)
     if response_size(result) > bound:
         raise ResponseTooLargeError("response exceeds L-19")
     return result
+
+
+def _items(model: BaseModel) -> Iterator[tuple[str, list[BaseModel]]]:
+    """The list fields of ``model`` that hold items (models other than a bare string block)."""
+    for name in type(model).model_fields:
+        value = getattr(model, name)
+        if isinstance(value, list) and value and all(_is_item(v) for v in value):
+            yield name, value
+
+
+def _is_item(value: object) -> bool:
+    return isinstance(value, BaseModel) and not isinstance(value, Untrusted)
+
+
+def _bare(item: BaseModel) -> BaseModel:
+    """``item`` without the text of its strings: an optional one is unset, a list is emptied and a
+    required one is blank; a folder name stays, it is a key. Ids and counts are kept."""
+    update: dict[str, object] = {}
+    for name, field in type(item).model_fields.items():
+        value = getattr(item, name)
+        if isinstance(value, Untrusted) and value.kind not in _KEPT_KINDS:
+            update[name] = (
+                value.model_copy(update={"text": "", "truncated": True})
+                if field.is_required()
+                else None
+            )
+        elif isinstance(value, list) and value and all(isinstance(v, Untrusted) for v in value):
+            update[name] = []
+    return item.model_copy(update=update)
+
+
+def _degrade_items(work: ToolResult, nonce: str, bound: int) -> None:
+    """Reduce as few list items as fit to their ids, largest first, each noted with its uid."""
+    for name, items in list(_items(work)):
+        bare = [_bare(item) for item in items]
+        order = sorted(
+            (i for i, item in enumerate(items) if bare[i] != item),
+            key=lambda i: len(items[i].model_dump_json()),
+            reverse=True,
+        )
+        if not order:
+            continue
+
+        def fits(
+            count: int,
+            name: str = name,
+            items: list[BaseModel] = items,
+            bare: list[BaseModel] = bare,
+            order: list[int] = order,
+        ) -> bool:
+            chosen = set(order[:count])
+            shown = [bare[i] if i in chosen else item for i, item in enumerate(items)]
+            object.__setattr__(work, name, shown)
+            return _fits(work, nonce, bound)
+
+        low, high = 1, len(order)
+        while low < high:
+            mid = (low + high) // 2
+            if fits(mid):
+                high = mid
+            else:
+                low = mid + 1
+        fits(low)
+        _mark(work)
+        for i in order[:low]:
+            uid = getattr(items[i], "uid", None)
+            _add_note(work.notes, ResultNote(kind="limit_exceeded", limit="L-19", uid=uid))
+        if _fits(work, nonce, bound):
+            return
+
+
+def _drop_items(work: ToolResult, nonce: str, bound: int) -> None:
+    """Drop items from the end of each list until the response fits."""
+    for name, items in list(_items(work)):
+        if _fits(work, nonce, bound):
+            return
+        low, high, best = 0, len(items) - 1, 0
+        while low <= high:
+            mid = (low + high) // 2
+            object.__setattr__(work, name, items[:mid])
+            if _fits(work, nonce, bound):
+                best, low = mid, mid + 1
+            else:
+                high = mid - 1
+        object.__setattr__(work, name, items[:best])
+        _mark(work)
+        if hasattr(work, "next_cursor"):
+            object.__setattr__(work, "next_cursor", None)
 
 
 def _make(model: ToolResult, nonce: str) -> CallToolResult:
@@ -106,8 +202,8 @@ def _limit_note() -> ResultNote:
     return ResultNote(kind="limit_exceeded", limit="L-19")
 
 
-def _add_note(notes: list[ResultNote]) -> None:
-    note = _limit_note()
+def _add_note(notes: list[ResultNote], note: ResultNote | None = None) -> None:
+    note = note or _limit_note()
     if note not in notes:
         notes.append(note)
 
