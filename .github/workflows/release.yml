@@ -1,0 +1,222 @@
+name: release
+
+# A§9.4. A tag vX.Y.Z on main publishes to PyPI; workflow_dispatch is a dry run that builds and
+# smoke-tests the wheel and publishes or bumps nothing.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags and origin/main; the checks refuse a shallow clone
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10" # equals pyproject `required-version`; a test keeps them equal
+      - if: github.ref_type == 'tag'
+        run: python3 -I scripts/release_check.py --tag "$GITHUB_REF_NAME"
+      - run: python3 -I scripts/plugin_versions.py check
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv build
+      - run: python3 -I scripts/check_dist.py
+      - run: python3 -I scripts/wheel_coverage.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  uv-floor:
+    # Same job as in ci.yml, on the built wheel; a test keeps UV_FLOOR and the minors equal.
+    name: uv floor (${{ matrix.os }}, py${{ matrix.python }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.13", "3.14", "3.15"]
+    env:
+      UV_FLOOR: "0.6.5"
+      UV_PYTHON_DOWNLOADS: never
+      MATRIX_PYTHON: ${{ matrix.python }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Export the constraints (project uv)
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/launch"
+          python -I scripts/launch_smoke.py constraints --out "$RUNNER_TEMP/launch/constraints.txt"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_FLOOR }}
+      - name: Launch smoke on the floor uv
+        run: |
+          python -I scripts/launch_smoke.py run --constraints "$RUNNER_TEMP/launch/constraints.txt" \
+            --wheel dist/mailferret-*.whl --expect-minor "${MATRIX_PYTHON#3.}" --expect-uv "$UV_FLOOR"
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, uv-floor]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/mailferret/
+    permissions:
+      id-token: write # trusted publishing and attestations; no other job has it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          attestations: true
+
+  smoke:
+    # The exact plugin launch from PyPI, the way a client spawns it (scripts/launch_smoke.py).
+    name: smoke (${{ matrix.os }})
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Launch from PyPI
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/launch"
+          python -I scripts/launch_smoke.py constraints --out "$RUNNER_TEMP/launch/constraints.txt"
+          python -I scripts/launch_smoke.py run --version "${GITHUB_REF_NAME#v}" \
+            --constraints "$RUNNER_TEMP/launch/constraints.txt" --attempts 10 --wait 30
+
+  attest:
+    # Gates the bump PR, and with it the marketplace entry (A§9.4).
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - run: |
+          python3 -I scripts/pypi_attestation.py --version "${GITHUB_REF_NAME#v}" \
+            --environment pypi --dist dist --attempts 10 --wait 30
+
+  bump:
+    # A PR created with GITHUB_TOKEN triggers no workflows: the maintainer closes and reopens it,
+    # or pushes an empty commit to it, so CI runs before merge. No PAT is used.
+    if: github.event_name == 'push'
+    needs: [smoke, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10" # equals pyproject `required-version`; a test keeps them equal
+      - name: Retarget the plugin to the release
+        run: |
+          set -eu
+          python3 -I scripts/plugin_versions.py generate --version "${GITHUB_REF_NAME#v}"
+          python3 -I scripts/plugin_versions.py check
+      - name: Open the bump PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "plugin already at $version; nothing to bump"
+            exit 0
+          fi
+          branch="release/plugin-$version"
+          git switch -c "$branch"
+          git add -A plugin src/mailferret/registration/constraints.txt
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore(plugin): pin mailferret $version"
+          gh auth setup-git
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore(plugin): pin mailferret $version" \
+            --body "Bumps the plugin pins, the --python cap and plugin/constraints.txt to $version (A§9.4). Created by the release workflow after the smoke and attestation checks passed.
+
+          This PR was opened with GITHUB_TOKEN, so CI did not run: close and reopen it, or push an empty commit, then merge once CI is green.
+
+          Release checklist:
+          - [ ] bump the Claude Code CLI pin and sha512 of \`plugin-validate\` in ci.yml (owner: this PR)
+          - [ ] first release only: a follow-up PR adds the marketplace entry"

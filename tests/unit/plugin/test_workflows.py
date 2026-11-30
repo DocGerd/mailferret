@@ -1,0 +1,225 @@
+"""Line-based checks of the release and CI workflows (A§9.4, T-13); no YAML dependency."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+
+import pytest
+
+from tests.unit.plugin.support import REPO, load_script
+
+pv = load_script("plugin_versions")
+
+WORKFLOWS = REPO / ".github" / "workflows"
+RELEASE = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+CI = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+PINNED = re.compile(r"^\s*(- )?uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+(\.\d+)*\s*$")
+
+
+def jobs(text: str) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    in_jobs = False
+    for line in text.splitlines():
+        if line == "jobs:":
+            in_jobs = True
+        elif in_jobs and (m := re.fullmatch(r"  ([\w-]+):", line)):
+            current = found.setdefault(m[1], [])
+        elif in_jobs and current is not None:
+            current.append(line)
+    return found
+
+
+def run_scripts(text: str) -> list[str]:
+    """Every `run:` value, inline or block."""
+    lines, found, i = text.splitlines(), [], 0
+    while i < len(lines):
+        m = re.match(r"^(\s*(?:- )?)run:\s*(.*)$", lines[i])
+        i += 1
+        if not m:
+            continue
+        body = [m[2]]
+        indent = len(m[1])
+        while i < len(lines) and (
+            not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > indent
+        ):
+            body.append(lines[i])
+            i += 1
+        found.append("\n".join(body))
+    return found
+
+
+def needs(job: list[str]) -> set[str]:
+    for line in job:
+        if m := re.fullmatch(r"    needs: \[?([\w, -]+?)\]?", line):
+            return {n.strip() for n in m[1].split(",")}
+    return set()
+
+
+def project_uv() -> str:
+    required = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["tool"]["uv"]
+    return str(required["required-version"]).removeprefix("==")
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+def test_every_action_is_pinned_by_sha_with_a_version_comment(name: str) -> None:
+    uses = [
+        line
+        for line in (WORKFLOWS / name).read_text("utf-8").splitlines()
+        if re.match(r"^\s*(- )?uses:", line)
+    ]
+    assert uses
+    assert [line for line in uses if not PINNED.fullmatch(line)] == []
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+def test_no_expression_is_interpolated_into_a_script(name: str) -> None:
+    for script in run_scripts((WORKFLOWS / name).read_text("utf-8")):
+        assert "${{" not in script, script
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+def test_checkouts_keep_no_credentials(name: str) -> None:
+    lines = (WORKFLOWS / name).read_text("utf-8").splitlines()
+    checkouts = [i for i, line in enumerate(lines) if "actions/checkout@" in line]
+    assert checkouts
+    for i in checkouts:
+        assert "persist-credentials: false" in "\n".join(lines[i : i + 6]), lines[i]
+
+
+def test_release_triggers_on_strict_tags_and_manual_dry_runs_only() -> None:
+    head = RELEASE.split("\njobs:")[0]
+    assert re.search(r'tags: \["v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+"\]', head)
+    assert "workflow_dispatch:" in head
+    assert not re.search(r"^  (pull_request|pull_request_target|schedule|workflow_run)", head, re.M)
+    assert re.search(r"^permissions: \{\}$", head, re.M)
+
+
+def test_every_release_job_declares_its_own_permissions() -> None:
+    for name, job in jobs(RELEASE).items():
+        assert "    permissions:" in job, name
+
+
+def test_only_publish_may_mint_an_id_token_and_only_bump_may_write() -> None:
+    for name, job in jobs(RELEASE).items():
+        text = "\n".join(job)
+        assert ("id-token: write" in text) == (name == "publish"), name
+        assert ("contents: write" in text) == (name == "bump"), name
+        assert ("pull-requests: write" in text) == (name == "bump"), name
+    assert "secrets." not in RELEASE
+
+
+def test_publishing_is_unreachable_from_a_dry_run() -> None:
+    release_jobs = jobs(RELEASE)
+    for name in ("publish", "smoke", "attest", "bump"):
+        assert "    if: github.event_name == 'push'" in "\n".join(release_jobs[name]) or (
+            name == "publish"
+            and "github.event_name == 'push' && github.ref_type == 'tag'"
+            in "\n".join(release_jobs[name])
+        ), name
+
+
+def test_publish_uses_the_pypi_environment_and_attestations() -> None:
+    publish = "\n".join(jobs(RELEASE)["publish"])
+    assert "name: pypi" in publish
+    assert "gh-action-pypi-publish@" in publish
+    assert "attestations: true" in publish
+    assert "password" not in publish
+
+
+def test_job_order_gates_the_bump_on_smoke_and_attestation() -> None:
+    release_jobs = jobs(RELEASE)
+    assert needs(release_jobs["build"]) == {"verify"}
+    assert needs(release_jobs["uv-floor"]) == {"build"}
+    assert needs(release_jobs["publish"]) == {"build", "uv-floor"}
+    assert needs(release_jobs["smoke"]) == {"publish"}
+    assert needs(release_jobs["attest"]) == {"publish"}
+    assert needs(release_jobs["bump"]) == {"smoke", "attest"}
+
+
+def test_publish_ships_the_artifact_built_before_the_smoke() -> None:
+    release_jobs = jobs(RELEASE)
+    assert "actions/upload-artifact@" in "\n".join(release_jobs["build"])
+    assert "actions/download-artifact@" in "\n".join(release_jobs["publish"])
+    assert "uv build" not in "\n".join(release_jobs["publish"])
+
+
+def test_the_attestation_job_checks_the_built_files_against_pypi() -> None:
+    attest = "\n".join(jobs(RELEASE)["attest"])
+    assert "scripts/pypi_attestation.py" in attest
+    assert "--dist dist" in attest
+    assert "--environment pypi" in attest
+
+
+def test_the_bump_job_opens_a_pr_without_a_token_of_its_own() -> None:
+    bump = "\n".join(jobs(RELEASE)["bump"])
+    assert "generate --version" in bump
+    assert "gh pr create" in bump
+    assert "github.token" in bump
+    assert "push --force" not in bump
+
+
+def floor_settings(text: str) -> tuple[str, list[str], list[str]]:
+    job = "\n".join(jobs(text)["uv-floor"])
+    floor = re.search(r'UV_FLOOR: "([0-9.]+)"', job)
+    python = re.search(r"python: \[(.*?)\]", job)
+    oses = re.search(r"os: \[(.*?)\]", job)
+    assert floor and python and oses
+    return (
+        floor[1],
+        [v.strip().strip('"') for v in python[1].split(",")],
+        [v.strip() for v in oses[1].split(",")],
+    )
+
+
+def test_the_floor_smoke_matches_the_test_matrix_in_both_workflows() -> None:
+    minors = [f"3.{m}" for m in pv.ci_minors(CI)]
+    oses = pv.ci_oses(CI)
+    ci_floor, ci_python, ci_os = floor_settings(CI)
+    release_floor, release_python, release_os = floor_settings(RELEASE)
+    assert ci_python == release_python == minors
+    assert ci_os == release_os == oses
+    assert ci_floor == release_floor
+
+
+def test_the_floor_smoke_installs_one_interpreter_and_forbids_downloads() -> None:
+    for text in (CI, RELEASE):
+        job = "\n".join(jobs(text)["uv-floor"])
+        assert "UV_PYTHON_DOWNLOADS: never" in job
+        assert "actions/setup-python@" in job
+        assert "--expect-minor" in job
+        assert "--expect-uv" in job
+
+
+def pinned_uv_versions(text: str, job: str) -> list[str]:
+    return re.findall(r'^\s+version: "([0-9.]+)"', "\n".join(jobs(text)[job]), re.M)
+
+
+def test_uv_is_pinned_to_the_project_version_where_exports_are_compared() -> None:
+    assert pinned_uv_versions(CI, "plugin-versions") == [project_uv()]
+    assert pinned_uv_versions(RELEASE, "verify") == [project_uv()]
+    assert pinned_uv_versions(RELEASE, "bump") == [project_uv()]
+
+
+def test_ci_audits_the_shipped_constraints_on_every_run() -> None:
+    head = CI.split("\njobs:")[0]
+    assert "schedule:" in head
+    assert "pull_request:" in head
+    job = "\n".join(jobs(CI)["audit-constraints"])
+    assert "scripts/audit_constraints.py plugin/constraints.txt" in job
+    assert "if:" not in job
+
+
+def test_ci_checks_wheel_coverage_on_every_run() -> None:
+    job = "\n".join(jobs(CI)["wheel-coverage"])
+    assert "scripts/wheel_coverage.py" in job
+    assert "if:" not in job
+
+
+def test_the_claude_cli_pin_names_its_owner() -> None:
+    lines = CI.splitlines()
+    pin = next(i for i, line in enumerate(lines) if "CLAUDE_PKG:" in line)
+    assert any("Owner:" in line for line in lines[pin - 3 : pin])
+    assert "DISABLE_AUTOUPDATER" in CI
+    assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" in CI

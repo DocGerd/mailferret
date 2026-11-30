@@ -71,6 +71,17 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv audit --locked --preview-features audit-command
 
+  audit-constraints:
+    # The shipped constraints stay frozen between releases, so they are audited apart from uv.lock (T-13).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: python3 -I scripts/audit_constraints.py plugin/constraints.txt
+
   plugin-versions:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -80,13 +91,65 @@ jobs:
           fetch-depth: 0 # release tags; the check refuses a shallow clone
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10" # equals pyproject `required-version` (a test keeps them equal); uv export output is version-bound
       - run: python3 -I scripts/plugin_versions.py check
+
+  wheel-coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I scripts/wheel_coverage.py
+
+  uv-floor:
+    # Owns the uv floor A§9.2 relies on; one pre-installed interpreter per run. A test keeps the minors and UV_FLOOR equal to release.yml.
+    name: uv floor (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.13", "3.14", "3.15"]
+    env:
+      UV_FLOOR: "0.6.5"
+      UV_PYTHON_DOWNLOADS: never
+      MATRIX_PYTHON: ${{ matrix.python }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Build, check the dist, export the constraints (project uv)
+        run: |
+          set -eu
+          uv build
+          python -I scripts/check_dist.py
+          mkdir "$RUNNER_TEMP/launch"
+          python -I scripts/launch_smoke.py constraints --out "$RUNNER_TEMP/launch/constraints.txt"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_FLOOR }}
+      - name: Launch smoke on the floor uv
+        run: |
+          python -I scripts/launch_smoke.py run --constraints "$RUNNER_TEMP/launch/constraints.txt" \
+            --wheel dist/mailferret-*.whl --expect-minor "${MATRIX_PYTHON#3.}" --expect-uv "$UV_FLOOR"
 
   plugin-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       # The platform package carries the binary and has no install scripts. Not covered by Dependabot.
+      # Owner: the post-release plugin bump PR (G2); bump version and sha512 there.
       CLAUDE_PKG: "@anthropic-ai/claude-code-linux-x64@2.1.332"
       CLAUDE_SHA512: 7f8256873c18bad2481d2702eff75838f5fab36f2db7b6400e1b0e8bccf0387ab97c53c4b94782861d8d31f8a74a0d06ad472463169e79b0b88740ea88accb73
       DISABLE_AUTOUPDATER: "1"
