@@ -145,6 +145,10 @@ def test_errors_take_no_arguments_and_have_fixed_text(cls: type[CredentialError]
     assert str(cls()) == cls.message
 
 
+def test_the_limit_error_names_the_stdout_limit() -> None:
+    assert "L-22" in str(CredentialLimitExceeded())
+
+
 def test_unavailable_hints_at_doctor() -> None:
     assert "doctor" in str(CredentialBackendUnavailable())
 

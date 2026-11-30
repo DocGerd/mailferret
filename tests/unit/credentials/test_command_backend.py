@@ -214,8 +214,9 @@ def test_stdout_flood_is_limit_exceeded(tmp_path: Path) -> None:
         limits=SLOW_LIMITS,
     )
     start = time.monotonic()
-    with pytest.raises(CredentialLimitExceeded):
+    with pytest.raises(CredentialLimitExceeded) as err:
         b.get(KEY)
+    assert "L-22" in str(err.value)
     assert time.monotonic() - start < SLOW_LIMITS.credential_command_seconds
 
 

@@ -209,13 +209,13 @@ def connect(
 def _map(exc: Exception) -> ConnectError:
     """A fresh error, raised outside the handler so no server text hangs off ``__context__``."""
     if isinstance(exc, ConnectError):
-        return ConnectError(exc.code)
+        return ConnectError(exc.code, exc.limit)
     if isinstance(exc, PreTlsBytes):
         return ConnectError("pre_tls_bytes")
     if isinstance(exc, NoProbe):
         return ConnectError("hook_unavailable")
     if isinstance(exc, LimitBreach):
-        return ConnectError("limit_exceeded")
+        return ConnectError("limit_exceeded", exc.limit)
     if isinstance(exc, HookBypassed):
         return ConnectError("hook_bypassed")
     if isinstance(exc, ReadOnlyViolation):
