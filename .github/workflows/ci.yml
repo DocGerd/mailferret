@@ -44,17 +44,17 @@ jobs:
           if [ "$EVENT" = pull_request ]; then matrix="$MATRIX_PR"; else matrix="$MATRIX_PUSH"; fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           code=true
-          # Only docs and root files skip the tests; docs/ARCHITECTURE.md and nested *.md are read by tests. Any doubt runs them.
+          # Only docs and root notes skip the tests. docs/ARCHITECTURE.md is read by tests, README.md and LICENSE by the build, nested *.md by tests. Any doubt runs them.
           if [ "$EVENT" = pull_request ] \
             && files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')" \
             && [ -n "$files" ] && [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ]; then
             code=false
             while IFS= read -r file; do
               case "$file" in
-                docs/ARCHITECTURE.md) code=true ;;
+                docs/ARCHITECTURE.md | README.md) code=true ;;
                 docs/*) ;;
                 */*) code=true ;;
-                *.md | LICENSE) ;;
+                *.md) ;;
                 *) code=true ;;
               esac
             done <<< "$files"
