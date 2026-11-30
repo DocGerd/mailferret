@@ -239,7 +239,7 @@ def test_r5_a_removed_or_reshaped_hook_or_maxline_makes_setup_refuse_to_connect(
 
 
 def _tool(directory: Path, name: str) -> str:
-    path = directory / name
+    path = directory / (name + (".bat" if sys.platform == "win32" else ""))
     path.write_text("#!/bin/sh\n", encoding="utf-8")
     path.chmod(0o755)
     return str(path)
@@ -280,8 +280,12 @@ def test_a_command_backend_is_saved_with_absolute_argv_and_the_pass_recipe_env(
     assert result.exit_code == 0, result.output
     table = tomllib.loads(env.config.read_text(encoding="utf-8"))["accounts"]["work"]
     command = table["credential_command"]
-    assert command["get"] == [pass_path, "show", "mailferret/work"]
-    assert command["set"][0] == pass_path
+    assert [os.path.normcase(a) for a in command["get"]] == [
+        os.path.normcase(pass_path),
+        "show",
+        "mailferret/work",
+    ]
+    assert os.path.normcase(command["set"][0]) == os.path.normcase(pass_path)
     if sys.platform != "win32":
         assert command["env"] == {"PASSWORD_STORE_GPG_OPTS": "--pinentry-mode=error"}
     assert PASSWORD not in env.config.read_text(encoding="utf-8")
@@ -396,7 +400,9 @@ def test_windows_splitting_keeps_backslash_paths(text: str, expected: list[str])
     assert setup_cli.split_command(text, posix=False) == expected
 
 
-@pytest.mark.parametrize("text", ['"C:\\a\\t.exe show', 'C:\\a\\t"x.exe show', "a 'b"])
+@pytest.mark.parametrize(
+    "text", ['"C:\\a\\t.exe show', 'C:\\a\\t"x.exe show', "a 'b", '"a"b show', "'a'b"]
+)
 def test_windows_splitting_fails_closed_on_ambiguous_quotes(text: str) -> None:
     with pytest.raises(ValueError):
         setup_cli.split_command(text, posix=False)
