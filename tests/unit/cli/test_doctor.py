@@ -464,3 +464,35 @@ def test_t11_a_config_symlinked_into_a_group_writable_directory_is_warned(
     finally:
         shared.chmod(0o700)
     assert "config target directory: shared is writable by group or others" in result.output
+
+
+@posix_only
+def test_t11_a_symlink_chain_with_its_middle_link_in_a_writable_directory_is_warned(
+    env: Env, tmp_path: Path
+) -> None:
+    final = tmp_path / "safe" / "config.toml"
+    final.parent.mkdir()
+    final.write_text("schema_version = 1\n", encoding="utf-8")
+    final.chmod(0o600)
+    middle = tmp_path / "shared" / "middle.toml"
+    middle.parent.mkdir()
+    middle.symlink_to(final)
+    env.config.unlink()
+    env.config.symlink_to(middle)
+    middle.parent.chmod(0o777)
+    try:
+        result = run(env)
+    finally:
+        middle.parent.chmod(0o700)
+    assert "config link directory: shared is writable by group or others" in result.output
+    assert "config target directory" not in result.output
+
+
+@posix_only
+def test_a_cyclic_config_symlink_chain_is_a_warning_not_a_hang(env: Env, tmp_path: Path) -> None:
+    other = tmp_path / "other.toml"
+    env.config.unlink()
+    env.config.symlink_to(other)
+    other.symlink_to(env.config)
+    result = run(env)
+    assert "no config file" in result.output

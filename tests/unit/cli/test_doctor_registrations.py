@@ -14,6 +14,7 @@ from click.testing import Result
 
 from mailferret.cli import main
 from mailferret.cli.context import Deps
+from mailferret.cli.doctor_report import Report
 from tests.unit.cli.conftest import Env
 from tests.unit.cli.test_doctor import DoctorEnv, _no_process, snapshot
 from tests.unit.registration.support import posix_only, script, services
@@ -345,3 +346,14 @@ def test_a_fifo_as_a_registration_file_is_not_opened_for_reading(env: Env, root:
     os.mkfifo(root / "project" / ".mcp.json")
     result = run(env, root)
     assert "is not a regular file" in result.output
+
+
+@posix_only
+def test_a_fifo_in_place_of_the_launcher_script_is_not_read(root: Path) -> None:
+    fifo = root / "script.sh"
+    os.mkfifo(fifo)
+    report = Report()
+    registrations._check_script_body(services(root), report, "entry", fifo)
+    assert report.entries == [
+        ("warn", "entry: launcher script is not `#!/bin/sh` and one `exec` line")
+    ]
