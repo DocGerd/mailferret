@@ -268,6 +268,29 @@ class Subdir(RepoCase):
                 self.assertEqual(self.scan(given).returncode, 3)
         self.assertEqual(self.scan("ld").returncode, 0)  # a link is scanned as its target string
 
+    def test_symlinks_with_trailing_separator_and_untraversable_directory(self) -> None:
+        self.write("f.txt", "clean\n")
+        try:
+            (self.repo / "dl").symlink_to("missing")
+            (self.repo / "lf").symlink_to("f.txt")
+        except OSError:
+            self.skipTest("symlinks unsupported")
+        for given in ("dl/", "lf/"):
+            with self.subTest(path=given):
+                self.assertEqual(self.scan(given).returncode, 3)
+        for given in ("dl", "lf"):
+            with self.subTest(path=given):
+                self.assertEqual(self.scan(given).returncode, 0)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs permission checks")
+    def test_untraversable_directory_behind_a_symlink(self) -> None:
+        locked = self.write("locked/x", "clean\n").parent
+        (self.repo / "lk").symlink_to("locked", target_is_directory=True)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        self.assertEqual(self.scan("lk/.").returncode, 3)
+        self.assertEqual(self.scan("lk").returncode, 0)
+
     def test_literal_pathspecs_for_odd_file_names(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
         names = [":x", "*.txt", ":(exclude)y", "[a].txt"]

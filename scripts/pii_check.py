@@ -30,6 +30,7 @@ import functools
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import sys
 import zlib
@@ -422,11 +423,27 @@ def locate(name: str) -> tuple[str, str | None]:
     return shown, shown if plain else None
 
 
+def check_file_name(name: str, seps: set[str | None]) -> None:
+    """Judged on the raw name: Path() drops a trailing `/` or `.`, which would hide a symlinked directory.
+
+    A bare symlink passes (it is scanned as its target string); anything unreadable or a directory fails.
+    """
+    if name[-1:] in seps:
+        raise ScanError("cannot scan a directory")
+    try:
+        is_dir = stat.S_ISDIR(os.stat(name).st_mode)
+    except OSError:
+        if os.path.islink(name):
+            return
+        raise ScanError("cannot stat the path") from None
+    if is_dir and not os.path.islink(name):
+        raise ScanError("cannot scan a directory")
+
+
 def scan_paths(report: Report, names: Iterable[str]) -> None:
+    seps = {"/", os.sep, os.altsep} - {None}
     for name in names:
-        # Judged on the raw name: Path() drops a trailing `/` or `.`, which would hide a symlinked directory.
-        if os.path.isdir(name) and not os.path.islink(name):
-            raise ScanError("cannot scan a directory")
+        check_file_name(name, seps)
         data = read_file(Path(name), strict=True)
         if data is not None:
             shown, rule_path = locate(name)
