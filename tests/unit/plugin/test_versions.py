@@ -29,8 +29,9 @@ class Case:
         self.repo = root / "repo"
         self.repo.mkdir()
         shutil.copytree(REPO / "plugin", self.repo / "plugin")
-        for name in ("pyproject.toml", "uv.lock"):
-            shutil.copy(REPO / name, self.repo / name)
+        for name in ("pyproject.toml", "uv.lock", ".github/workflows/ci.yml"):
+            self.path(name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / name, self.path(name))
         marketplace = self.path(".claude-plugin/marketplace.json")
         marketplace.parent.mkdir()
         marketplace.write_text('{"name": "mailferret", "plugins": []}\n')
@@ -165,11 +166,6 @@ def test_uvx_at_version_and_plugin_id_pass(case: Case) -> None:
     assert res.returncode == 0, res.stderr
 
 
-def test_uvx_at_version_alone_satisfies_the_mcp_pin(case: Case) -> None:
-    case.edit("plugin/.mcp.json", f"mailferret=={VERSION}", f"mailferret@{VERSION}")
-    assert case.script("check").returncode == 0
-
-
 def test_generated_constraints_carry_no_hashes(case: Case) -> None:
     assert "--hash" not in case.path("plugin/constraints.txt").read_text(encoding="utf-8")
 
@@ -235,3 +231,56 @@ def test_shallow_clone_fails(case: Case, tmp_path: Path) -> None:
     res = case.script("check", repo=shallow)
     assert res.returncode == 2
     assert "shallow clone" in res.stderr
+
+
+MATRIX = 'python: ["3.13", "3.14", "3.15"]'
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"--no-build",', ""),
+        ('"--python",\n        ">=3.13,<3.16",', ""),
+        (">=3.13,<3.16", ">=3.13,<3.17"),
+        (">=3.13,<3.16", ">=3.12,<3.16"),
+        (">=3.13,<3.16", ">=3.13"),
+        ('"uvx"', '"uv"'),
+        ('"serve"', '"serve", "--debug"'),
+    ],
+)
+def test_launch_args_are_the_a9_2_form(case: Case, old: str, new: str) -> None:
+    case.edit("plugin/.mcp.json", old, new)
+    case.assert_fails("plugin/.mcp.json: launch")
+
+
+def test_cap_follows_the_newest_ci_minor(case: Case) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.13", "3.14", "3.15", "3.16"]')
+    case.assert_fails(">=3.13,<3.17")
+    case.edit("plugin/.mcp.json", ">=3.13,<3.16", ">=3.13,<3.17")
+    assert case.script("check").returncode == 0
+
+
+def test_ci_matrix_must_cover_every_minor(case: Case) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.13", "3.15"]')
+    case.assert_fails("skip a minor")
+
+
+def test_free_threaded_leg_is_not_a_new_minor(case: Case) -> None:
+    case.edit(".github/workflows/ci.yml", 'python: "3.15t"', 'python: "3.16t"')
+    case.assert_fails("not a free-threaded matrix minor", code=2)
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    ['python: ["3.13", "3.14", "3.x"]', "python: [3.13, 3.14, 3.15]x", "pythons: []"],
+)
+def test_unparseable_ci_matrix_cannot_be_checked(case: Case, matrix: str) -> None:
+    case.edit(".github/workflows/ci.yml", MATRIX, matrix)
+    res = case.script("check")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "ci.yml" in res.stderr
+
+
+def test_floor_comes_from_requires_python(case: Case) -> None:
+    case.edit("pyproject.toml", 'requires-python = ">=3.13"', 'requires-python = ">=3.13,<4"')
+    case.assert_fails("requires-python", code=2)

@@ -3,6 +3,9 @@
     "mailferret": {
       "command": "uvx",
       "args": [
+        "--no-build",
+        "--python",
+        ">=3.13,<3.16",
         "--constraints",
         "${CLAUDE_PLUGIN_ROOT}/constraints.txt",
         "--from",
