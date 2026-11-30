@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import islice
 from typing import Final, Literal
@@ -633,29 +633,6 @@ def decode_part(
         incomplete or decoded.truncated or text_cut,
         tuple(notes.items),
     )
-
-
-def decode_parts(
-    items: Iterable[tuple[PartInfo, bytes]],
-    *,
-    partial: bool = False,
-    max_chars: int | None = None,
-    limits: Limits = _DEFAULT_LIMITS,
-) -> list[DecodedPart]:
-    """Decode each part in its own try block; a failing part yields ``text=None`` and a note."""
-    results: list[DecodedPart] = []
-    for part, data in items:
-        try:
-            results.append(
-                decode_part(part, data, partial=partial, max_chars=max_chars, limits=limits)
-            )
-        except Exception:  # per-part fault isolation
-            results.append(
-                DecodedPart(
-                    part.section, None, None, False, (Note("part_failed", part=part.section),)
-                )
-            )
-    return results
 
 
 def part_bytes(raw: bytes, part: PartInfo, limits: Limits = _DEFAULT_LIMITS) -> bytes:

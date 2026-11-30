@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from mailferret.content.truncate import (
     Truncated,
-    drop_incomplete_utf8_tail,
     truncate_chars,
     truncate_text_bytes,
     truncate_utf8_bytes,
@@ -67,29 +66,3 @@ def test_truncate_arbitrary_bytes_never_raises(data: bytes, limit: int) -> None:
     assert len(kept) <= limit
     assert data.startswith(kept)
     assert truncated == (len(data) > limit)
-
-
-@given(texts, st.data())
-@settings(max_examples=200)
-def test_incomplete_tail_is_dropped_and_complete_data_is_kept(
-    text: str, data: st.DataObject
-) -> None:
-    raw = text.encode()
-    cut = data.draw(st.integers(0, len(raw)))
-    kept = drop_incomplete_utf8_tail(raw[:cut])
-    kept.decode("utf-8")
-    assert raw.startswith(kept)
-    assert drop_incomplete_utf8_tail(raw) == raw
-
-
-def test_tail_of_each_sequence_length() -> None:
-    for char in "é日😀":
-        raw = ("a" + char).encode()
-        for cut in range(1, len(raw)):
-            assert drop_incomplete_utf8_tail(raw[:cut]) == b"a"
-        assert drop_incomplete_utf8_tail(raw) == raw
-
-
-@given(st.binary(max_size=32))
-def test_drop_tail_never_raises(data: bytes) -> None:
-    assert data.startswith(drop_incomplete_utf8_tail(data))

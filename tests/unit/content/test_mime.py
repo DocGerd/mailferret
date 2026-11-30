@@ -18,7 +18,6 @@ from mailferret.content.mime import (
     Note,
     PartInfo,
     decode_part,
-    decode_parts,
     list_attachments,
     parse_bodystructure,
     part_bytes,
@@ -426,21 +425,6 @@ def test_one_bad_part_does_not_fail_the_message() -> None:
     assert [p.section for p in tree.parts] == ["1", "3", "5"]
     assert {n.part for n in tree.notes if n.kind == "part_failed"} == {"2", "4"}
     assert tree.usable
-
-
-def test_decode_parts_isolates_a_failing_part() -> None:
-    parts = [PartInfo(str(i), "text/plain", "7bit", None, 1) for i in range(1, 4)]
-    real = mime.decode_part
-
-    def flaky(part: PartInfo, data: bytes, **kwargs: object) -> mime.DecodedPart:
-        if part.section == "2":
-            raise RuntimeError("poisoned")
-        return real(part, data, **kwargs)  # type: ignore[arg-type]
-
-    with mock.patch.object(mime, "decode_part", flaky):
-        results = decode_parts((p, b"hello") for p in parts)
-    assert [r.text for r in results] == ["hello", None, "hello"]
-    assert results[1].notes == (Note("part_failed", None, "2"),)
 
 
 # --- properties under lowered limits ----------------------------------------------------------
