@@ -202,6 +202,8 @@ jobs:
   install-smoke:
     # The built sdist and wheel, installed alone into a fresh venv, run from an empty directory and home.
     name: install smoke (${{ matrix.os }}, ${{ matrix.dist }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -307,7 +309,7 @@ jobs:
   ci-gate:
     # The one check a ruleset requires: jobs skipped on purpose still report through it.
     name: ci gate
-    needs: [changes, test, test-matrix, free-threaded, checks, uv-floor, plugin-validate]
+    needs: [changes, test, test-matrix, free-threaded, checks, uv-floor, install-smoke, plugin-validate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -332,10 +334,10 @@ jobs:
             *) full=test-matrix other=test ;;
           esac
           if [ "$code" = true ]; then
-            for job in "$full" free-threaded uv-floor; do expect "$job" success; done
+            for job in "$full" free-threaded uv-floor install-smoke; do expect "$job" success; done
             expect "$other" skipped
           else
             [ "$code" = false ] || { echo "::error::changes gave no verdict"; fail=1; }
-            for job in test test-matrix free-threaded uv-floor; do expect "$job" skipped; done
+            for job in test test-matrix free-threaded uv-floor install-smoke; do expect "$job" skipped; done
           fi
           exit "$fail"
