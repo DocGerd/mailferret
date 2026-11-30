@@ -36,7 +36,7 @@ ProbeStatus = Literal[
 
 PROBE_ARGV: tuple[str, ...] = (sys.executable, "-I", "-m", "mailferret.credentials.keyring_probe")
 BUS_VAR = "DBUS_SESSION_BUS_ADDRESS"
-_PROBE_ONLY_VARS = ("PYTHON_KEYRING_BACKEND", "XDG_CONFIG_HOME")
+_PROBE_ONLY_VARS = ("PYTHON_KEYRING_BACKEND",)
 _SESSION_VARS = ("XDG_RUNTIME_DIR",)
 
 _EXIT_STATUS: dict[int, ProbeStatus] = {
@@ -69,7 +69,7 @@ class ProbeOutcome:
 
 
 def probe_env(environ: Mapping[str, str], bus_address: str | None) -> dict[str, str]:
-    """Minimal env; the keyring variables go to the probe only."""
+    """Minimal env; the keyring backend selector goes to the probe only."""
     names = (*_SESSION_VARS, *_PROBE_ONLY_VARS)
     env = minimal_env(environ, names=names)
     if bus_address:

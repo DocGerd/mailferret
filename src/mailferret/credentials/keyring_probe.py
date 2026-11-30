@@ -3,6 +3,9 @@
 Started by the parent as ``sys.executable -I -m``. Backend selection, detection, the D-Bus
 error mapping and every lookup or write run here. The secret leaves on stdout (``get``) or
 arrives on stdin (``set``); stderr and exit codes carry no secret.
+
+The worker picks its backend itself and installs it with ``set_keyring``, so keyring's own
+detection (``keyringrc.cfg`` and its ``keyring-path``) never runs.
 """
 
 from __future__ import annotations
@@ -33,6 +36,22 @@ def _describe(backend: object, out: BinaryIO) -> int:
     return proto.OK if verdict.usable else proto.UNAVAILABLE
 
 
+def _select_backend(keyring: ModuleType, load: Loader) -> object:
+    """``PYTHON_KEYRING_BACKEND``, else the best installed backend, else the fail backend.
+
+    Any missing name raises, which the caller reports as an error (fail closed).
+    """
+    core = load("keyring.core")
+    backends = load("keyring.backend")
+    chosen = core.load_env()
+    if chosen is None:
+        chosen = max(backends.get_all_keyring(), default=None, key=backends.by_priority)
+    if chosen is None:
+        chosen = load("keyring.backends.fail").Keyring()
+    keyring.set_keyring(chosen)
+    return chosen
+
+
 def run(
     argv: list[str],
     stdin: BinaryIO,
@@ -49,7 +68,7 @@ def run(
     except _UNAVAILABLE_ERRORS:
         return proto.UNAVAILABLE
     try:
-        backend = keyring.get_keyring()
+        backend = _select_backend(keyring, load)
         if op == "describe":
             return _describe(backend, stdout)
         if not classify(backend).usable:
