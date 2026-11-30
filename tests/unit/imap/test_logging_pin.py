@@ -233,9 +233,11 @@ def test_close_shuts_the_raw_socket_down_before_the_client_does(
     order: list[str] = []
     real_raw = socket.socket.shutdown
     real_client = session._client.shutdown
+    own = session._imap.sock
 
     def raw(self: socket.socket, how: int) -> None:
-        order.append(f"raw:{self._sslobj is not None}")  # type: ignore[attr-defined]
+        if self is own:
+            order.append(f"raw:{self._sslobj is not None}")  # type: ignore[attr-defined]
         real_raw(self, how)
 
     def client() -> None:
