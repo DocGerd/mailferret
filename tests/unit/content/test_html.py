@@ -1220,6 +1220,41 @@ def test_closed_details_shows_only_its_first_summary(html: str, expected: str) -
 @pytest.mark.parametrize(
     "html",
     [
+        "<head><noscript>{c}</noscript></head>",
+        "<head><noscript><p>{c}</p></noscript></head>",
+        "<head><title>t</title><noscript><style>p{{x:y}}</style>{c}</noscript></head>",
+        "<head><title>{c}</title><meta name=d content='{c}'></head>",
+    ],
+)
+def test_head_content_is_removed_and_noted(html: str) -> None:
+    head = html.replace("{c}", CANARY).replace("{{", "{")
+    result = html_to_text(f"<html>{head}<body><p>body</p></body></html>")
+    assert result.text == "body"
+    assert NOTE_STRUCTURE in result.notes
+
+
+@pytest.mark.parametrize(
+    ("style", "kept"),
+    [
+        ("background:url(https://example.com/x.png);color:#fff", False),
+        ("background-image:url(https://example.com/x.png);color:#ffffff", False),
+        ("background:url(https://example.com/x.png);color:#000", True),
+        ("background:url(https://example.com/x.png);color:#7f7f7f", True),
+        ("background:#000 url(https://example.com/x.png);color:#fff", True),
+        ("background:#000 url(https://example.com/x.png);color:#000", False),
+        ("background:#fff url(https://example.com/x.png);color:#fff", False),
+        ("background:url(https://example.com/x.png);background-color:#000;color:#fff", True),
+    ],
+)
+def test_an_image_without_a_fallback_colour_is_compared_as_white(style: str, kept: bool) -> None:
+    result = html_to_text(f'<p>a</p><span style="{style}">{CANARY}</span>')
+    assert (CANARY in result.text) is kept
+    assert (NOTE_HIDDEN in result.notes) is not kept
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
         "<noscript>{c}</noscript>",
         "<noscript><p>{c}</p></noscript>",
         "<div><noscript><span>{c}</span></noscript></div>",
