@@ -27,7 +27,7 @@ Use the shell tool you have. In Bash run `command -v uvx`. In PowerShell run `Ge
 
 ## 3. The plugin launch
 
-Run this command unchanged and alone, with no `time`, pipe or chaining, which would stop the pre-approval from matching. Take the duration from the elapsed time the tool result reports; if it reports none, say the duration is unknown. The `--python` range is quoted because `<` and `>` are shell metacharacters:
+Run this command unchanged and alone, with no `time`, pipe or chaining, which would stop the pre-approval from matching. The tool result carries no duration: ask the user how long it took (the client shows the elapsed time next to the command), and until they say, treat the duration as unknown. The `--python` range is quoted because `<` and `>` are shell metacharacters:
 
 ```
 uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.0 mailferret --version
