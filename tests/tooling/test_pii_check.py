@@ -250,6 +250,33 @@ class Subdir(RepoCase):
         git(self.repo, "add", ".")
         self.assertIn("other/z.txt:1: local-pattern", self.scan("--staged", cwd=self.sub).stderr)
 
+    def test_missing_or_directory_path_fails_closed(self) -> None:
+        self.write("sub/y.txt", "clean\n")
+        for given in ("nope.txt", "sub", "."):
+            with self.subTest(path=given):
+                self.assertEqual(self.scan(given).returncode, 3)
+        self.assertEqual(self.scan("sub/y.txt", "nope.txt").returncode, 3)
+
+    def test_literal_pathspecs_for_odd_file_names(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        names = [":x", "*.txt", ":(exclude)y", "[a].txt"]
+        for name in names:
+            self.write(name, f"{EMAIL}\n")
+        git(self.repo, "--literal-pathspecs", "add", "--", *names)
+        res = self.scan("--staged")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        for name in names:
+            self.assertIn(f"{name}:1: email-address", res.stderr)
+        git(self.repo, "commit", "-q", "-m", "odd names")
+        res = self.scan("--commits", f"{base}..HEAD")
+        for name in names:
+            self.assertRegex(res.stderr, rf"commit [0-9a-f]{{12}}:{re.escape(name)}:1: email-address")
+        for name in names:
+            self.write(name, f"{HOME}\n")
+        res = self.scan("--unstaged")
+        for name in names:
+            self.assertIn(f"{name}:1: home-path", res.stderr)
+
     def test_outside_a_repository_fails_closed(self) -> None:
         outside = self.tmp / "outside"
         outside.mkdir()
