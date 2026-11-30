@@ -417,7 +417,11 @@ def test_a_pure_exception_does_not_exempt_file_calls(name: str) -> None:
     assert _file_call_violations(Path(name), "open(path)")
 
 
-SAFE_IMPORTLIB: Final = ("importlib.metadata", "importlib.resources")
+# Names `from importlib... import` may bring in outside the probe; `import importlib` never.
+IMPORTLIB_NAMES: Final[dict[str, frozenset[str]]] = {
+    "importlib": frozenset({"resources"}),
+    "importlib.metadata": frozenset({"version"}),
+}
 DYNAMIC_NAMES: Final = frozenset({"import_module", "__import__"})
 
 
@@ -425,22 +429,25 @@ def _dynamic_import_uses(tree: ast.AST) -> list[tuple[int, str]]:
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                top = alias.name.split(".")[0]
-                if top == "builtins" or (top == "importlib" and alias.name not in SAFE_IMPORTLIB):
-                    found.append((node.lineno, f"import {alias.name}"))
+            found.extend(
+                (node.lineno, f"import {a.name}")
+                for a in node.names
+                if a.name.split(".")[0] in {"builtins", "importlib"}
+            )
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            if module == "builtins":
-                found.append((node.lineno, "from builtins import"))
-            elif module == "importlib":
+            if module == "builtins" or module.split(".")[0] == "importlib":
+                allowed = IMPORTLIB_NAMES.get(module, frozenset())
                 found.extend(
-                    (node.lineno, f"from importlib import {a.name}")
+                    (node.lineno, f"from {module} import {a.name}")
                     for a in node.names
-                    if f"importlib.{a.name}" not in SAFE_IMPORTLIB
+                    if a.name not in allowed
                 )
-            elif module.startswith("importlib.") and not module.startswith(SAFE_IMPORTLIB):
-                found.append((node.lineno, f"from {module} import"))
+            found.extend(
+                (node.lineno, f"from {module} import {a.name}")
+                for a in node.names
+                if a.name in DYNAMIC_NAMES
+            )
         elif isinstance(node, ast.Attribute | ast.Name):
             name = node.attr if isinstance(node, ast.Attribute) else node.id
             if name in DYNAMIC_NAMES:
@@ -467,6 +474,12 @@ def test_modules_are_not_loaded_by_name_outside_the_probe() -> None:
         "from builtins import __import__ as imp",
         "import builtins",
         "from importlib.util import spec_from_file_location",
+        "from importlib.metadata import import_module as im\nim('ftplib')",
+        "from importlib.resources import import_module",
+        "from importlib.metadata import entry_points",
+        "from importlib import util",
+        "from os import __import__ as imp",
+        "import importlib.metadata\nimportlib.util.find_spec('x')",
         "__import__('socket')",
     ],
 )
