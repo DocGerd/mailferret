@@ -63,6 +63,8 @@ DOCTOR_FILE_MAX_BYTES: Final = 32 * MIB
 # L-43: bytes `doctor` reads of the Linux-side launcher script of a `wsl.exe` Desktop entry.
 # Not a [limits] key.
 DOCTOR_SCRIPT_MAX_BYTES: Final = 64 * KIB
+# L-45: bytes of the config file `load` and `write` read. Not a [limits] key.
+MAX_CONFIG_BYTES: Final = MIB
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
