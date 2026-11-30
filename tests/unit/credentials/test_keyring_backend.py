@@ -503,3 +503,27 @@ def test_real_probe_through_the_platform_keyring(tmp_path: Path) -> None:
     assert time.monotonic() - start < 3 * limits.keyring_probe_seconds
     with pytest.raises(CredentialNotFound):
         kb.get(key)
+
+
+@linux_only
+@pytest.mark.xfail(
+    strict=True,
+    reason="keyringrc.cfg keyring-path extends the probe's sys.path via XDG_CONFIG_HOME: #102 H11",
+)
+def test_a_keyringrc_keyring_path_does_not_extend_the_probes_import_path(
+    tmp_path: Path, bus: str
+) -> None:
+    """T-17 hardening: `-I` drops PYTHONPATH, so a config file must not add a code directory."""
+    pytest.importorskip("keyring")
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    marker = tmp_path / "imported"
+    (planted / "planted_backend.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+    config = tmp_path / "python_keyring"
+    config.mkdir()
+    (config / "keyringrc.cfg").write_text(
+        f"[backend]\ndefault-keyring=planted_backend.Backend\nkeyring-path={planted}\n"
+    )
+    environ = env_for(tmp_path, bus)
+    run_probe("describe", None, data_dir=tmp_path / "data", limits=Limits(), environ=environ)
+    assert not marker.exists()
