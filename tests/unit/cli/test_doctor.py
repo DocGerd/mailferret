@@ -377,7 +377,8 @@ def test_inconsistent_limits_are_a_failure_not_a_traceback(
     write_config(env, server, extra="[limits]\nmax_response_line_bytes = 1\n")
     result = run(env)
     assert result.exit_code != 0
-    assert "[limits] " in result.output
+    assert "max_response_line_bytes" in result.output
+    assert "Traceback" not in result.output
     assert server.connections == 0
 
 
