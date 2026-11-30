@@ -88,9 +88,16 @@ TextRun = Callable[..., AttachmentText]
 
 @pytest.fixture
 def listing(server: FakeImapServer, opener: Opener) -> ListRun:
-    def run(box: MessageBox, uid: int = 1, limits: Limits | None = None) -> AttachmentList:
+    def run(
+        box: MessageBox,
+        uid: int = 1,
+        limits: Limits | None = None,
+        deadline: Deadline | None = None,
+    ) -> AttachmentList:
         box.install(server)
-        return list_attachments(opener(server, limits), "INBOX", uid, box.uidvalidity, limits)
+        return list_attachments(
+            opener(server, limits), "INBOX", uid, box.uidvalidity, limits, deadline
+        )
 
     return run
 
@@ -532,3 +539,17 @@ def test_the_worker_note_that_a_memory_cap_is_missing_reaches_the_result() -> No
     from mailferret.query.message_text import content_note
 
     assert content_note(ContentNote("memory_cap_unavailable")).kind == "memory_cap_unavailable"
+
+
+def test_a_spent_deadline_lists_nothing_and_says_so(listing: ListRun) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 100))))
+    got = listing(box, deadline=Deadline(0.0))
+    assert got.items == () and got.truncated
+    assert "L-13" in limits_of(got)
+    assert not any("BODYSTRUCTURE" in line for line in box.fetch_lines)
+
+
+def test_an_unspent_deadline_lists_as_before(listing: ListRun) -> None:
+    box = build(stored(mixed(leaf("application/pdf", 100))))
+    got = listing(box, deadline=Deadline(90.0))
+    assert len(got.items) == 1 and got.notes == ()

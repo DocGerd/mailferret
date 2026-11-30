@@ -324,6 +324,7 @@ def build_server(runtime: Runtime) -> MCPServer:
                 a.rules,
                 a.limits,
                 max_chars=max_chars,
+                deadline=d,
             ),
             message_out,
             check=check,
@@ -357,7 +358,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         return await run(
             account,
             lambda s, a, d: list_attachments(
-                s, refs[0].folder, refs[0].uid, refs[0].uidvalidity, a.limits
+                s, refs[0].folder, refs[0].uid, refs[0].uidvalidity, a.limits, d
             ),
             attachment_listing,
             check=check,
