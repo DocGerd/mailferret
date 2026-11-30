@@ -149,6 +149,7 @@ def test_retry_declined_keeps_the_markers(env: Env, tty: Tty) -> None:
         {"CLAUDECODE": "1"},
         {"CLAUDE_CODE_CHILD_SESSION": "1"},
         {"CLAUDE_CODE_CHILD_SESSION": ""},
+        {"CLAUDE_CODE_CHILD_SESSION": "0"},
     ],
 )
 def test_retry_is_refused_under_the_agent_variables(
@@ -160,6 +161,17 @@ def test_retry_is_refused_under_the_agent_variables(
     markers = AuthMarkers(env.data_dir)
     markers.record_rejected(KEY)
     assert env.run("auth", "retry", "work", input="y\n").exit_code != 0
+    assert markers.blocked(KEY) == "rejected"
+
+
+@pytest.mark.parametrize("answer", ["\n", ""])
+def test_retry_with_an_empty_confirmation_keeps_the_markers(
+    env: Env, tty: Tty, answer: str
+) -> None:
+    tty(True)
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    assert env.run("auth", "retry", "work", input=answer).exit_code != 0
     assert markers.blocked(KEY) == "rejected"
 
 
@@ -238,6 +250,37 @@ def test_a_get_only_bind_applies_the_retry_gate(
     assert env.run("auth", "set", "work", input="\n", memory=False).exit_code != 0
     monkeypatch.setenv("CLAUDECODE", "1")
     assert env.run("auth", "set", "work", input="y\n", memory=False).exit_code != 0
+    assert markers.blocked(KEY) == "rejected"
+    assert not check_binding(env.data_dir, KEY)
+
+
+def test_a_get_only_bind_is_refused_off_a_tty_though_the_confirmation_would_pass(
+    env: Env, tty: Tty
+) -> None:
+    """`--stdin` is the only way past the channel check off a TTY; `y` is a valid answer."""
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    tty(False)
+    result = env.run("auth", "set", "work", "--stdin", input="y\n", memory=False)
+    assert result.exit_code != 0
+    assert "not a terminal" in result.output
+    assert markers.blocked(KEY) == "rejected"
+    assert not check_binding(env.data_dir, KEY)
+
+
+@pytest.mark.parametrize("value", ["1", "0", ""])
+def test_a_get_only_bind_is_refused_under_any_child_session_value(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    tty(True)
+    monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", value)
+    env.config.write_text(_command_config("print('stored-elsewhere')", None), encoding="utf-8")
+    markers = AuthMarkers(env.data_dir)
+    markers.record_rejected(KEY)
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code != 0
+    assert "refused inside Claude Code" in result.output
     assert markers.blocked(KEY) == "rejected"
     assert not check_binding(env.data_dir, KEY)
 
