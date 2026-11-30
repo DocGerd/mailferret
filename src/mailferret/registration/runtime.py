@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import configparser
 import getpass
 import http.client
 import os
 import re
 import shutil
-import subprocess
+import ssl
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 from urllib.parse import quote
 
@@ -20,8 +21,14 @@ from platformdirs import user_cache_path
 from mailferret import __version__
 from mailferret.limits import REGISTER_HELPER_SECONDS
 from mailferret.registration.files import RegistrationError
+from mailferret.subproc import BoundedError, run_bounded
 
 _UV_CACHE_PART = re.compile(r"(archive|environments|builds)-v\d+")
+_WSL_CONF = Path("/etc/wsl.conf")
+_WSL_CONF_BYTES = 64 * 1024
+_DEFAULT_MOUNT = Path("/mnt")
+_STDOUT_CAP = 4 * 1024 * 1024
+_STDERR_CAP = 64 * 1024
 
 
 class ProcessError(RegistrationError):
@@ -49,15 +56,30 @@ def euid() -> int:
 
 
 def login_name() -> str:
-    """The account the process runs as, from the euid (not `$USER`)."""
-    if sys.platform != "win32":
-        import pwd
+    """The account the process runs as, from the euid (not `$USER`); POSIX never guesses."""
+    if sys.platform == "win32":
+        return getpass.getuser()
+    import pwd
 
-        try:
-            return pwd.getpwuid(os.geteuid()).pw_name
-        except KeyError:
-            pass
-    return getpass.getuser()
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        raise RegistrationError("the current user has no passwd entry") from None
+
+
+def automount_root(conf: Path | None = None) -> Path:
+    """`automount.root` of wsl.conf when it is an absolute path, else `/mnt`."""
+    parser = configparser.ConfigParser(strict=False, interpolation=None)
+    try:
+        with (conf or _WSL_CONF).open("r", encoding="utf-8") as fh:
+            parser.read_string(fh.read(_WSL_CONF_BYTES))
+        raw = parser.get("automount", "root", fallback="")
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        return _DEFAULT_MOUNT
+    value = raw.strip().strip("\"'").strip()
+    if not value or not value.isprintable() or not PurePosixPath(value).is_absolute():
+        return _DEFAULT_MOUNT
+    return Path(value)
 
 
 def _inside(path: str, root: str) -> bool:
@@ -125,24 +147,33 @@ def plain(text: str) -> str:
 
 
 def run_process(argv: Sequence[str], cwd: Path | None = None) -> RunResult:
+    name = Path(argv[0]).name
     try:
-        proc = subprocess.run(  # noqa: S603
+        result = run_bounded(
             list(argv),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=REGISTER_HELPER_SECONDS,
-            cwd=cwd,
-            check=False,
+            env=dict(os.environ),
+            cwd=cwd or Path.cwd(),
+            deadline=REGISTER_HELPER_SECONDS,
+            stdout_cap=_STDOUT_CAP,
+            stderr_cap=_STDERR_CAP,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ProcessError(f"{Path(argv[0]).name} could not run: {type(exc).__name__}") from None
-    return RunResult(proc.returncode, proc.stdout, proc.stderr)
+    except (BoundedError, OSError) as exc:
+        raise ProcessError(f"{name} could not run: {type(exc).__name__}") from None
+    if result.status != "exited" or result.returncode is None:
+        raise ProcessError(f"{name} could not run: {result.status}")
+    return RunResult(
+        result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def pypi_has_release(version: str) -> bool:
-    conn = http.client.HTTPSConnection("pypi.org", timeout=REGISTER_HELPER_SECONDS)
+    try:
+        context = ssl.create_default_context()
+    except OSError:
+        return False
+    conn = http.client.HTTPSConnection("pypi.org", timeout=REGISTER_HELPER_SECONDS, context=context)
     try:
         conn.request("GET", f"/pypi/mailferret/{quote(version, safe='')}/json")
         return conn.getresponse().status == 200
@@ -197,4 +228,4 @@ class Services:
     is_release: Callable[[str], bool] = pypi_has_release
     persistent: Callable[[], Path | None] = persistent_mailferret
     user: Callable[[], str] = login_name
-    wsl_mount: Path = Path("/mnt")
+    wsl_mount: Path = field(default_factory=automount_root)
