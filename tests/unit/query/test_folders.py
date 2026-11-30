@@ -64,6 +64,17 @@ def test_only_a_name_that_list_returned_is_a_folder(
     assert err.value.code == "not_found"
 
 
+def test_a_folder_past_l21_is_not_listed_but_can_still_be_opened(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    names = tuple(f"f{i}" for i in range(7))
+    FakeMailbox({}, folders=names).install(server)
+    limits = Limits(max_folders=5)
+    session = opener(server, limits)
+    assert "f6" not in [f.name for f in list_folders(session, limits, counts=False).folders]
+    assert resolve_folder(session, "f6", limits) == "f6"
+
+
 def _headers(count: int) -> dict[int, Msg]:
     return {u: Msg(u, b"To: shop%d@alias.test\r\n" % (u % 3)) for u in range(1, count + 1)}
 

@@ -253,7 +253,10 @@ def _from_whole(
 ) -> _Body:
     """The structure could not be read: parse the raw message, if it is allowed to be fetched."""
     body = _Body()
-    if size is None or size > limits.max_message_bytes:
+    if size is None:
+        notes.add(Note("unreadable"))
+        return body
+    if size > limits.max_message_bytes:
         notes.add(Note("limit_exceeded", LiteralItem.MESSAGE.limit_id))
         return body
     if deadline.near():
