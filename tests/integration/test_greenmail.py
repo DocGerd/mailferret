@@ -6,11 +6,16 @@ import imaplib
 import re
 import socket
 import ssl
+from pathlib import Path
 
 import pytest
 
+from mailferret.auth import AuthMarkers, PasswordAuth, guard_connect
+from mailferret.credentials import EntryKey, Secret
+from mailferret.credentials.memory import MemoryBackend
 from mailferret.imap import ConnectError, TlsMode, build_context
 from mailferret.imap import connect as mf_connect
+from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import Limits
 from tests.fixtures.corpus import committed
 from tests.integration.conftest import (
@@ -137,11 +142,20 @@ def test_seen_control_fetch_body_sets_seen(greenmail: Greenmail) -> None:
         conn.logout()
 
 
+class _CountingBackend(MemoryBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.gets = 0
+
+    def get(self, key: EntryKey) -> Secret:
+        self.gets += 1
+        return super().get(key)
+
+
 def test_plaintext_port_has_no_starttls_and_no_login_sent(
-    greenmail: Greenmail, monkeypatch: pytest.MonkeyPatch
+    greenmail: Greenmail, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """T-07: no STARTTLS on the real server -> hard error before any LOGIN; backend untouched."""
-    gets: list[str] = []
     sent: list[bytes] = []
     real_send = imaplib.IMAP4.send
 
@@ -150,21 +164,31 @@ def test_plaintext_port_has_no_starttls_and_no_login_sent(
         real_send(self, data)
 
     monkeypatch.setattr(imaplib.IMAP4, "send", recording_send)
-
-    def backend_get(account: str) -> str:
-        gets.append(account)
-        return ACCOUNTS[account]
-
-    def connect_then_fetch_secret() -> None:
-        mf_connect(HOST, IMAP_PORT, TlsMode.STARTTLS, limits=Limits())
-        backend_get(ALICE)
-
-    with pytest.raises(ConnectError) as err:
-        connect_then_fetch_secret()
+    key = EntryKey("acct", ALICE, HOST)
+    backend = _CountingBackend()
+    backend.set(key, Secret(ACCOUNTS[ALICE]))
+    auth = PasswordAuth(AuthMarkers(tmp_path / "data"))
+    limits = Limits()
+    pool = AccountSession(
+        guard_connect(
+            auth,
+            key,
+            lambda handle: mf_connect(
+                HOST, IMAP_PORT, TlsMode.STARTTLS, limits=limits, handle=handle
+            ),
+        ),
+        lambda session: auth.authenticate(session, key, backend),
+        limits,
+    )
+    try:
+        with pytest.raises(ConnectError) as err:
+            pool.call(lambda session: session.noop())
+    finally:
+        pool.close()
     assert err.value.code == "starttls_unavailable"
     wire = b"".join(sent)
     assert not re.search(rb"(?i)\bLOGIN\b|\bAUTHENTICATE\b", wire)
-    assert gets == []
+    assert backend.gets == 0
 
     conn = imaplib.IMAP4(HOST, IMAP_PORT, timeout=10)
     try:
