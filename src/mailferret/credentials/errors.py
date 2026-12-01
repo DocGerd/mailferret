@@ -47,3 +47,17 @@ class CredentialRejected(CredentialError):
 class CredentialBackendError(CredentialError):
     code = "error"
     message = "credential backend failed"
+
+
+class CredentialSigningFailed(CredentialBackendError):
+    message = (
+        "pass could not sign the commit; unlock your GPG agent (decrypt an entry once in a "
+        "terminal) or fix your git signing setup"
+    )
+
+
+class CredentialWriteTimeout(CredentialTimeout):
+    message = (
+        "credential backend timed out; if your store signs commits, unlock your GPG agent "
+        "(decrypt an entry once in a terminal) and retry"
+    )

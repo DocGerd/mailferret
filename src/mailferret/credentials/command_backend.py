@@ -15,7 +15,9 @@ from mailferret.credentials.errors import (
     CredentialLimitExceeded,
     CredentialLocked,
     CredentialNotFound,
+    CredentialSigningFailed,
     CredentialTimeout,
+    CredentialWriteTimeout,
 )
 from mailferret.credentials.process import BoundedResult, minimal_env, run_bounded
 from mailferret.credentials.protocol import BackendDescription, EntryKey
@@ -58,7 +60,7 @@ class CommandBackend:
         except OSError:
             raise CredentialBackendError from None
         environ = os.environ if self._environ is None else self._environ
-        names: tuple[str, ...] = ("GNUPGHOME", "PASSWORD_STORE_DIR")
+        names: tuple[str, ...] = ("GNUPGHOME", "PASSWORD_STORE_DIR", recipe.SIGNING_KEY)
         if sys.platform.startswith("linux"):
             names += _SESSION_NAMES
         return minimal_env(environ, self._env, names=names)
@@ -67,7 +69,12 @@ class CommandBackend:
         return self._run(argv, self._prepare(argv), stdin_data)
 
     def _run(
-        self, argv: Sequence[str], env: dict[str, str], stdin_data: bytes | None
+        self,
+        argv: Sequence[str],
+        env: dict[str, str],
+        stdin_data: bytes | None,
+        *,
+        write: bool = False,
     ) -> BoundedResult:
         use_recipe = recipe.is_pass_recipe(argv)
         user_opts = self._env.get(recipe.GPG_OPTS, "")
@@ -82,7 +89,7 @@ class CommandBackend:
             status_cap=self._limits.credential_status_bytes if use_recipe else None,
             status_env=(lambda fd: recipe.pass_env(user_opts, fd)) if use_recipe else None,
         )
-        _raise_for(result, use_recipe)
+        _raise_for(result, use_recipe, write=write)
         return result
 
     def get(self, key: EntryKey) -> Secret:
@@ -101,7 +108,7 @@ class CommandBackend:
         env = self._prepare(self._set_argv)
         # A failed or ambiguous write must leave no binding, so a later get finds nothing.
         remove_binding(self._data_dir, key)
-        self._run(self._set_argv, env, accepted.reveal().encode() + b"\n")
+        self._run(self._set_argv, env, accepted.reveal().encode() + b"\n", write=True)
         write_binding(self._data_dir, key)
 
     def delete(self, key: EntryKey) -> None:
@@ -113,8 +120,10 @@ class CommandBackend:
         return BackendDescription(kind="command", backend=name, secure=secure, status="configured")
 
 
-def _raise_for(result: BoundedResult, use_recipe: bool) -> None:
+def _raise_for(result: BoundedResult, use_recipe: bool, *, write: bool = False) -> None:
     if result.status == "timeout":
+        if write and use_recipe:
+            raise CredentialWriteTimeout from None
         raise CredentialTimeout from None
     if result.status == "limit_exceeded":
         raise CredentialLimitExceeded from None
@@ -125,4 +134,6 @@ def _raise_for(result: BoundedResult, use_recipe: bool) -> None:
             raise CredentialLocked from None
         if recipe.is_not_found(result.returncode, result.stderr):
             raise CredentialNotFound from None
+        if write and recipe.is_sign_failure(result.stderr):
+            raise CredentialSigningFailed from None
     raise CredentialBackendError from None
