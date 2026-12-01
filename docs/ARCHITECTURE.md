@@ -287,7 +287,7 @@ Keyring (or the `command` backend) stays the single source of truth. Plugin `use
 
 There is no setup skill. A secret must never pass through the model, so the guard sits in the CLI and the server (SECURITY T-20):
 
-- `auth set` and `setup` refuse when stdin is not a TTY, unless `--stdin` is given. `getpass` itself silently falls back to reading stdin without a TTY, so the TTY check happens before it is called. `--stdin` is refused on a TTY (the terminal would echo the password) and reads at most the secret size bound within a fixed deadline (`STDIN_SECONDS` in `cli/auth.py`); on a timeout nothing is stored.
+- `auth set` and `setup` refuse when stdin is not a TTY, unless `--stdin` is given. `getpass` itself silently falls back to reading stdin without a TTY, so the TTY check happens before it is called. `--stdin` is refused on a TTY (the terminal would echo the password) and reads at most the secret size bound within a fixed deadline (`AUTH_STDIN_SECONDS`, L-51); on a timeout nothing is stored.
 - `--stdin` is refused when `CLAUDECODE=1` or `CLAUDE_CODE_CHILD_SESSION` is set, i.e. when an agent's Bash tool pipes the secret in (§10 item 19). Claude Code also sets `CLAUDECODE=1` in IDE terminals and hooks, so a human piping a secret there is refused too: an accepted false positive (use the TTY prompt). This is a speed bump against accidents, not a boundary: an agent can unset the variables.
 - Every tool returns `not_configured` when no account exists or an account has no stored secret. Its text names the terminal command to run (`mailferret setup` / `mailferret auth set <account>`) and says never to paste a password into the chat.
 
