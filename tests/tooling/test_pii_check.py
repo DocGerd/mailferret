@@ -372,7 +372,7 @@ TABLES = {
         "docs/brand/r.md": (frozenset({"brand", "copyright"}), None, None),
         "README.md": (
             frozenset({"brand"}),
-            re.compile(pii.PATH_RULES["README.md"][1].pattern.replace("banner", "a")),
+            re.compile(pii.PATH_RULES["README.md"][1].pattern.replace(re.escape(pii._BANNER_SRC), re.escape(OK))),
             1,
         ),
     },
@@ -389,23 +389,33 @@ class Digests(unittest.TestCase):
         kinds, scope, only_line = pii.PATH_RULES["README.md"]
         self.assertEqual((kinds, only_line), ({"brand"}, 1))
         assert scope is not None
+        url = "https://raw.githubusercontent.com/DocGerd/mailferret/main/docs/brand/banner.svg"
         for ok in (
-            '<img src="docs/brand/banner.svg" alt="x">',
-            "<img alt='x' src = 'docs/brand/banner.svg' width=\"100%\" />  ",
-            '<img\tsrc="docs/brand/banner.svg">',
+            f'<img src="{url}" alt="x">',
+            f"<img alt='x' src = '{url}' width=\"100%\" />  ",
+            f'<img\tsrc="{url}">',
         ):
             self.assertTrue(scope.search(ok), ok)
         for bad in (
-            '<!-- docs/brand/banner.svg --> <img src="other.svg">',
-            '<img data-src="docs/brand/banner.svg">',
-            '<img alt="x src=\'docs/brand/banner.svg\'">',
-            '`<img src="docs/brand/banner.svg">`',
-            '<!-- <img src="docs/brand/banner.svg"> -->',
-            ' <img src="docs/brand/banner.svg">',
-            '<img src="docs/brand/banner.svg"> trailing',
-            '<img src="docs/brand/banner.svg"><!--',
-            '<img src="docs/brand/banner.svg.png">',
-            '<IMG src="docs/brand/banner.svg">',
+            f'<!-- {url} --> <img src="other.svg">',
+            f'<img data-src="{url}">',
+            f'<img alt="x src=\'{url}\'">',
+            f'`<img src="{url}">`',
+            f'<!-- <img src="{url}"> -->',
+            f' <img src="{url}">',
+            f'<img src="{url}"> trailing',
+            f'<img src="{url}"><!--',
+            f'<img src="{url}.png">',
+            f'<IMG src="{url}">',
+            '<img src="docs/brand/banner.svg">',
+            f'<img src="{url.replace("https", "http")}">',
+            f'<img src="{url.replace("raw.githubusercontent.com", "example.com")}">',
+            f'<img src="{url.replace("DocGerd/mailferret", "other/mailferret")}">',
+            f'<img src="{url.replace("DocGerd/mailferret", "DocGerd/other")}">',
+            f'<img src="{url.replace("/main/", "/dev/")}">',
+            f'<img src="{url.replace("banner", "social-card")}">',
+            f'<img src="{url}?x=1">',
+            f'<img src="x{url}">',
         ):
             self.assertFalse(scope.search(bad), bad)
         self.assertEqual(pii.PATH_RULES["docs/brand/identity-rationale.md"][0], {"brand", "copyright"})

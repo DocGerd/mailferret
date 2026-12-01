@@ -110,6 +110,7 @@ TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
 # the only line number the rule applies to or None).
 # A scoped match is a whole-line `<img>` element, so it cannot sit in a code span or on a comment line; the line
 # restriction keeps it out of a multi-line comment or fence, which a line-by-line scan cannot see.
+_BANNER_SRC = "https://raw.githubusercontent.com/DocGerd/mailferret/main/docs/brand/banner.svg"
 _WS = r"[ \t\f]"
 _IMG_ATTR = rf"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:{_WS}*={_WS}*(?:"[^"]*"|'[^']*'|[^ \t\f"'<>=`]+))?"""
 PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]] = {
@@ -118,7 +119,8 @@ PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]]
     "README.md": (
         frozenset({"brand"}),
         re.compile(
-            rf"""^<img(?:{_WS}+{_IMG_ATTR})*?{_WS}+src{_WS}*={_WS}*(["'])docs/brand/banner\.svg\1"""
+            rf"""^<img(?:{_WS}+{_IMG_ATTR})*?{_WS}+src{_WS}*={_WS}*(["'])"""
+            rf"""{re.escape(_BANNER_SRC)}\1"""
             rf"""(?:{_WS}+{_IMG_ATTR})*{_WS}*/?>{_WS}*$"""
         ),
         1,
