@@ -47,11 +47,12 @@ import enum
 import math
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
 from mailferret.limits import (
+    MAX_BACKDROP_COLOURS,
     MAX_VAR_CUSTOM_PROPERTIES,
     MAX_VAR_SCAN_CHARS,
     MAX_VAR_VALUE_CHARS,
@@ -73,6 +74,13 @@ class Backdrop:
     overlays: frozenset[Translucent] = frozenset()
     clear: bool = False
 
+
+class Expired(Exception):
+    """The caller's deadline passed while a long loop ran (L-13)."""
+
+
+# Loop turns between two looks at the caller's deadline.
+CHECK_INTERVAL: Final = 256
 
 ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
@@ -743,7 +751,7 @@ _SIZE_KEYWORDS: Final = frozenset(
 _MATH_FUNCTIONS: Final = frozenset({"calc", "min", "max", "clamp"})
 _FUNCTION: Final = re.compile(r"(-(?:webkit|moz)-)?([a-z][a-z0-9-]*)\(")
 _MATH_TOKEN: Final = re.compile(
-    r"\s*(?:(?P<num>[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?P<unit>[a-z%]*)"
+    r"\s*(?:(?P<num>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?P<unit>[a-z%]*)"
     r"|(?P<fn>-?[a-z][a-z0-9-]*)\(|(?P<op>[-+*/(),)])|(?P<word>[^\s()+*/,-]+))"
 )
 _CONSTANTS: Final = {
@@ -1379,12 +1387,27 @@ def _backdrop_of(value: ColorValue) -> Backdrop:
     return Backdrop(clear=True)
 
 
-def over(top: Backdrop, bottom: Backdrop) -> Backdrop:
-    """``top`` painted over ``bottom``: the colours it leaves open take ``bottom``'s."""
+def oversized(backdrop: Backdrop) -> bool:
+    """Whether a backdrop holds more colours than L-46 allows."""
+    return len(backdrop.opaque) + len(backdrop.overlays) > MAX_BACKDROP_COLOURS
+
+
+def over(top: Backdrop, bottom: Backdrop) -> Backdrop | str:
+    """``top`` painted over ``bottom``: the colours it leaves open take ``bottom``'s.
+
+    ``UNKNOWN`` when an operand, the blends it takes or the result pass L-46; the blends are
+    counted as they are made, so the work stays bounded.
+    """
+    if oversized(top) or oversized(bottom):
+        return UNKNOWN
     opaque = set(top.opaque)
     overlays: set[Translucent] = set()
     clear = bottom.clear and top.clear
+    work = 0
     for overlay in top.overlays:
+        work += len(bottom.opaque) + len(bottom.overlays)
+        if work > MAX_BACKDROP_COLOURS:
+            return UNKNOWN
         opaque.update(blend(overlay, base) for base in bottom.opaque)
         if bottom.clear:
             overlays.add(overlay)
@@ -1399,7 +1422,8 @@ def over(top: Backdrop, bottom: Backdrop) -> Backdrop:
     if top.clear:
         opaque |= bottom.opaque
         overlays |= bottom.overlays
-    return Backdrop(frozenset(opaque), frozenset(overlays), clear)
+    result = Backdrop(frozenset(opaque), frozenset(overlays), clear)
+    return UNKNOWN if oversized(result) else result
 
 
 def _simplified(backdrop: Backdrop) -> ColorValue:
@@ -1438,6 +1462,8 @@ def _gradient_backdrop(token: str) -> Backdrop | str:
             overlays.add((found[0], found[1], found[2], found[3]))
         else:
             return UNKNOWN  # currentcolor
+        if len(opaque) + len(overlays) > MAX_BACKDROP_COLOURS:
+            return UNKNOWN
     if not (opaque or overlays or clear):
         return UNKNOWN
     return Backdrop(frozenset(opaque), frozenset(overlays), clear)
@@ -1494,7 +1520,10 @@ def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorVal
     colour_only = True  # nothing but url() images above the declared colour so far
     for layer in images:
         if layer is not None:
-            painted = over(layer, painted)
+            stacked = over(layer, painted)
+            if isinstance(stacked, str):
+                return stacked
+            painted = stacked
             colour_only = False
         elif not painted.opaque and not painted.overlays:
             painted = Backdrop(opaque=frozenset({WHITE}))
@@ -1502,9 +1531,10 @@ def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorVal
         elif not (colour_only and bottom.opaque and not bottom.overlays and not bottom.clear):
             painted = Backdrop(painted.opaque | {WHITE}, painted.overlays, painted.clear)
             colour_only = False
-    return _simplified(
-        Backdrop(painted.opaque | bottom.opaque, painted.overlays | bottom.overlays, painted.clear)
+    total = Backdrop(
+        painted.opaque | bottom.opaque, painted.overlays | bottom.overlays, painted.clear
     )
+    return UNKNOWN if oversized(total) else _simplified(total)
 
 
 def _props(declarations: Declarations) -> Props:
@@ -1829,6 +1859,15 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
     return singles
 
 
+def _merged(own: _Entries, later: _Entries, shift: int) -> _Entries:
+    """``own`` with the entries of ``later`` applied over it, their positions moved by ``shift``."""
+    merged = dict(own)
+    for slot, (position, props) in later.items():
+        previous = merged.get(slot)
+        merged[slot] = (position + shift, props if previous is None else previous[1].merge(props))
+    return merged
+
+
 class Sheet:
     """Top-level rules whose selector is exactly ``tag``, ``.class``, ``#id``, ``tag.class`` or
     ``tag#id``; every other selector is ignored, never reduced to a part of itself.
@@ -1845,27 +1884,28 @@ class Sheet:
         self.count = 0  # rules seen: the position of the next one
 
     def add(self, key: _Key, style: Style, position: int) -> None:
-        known = self._flags.get(key, Style())
-        self._flags[key] = known.merge(Style(style.direct, style.clipped, style.empty))
-        entries = self._entries.setdefault(key, {})
+        self.add_all((key,), style, position)
+
+    def add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
+        """One rule for every key of its selector list. What the rule says is built once and
+        shared by all its keys (never changed in place), so a long list costs a few bytes a key."""
+        flags = Style(style.direct, style.clipped, style.empty)
+        slots: _Entries = {}
         for important, props in ((False, style.normal), (True, style.important)):
             for name, single in _single_properties(props):
-                previous = entries.get((important, name))
-                if previous is None:
-                    entries[(important, name)] = (position, single)
-                else:
-                    entries[(important, name)] = (position, previous[1].merge(single))
+                slots[(important, name)] = (position, single)
+        for key in keys:
+            known = self._flags.get(key)
+            self._flags[key] = flags if known is None else known.merge(flags)
+            entries = self._entries.get(key)
+            self._entries[key] = slots if entries is None else _merged(entries, slots, 0)
 
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
         for key, flags in other._flags.items():
             self._flags[key] = self._flags.get(key, Style()).merge(flags)
         for key, entries in other._entries.items():
-            own = self._entries.setdefault(key, {})
-            for slot, (position, props) in entries.items():
-                previous = own.get(slot)
-                merged = props if previous is None else previous[1].merge(props)
-                own[slot] = (position + self.count, merged)
+            self._entries[key] = _merged(self._entries.get(key, {}), entries, self.count)
         self.count += other.count
 
     @staticmethod
@@ -1906,33 +1946,44 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
         return
     position = sheet.count
     sheet.count += 1
+    keys: list[_Key] = []
     for raw in prelude.split(","):
         match = _SIMPLE_SELECTOR.fullmatch(normalize(raw))
         if match is None or not match.group():
             continue
         tag, kind, name = match.groups()
         if kind is None:
-            sheet.add(("t", str(tag)), style, position)
+            keys.append(("t", str(tag)))
         elif kind == "#":
-            sheet.add(("ti", f"{tag}#{name}") if tag else ("i", name), style, position)
+            keys.append(("ti", f"{tag}#{name}") if tag else ("i", name))
         elif tag:
-            sheet.add(("tc", f"{tag}.{name}"), style, position)
+            keys.append(("tc", f"{tag}.{name}"))
         else:
-            sheet.add(("c", name), style, position)
+            keys.append(("c", name))
+    sheet.add_all(keys, style, position)
 
 
-def parse_stylesheet(css: str, scope: Scope | None = None) -> Sheet:
+def parse_stylesheet(
+    css: str,
+    scope: Scope | None = None,
+    expired: Callable[[], bool] | None = None,
+    into: Sheet | None = None,
+) -> Sheet:
     """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
 
     A var() in a rule never reads a custom property: it takes its fallback (unless that reads
-    var() too, or the name is blocked in ``scope``), else the declaration hides.
+    var() too, or the name is blocked in ``scope``), else the declaration hides. ``expired`` is
+    asked every ``CHECK_INTERVAL`` symbols and raises ``Expired`` when true. The rules go into
+    ``into``, after its own, when it is given.
     """
-    sheet = Sheet(scope)
+    sheet = Sheet(scope) if into is None else into
     text, _ = strip_comments(css)
     text = text.replace("<!--", " ").replace("-->", " ")
     parens = block = start = body_start = 0
     prelude = ""
-    for match in _STRUCTURE.finditer(text):
+    for turn, match in enumerate(_STRUCTURE.finditer(text)):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
         sym = match.group()
         if sym == "(":
             parens += 1
@@ -1958,6 +2009,7 @@ def parse_stylesheet(css: str, scope: Scope | None = None) -> Sheet:
 
 
 __all__ = [
+    "CHECK_INTERVAL",
     "CURRENT",
     "UNKNOWN",
     "WHITE",
@@ -1965,6 +2017,7 @@ __all__ = [
     "Color",
     "ColorValue",
     "Declarations",
+    "Expired",
     "Flag",
     "Props",
     "Scope",
@@ -1981,6 +2034,7 @@ __all__ = [
     "normalize_declaration",
     "over",
     "override",
+    "oversized",
     "parse_declarations",
     "parse_stylesheet",
     "preprocess",
