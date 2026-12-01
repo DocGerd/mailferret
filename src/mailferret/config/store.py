@@ -25,9 +25,13 @@ class ConfigError(Exception):
     """Invalid config. The message never contains values from the file (T-01)."""
 
 
+_VALUE_ERROR = "Value error, "
+
+
 def _describe(error: ValidationError) -> str:
     lines = [
-        f"{'.'.join(str(part) for part in item['loc']) or '<root>'}: {item['msg']}"
+        f"{'.'.join(str(part) for part in item['loc']) or '<root>'}: "
+        f"{item['msg'].removeprefix(_VALUE_ERROR)}"
         for item in error.errors(include_input=False, include_url=False)
     ]
     return "invalid config:\n" + "\n".join(lines)
