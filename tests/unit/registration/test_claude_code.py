@@ -313,3 +313,25 @@ def test_an_uninspectable_scope_file_is_a_registration_error(tmp_path: Path) -> 
     finally:
         (tmp_path / "home").chmod(0o700)
     assert not (tmp_path / "claude.log").exists()
+
+
+def test_an_existing_entry_adds_the_remove_hint(tmp_path: Path) -> None:
+    claude = fake_claude(
+        tmp_path, add_exit=1, add_error="MCP server mailferret already exists in .mcp.json"
+    )
+    with pytest.raises(RegistrationError, match="already exists") as raised:
+        register_claude_code(_s(tmp_path, claude), scope="project")
+    assert "claude mcp remove mailferret --scope project" in str(raised.value)
+    assert "--force" not in str(raised.value)
+
+
+def test_another_failure_gets_no_remove_hint(tmp_path: Path) -> None:
+    claude = fake_claude(tmp_path, add_exit=1)
+    with pytest.raises(RegistrationError) as raised:
+        register_claude_code(_s(tmp_path, claude), scope="user")
+    assert "claude mcp remove" not in str(raised.value)
+
+
+def test_success_names_the_next_step(tmp_path: Path) -> None:
+    out = register_claude_code(_s(tmp_path, fake_claude(tmp_path)), scope="user")
+    assert out[-1] == "Next: restart Claude Code or run /mcp, then run `mailferret doctor`."

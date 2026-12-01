@@ -26,7 +26,9 @@ def script(path: Path, body: str) -> Path:
     return path
 
 
-def fake_claude(root: Path, *, plugins: str = "[]", add_exit: int = 0) -> Path:
+def fake_claude(
+    root: Path, *, plugins: str = "[]", add_exit: int = 0, add_error: str = "denied by test"
+) -> Path:
     """Fake `claude`: `add-json` fails unless a backup of the scope's file already exists."""
     log = root / "claude.log"
     user_file = root / "home" / ".claude.json"
@@ -43,7 +45,7 @@ case "$1 $2" in
   for f in "{user_file}" "{project_file}"; do
     if [ -e "$f" ] && ! ls "$f".*.bak >/dev/null 2>&1; then echo "no backup" >&2; exit 9; fi
   done
-  echo "stdout noise"; echo "denied by test" >&2; exit {add_exit};;
+  echo "stdout noise"; echo "{add_error}" >&2; exit {add_exit};;
 esac
 exit 3
 """,

@@ -211,4 +211,5 @@ def register_claude_desktop(
     except DuplicateEntryError as exc:
         raise RegistrationError(f"{exc}; --force replaces it") from None
     out.append(f"Registered {NAME!r} in {target}" + (f" (backup {backup})" if backup else ""))
+    out.append("Next: restart Claude Desktop, then run `mailferret doctor`.")
     return out

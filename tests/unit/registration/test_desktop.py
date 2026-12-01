@@ -438,3 +438,9 @@ def test_a_symlinked_launcher_is_refused_and_its_target_unchanged(tmp_path: Path
         write_launcher(data / LAUNCHER_NAME, "#!/bin/sh\n")
     assert real.read_text("utf-8") == "keep"
     assert (data / LAUNCHER_NAME).is_symlink()
+
+
+@posix_only
+def test_success_names_the_next_step(tmp_path: Path) -> None:
+    out = register_claude_desktop(_wsl(tmp_path))
+    assert out[-1] == "Next: restart Claude Desktop, then run `mailferret doctor`."
