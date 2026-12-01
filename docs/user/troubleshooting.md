@@ -17,7 +17,7 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 | `not_configured` | No account, no stored secret, or an invalid config. In a terminal run `mailferret setup` or `mailferret auth set <account>`; never paste a password into the chat. |
 | `auth_failed` | The server rejected the login, or a pause is active. Fix the password with `mailferret auth set <account>`. No retry happens until you do. |
 | `backend_unavailable` | The credential backend is not usable; the message names the cause, see [credential backend causes](#credential-backend-causes). A locked `pass` store needs one decrypt in a terminal. |
-| `timeout` / `server_error` | Network, TLS or server trouble. After an indeterminate login the account pauses for a while; `mailferret accounts list` shows `login paused`. |
+| `timeout` / `server_error` | Network, TLS or server trouble. `server_error: credential backend failed: ...` is a backend cause: see [credential backend causes](#credential-backend-causes). After an indeterminate login the account pauses for a while; `mailferret accounts list` shows `login paused`. |
 | `limit_exceeded` | A bound in the L-table was hit; narrow the search or lower the page size. |
 | `invalid_input` | A bad argument, or `account` missing with several accounts. |
 | `not_found` | Unknown account, folder or message reference. |
@@ -34,6 +34,8 @@ The command's own output, arguments and environment are never shown.
 | ``DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry`` | Use a `unix:path=...` or `unix:abstract=...` address, as in the example above. |
 | `the socket named in DBUS_SESSION_BUS_ADDRESS does not exist` | Start the session bus or correct the address. |
 | `no usable keyring backend is available` | Install and start a Secret Service provider (GNOME Keyring, KeePassXC). On WSL prefer a `pass` command backend ([credentials](credentials.md#wsl)). |
+| `the keyring is locked; unlock it` | Unlock the keyring (log in to the desktop keyring or unlock it in its own tool), then retry. |
+| `the keyring probe timed out` | The Secret Service provider did not answer in time; check that it runs and is not waiting on a prompt. |
 | `the keyring probe failed` | Run `mailferret doctor`; the keyring raised an error it could not classify. |
 | `the command was not found` / `is not executable` / `could not be started` | Check the first word of the `get` or `set` command: an existing, executable file. |
 | `the command is not an absolute path` | Give the full path (`mailferret setup` resolves it). |

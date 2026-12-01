@@ -412,9 +412,9 @@ _EXAMPLE = "`export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`"
         ("unset", None, "DBUS_SESSION_BUS_ADDRESS is unset; export it, for example " + _EXAMPLE),
         ("refused", None, "has no usable `unix:` entry; set it to one, for example " + _EXAMPLE),
         ("missing_path", None, "socket named in DBUS_SESSION_BUS_ADDRESS does not exist"),
-        ("ok", "null", "no secure keyring backend is installed or running"),
-        (None, "plaintext", "no secure keyring backend is installed or running"),
-        (None, "chainer_empty", "no secure keyring backend is installed or running"),
+        ("ok", "null", "no usable keyring backend is available; install and start"),
+        (None, "plaintext", "no usable keyring backend is available; install and start"),
+        (None, "chainer_empty", "no usable keyring backend is available; install and start"),
         (None, None, "no usable keyring backend is available; install and start"),
     ],
 )
