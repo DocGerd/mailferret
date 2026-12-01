@@ -230,13 +230,18 @@ class Selection(Guard):
 
     def test_replay_only_commands_skip_the_tests(self) -> None:
         for command in ("git pull -q --ff-only", "git rebase main", "git stash", "git stash pop", "git merge feature",
-                        "git cherry-pick abc", "git revert abc"):
+                        "git cherry-pick abc", "git revert abc", "git pull --rebase -q", "git merge --abort"):
             with self.subTest(command=command):
                 self.assertIsNone(self.argv(command))
 
     def test_content_creating_and_ambiguous_commands_run_the_tests(self) -> None:
         for command in ("git commit -m x", "git am p.mbox", "git commit-tree HEAD^{tree}", "git filter-branch -f",
-                        "git pull && git commit -m x", "git frobnicate", "git 'commit -m x", "bash -c 'git $c'"):
+                        "git pull && git commit -m x", "git frobnicate", "git 'commit -m x", "bash -c 'git $c'", "bash -c 'git commit -m x'",
+                        "git merge --continue", "git rebase --continue", "git cherry-pick --continue",
+                        "git revert --continue", "git rebase --exec 'x' main", "git rebase --exec=make main",
+                        "git rebase -x make main", "git rebase -i HEAD~2", "git rebase --edit-todo",
+                        "GIT_SEQUENCE_EDITOR=true git rebase -i HEAD~2", "git pull --rebase=interactive",
+                        "git revert -e abc", "git merge --frobnicate x"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 

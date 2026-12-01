@@ -3,7 +3,7 @@
 
   commit_guard.py pii    block (exit 2) on credentials/personal data in what the commit records
   commit_guard.py tests  block (exit 2) if the affected `tests/unit` fail (all of them when unsure); skipped without pyproject.toml,
-                         when only docs and root files change, or when the command only replays existing commits
+                         when only docs and root files change, or for plain replay forms (pull, merge, rebase, ...)
   commit_guard.py all    both, PII first
 
 A command that could create a commit but cannot be parsed unambiguously (shell
@@ -47,9 +47,14 @@ SHORT_WITH_VALUE = {"commit": set("mFCct"), "merge": set("mFsX")}
 # Subcommands that create commits from the index, the working tree or external input.
 COMMIT_LIKE = {"commit", "merge", "cherry-pick", "revert", "am", "rebase", "stash", "commit-tree", "pull",
                "filter-branch", "citool", "gui"}
-# Create commits from new index/worktree content, so the tests run. Replaying ones (pull, merge, rebase,
-# cherry-pick, revert, stash) skip them: CI covers the result.
+# Create commits from new index/worktree content, so the tests run.
 NEW_CONTENT = {"commit", "am", "commit-tree", "citool", "gui", "filter-branch"}
+# Plain replay forms of these skip the tests (CI covers the result); any other option runs them.
+REPLAY = {"pull", "merge", "rebase", "cherry-pick", "revert", "stash"}
+REPLAY_OPTS = {"-q", "--quiet", "-v", "--verbose", "--ff", "--ff-only", "--no-edit", "--no-rebase", "--rebase",
+               "--autostash", "--no-autostash", "--abort", "--quit", "--skip", "-u", "--include-untracked",
+               "-k", "--keep-index"}
+RUNS_COMMANDS = re.compile(r"--exec\b.*|--edit-todo|--interactive|--rebase=interactive|-[A-Za-z]*[ix][A-Za-z]*")
 # Known not to create commits. Anything else (an alias, a plugin) is ambiguous.
 NON_COMMITTING = {
     "log", "show", "diff", "status", "grep", "blame", "shortlog", "rev-list", "rev-parse", "describe",
@@ -221,6 +226,10 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
         result.ambiguous = True
         return
     result.new_content = result.new_content or sub in NEW_CONTENT
+    if sub in REPLAY:
+        opts = [t for t in rest if t.startswith("-")]
+        result.ambiguous = result.ambiguous or any(RUNS_COMMANDS.fullmatch(t) for t in opts)
+        result.new_content = result.new_content or any(t not in REPLAY_OPTS for t in opts)
     if sub != "commit":
         result.worktree = result.opaque = True
     if sub in ("commit", "merge"):
