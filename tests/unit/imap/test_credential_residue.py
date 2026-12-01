@@ -7,16 +7,19 @@ import io
 import socket
 import ssl
 import traceback
+import types
 from collections import deque
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from mailferret.imap import CommandCaps, LimitBreach, ReadOnlyViolation
-from mailferret.imap.errors import SessionError
+from mailferret.imap.errors import LoginInputRefused, SessionError
+from mailferret.imap.session import _Credentials
 from mailferret.limits import KIB
-from tests.support.imap_fake import FakeImapServer, Literal
+from tests.support.imap_fake import FakeImapServer, Literal, ReadLine
 from tests.unit.imap.conftest import Opener
 
 OK = "{tag} OK done\r\n"
@@ -58,8 +61,23 @@ def _strings(root: object) -> Iterator[bytes]:
             queue.extend(obj.values())
         elif isinstance(obj, list | tuple | set | frozenset | deque):
             queue.extend(obj)
-        elif hasattr(obj, "__dict__") and not callable(obj) and not _is_io(obj):
-            queue.extend(vars(obj).values())
+        elif isinstance(obj, types.FunctionType):
+            queue.extend(obj.__closure__ or ())
+            queue.extend(obj.__defaults__ or ())
+        elif isinstance(obj, types.CellType):
+            if obj.cell_contents is not None:
+                queue.append(obj.cell_contents)
+        elif _is_io(obj) or callable(obj):
+            continue
+        else:
+            if hasattr(obj, "__dict__"):
+                queue.extend(vars(obj).values())
+            for cls in type(obj).__mro__:
+                queue.extend(
+                    getattr(obj, name)
+                    for name in getattr(cls, "__slots__", ())
+                    if hasattr(obj, name)
+                )
 
 
 def _assert_clean(imap: Any) -> None:
@@ -148,3 +166,94 @@ def test_a_limit_breach_carries_no_library_frame(server: FakeImapServer, opener:
         "L-02",
         "limit_exceeded",
     )
+
+
+def _mailferret_frames(err: BaseException) -> list[types.FrameType]:
+    return [
+        frame
+        for frame, _ in traceback.walk_tb(err.__traceback__)
+        if Path(frame.f_code.co_filename).parts[-3:-1] == ("mailferret", "imap")
+    ]
+
+
+def _assert_frames_clean(err: BaseException) -> None:
+    frames = _mailferret_frames(err)
+    assert frames
+    for frame in frames:
+        haystack = list(_strings(dict(frame.f_locals)))
+        for form in _forms(PASSWORD, USER):
+            assert not any(form in text for text in haystack), (frame.f_code.co_name, form)
+
+
+def test_the_frame_walk_finds_a_secret_held_by_a_closure_or_a_slot() -> None:
+    class Slotted:
+        __slots__ = ("secret",)
+
+        def __init__(self) -> None:
+            self.secret = PASSWORD
+
+    def make() -> Any:
+        password = PASSWORD
+        return lambda: password
+
+    assert any(PASSWORD.encode() in text for text in _strings({"call": make()}))
+    assert any(PASSWORD.encode() in text for text in _strings(Slotted()))
+
+
+def _rejected(session: Any, method: str) -> SessionError:
+    with pytest.raises(SessionError) as err:
+        getattr(session, method)(USER, PASSWORD)
+    return err.value
+
+
+_REFUSED = [
+    ("login", "non-ASCII", USER, PASSWORD + "\u00e9"),
+    ("login", "non-str", USER, PASSWORD.encode()),
+    ("login", "non-str user", USER.encode(), PASSWORD),
+    ("plain_login", "non-str", USER, PASSWORD.encode()),
+    ("plain_login", "non-str user", USER.encode(), PASSWORD),
+]
+
+
+@pytest.mark.parametrize("method", ["login", "plain_login"])
+def test_a_rejected_login_leaves_the_secret_in_no_frame_of_its_traceback(
+    server: FakeImapServer, opener: Opener, method: str
+) -> None:
+    server.on("LOGIN", ["{tag} NO nope\r\n"])
+    server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), "{tag} NO nope\r\n"])
+    session = opener(server)
+    _assert_frames_clean(_rejected(session, method))
+
+
+@pytest.mark.parametrize("method", ["login", "plain_login"])
+def test_a_login_on_an_expired_session_leaves_the_secret_in_no_frame_of_its_traceback(
+    server: FakeImapServer, opener: Opener, method: str
+) -> None:
+    session = opener(server)
+    session.expire()
+    _assert_frames_clean(_rejected(session, method))
+
+
+@pytest.mark.parametrize(("method", "_why", "user", "password"), _REFUSED)
+def test_a_refused_login_input_leaves_the_secret_in_no_frame_of_its_traceback(
+    server: FakeImapServer, opener: Opener, method: str, _why: str, user: Any, password: Any
+) -> None:
+    session = opener(server)
+    with pytest.raises(LoginInputRefused) as err:
+        getattr(session, method)(user, password)
+    _assert_frames_clean(err.value)
+
+
+def test_the_credential_holder_gives_the_pair_out_once() -> None:
+    held = _Credentials(USER, PASSWORD)
+    assert held.take() == (USER, PASSWORD)
+    with pytest.raises(LoginInputRefused):
+        held.take()
+    assert not any(PASSWORD.encode() in text for text in _strings(held))
+
+
+def test_a_cleared_credential_holder_gives_nothing_out() -> None:
+    held = _Credentials(USER, PASSWORD)
+    held.clear()
+    with pytest.raises(LoginInputRefused):
+        held.take()

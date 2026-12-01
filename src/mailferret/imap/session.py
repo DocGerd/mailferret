@@ -38,6 +38,24 @@ from mailferret.limits import Limits
 T = TypeVar("T")
 
 
+class _Credentials:
+    """The secret pair on its way to the library: given out once, so no frame keeps it."""
+
+    __slots__ = ("_pair",)
+
+    def __init__(self, user: str, password: str) -> None:
+        self._pair: tuple[str, str] | None = (user, password)
+
+    def take(self) -> tuple[str, str]:
+        pair, self._pair = self._pair, None
+        if pair is None:
+            raise LoginInputRefused
+        return pair
+
+    def clear(self) -> None:
+        self._pair = None
+
+
 class ReadOnlySession:
     """An open, guarded session. Not thread-safe except ``expire`` and ``close``."""
 
@@ -95,14 +113,26 @@ class ReadOnlySession:
             or type(password) is not str
             or not (username.isascii() and password.isascii())
         ):
+            del username, password
             raise LoginInputRefused
-        self._run(None, lambda c: c.login(username, password), login=True)
+        creds = _Credentials(username, password)
+        del username, password
+        self._submit(lambda c: c.login(*creds.take()), creds)
 
     def plain_login(self, identity: str, password: str) -> None:
         """AUTHENTICATE PLAIN, UTF-8 (RFC 4616); the caller checked ``AUTH=PLAIN``."""
         if type(identity) is not str or type(password) is not str:
+            del identity, password
             raise LoginInputRefused
-        self._run(None, lambda c: c.plain_login(identity, password), login=True)
+        creds = _Credentials(identity, password)
+        del identity, password
+        self._submit(lambda c: c.plain_login(*creds.take()), creds)
+
+    def _submit(self, call: Callable[[Any], None], creds: _Credentials) -> None:
+        try:
+            self._run(None, call, login=True)
+        finally:
+            creds.clear()
 
     def refresh_capabilities(self) -> Capabilities:
         """Re-read after login; the post-login set may differ."""
