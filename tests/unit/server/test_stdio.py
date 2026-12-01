@@ -15,13 +15,20 @@ from mcp import Client, StdioServerParameters
 from tests.unit.server.test_tools import READ_TOOLS
 
 TIMEOUT_SECONDS = 30
+NO_ACCOUNTS_LINE = "no accounts configured; run `mailferret setup`"
+
+
+def _empty_config(tmp_path: Path) -> Path:
+    path = tmp_path / "config.toml"
+    path.write_text("schema_version = 1\n", encoding="utf-8")
+    return path
 
 
 def test_serve_lists_the_read_tools_and_answers_not_configured(tmp_path: Path) -> None:
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "mailferret", "serve"],
-        env={**os.environ, "MAILFERRET_CONFIG": str(tmp_path / "missing.toml")},
+        env={**os.environ, "MAILFERRET_CONFIG": str(_empty_config(tmp_path))},
     )
 
     async def go() -> tuple[set[str], bool, str]:
@@ -44,25 +51,29 @@ def _frame(message: dict[str, object]) -> bytes:
     return json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
 
 
-def test_every_stdout_line_is_a_json_rpc_frame(tmp_path: Path) -> None:
+def _initialize_frames() -> list[bytes]:
     initialize = {
         "protocolVersion": "2025-06-18",
         "capabilities": {},
         "clientInfo": {"name": "raw-pipe", "version": "0"},
     }
-    requests = [
+    return [
         _frame({"id": 1, "method": "initialize", "params": initialize}),
         _frame({"method": "notifications/initialized"}),
         _frame({"id": 2, "method": "tools/list"}),
     ]
+
+
+def _serve_raw(tmp_path: Path) -> tuple[list[bytes], bytes]:
+    requests = _initialize_frames()
     proc = subprocess.Popen(
         [sys.executable, "-m", "mailferret", "serve"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        env={**os.environ, "MAILFERRET_CONFIG": str(tmp_path / "missing.toml")},
+        stderr=subprocess.PIPE,
+        env={**os.environ, "MAILFERRET_CONFIG": str(_empty_config(tmp_path))},
     )
-    assert proc.stdin is not None and proc.stdout is not None
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
     timer = threading.Timer(TIMEOUT_SECONDS, proc.kill)
     timer.start()
     try:
@@ -80,14 +91,27 @@ def test_every_stdout_line_is_a_json_rpc_frame(tmp_path: Path) -> None:
                 answered.add(frame.get("id"))
         proc.stdin.close()
         lines.extend(proc.stdout.read().splitlines(keepends=True))
+        errors = proc.stderr.read()
         assert proc.wait(timeout=TIMEOUT_SECONDS) == 0
     finally:
         timer.cancel()
         proc.kill()
         proc.stdout.close()
+        proc.stderr.close()
         proc.wait()
+    return lines, errors
+
+
+def test_every_stdout_line_is_a_json_rpc_frame(tmp_path: Path) -> None:
+    lines, _ = _serve_raw(tmp_path)
     for line in lines:
         frame = json.loads(line)
         assert isinstance(frame, dict) and frame["jsonrpc"] == "2.0", line
     listing = next(f for f in map(json.loads, lines) if f.get("id") == 2)
     assert {t["name"] for t in listing["result"]["tools"]} == READ_TOOLS
+
+
+def test_no_accounts_is_noted_once_on_stderr_and_stdout_stays_clean(tmp_path: Path) -> None:
+    lines, errors = _serve_raw(tmp_path)
+    assert errors.decode().count(NO_ACCOUNTS_LINE) == 1
+    assert NO_ACCOUNTS_LINE.encode() not in b"".join(lines)
