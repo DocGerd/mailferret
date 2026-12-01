@@ -18,6 +18,6 @@ Report the project state in at most 10 lines. Do not change anything.
    - Next: <the exact next step from STATUS>
    - Open: <open items, open PRs, uncommitted or unpushed work>
    - Branch: <branch and tracking state from the first line of `git status -sb`>
-   - Hooks: `WARNING: git hooks off, terminal commits unscanned` unless the hooksPath is `.githooks`
+   - Hooks: `WARNING: git hooks off, terminal commits unscanned` unless the hooksPath is `.githooks` or an absolute path that resolves to this repo's `.githooks` directory (compare against `git rev-parse --show-toplevel`)
 
 No other prose.
