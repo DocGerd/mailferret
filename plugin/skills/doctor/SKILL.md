@@ -4,8 +4,8 @@ description: "Diagnose why the mailferret tools are missing or misbehaving in th
 allowed-tools:
   - Bash(command -v uvx)
   - PowerShell(Get-Command uvx)
-  - Bash(uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.0 mailferret --version)
-  - Bash(uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.0 mailferret doctor)
+  - Bash(uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.1 mailferret --version)
+  - Bash(uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.1 mailferret doctor)
 ---
 
 Diagnose the mailferret plugin. Change nothing. Never ask for or accept a password in chat: credentials are stored only with `mailferret auth set` in a terminal.
@@ -30,7 +30,7 @@ Use the shell tool you have. In Bash run `command -v uvx`. In PowerShell run `Ge
 Run this command unchanged and alone, with no `time`, pipe or chaining, which would stop the pre-approval from matching. The tool result carries no duration: ask the user how long it took (the client shows the elapsed time next to the command), and until they say, treat the duration as unknown. The `--python` range is quoted because `<` and `>` are shell metacharacters:
 
 ```
-uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.0 mailferret --version
+uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.1 mailferret --version
 ```
 
 - Slower than the client's MCP startup timeout (environment variable `MCP_TIMEOUT`, in milliseconds; unset means the client default, see the Claude Code documentation): the first-run download timed out the launch. The cache is warm now: tell the user to reconnect with `/mcp` or restart the client.
@@ -42,7 +42,7 @@ In PowerShell the command text is the same. Its pre-approval, and whether `${CLA
 Then run `mailferret doctor` with the same pins:
 
 ```
-uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.0 mailferret doctor
+uvx --no-build --python ">=3.13,<3.16" --constraints ${CLAUDE_PLUGIN_ROOT}/constraints.txt --from mailferret==0.1.1 mailferret doctor
 ```
 
 Explain each line of its output: config and permissions, credential backend and lookup, the TLS connection test, every registration it sees. If it reports a free-threaded Python, say so and give its advice (a GIL build of the same minor). It exits non-zero on a failure.
