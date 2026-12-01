@@ -15,7 +15,7 @@ from mailferret.content.headers import (
     decode_parameters,
     parse_header_parameters,
 )
-from mailferret.content.mime import PartInfo, parse_bodystructure, walk_message
+from mailferret.content.mime import PartInfo, parse_bodystructure, select_body, walk_message
 from mailferret.content.precut import PreCut, precut
 from mailferret.content.truncate import Truncated, truncate_text_bytes
 from mailferret.limits import Limits
@@ -275,3 +275,32 @@ def test_parameters_name_the_values_that_lost_characters() -> None:
     assert result.stripped and result.stripped_names == {"filename", "name"}
     clean = decode_parameters([("filename", "ab")])
     assert not clean.stripped and clean.stripped_names == frozenset()
+
+
+# --- a multipart whose boundary lies past the parameter cap ------------------------------------
+
+CANARY = "CANARY-HIDDEN-TEXT"
+
+
+def _alternative(boundary_at: int) -> bytes:
+    params = [f"p{i}=v" for i in range(MAX_PARAMETER_PAIRS + 1)]
+    params.insert(boundary_at, 'boundary="bb"')
+    html = f"<p>Shown</p><div style='display:none'>{CANARY}</div>"
+    return (
+        f"Content-Type: multipart/alternative; {'; '.join(params)}\r\n\r\n"
+        f"--bb\r\nContent-Type: text/html\r\n\r\n{html}\r\n--bb--\r\n"
+    ).encode()
+
+
+def test_a_boundary_past_the_parameter_cap_does_not_expose_the_body_as_text() -> None:
+    tree = walk_message(_alternative(MAX_PARAMETER_PAIRS))
+    assert tree.usable
+    assert [p.content_type for p in tree.parts] == ["application/octet-stream"]
+    assert select_body(tree).part is None
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-05" for n in tree.notes)
+
+
+def test_the_same_message_with_the_boundary_in_range_still_parses() -> None:
+    tree = walk_message(_alternative(0))
+    assert [p.content_type for p in tree.parts] == ["text/html"]
+    assert not any(n.limit == "L-05" for n in tree.notes)

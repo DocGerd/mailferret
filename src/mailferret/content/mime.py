@@ -410,6 +410,21 @@ def _raw_leaf(
     )
 
 
+def _opaque(
+    raw: bytes,
+    headers: Mapping[bytes, bytes],
+    section: str,
+    depth: int,
+    body: tuple[int, int],
+    limits: Limits,
+    alternative: str | None,
+) -> PartInfo:
+    """A part whose structure cannot be trusted: listed, never read as text."""
+    return _raw_leaf(
+        raw, headers, "application/octet-stream", section or "1", depth, body, limits, alternative
+    )
+
+
 def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
     """Walk a full RFC 822 message (the ``BODY.PEEK[]`` fallback) without copying regions.
 
@@ -426,6 +441,7 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
     stack: list[tuple[int, int, int, str, str, str | None]] = [(0, end, 1, "", "text/plain", None)]
     scan_left = SCAN_FACTOR * limits.max_message_bytes
     visited = 0
+
     while stack:
         start, stop, depth, section, default, alternative = stack.pop()
         if visited >= limits.max_mime_parts:
@@ -448,11 +464,10 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                     if cost > scan_left:
                         notes.add("limit_exceeded", "L-01")
                         parts.append(
-                            _raw_leaf(
+                            _opaque(
                                 raw,
                                 headers,
-                                "application/octet-stream",
-                                section or "1",
+                                section,
                                 depth,
                                 (body_start, stop),
                                 limits,
@@ -484,6 +499,14 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                                 group,
                             )
                         )
+                    continue
+                if ctype.parameters.truncated:
+                    notes.add("limit_exceeded", "L-05")
+                    parts.append(
+                        _opaque(
+                            raw, headers, section, depth, (body_start, stop), limits, alternative
+                        )
+                    )
                     continue
                 notes.add("malformed", part=section or "1")
                 content_type = "text/plain"
