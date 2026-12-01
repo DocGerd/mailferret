@@ -48,7 +48,7 @@ from mailferret.server.outputs import (
 )
 from mailferret.server.refs import InvalidRef, MessageRef, decode_ref
 from mailferret.server.result import build_result
-from mailferret.server.runtime import AccountRuntime, Runtime
+from mailferret.server.runtime import AccountRuntime, Runtime, RuntimeHolder
 
 T = TypeVar("T")
 
@@ -215,7 +215,15 @@ class _Server(MCPServer):
         return error_result(failure)
 
 
-def build_server(runtime: Runtime) -> MCPServer:
+def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
+    """The tool list does not depend on accounts, so a reload never needs ``tools/list_changed``."""
+    holder = source if isinstance(source, RuntimeHolder) else RuntimeHolder(source)
+
+    async def active() -> Runtime:
+        if holder.current.ids():
+            return holder.current
+        return await asyncio.to_thread(holder.refresh)
+
     server = _Server("mailferret", instructions=INSTRUCTIONS, version=__version__)
 
     async def run(
@@ -229,7 +237,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         scope: asyncio.Timeout | None = None
         failure: ToolFailure
         try:
-            target = runtime.resolve(account)
+            target = (await active()).resolve(account)
             chosen = target.id
             if check is not None:
                 check(target)
@@ -266,6 +274,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         """The configured mail accounts: id, host and whether alias search is available."""
         failure: ToolFailure
         try:
+            runtime = await active()
             if not runtime.ids():
                 raise ToolFailure("not_configured", NO_ACCOUNTS)
             infos = [

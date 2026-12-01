@@ -6,7 +6,8 @@ lists its tools and each call says what to fix (A§9.3).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -106,8 +107,9 @@ def build_runtime(
     *,
     data_dir: Path | None = None,
     backend_factory: BackendFactory = default_backend,
+    limits: Limits | None = None,
 ) -> Runtime:
-    limits = config.limits.resolve()
+    limits = limits or config.limits.resolve()
     directory = data_dir or default_data_dir()
     accounts: dict[str, AccountRuntime] = {}
     broken: set[str] = set()
@@ -119,3 +121,30 @@ def build_runtime(
         except (ProviderError, ValueError, CredentialRejected):
             broken.add(account_id)
     return Runtime(accounts, frozenset(broken), config.default_account, limits)
+
+
+class RuntimeHolder:
+    """The runtime in use. While it has no account, ``refresh`` may replace it once; a runtime
+    with accounts is never swapped (in-flight calls, per-account locks)."""
+
+    def __init__(
+        self, runtime: Runtime, reload: Callable[[], Runtime | None] | None = None
+    ) -> None:
+        self._current = runtime
+        self._reload = reload
+        self._lock = threading.Lock()
+
+    @property
+    def current(self) -> Runtime:
+        return self._current
+
+    def refresh(self) -> Runtime:
+        """Blocking. A failing ``reload`` raises and leaves the runtime as it was."""
+        if self._current.ids() or self._reload is None:
+            return self._current
+        with self._lock:
+            if not self._current.ids():
+                found = self._reload()
+                if found is not None and found.ids():
+                    self._current = found
+            return self._current
