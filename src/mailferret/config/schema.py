@@ -163,7 +163,7 @@ class CredentialCommand(_Strict):
     def _env_allowlist(cls, env: dict[str, str]) -> dict[str, str]:
         for name in env:
             if name not in CREDENTIAL_ENV_ALLOWLIST:
-                raise ValueError(f"env name {name!r} is not allowed")
+                raise ValueError("env holds a name outside the allowlist")
         if GPG_OPTS in env and not gpg_opts_allowed(env[GPG_OPTS]):
             raise ValueError(f"{GPG_OPTS} holds an option outside the allowlist")
         return env

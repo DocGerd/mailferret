@@ -351,3 +351,23 @@ def test_error_names_declared_fields_but_not_user_chosen_keys() -> None:
     assert "accounts.<key>.host" in message
     assert "presets.<key>.port" in message
     assert "<key>" in message
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _command_account(
+            'get = ["/bin/x"]\nset = ["/bin/y"]\nenv = { DISTINCT_ENV_MARKER = "v" }\n'
+        ),
+        _command_account(
+            'get = ["/bin/x"]\nset = ["/bin/y"]\n'
+            'env = { PASSWORD_STORE_GPG_OPTS = "--distinct-opt-marker" }\n'
+        ),
+        _account(**{"distinct-key-marker": "1"}),
+        "schema_version = 99\n",
+    ],
+)
+def test_validator_messages_never_echo_file_content(text: str) -> None:
+    with pytest.raises(ConfigError) as info:
+        parse(text)
+    assert "marker" not in str(info.value).lower()
