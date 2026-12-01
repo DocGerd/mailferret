@@ -161,3 +161,11 @@ def test_entry_key() -> None:
         args = {"account_id": "work", "login": "user", "host": "imap.example.com", **bad}
         with pytest.raises(CredentialRejected):
             EntryKey(**args)
+
+
+def test_a_host_with_at_sign_is_rejected_but_a_login_may_have_one() -> None:
+    with pytest.raises(CredentialRejected):
+        EntryKey("work", "user", "evil@imap.example.com")
+    assert EntryKey("work", "user@example.com", "imap.example.com").username == (
+        "user@example.com@imap.example.com"
+    )
