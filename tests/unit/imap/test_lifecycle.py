@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import socket
 import threading
@@ -28,6 +29,7 @@ from mailferret.imap import (
     connect,
     fetch_caps,
 )
+from mailferret.imap.errors import AccountBusy
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import Limits
@@ -384,6 +386,105 @@ def test_a_queued_call_never_runs_past_l13_in_total(server: FakeImapServer, pool
     elapsed = time.monotonic() - start
     first.join(5)
     assert elapsed < 2.6  # the queue wait counts: ~2 s from entry, not ~1 s + 2 s
+
+
+class _Overrun:
+    """A worker doing no socket I/O past `L-13`, held until ``release``."""
+
+    def __init__(self, pool: AccountSession) -> None:
+        self.pool = pool
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.outcome: list[BaseException | str] = []
+        self.sessions: list[ReadOnlySession] = []
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _work(self, s: ReadOnlySession) -> str:
+        self.sessions.append(s)
+        self.started.set()
+        assert self.release.wait(20)
+        return "late"
+
+    def _run(self) -> None:
+        try:
+            self.outcome.append(self.pool.call(self._work))
+        except BaseException as exc:
+            self.outcome.append(exc)
+
+    def start_and_pass_deadline(self, seconds: float) -> None:
+        self.thread.start()
+        assert self.started.wait(10)
+        time.sleep(seconds + 0.3)
+
+
+def test_a_worker_past_l13_hands_back_nothing_and_its_session_is_dropped(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server, Limits(tool_deadline_seconds=1))
+    work = _Overrun(pool)
+    work.start_and_pass_deadline(1)
+    assert work.thread.is_alive()
+    work.release.set()
+    work.thread.join(10)
+    assert [type(o) for o in work.outcome] == [DeadlineExceeded]
+    assert pool._session is None
+    assert pool._idle_timer is None
+    pool.call(lambda s: s.noop())
+    assert (server.connections, _logins(server)) == (2, 2)
+
+
+def test_a_call_during_an_overrun_fails_fast_as_busy(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server, Limits(tool_deadline_seconds=1))
+    work = _Overrun(pool)
+    work.start_and_pass_deadline(1)
+    start = time.monotonic()
+    with pytest.raises(AccountBusy):
+        pool.call(lambda s: s.noop())
+    assert time.monotonic() - start < 0.5
+    work.release.set()
+    work.thread.join(10)
+
+
+def test_a_queued_call_fails_busy_soon_after_the_holder_overruns(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server, Limits(tool_deadline_seconds=2))
+    work = _Overrun(pool)
+    work.thread.start()
+    assert work.started.wait(10)
+    time.sleep(0.8)
+    outcome: list[tuple[BaseException, float]] = []
+
+    def queued() -> None:
+        begin = time.monotonic()
+        try:
+            pool.call(lambda s: s.noop())
+        except BaseException as exc:
+            outcome.append((exc, time.monotonic() - begin))
+
+    waiter = threading.Thread(target=queued, daemon=True)
+    waiter.start()
+    waiter.join(10)
+    work.release.set()
+    work.thread.join(10)
+    ((exc, waited),) = outcome
+    assert isinstance(exc, AccountBusy)
+    assert waited < 1.9  # its own deadline would end at 2.0
+
+
+def test_an_account_serves_again_once_the_overrun_worker_ends(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server, Limits(tool_deadline_seconds=1))
+    work = _Overrun(pool)
+    work.start_and_pass_deadline(1)
+    work.release.set()
+    work.thread.join(10)
+    assert pool.call(lambda s: s.noop()) is None
+    assert pool.call(lambda s: s.noop()) is None
+    assert (server.connections, _logins(server)) == (2, 2)
 
 
 def test_calls_on_one_account_do_not_overlap(server: FakeImapServer, pool_for: Pool) -> None:
@@ -751,7 +852,7 @@ def test_a_call_that_ran_out_of_time_for_the_lock_still_rearms_the_timer(
     idle = _Idle()
     idle.call()
     first = idle.live
-    ticks = iter([0.0, 10_000.0])
+    ticks = itertools.chain([0.0], itertools.repeat(10_000.0))
     monkeypatch.setattr(
         "mailferret.imap.lifecycle.time", SimpleNamespace(monotonic=lambda: next(ticks))
     )

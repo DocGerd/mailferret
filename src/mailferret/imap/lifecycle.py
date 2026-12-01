@@ -21,7 +21,13 @@ import time
 from collections.abc import Callable
 from typing import Final, Protocol, TypeVar
 
-from mailferret.imap.errors import ConnectionDropped, DeadlineExceeded, ServerError, SessionError
+from mailferret.imap.errors import (
+    AccountBusy,
+    ConnectionDropped,
+    DeadlineExceeded,
+    ServerError,
+    SessionError,
+)
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.session import ReadOnlySession
 from mailferret.limits import Limits
@@ -29,6 +35,7 @@ from mailferret.logging import event, get_logger
 
 T = TypeVar("T")
 _LOG: Final = get_logger("imap")
+_BUSY_SLICE_SECONDS: Final = 0.25
 
 
 class IdleTimer(Protocol):
@@ -78,11 +85,12 @@ class AccountSession:
     def call(self, fn: Callable[[ReadOnlySession], T]) -> T:
         """Run ``fn`` on the live session; a drop is re-opened once, nothing else is.
 
-        `L-13` runs from here, so time spent queued for the lock is not given twice.
+        `L-13` runs from here, so time spent queued for the lock is not given twice. A worker
+        cannot be cancelled: one that runs past its deadline keeps the lock until it ends, and
+        every call meanwhile fails fast with ``AccountBusy``.
         """
         deadline = time.monotonic() + self._limits.tool_deadline_seconds
-        if not self._call.acquire(timeout=self._limits.tool_deadline_seconds):
-            raise DeadlineExceeded
+        self._lock_within(deadline)
         try:
             self._disarm_idle()
             self._close_if_idle(logout=False)
@@ -103,6 +111,21 @@ class AccountSession:
                 self._arm_idle()
             finally:
                 self._call.release()
+
+    def _lock_within(self, deadline: float) -> None:
+        """Take the call lock in slices, so a holder that overran fails the queue fast."""
+        while True:
+            if self._overran():
+                raise AccountBusy
+            remaining = deadline - time.monotonic()
+            if self._call.acquire(timeout=max(0.0, min(_BUSY_SLICE_SECONDS, remaining))):
+                return
+            if remaining <= _BUSY_SLICE_SECONDS:
+                raise DeadlineExceeded
+
+    def _overran(self) -> bool:
+        with self._state:
+            return self._active and self._expired
 
     def expire(self, token: int | None = None) -> None:
         """The `L-13` deadline: mark first, then shut down the session or the connect."""
@@ -223,14 +246,33 @@ class AccountSession:
         for _ in range(2):
             session = self._acquire()
             try:
-                return fn(session)
+                result = fn(session)
             except ConnectionDropped as exc:
                 failure = exc
             except SessionError:
                 self._release(session)
                 raise
+            except BaseException:
+                if self._lapsed(session):
+                    raise DeadlineExceeded from None
+                raise
+            else:
+                if self._lapsed(session):
+                    raise DeadlineExceeded
+                return result
             self._release(session)
         raise failure
+
+    def _lapsed(self, session: ReadOnlySession) -> bool:
+        """After the deadline mark: drop the session, so a late worker keeps nothing."""
+        with self._state:
+            if not self._expired:
+                return False
+            if self._session is session:
+                self._session = None
+                self._idle_since = None
+        session.close()
+        return True
 
     def _acquire(self) -> ReadOnlySession:
         with self._state:
