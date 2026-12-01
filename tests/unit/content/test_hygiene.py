@@ -15,7 +15,7 @@ from mailferret.content.headers import (
     decode_parameters,
     parse_header_parameters,
 )
-from mailferret.content.mime import PartInfo
+from mailferret.content.mime import PartInfo, parse_bodystructure, walk_message
 from mailferret.content.precut import PreCut, precut
 from mailferret.content.truncate import Truncated, truncate_text_bytes
 from mailferret.limits import Limits
@@ -154,3 +154,107 @@ def test_continuations_beyond_the_cap_are_dropped() -> None:
     result = decode_parameters(pairs)
     assert result.truncated
     assert len(result.values["filename"]) == MAX_PARAMETER_PAIRS
+
+
+# --- PartInfo.stripped -------------------------------------------------------------------------
+
+ZWSP = chr(0x200B)
+RLO = chr(0x202E)
+
+Pairs = tuple[tuple[str, str], ...]
+Case = tuple[Pairs, Pairs | None, str | None, bool]
+
+STRIPPED_CASES: dict[str, Case] = {
+    "clean": ((("name", "a.txt"),), (("filename", "a.txt"),), "<c@example.com>", False),
+    "disposition_filename": ((), (("filename", f"a{ZWSP}b.txt"),), None, True),
+    "type_name": ((("name", f"a{RLO}b.txt"),), None, None, True),
+    "extended_filename": ((), (("filename*", "utf-8''a%E2%80%AEb.txt"),), None, True),
+    "continued_filename": (
+        (),
+        (("filename*0", f"a{ZWSP}"), ("filename*1", "b.txt")),
+        None,
+        True,
+    ),
+    "content_id": ((), None, f"<a{ZWSP}b@example.com>", True),
+    "custom_parameter": ((("x-note", f"a{ZWSP}b"),), (("filename", "a.txt"),), None, False),
+    "charset_parameter": ((("charset", f"utf-8{ZWSP}"),), (("filename", "a.txt"),), None, False),
+    "unused_type_name": (
+        (("name", f"a{ZWSP}b"),),
+        (("filename", "clean.txt"),),
+        None,
+        False,
+    ),
+    "disposition_custom_parameter": (
+        (),
+        (("size", f"1{ZWSP}"), ("filename", "a.txt")),
+        None,
+        False,
+    ),
+}
+
+
+def _bodystructure(case: Case) -> tuple[object, ...]:
+    ctype, dispo, cid, _ = case
+    flat = tuple(item for pair in ctype for item in pair) or None
+    disposition = (
+        (b"ATTACHMENT", tuple(item for pair in dispo for item in pair))
+        if dispo is not None
+        else None
+    )
+    return (
+        b"APPLICATION",
+        b"OCTET-STREAM",
+        flat,
+        cid.encode() if cid else None,
+        None,
+        b"BASE64",
+        10,
+        None,
+        disposition,
+        None,
+        None,
+    )
+
+
+def _raw(case: Case) -> bytes:
+    ctype, dispo, cid, _ = case
+    quote = '"{}"'.format
+    type_line = "; ".join(["application/octet-stream", *(f"{k}={quote(v)}" for k, v in ctype)])
+    lines = [f"Content-Type: {type_line}"]
+    if dispo is not None:
+        lines.append(
+            "Content-Disposition: "
+            + "; ".join(["attachment", *(f"{k}={quote(v)}" for k, v in dispo)])
+        )
+    if cid is not None:
+        lines.append(f"Content-ID: {cid}")
+    return ("\r\n".join(lines) + "\r\n\r\nbody").encode()
+
+
+@pytest.mark.parametrize("name", STRIPPED_CASES)
+def test_the_bodystructure_path_flags_stripped_names_and_ids(name: str) -> None:
+    case = STRIPPED_CASES[name]
+    part = parse_bodystructure(_bodystructure(case)).parts[0]
+    assert part.stripped is case[3]
+
+
+@pytest.mark.parametrize("name", STRIPPED_CASES)
+def test_the_raw_path_flags_stripped_names_and_ids(name: str) -> None:
+    case = STRIPPED_CASES[name]
+    part = walk_message(_raw(case)).parts[0]
+    assert part.stripped is case[3]
+
+
+def test_a_stripped_filename_is_still_shown_without_the_characters() -> None:
+    case = STRIPPED_CASES["disposition_filename"]
+    part = parse_bodystructure(_bodystructure(case)).parts[0]
+    assert part.filename == "ab.txt" and part.stripped
+
+
+def test_parameters_name_the_values_that_lost_characters() -> None:
+    result = decode_parameters(
+        [("filename", f"a{ZWSP}b"), ("size", "1"), ("name*", "x''c%E2%80%AEd")]
+    )
+    assert result.stripped and result.stripped_names == {"filename", "name"}
+    clean = decode_parameters([("filename", "ab")])
+    assert not clean.stripped and clean.stripped_names == frozenset()
