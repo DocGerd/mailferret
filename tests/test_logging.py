@@ -439,6 +439,29 @@ def _log_repr_wrapped_arg(log: logging.Logger) -> None:
     log.warning("failed: %s %r", _ReprOfException(), _ReprOfException())
 
 
+def _log_exception_key_arg(log: logging.Logger) -> None:
+    log.warning("k %s", {_raising(): 1})
+
+
+class _StrKey(str):
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return repr(_raising())
+
+
+def _log_str_subclass_key_arg(log: logging.Logger) -> None:
+    log.warning("k %s", {_StrKey("a"): 1})
+
+
+def _log_tuple_key_arg(log: logging.Logger) -> None:
+    log.warning("k %s", {(_raising(),): 1})
+
+
+def _log_userdict_key_arg(log: logging.Logger) -> None:
+    log.warning("k %s", UserDict({_raising(): 1}))
+
+
 EXCEPTION_FORMS = [
     _log_exception_arg,
     _log_exception_dict_arg,
@@ -449,6 +472,10 @@ EXCEPTION_FORMS = [
     _log_userdict_arg,
     _log_userdict_container_arg,
     _log_repr_wrapped_arg,
+    _log_exception_key_arg,
+    _log_str_subclass_key_arg,
+    _log_tuple_key_arg,
+    _log_userdict_key_arg,
 ]
 
 
@@ -481,6 +508,16 @@ def test_exception_as_log_argument_keeps_class_name_only_in_records(
     emit(logging.getLogger(name))
     assert "server-text-NOT-REAL" not in caplog.text
     assert caplog.text.strip()
+
+
+@pytest.mark.parametrize("args", [[_raising()], _ReprOfException(), {1, _raising()}])
+def test_prebuilt_record_with_unplain_args_is_not_formatted(args: Any) -> None:
+    record = logging.makeLogRecord(
+        {"msg": "pre %s", "args": args, "levelno": logging.WARNING, "levelname": "WARNING"}
+    )
+    mflog.RedactionFilter().filter(record)
+    assert "server-text-NOT-REAL" not in record.getMessage()
+    assert record.getMessage().strip()
 
 
 def test_stack_info_is_dropped(

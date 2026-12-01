@@ -84,10 +84,14 @@ def _message(record: logging.LogRecord) -> str:
     try:
         record.msg = _plain(record.msg)
         args = record.args
-        if isinstance(args, tuple):
+        if args is None:
+            pass
+        elif isinstance(args, tuple):
             record.args = tuple(_plain(arg) for arg in args)
         elif isinstance(args, Mapping):
-            record.args = {key: _plain(arg) for key, arg in args.items()}
+            record.args = {_plain(key): _plain(arg) for key, arg in args.items()}
+        else:
+            return _UNFORMATTABLE
         return record.getMessage()
     except Exception:
         return _UNFORMATTABLE
