@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import configparser
+import contextlib
 import getpass
 import http.client
 import os
 import re
 import shutil
-import ssl
+import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import IO, Protocol
 from urllib.parse import quote
 
 from platformdirs import user_cache_path
@@ -21,7 +23,6 @@ from platformdirs import user_cache_path
 from mailferret import __version__
 from mailferret.limits import REGISTER_HELPER_SECONDS
 from mailferret.registration.files import RegistrationError
-from mailferret.subproc import BoundedError, run_bounded
 
 _UV_CACHE_PART = re.compile(r"(archive|environments|builds)-v\d+")
 _WSL_CONF = Path("/etc/wsl.conf")
@@ -29,6 +30,7 @@ _WSL_CONF_BYTES = 64 * 1024
 _DEFAULT_MOUNT = Path("/mnt")
 _STDOUT_CAP = 4 * 1024 * 1024
 _STDERR_CAP = 64 * 1024
+_KILL_WAIT_SECONDS = 5.0
 
 
 class ProcessError(RegistrationError):
@@ -146,34 +148,45 @@ def plain(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
+def _read_capped(fh: IO[bytes], cap: int) -> bytes:
+    fh.seek(0)
+    return fh.read(cap + 1)
+
+
 def run_process(argv: Sequence[str], cwd: Path | None = None) -> RunResult:
+    """Run a helper with a deadline and output caps; output goes to files, never pipes."""
     name = Path(argv[0]).name
     try:
-        result = run_bounded(
-            list(argv),
-            env=dict(os.environ),
-            cwd=cwd or Path.cwd(),
-            deadline=REGISTER_HELPER_SECONDS,
-            stdout_cap=_STDOUT_CAP,
-            stderr_cap=_STDERR_CAP,
-        )
-    except (BoundedError, OSError) as exc:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(  # noqa: S603
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                cwd=cwd or Path.cwd(),
+            )
+            try:
+                returncode = proc.wait(timeout=REGISTER_HELPER_SECONDS)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=_KILL_WAIT_SECONDS)
+                raise ProcessError(f"{name} could not run: TimeoutExpired") from None
+            stdout = _read_capped(out, _STDOUT_CAP)
+            stderr = _read_capped(err, _STDERR_CAP)
+    except OSError as exc:
         raise ProcessError(f"{name} could not run: {type(exc).__name__}") from None
-    if result.status != "exited" or result.returncode is None:
-        raise ProcessError(f"{name} could not run: {result.status}")
+    if len(stdout) > _STDOUT_CAP:
+        raise ProcessError(f"{name} could not run: output limit exceeded")
     return RunResult(
-        result.returncode,
-        result.stdout.decode("utf-8", errors="replace"),
-        result.stderr.decode("utf-8", errors="replace"),
+        returncode,
+        stdout.decode("utf-8", errors="replace"),
+        stderr[:_STDERR_CAP].decode("utf-8", errors="replace"),
     )
 
 
 def pypi_has_release(version: str) -> bool:
-    try:
-        context = ssl.create_default_context()
-    except OSError:
-        return False
-    conn = http.client.HTTPSConnection("pypi.org", timeout=REGISTER_HELPER_SECONDS, context=context)
+    conn = http.client.HTTPSConnection("pypi.org", timeout=REGISTER_HELPER_SECONDS)
     try:
         conn.request("GET", f"/pypi/mailferret/{quote(version, safe='')}/json")
         return conn.getresponse().status == 200

@@ -4,8 +4,9 @@ import getpass
 import http.client
 import ssl
 import sys
+import time
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 
@@ -21,28 +22,21 @@ from mailferret.registration.runtime import (
 from tests.unit.registration.support import posix_only
 
 
-class _Conn:
-    seen: ClassVar[list[dict[str, Any]]] = []
-
-    def __init__(self, *_a: Any, **kw: Any) -> None:
-        self.seen.append(kw)
-
-    def request(self, *_a: Any, **_k: Any) -> None:
-        return None
-
-    def getresponse(self) -> Any:
-        return type("R", (), {"status": 200})()
-
-    def close(self) -> None:
-        return None
-
-
 def test_the_release_check_verifies_the_certificate(monkeypatch: pytest.MonkeyPatch) -> None:
-    _Conn.seen = []
-    monkeypatch.setattr(http.client, "HTTPSConnection", _Conn)
+    seen: list[http.client.HTTPSConnection] = []
+
+    def request(self: http.client.HTTPSConnection, *_a: Any, **_k: Any) -> None:
+        seen.append(self)
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "request", request)
+    monkeypatch.setattr(
+        http.client.HTTPSConnection,
+        "getresponse",
+        lambda _self: type("R", (), {"status": 200})(),
+    )
     assert pypi_has_release("1.2.3") is True
-    (kw,) = _Conn.seen
-    context = kw["context"]
+    (conn,) = seen
+    context = conn._context  # type: ignore[attr-defined]
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
 
@@ -167,13 +161,35 @@ def test_a_helper_past_the_deadline_is_a_process_error(
 
 
 @posix_only
-def test_a_helper_flooding_stdout_is_a_process_error(
+def test_a_helper_past_the_stdout_cap_is_a_process_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runtime, "_STDOUT_CAP", 1024)
-    code = "import sys\nwhile True: sys.stdout.write('x' * 65536); sys.stdout.flush()"
-    with pytest.raises(ProcessError, match="could not run"):
-        run_process(_py(code), tmp_path)
+    with pytest.raises(ProcessError, match="limit exceeded"):
+        run_process(_py("import sys; sys.stdout.write('x' * 2048)"), tmp_path)
+
+
+@posix_only
+def test_stdout_at_the_cap_is_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "_STDOUT_CAP", 1024)
+    assert (
+        run_process(_py("import sys; sys.stdout.write('x' * 1024)"), tmp_path).stdout == "x" * 1024
+    )
+
+
+@posix_only
+def test_stderr_past_its_cap_is_truncated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "_STDERR_CAP", 100)
+    result = run_process(_py("import sys; sys.stderr.write('e' * 5000)"), tmp_path)
+    assert result.stderr == "e" * 100
+
+
+@posix_only
+def test_a_grandchild_holding_the_output_does_not_block_the_return(tmp_path: Path) -> None:
+    started = time.monotonic()
+    result = run_process(["sh", "-c", "sleep 20 & echo hi"], tmp_path)
+    assert result.stdout.strip() == "hi"
+    assert time.monotonic() - started < 10
 
 
 @posix_only
