@@ -13,10 +13,10 @@ import pytest
 
 from mailferret.auth import AuthMarkers
 from mailferret.config import parse
-from mailferret.credentials import EntryKey, Secret
+from mailferret.credentials import CredentialBackendError, EntryKey, Secret
 from mailferret.credentials.bindings import check_binding
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
-from tests.unit.cli.conftest import LOGIN, PASSWORD, Env
+from tests.unit.cli.conftest import LOGIN, PASSWORD, Env, auth_cli
 from tests.unit.cli.test_serve import BREAKS
 
 setup_cli = importlib.import_module("mailferret.cli.setup")
@@ -379,6 +379,30 @@ def test_a_failed_config_write_removes_the_binding_and_connects_nowhere(
     assert result.exit_code != 0
     assert "cannot write the config" in result.output
     assert not check_binding(env.data_dir, KEY)
+    assert server.connections == 0
+
+
+def test_a_failed_config_write_keeps_its_text_when_the_binding_cannot_be_removed(
+    env: Env,
+    server: FakeImapServer,
+    tty: Tty,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_: object) -> None:
+        raise OSError
+
+    def stuck(*_: object) -> None:
+        raise CredentialBackendError
+
+    tty(True)
+    env.backend.set(KEY, Secret(PASSWORD))
+    monkeypatch.setattr(setup_cli, "write", broken)
+    monkeypatch.setattr(auth_cli, "remove_binding", stuck)
+    result = env.run(*_get_only(server, tmp_path), input="y\n")
+    assert result.exit_code != 0
+    assert "cannot write the config file" in result.output
+    assert "could not be removed" in result.output
     assert server.connections == 0
 
 
