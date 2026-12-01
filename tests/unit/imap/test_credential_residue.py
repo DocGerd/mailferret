@@ -297,9 +297,7 @@ def _assert_no_frame_holds_it(err: BaseException) -> None:
     assert any("imapclient" in f.f_code.co_filename for f in frames)
     for frame in frames:
         leaked = [
-            name
-            for name, value in frame.f_locals.items()
-            if holds_secret(value, PASSWORD, USER)
+            name for name, value in frame.f_locals.items() if holds_secret(value, PASSWORD, USER)
         ]
         assert not leaked, (frame.f_code.co_filename, frame.f_code.co_name, leaked)
 
