@@ -11,9 +11,11 @@ from collections.abc import Sequence
 from pathlib import PurePath
 
 GPG_OPTS = "PASSWORD_STORE_GPG_OPTS"
-CREDENTIAL_ENV_ALLOWLIST = frozenset({GPG_OPTS, "PASSWORD_STORE_DIR", "GNUPGHOME"})
+SIGNING_KEY = "PASSWORD_STORE_SIGNING_KEY"
+CREDENTIAL_ENV_ALLOWLIST = frozenset({GPG_OPTS, "PASSWORD_STORE_DIR", "GNUPGHOME", SIGNING_KEY})
 PINENTRY_UNAVAILABLE = 67108949
 NOT_IN_STORE = b"is not in the password store"
+SIGN_FAILED = b"failed to sign"
 
 # Everything else is refused: gpg takes unique abbreviations and many options redirect output,
 # channels, the agent or the keyring, so only these exact tokens are known harmless.
@@ -28,19 +30,10 @@ def gpg_opts_allowed(value: str) -> bool:
     return all(token in ALLOWED_OPTIONS for token in value.split())
 
 
-# ``pass insert`` commits to the store's git repository; signing would reach gpg and pinentry.
-_GIT_SETTINGS = (("commit.gpgsign", "false"), ("pass.signcommits", "false"))
-
-
 def pass_env(user_opts: str, status_fd: int) -> dict[str, str]:
     """Environment entries of the recipe; ours come last so they win over the user's."""
     ours = f"--pinentry-mode=error --status-fd={status_fd}"
-    env = {GPG_OPTS: f"{user_opts} {ours}".strip(), "LC_ALL": "C"}
-    env["GIT_CONFIG_COUNT"] = str(len(_GIT_SETTINGS))
-    for index, (key, value) in enumerate(_GIT_SETTINGS):
-        env[f"GIT_CONFIG_KEY_{index}"] = key
-        env[f"GIT_CONFIG_VALUE_{index}"] = value
-    return env
+    return {GPG_OPTS: f"{user_opts} {ours}".strip(), "LC_ALL": "C"}
 
 
 def is_locked(status: bytes) -> bool:
@@ -58,6 +51,10 @@ def is_locked(status: bytes) -> bool:
         ):
             return True
     return False
+
+
+def is_sign_failure(stderr: bytes) -> bool:
+    return SIGN_FAILED in stderr
 
 
 def is_not_found(returncode: int | None, stderr: bytes) -> bool:
