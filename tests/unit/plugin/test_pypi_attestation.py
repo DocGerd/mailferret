@@ -363,8 +363,8 @@ def test_an_empty_marketplace_has_nothing_to_check(
 def test_a_listed_plugin_pin_must_be_attested(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pinned_in_entry: bool
 ) -> None:
-    entry = {"name": "m", **({"version": "4.6.0"} if pinned_in_entry else {"source": "./plugin"})}
-    path = marketplace(tmp_path, [entry], manifest=None if pinned_in_entry else "4.6.0")
+    entry = {"name": "m", "source": "./plugin", **({"version": "4.6.0"} if pinned_in_entry else {})}
+    path = marketplace(tmp_path, [entry], manifest="4.6.0")
     files, provenance = fixture()
     assert check_marketplace(monkeypatch, path, files, provenance) == (0, ["4.6.0"])
     del provenance[WHEEL]
@@ -372,11 +372,37 @@ def test_a_listed_plugin_pin_must_be_attested(
     assert code == 1
 
 
-def test_an_entry_version_wins_over_the_manifest(
+@pytest.mark.parametrize("entry", [{"name": "m"}, {"name": "m", "source": "./plugin"}])
+def test_an_entry_version_that_differs_from_the_manifest_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    entry: dict[str, str],
+) -> None:
+    path = marketplace(tmp_path, [{**entry, "version": "4.6.0"}], manifest="9.9.9")
+    assert check_marketplace(monkeypatch, path, *fixture()) == (1, [])
+    assert "9.9.9" in capsys.readouterr().err
+
+
+def test_a_non_local_source_checks_the_entry_version(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    path = marketplace(tmp_path, [{"name": "m", "version": "4.6.0"}], manifest="9.9.9")
+    source = {"source": "github", "repo": "a/b"}
+    path = marketplace(tmp_path, [{"name": "m", "source": source, "version": "4.6.0"}], None)
     assert check_marketplace(monkeypatch, path, *fixture()) == (0, ["4.6.0"])
+
+
+def test_a_source_outside_the_repository_is_refused_even_with_a_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside" / ".claude-plugin"
+    outside.mkdir(parents=True)
+    (outside / "plugin.json").write_text('{"version": "4.6.0"}', encoding="utf-8")
+    path = marketplace(root, [{"name": "m", "source": "../outside"}], manifest=None)
+    assert check_marketplace(monkeypatch, path, *fixture()) == (2, [])
+    assert "leaves the repository" in capsys.readouterr().err
 
 
 def test_a_custom_source_dir_is_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -404,7 +430,6 @@ def test_the_marketplace_pin_is_checked_against_the_publisher(
         [{"name": "m", "version": 1}],
         [{"name": "m", "version": ""}],
         [{"name": "m", "source": {"source": "github", "repo": "a/b"}}],
-        [{"name": "m", "source": "../outside"}],
         [{"name": "m", "source": "./missing"}],
     ],
 )

@@ -252,11 +252,15 @@ jobs:
             echo "cannot list the remote branches" >&2
             exit 1
           fi
-          # Only an open PR from this repository's owner at the verified tip counts.
+          # Only an open PR into main from this repository's Actions bot at the verified tip counts.
           select=".[] | select(.state == \"OPEN\" and .headRefOid == \"$tip\""
-          select="$select and .headRepositoryOwner.login == \"$OWNER\") | .number"
+          select="$select and .baseRefName == \"main\" and .isCrossRepository == false"
+          select="$select and .headRepositoryOwner.login == \"$OWNER\""
+          select="$select and (.author.login == \"app/github-actions\""
+          select="$select or .author.login == \"github-actions[bot]\")) | .number"
           existing="$(gh pr list --head "$branch" --state all \
-            --json number,state,headRefOid,headRepositoryOwner --jq "$select")"
+            --json number,state,headRefOid,headRepositoryOwner,baseRefName,isCrossRepository,author \
+            --jq "$select")"
           if [ -n "$existing" ]; then
             echo "PR #$existing already bumps $branch; nothing to do"
             exit 0

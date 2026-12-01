@@ -251,17 +251,19 @@ def read_marketplace(path: Path) -> list[str]:
         if not isinstance(entry, dict):
             raise CannotCheck(f"{path}: a plugin entry is not an object")
         pinned = entry.get("version")
-        if pinned is None:
-            pinned = manifest_version(root, entry.get("source", "./plugin"))
+        source = entry.get("source", "./plugin")
+        if isinstance(source, str):
+            manifest = manifest_version(root, source)
+            if pinned is not None and pinned != manifest:
+                raise Refused(f"{path}: entry version {pinned!r} != plugin.json {manifest!r}")
+            pinned = manifest
         if not isinstance(pinned, str) or not pinned:
             raise CannotCheck(f"{path}: a plugin entry has no string version")
         versions.append(pinned)
     return sorted(set(versions))
 
 
-def manifest_version(root: Path, source: object) -> object:
-    if not isinstance(source, str):
-        raise CannotCheck("a plugin entry without `version` has a non-local source")
+def manifest_version(root: Path, source: str) -> object:
     manifest = (root / source / ".claude-plugin" / "plugin.json").resolve()
     if not manifest.is_relative_to(root.resolve()):
         raise CannotCheck(f"plugin source {source!r} leaves the repository")
@@ -351,6 +353,9 @@ def main(argv: list[str] | None = None) -> int:
         return check_release(args, args.version, args.dist)
     try:
         versions = read_marketplace(args.marketplace)
+    except Refused as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except CannotCheck as exc:
         print(f"cannot check: {exc}", file=sys.stderr)
         return 2
