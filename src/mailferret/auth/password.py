@@ -4,8 +4,8 @@
 before ``credentials/`` is touched. LOGIN carries the login as a bare atom and the secret as a
 quoted string, both printable ASCII; anything else (non-ASCII, a space, a quote or backslash in
 the login, a control character in the secret) takes PLAIN (UTF-8, RFC 4616) or is refused with a
-fixed-text error. The failure outcome is read after the ``except`` block, so no exception holds
-the secret in its ``__context__`` or its traceback.
+fixed-text error. The failure outcome is read after the ``except`` block and the secret local is
+cleared on every exit, so no exception holds it in its ``__context__`` or any traceback frame.
 """
 
 from __future__ import annotations
@@ -95,25 +95,25 @@ class PasswordAuth:
         secret = backend.get(account)
         value = secret.reveal()
         del secret
-        plain = caps.logindisabled or not _uses_login(login, value)
-        empty = not value or not _FORBIDDEN.isdisjoint(value)
-        unsupported = plain and not caps.auth_plain
-        if empty or unsupported:
-            del value
+        failure: SessionError | None = None
+        try:
+            plain = caps.logindisabled or not _uses_login(login, value)
+            empty = not value or not _FORBIDDEN.isdisjoint(value)
             if empty:
                 raise CredentialRejected
-            raise AuthFailed("needs_plain", account.account_id)
-        register_secret(value, login)
-        failure: SessionError | None = None
-        with authenticate_in_progress():
-            try:
-                if plain:
-                    session.plain_login(login, value)
-                else:
-                    session.login(login, value)
-            except SessionError as exc:
-                failure = exc.with_traceback(None)
-        del value
+            if plain and not caps.auth_plain:
+                raise AuthFailed("needs_plain", account.account_id)
+            register_secret(value, login)
+            with authenticate_in_progress():
+                try:
+                    if plain:
+                        session.plain_login(login, value)
+                    else:
+                        session.login(login, value)
+                except SessionError as exc:
+                    failure = exc.with_traceback(None)
+        finally:
+            del value
         if isinstance(failure, LoginRejected):
             raise AuthFailed("rejected", account.account_id)
         if failure is not None:
