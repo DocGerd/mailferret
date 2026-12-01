@@ -231,6 +231,38 @@ def test_text_is_capped_at_the_char_limit() -> None:
     assert ("limit_exceeded", "L-03") in kinds(result)
 
 
+OWNER = "owner-pw"
+USER = "user-pw"
+
+
+def encrypted(user_password: str, algorithm: str, text: str) -> bytes:
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(generators.plain_pdf(text=text))))
+    writer.encrypt(user_password, owner_password=OWNER, algorithm=algorithm)
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128"])
+def test_a_password_protected_pdf_yields_no_text_and_an_unsupported_note(algorithm: str) -> None:
+    data = encrypted(USER, algorithm, "PROTECTED-CANARY")
+    assert b"PROTECTED-CANARY" not in data
+    result = extract_pdf(data)
+    assert result.text is None
+    assert kinds(result) == [("unsupported", None)]
+    assert "PROTECTED-CANARY" not in repr(result)
+
+
+def test_an_empty_user_password_pdf_is_decrypted_and_read() -> None:
+    result = extract_pdf(encrypted("", "RC4-128", "OPEN-CANARY"))
+    assert result.text == "OPEN-CANARY"
+    assert kinds(result) == []
+
+
 def worker_result(data: bytes, **changes: int) -> dict[str, typing.Any]:
     """The worker's JSON as ``extract`` returns it, before the host recaps anything."""
     body = json.loads(pdf_worker.extract(data, worker_limits(**changes)))
