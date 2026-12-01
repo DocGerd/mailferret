@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from mcp import Client, StdioServerParameters
@@ -36,3 +38,56 @@ def test_serve_lists_the_read_tools_and_answers_not_configured(tmp_path: Path) -
     tools, is_error, text = asyncio.run(asyncio.wait_for(go(), TIMEOUT_SECONDS))
     assert tools == READ_TOOLS
     assert is_error and text.startswith("[not_configured] ")
+
+
+def _frame(message: dict[str, object]) -> bytes:
+    return json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
+
+
+def test_every_stdout_line_is_a_json_rpc_frame(tmp_path: Path) -> None:
+    initialize = {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "raw-pipe", "version": "0"},
+    }
+    requests = [
+        _frame({"id": 1, "method": "initialize", "params": initialize}),
+        _frame({"method": "notifications/initialized"}),
+        _frame({"id": 2, "method": "tools/list"}),
+    ]
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "mailferret", "serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "MAILFERRET_CONFIG": str(tmp_path / "missing.toml")},
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    timer = threading.Timer(TIMEOUT_SECONDS, proc.kill)
+    timer.start()
+    try:
+        for request in requests:
+            proc.stdin.write(request)
+        proc.stdin.flush()
+        lines: list[bytes] = []
+        answered: set[object] = set()
+        while answered < {1, 2}:
+            line = proc.stdout.readline()
+            assert line, "server closed stdout before answering"
+            lines.append(line)
+            frame = json.loads(line)
+            if isinstance(frame, dict) and "result" in frame:
+                answered.add(frame.get("id"))
+        proc.stdin.close()
+        lines.extend(proc.stdout.read().splitlines(keepends=True))
+        assert proc.wait(timeout=TIMEOUT_SECONDS) == 0
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    for line in lines:
+        frame = json.loads(line)
+        assert isinstance(frame, dict) and frame["jsonrpc"] == "2.0", line
+    listing = next(f for f in map(json.loads, lines) if f.get("id") == 2)
+    assert {t["name"] for t in listing["result"]["tools"]} == READ_TOOLS
