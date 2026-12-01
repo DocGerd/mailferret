@@ -39,7 +39,7 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 
 ## Config file not found
 
-- `accounts list`, `doctor`, `serve` and `register` fail when `--config` or `MAILFERRET_CONFIG` names a file that does not exist. Fix the path, or run `mailferret setup --config <path>` to create it.
+- `accounts list`, `doctor` and `serve` fail when `--config` or `MAILFERRET_CONFIG` names a file that does not exist; `register` has no `--config` and checks only `MAILFERRET_CONFIG`. Fix the path, or run `mailferret setup --config <path>` to create it.
 - With no `--config` and no `MAILFERRET_CONFIG`, a missing default config is not an error: no account is configured yet.
 
 ## Claude Desktop

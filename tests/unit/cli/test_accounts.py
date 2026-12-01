@@ -72,3 +72,17 @@ def test_a_missing_default_config_stays_friendly(env: Env) -> None:
     result = env.runner.invoke(main, ["accounts", "list"], obj=Deps(env.data_dir))
     assert result.exit_code == 0
     assert "No accounts configured" in result.output
+
+
+def test_a_control_character_in_the_config_path_is_not_echoed(env: Env, tmp_path: Path) -> None:
+    hostile = str(tmp_path / "x\x1b]0;pwned\x07y.toml")
+    for args in (["--config", hostile], []):
+        result = env.runner.invoke(
+            main,
+            ["accounts", "list", *args],
+            obj=Deps(env.data_dir),
+            env={"MAILFERRET_CONFIG": hostile} if not args else None,
+        )
+        assert result.exit_code != 0
+        assert "\x1b" not in result.output and "\x07" not in result.output
+        assert "x?]0;pwned?y.toml" in result.output
