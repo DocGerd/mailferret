@@ -513,6 +513,48 @@ def test_recipe_environment(
     assert int(fd) >= 12
 
 
+def test_pass_env_turns_commit_signing_off() -> None:
+    env = recipe.pass_env("", 9)
+    count = int(env["GIT_CONFIG_COUNT"])
+    settings = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)}
+    assert settings == {"commit.gpgsign": "false", "pass.signcommits": "false"}
+
+
+@posix_only
+def test_the_recipe_child_sees_signing_off_whatever_the_parent_environ_says(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    body = (
+        "import json\n"
+        "print(json.dumps({k: v for k, v in os.environ.items() if k.startswith('GIT_CONFIG')}))"
+    )
+    hostile = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "commit.gpgsign",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_KEY_1": "pass.signcommits",
+        "GIT_CONFIG_VALUE_1": "true",
+    }
+    out = backend(tmp_path, fake_pass(body), environ=hostile).get(KEY)
+    seen = json.loads(out.reveal())
+    assert seen == {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "commit.gpgsign",
+        "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "pass.signcommits",
+        "GIT_CONFIG_VALUE_1": "false",
+    }
+
+
+@posix_only
+def test_a_command_that_is_not_pass_gets_no_git_config(tmp_path: Path) -> None:
+    bind(tmp_path)
+    code = "import os; print(sorted(k for k in os.environ if k.startswith('GIT_CONFIG')))"
+    assert backend(tmp_path, py(code)).get(KEY).reveal() == "[]"
+
+
 @posix_only
 @pytest.mark.parametrize("fds_open", [0, 12])
 def test_locked_from_status_code(
