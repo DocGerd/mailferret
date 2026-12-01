@@ -24,6 +24,8 @@ class EntryKey:
         for part in (self.account_id, self.login, self.host):
             if not part or _FORBIDDEN.intersection(part):
                 raise CredentialRejected from None
+        if "@" in self.host:
+            raise CredentialRejected from None
 
     @property
     def service(self) -> str:

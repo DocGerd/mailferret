@@ -40,6 +40,10 @@ def _parse_entry(entry: str) -> dict[str, str] | None:
     return params
 
 
+def _decode(value: str) -> str:
+    return unquote_to_bytes(value).decode("utf-8", errors="surrogateescape")
+
+
 def check_bus_address(
     value: str | None, *, exists: Callable[[str], bool] = os.path.exists
 ) -> BusCheck:
@@ -56,9 +60,14 @@ def check_bus_address(
             refused = True
             continue
         if "path" in params:
-            path = unquote_to_bytes(params["path"]).decode("utf-8", errors="surrogateescape")
+            path = _decode(params["path"])
             if not path or "\0" in path or not exists(path):
                 missing = True
+                continue
+        elif "abstract" in params:
+            name = _decode(params["abstract"])
+            if not name or "\0" in name:
+                refused = True
                 continue
         accepted.append(entry)
     if accepted:
