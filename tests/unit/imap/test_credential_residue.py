@@ -17,7 +17,13 @@ from mailferret.imap.session import _Credentials
 from mailferret.limits import KIB
 from tests.support.imap_fake import FakeImapServer, Literal, ReadLine
 from tests.unit.imap.conftest import Opener
-from tests.unit.imap.support import assert_frames_clean, frames_under, holds_secret, strings
+from tests.unit.imap.support import (
+    _chain,
+    assert_frames_clean,
+    frames_under,
+    holds_secret,
+    strings,
+)
 
 OK = "{tag} OK done\r\n"
 USER = "user@example.com"
@@ -280,3 +286,53 @@ def test_a_login_cut_short_by_a_base_exception_leaves_no_secret_in_the_guard_fra
             name for name, value in frame.f_locals.items() if holds_secret(value, PASSWORD, USER)
         ]
         assert not leaked, (frame.f_code.co_name, leaked)
+
+
+def _all_frames(err: BaseException) -> list[Any]:
+    return [frame for link in _chain(err) for frame, _ in traceback.walk_tb(link.__traceback__)]
+
+
+def _assert_no_frame_holds_it(err: BaseException) -> None:
+    frames = _all_frames(err)
+    assert any("imapclient" in f.f_code.co_filename for f in frames)
+    for frame in frames:
+        leaked = [
+            name
+            for name, value in frame.f_locals.items()
+            if holds_secret(value, PASSWORD, USER)
+        ]
+        assert not leaked, (frame.f_code.co_filename, frame.f_code.co_name, leaked)
+
+
+@pytest.mark.parametrize("method", ["login", "plain_login"])
+def test_the_library_frames_of_a_rejected_login_are_cleared(
+    server: FakeImapServer, opener: Opener, method: str
+) -> None:
+    server.on("LOGIN", ["{tag} NO nope\r\n"])
+    server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), "{tag} NO nope\r\n"])
+    session = opener(server)
+    caught: list[BaseException] = []
+    classify = session._classify
+
+    def record(exc: Exception, *, login: bool, sent: bool) -> SessionError:
+        caught.append(exc)
+        return classify(exc, login=login, sent=sent)
+
+    session._classify = record  # type: ignore[method-assign]
+    failure = _rejected(session, method)
+    assert len(caught) == 1
+    _assert_no_frame_holds_it(caught[0])
+    assert failure.__cause__ is None
+    assert failure.__context__ is None
+
+
+@pytest.mark.parametrize(("method", "fail_on"), [("login", 0), ("plain_login", 1)])
+def test_the_library_frames_of_an_interrupted_login_are_cleared(
+    server: FakeImapServer, opener: Opener, method: str, fail_on: int
+) -> None:
+    server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), OK])
+    session = opener(server)
+    session._imap.sock = _BrokenSocket(session._imap.sock, fail_on)
+    with pytest.raises(_Interrupt) as err:
+        getattr(session, method)(USER, PASSWORD)
+    _assert_no_frame_holds_it(err.value)
