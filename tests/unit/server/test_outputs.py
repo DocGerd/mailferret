@@ -113,3 +113,26 @@ def test_a_folder_name_with_format_controls_is_cleaned_wherever_it_is_built() ->
     assert "‮" not in text and "​" not in text
     name = listing.folders[0].name
     assert name.text == "Inboxtxt.exe" and [n.kind for n in name.notes] == ["format_stripped"]
+
+
+def test_a_folder_name_with_controls_is_one_clean_line_in_both_channels() -> None:
+    from mailferret.query import Folder, FolderList
+    from mailferret.server.result import build_result
+
+    names = ["a\x1b]52;c;eA==\x07b", "n\x85l", "l\u2028s", "d\x7fl", "x\ny"]
+    listing = outputs.folder_listing(
+        "one", FolderList(tuple(Folder(n, "/", False, None) for n in names), False)
+    )
+    result = build_result(listing)
+    text = str(result.content[0].text)  # type: ignore[union-attr]
+    assert not any(c in text for c in ("\x1b", "\x07", "\x85", "\u2028", "\x7f"))
+    assert result.structured_content is not None
+    shown = [f["name"]["text"] for f in result.structured_content["folders"]]
+    assert shown == [
+        "a\ufffd]52;c;eA==\ufffdb",
+        "n\ufffdl",
+        "l\ufffds",
+        "d\ufffdl",
+        "x\ufffdy",
+    ]
+    assert all(f["selectable"] is False for f in result.structured_content["folders"])

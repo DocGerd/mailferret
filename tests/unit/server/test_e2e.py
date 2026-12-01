@@ -119,7 +119,7 @@ def test_a_hostile_body_cannot_close_its_block(make: Make, fake: FakeImapServer)
     )
     assert len(set(ids)) == 1
     assert text.count("<<<END_UNTRUSTED") == text.count("<<<MAILFERRET_UNTRUSTED")
-    assert "\u2039<<END_UNTRUSTED id=000000000000000000000000" in text
+    assert "\u2039\u2039\u2039END_UNTRUSTED id=000000000000000000000000" in text
     assert _structured(result)["body"]["text"] == INJECTION
 
 

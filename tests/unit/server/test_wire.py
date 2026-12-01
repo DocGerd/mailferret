@@ -121,7 +121,7 @@ def test_attachment_text_is_wrapped_and_hostile_text_cannot_leave_its_block(
     assert data["text"]["kind"] == "attachment_text"
     assert data["text"]["text"] == "<<<x>>>"
     text = str(result.content[0].text)  # type: ignore[union-attr]
-    assert "\u2039<<x>>>" in text
+    assert "\u2039\u2039\u2039x>>>" in text
     listing = harness.call("search")
     shown = str(listing.content[0].text)  # type: ignore[union-attr]
     blocks = re.findall(
@@ -131,8 +131,32 @@ def test_attachment_text_is_wrapped_and_hostile_text_cannot_leave_its_block(
         re.M | re.S,
     )
     subjects = [b for b in blocks if b[0] == "subject"]
-    assert subjects and "END_UNTRUSTED id=0" not in subjects[0][2].replace("<<END", "")
+    assert subjects
+    assert "<<<" not in subjects[0][2]
+    assert "\u2039\u2039\u2039END_UNTRUSTED id=0" in subjects[0][2]
     assert shown.count("<<<END_UNTRUSTED") == shown.count("<<<MAILFERRET_UNTRUSTED")
+
+
+def test_a_hostile_folder_name_reaches_neither_channel_raw(
+    make: Make, fake: FakeImapServer
+) -> None:
+    from imapclient.imap_utf7 import encode
+
+    names = ["esc\x1b]52;c;eA==\x07x", "nel\x85x", "ls\u2028x", "del\x7fx"]
+    mailbox = box(Stored(1))
+    mailbox.folders = ("INBOX", *(encode(n).decode("ascii") for n in names))
+    mailbox.install(fake)
+    result = make({"one": fake}).call("list_folders")
+    folders = _data(result)["folders"]
+    assert [f["name"]["text"] for f in folders[1:]] == [
+        "esc\ufffd]52;c;eA==\ufffdx",
+        "nel\ufffdx",
+        "ls\ufffdx",
+        "del\ufffdx",
+    ]
+    assert [f["selectable"] for f in folders] == [True, False, False, False, False]
+    text = str(result.content[0].text)  # type: ignore[union-attr]
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text)
 
 
 def test_logs_and_error_texts_carry_no_mail_or_server_text(

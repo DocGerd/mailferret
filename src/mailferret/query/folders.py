@@ -15,7 +15,7 @@ from mailferret.query.deadline import Deadline
 from mailferret.query.errors import QueryError
 from mailferret.query.windows import MAX_UID
 
-_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _SPECIAL_USE: Final = frozenset(
     {"\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash", "\\important"}
 )
