@@ -31,6 +31,8 @@ HIDDEN = {
     "halfwidth_hangul_filler": chr(0xFFA0),
     "khmer_inherent_aq": chr(0x17B4),
     "khmer_inherent_aa": chr(0x17B5),
+    "braille_blank": chr(0x2800),
+    "object_replacement": chr(0xFFFC),
     "variation_selector_1": chr(0xFE00),
     "variation_selector_15": chr(0xFE0E),
     "variation_selector_17": chr(0xE0100),

@@ -26,7 +26,7 @@ from mailferret.content.html import (
     html_to_text,
     strip_body_text,
 )
-from mailferret.content.invisible import strip_format, strip_invisible
+from mailferret.content.invisible import clean_text, strip_format, strip_invisible
 from mailferret.limits import MAX_VAR_CUSTOM_PROPERTIES, Limits
 from tests.fixtures import corpus
 from tests.unit.content.timing import assert_scales_linearly, cpu_budget
@@ -1719,6 +1719,16 @@ def test_entity_only_cf_is_noted() -> None:
 def test_non_cf_invisibles_are_stripped() -> None:
     result = html_to_text(f"<p>a{HANGUL_FILLER}b{GRAPHEME_JOINER}c&#12644;d&#847;e</p>")
     assert result.text == "abcde"
+
+
+@pytest.mark.parametrize("code", [0x2800, 0xFFFC])
+def test_braille_blank_and_object_replacement_are_stripped(code: int) -> None:
+    char = chr(code)
+    result = html_to_text(f"<p>a{char}b&#{code};c<a href='https://example.com/x{char}y'>t</a></p>")
+    assert result.text == "abct (https://example.com/xy)"
+    assert NOTE_FORMAT in result.notes
+    assert strip_invisible(f"a{char}b") == ("ab", True)
+    assert clean_text(f"a{char}b") == ("ab", True)
 
 
 def test_cf_in_style_cannot_defeat_detection() -> None:

@@ -6,9 +6,12 @@ import re
 import unicodedata
 from typing import Final
 
-# Not Cf, but blank when rendered: grapheme joiner, Hangul and Khmer fillers, and the
-# supplementary variation selectors (a covert 256-symbol channel).
-_BLANKS: Final = dict.fromkeys([0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0])
+# Not Cf, but blank when rendered: grapheme joiner, Hangul and Khmer fillers, the Braille blank,
+# the object replacement character, and the supplementary variation selectors (a covert
+# 256-symbol channel).
+_BLANKS: Final = dict.fromkeys(
+    [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC]
+)
 _BLANKS.update(dict.fromkeys(range(0xE0100, 0xE01F0)))
 _VS16: Final = chr(0xFE0F)
 _SELECTORS: Final = re.compile(f"[{chr(0xFE00)}-{_VS16}]+")
