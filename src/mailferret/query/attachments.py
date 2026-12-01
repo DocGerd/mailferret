@@ -209,7 +209,7 @@ def get_attachment_text(
     truncated = False
     if not attachment_fetchable(part, limits):
         notes.add(Note("limit_exceeded", "L-08", part=part.section))
-    elif part.content_type not in _extractable(extractors):
+    elif part.content_type.lower() not in extractors:
         notes.add(Note("unsupported", part=part.section))
     elif deadline.near():
         notes.add(Note("limit_exceeded", "L-13", part=part.section))
@@ -223,7 +223,3 @@ def get_attachment_text(
                 bounded = merge({**limits.model_dump(), "pdf_worker_seconds": seconds})
                 text, truncated = _text(part, data, cap, bounded, notes, extractors)
     return AttachmentText(info, uid, meta, text, truncated, tuple(notes.items))
-
-
-def _extractable(extractors: Mapping[str, Extractor]) -> frozenset[str]:
-    return frozenset(extractors)
