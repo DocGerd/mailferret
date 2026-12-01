@@ -143,3 +143,12 @@ def test_an_explicit_missing_config_is_refused_before_serving(
     assert "--config or MAILFERRET_CONFIG" in result.output
     monkeypatch.setenv("MAILFERRET_CONFIG", str(missing))
     assert CliRunner().invoke(main, ["serve"]).exit_code != 0
+
+
+def test_a_control_character_in_the_config_path_is_not_echoed(tmp_path: Path) -> None:
+    hostile = str(tmp_path / "x\x1b]0;pwned\x07y.toml")
+    for args, env in ((["--config", hostile], None), ([], {"MAILFERRET_CONFIG": hostile})):
+        result = CliRunner().invoke(main, ["serve", *args], env=env)
+        assert result.exit_code != 0
+        assert "\x1b" not in result.output and "\x07" not in result.output
+        assert "x?]0;pwned?y.toml" in result.output

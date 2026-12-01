@@ -19,6 +19,7 @@ from mailferret.config import (
 )
 from mailferret.credentials import CredentialError, EntryKey
 from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
+from mailferret.registration.runtime import plain
 
 
 def config_option(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -46,12 +47,16 @@ def deps_of(ctx: click.Context) -> Deps:
     return obj if obj is not None else Deps()
 
 
-def require_existing_config(config_path: Path | None, env: Mapping[str, str] | None = None) -> None:
+def require_existing_config(
+    config_path: Path | None, env: Mapping[str, str] | None = None, *, flag: bool = True
+) -> None:
+    """``flag=False`` is for commands without ``--config``: only the environment is checked."""
     location = resolve_location(config_path, env)
     if location.overridden and not location.path.exists():
+        source = "--config or MAILFERRET_CONFIG" if flag else "MAILFERRET_CONFIG"
         raise click.ClickException(
-            f"config file {location.path} does not exist; it was set by --config or "
-            "MAILFERRET_CONFIG. `mailferret setup` creates it."
+            f"config file {plain(str(location.path))} does not exist; it was set by {source}. "
+            "`mailferret setup` creates it."
         )
 
 

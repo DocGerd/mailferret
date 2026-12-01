@@ -75,6 +75,7 @@ def test_a_missing_config_from_the_environment_is_an_error(tmp_path: Path, args:
     assert result.exit_code != 0
     assert str(missing) in result.output
     assert "MAILFERRET_CONFIG" in result.output
+    assert "--config" not in result.output
     assert "mailferret setup" in result.output
 
 
@@ -111,3 +112,12 @@ def test_summaries_are_not_cut_mid_word() -> None:
     flat_sub = " ".join(sub.split())
     assert "claude-code Add mailferret to Claude Code." in flat_sub
     assert "claude-desktop Add mailferret to Claude Desktop." in flat_sub
+
+
+def test_a_control_character_in_the_config_path_is_not_echoed(tmp_path: Path) -> None:
+    hostile = str(tmp_path / "x\x1b]0;pwned\x07y.toml")
+    s = services(tmp_path, which=tools_of(), env={"MAILFERRET_CONFIG": hostile})
+    result = CliRunner().invoke(main, ["register", "claude-code", "--print"], obj=s)
+    assert result.exit_code != 0
+    assert "\x1b" not in result.output and "\x07" not in result.output
+    assert "x?]0;pwned?y.toml" in result.output
