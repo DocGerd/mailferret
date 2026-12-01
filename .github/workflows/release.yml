@@ -330,5 +330,5 @@ jobs:
           This PR was opened with GITHUB_TOKEN, so CI did not run: close and reopen it, or push an empty commit, then merge once CI is green.
 
           Release checklist:
-          - [ ] bump the Claude Code CLI pin and sha512 of \`plugin-validate\` in ci.yml (owner: this PR)
+          - [ ] bump the Claude Code CLI pin and sha512 of \`plugin-validate\` in ci.yml and in plugin-evals.yml (owner: this PR)
           - [ ] first release only: a follow-up PR adds the marketplace entry"
