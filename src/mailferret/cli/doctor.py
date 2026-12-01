@@ -113,6 +113,11 @@ def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path
         _check_tree(report, "config file", path, _owner())
         _check_tree(report, "config directory", path.parent, _owner())
         _check_links(report, path)
+    elif location.overridden and not path.exists():
+        report.fail(
+            f"no config file at {path} ({source}); `mailferret setup` creates it, "
+            "or fix --config / MAILFERRET_CONFIG"
+        )
     else:
         report.info(f"no config file at {path} ({source})")
     if data_dir.is_dir():
@@ -130,7 +135,10 @@ def _check_config(report: Report, s: Services, data_dir: Path, config_path: Path
 @config_option
 @click.pass_context
 def doctor(ctx: click.Context, config_path: Path | None, desktop_config: tuple[Path, ...]) -> None:
-    """Check the config, credentials, connection and client registrations; changes nothing."""
+    """Check config, credentials and registrations.
+
+    Reports what is wrong and changes nothing.
+    """
     deps, services = _env_of(ctx)
     report = Report()
     data_dir = deps.directory()
