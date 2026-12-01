@@ -25,10 +25,11 @@ from mailferret.imap.errors import (
 )
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.probe import PreTlsBytes, bytes_pending
-from mailferret.limits import LINE_OVERHEAD_BYTES, Limits
+from mailferret.limits import CEILINGS, LINE_OVERHEAD_BYTES, Limits
 
 _LITERAL_END: Final = re.compile(rb"\{(\d+)\}\Z")
-_MAX_LITERAL_DIGITS: Final = 10
+# The digits of the largest literal any cap can admit; a longer run is padding or a lie.
+_MAX_LITERAL_DIGITS: Final = len(str(max(CEILINGS[str(item.value[1])] for item in LiteralItem)))
 # imaplib counts parentheses outside quoted strings to tell a response that is still open.
 _QUOTED: Final = re.compile(rb'"(?:[^"\\]|\\.)*+"')
 # The phases in which ``_new_tag`` may arm a command; every other one is a command still in
