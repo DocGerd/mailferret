@@ -26,6 +26,7 @@ from mailferret.credentials import (
     CredentialTimeout,
     EntryKey,
 )
+from mailferret.credentials.errors import Cause
 from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_recipe
 from mailferret.imap import ConnectError, ConnectHandle, ReadOnlySession, TlsMode, connect
 from mailferret.limits import Limits
@@ -47,7 +48,7 @@ _BUS_HINTS: Final = {
 _NO_BACKEND_REASONS: Final = frozenset({"fail", "null", "plaintext", "chainer_empty"})
 
 _NO_BACKEND: Final = (
-    "no usable keyring backend is available; install and start a Secret Service provider "
+    f"{Cause.NO_KEYRING.value}; install and start a Secret Service provider "
     "such as GNOME Keyring or KeePassXC"
 )
 
@@ -119,10 +120,7 @@ def _keyring_failure(description: BackendDescription) -> str:
     if description.bus in _BUS_HINTS:
         return f"{_BUS_HINTS[description.bus]}, for example `{_BUS_EXAMPLE}` {_BUS_NEEDS}"
     if description.reason in _NO_BACKEND_REASONS:
-        return (
-            "no secure keyring backend is installed or running; install and start a Secret "
-            "Service provider such as GNOME Keyring or KeePassXC"
-        )
+        return _NO_BACKEND
     hint = _STATUS_HINTS.get(description.status)
     return hint or f"the probe reported {description.status}"
 
