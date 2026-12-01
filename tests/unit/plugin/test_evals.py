@@ -846,6 +846,38 @@ def test_a_cost_ceiling_that_is_empty_zero_negative_or_not_finite_is_refused(bad
         run.main(["evals", "--max-budget-usd", bad])
 
 
+@pytest.mark.parametrize(
+    ("flag", "ceiling", "above"),
+    [("--max-cost-usd", "10.00", "10.01"), ("--max-budget-usd", "2.00", "2.01")],
+)
+def test_a_cost_cap_above_its_hard_ceiling_is_refused_and_the_ceiling_itself_is_not(
+    flag: str, ceiling: str, above: str
+) -> None:
+    with pytest.raises(SystemExit):
+        run.main(["evals", flag, above])
+    with pytest.raises(SystemExit):
+        run.main(["evals", flag, "1000"])
+    parser_ok = run.positive_usd if flag == "--max-cost-usd" else run.budget_usd
+    assert parser_ok(ceiling) == ceiling
+    with pytest.raises(argparse.ArgumentTypeError):
+        parser_ok(above)
+
+
+def test_positive_usd_takes_the_ceiling_it_enforces() -> None:
+    assert run.positive_usd("3", 3.0) == "3"
+    with pytest.raises(argparse.ArgumentTypeError):
+        run.positive_usd("3.01", 3.0)
+
+
+def test_the_argv_check_refuses_a_cost_cap_above_the_ceiling(tmp_path: Path) -> None:
+    argv = good_argv(tmp_path)
+    at = argv.index("--max-cost-usd") + 1
+    argv[at] = f"{run.MAX_COST_CEILING_USD:.2f}"
+    assert run.argv_errors(argv) == []
+    argv[at] = f"{run.MAX_COST_CEILING_USD + 0.01:.2f}"
+    assert any("--max-cost-usd" in e for e in run.argv_errors(argv))
+
+
 def test_a_positive_cost_ceiling_is_kept_as_given() -> None:
     assert run.positive_usd("2.00") == "2.00"
     assert run.positive_usd("0.01") == "0.01"
