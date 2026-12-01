@@ -456,6 +456,47 @@ def test_ordinary_math_does_not_hide(css: str) -> None:
     assert not evaluate(parse_declarations(css)[0]).hidden
 
 
+@pytest.mark.parametrize(
+    "css",
+    [
+        "left:min(nan * 1px, 5px)",
+        "left:max(5px, nan * 1px)",
+        "left:clamp(0px, nan * 1px, 5px)",
+        "left:calc(1px * 1e308 * 10)",
+        "left:calc(-1px * 1e308 * 10)",
+        "left:calc(1px * 1e308 * 10 - 1px * 1e308 * 10)",
+        "opacity:min(nan, 1)",
+        "opacity:max(nan, 0.5)",
+        "opacity:clamp(0, nan, 1)",
+        "opacity:calc(1e308 * 10)",
+        "opacity:calc(infinity)",
+        "opacity:calc(-infinity)",
+        "opacity:calc(0.1 + 0.2 - 0.3)",
+        "opacity:calc(1 - 0.9 - 0.1)",
+    ],
+)
+def test_non_finite_and_inexact_math_hides_offsets_and_opacity(css: str) -> None:
+    assert evaluate(parse_declarations(css)[0]).hidden
+
+
+def test_inexact_opacity_math_that_stays_visible_does_not_hide() -> None:
+    assert not evaluate(parse_declarations("opacity:calc(0.1 + 0.2 - 0.3 + 0.5)")[0]).hidden
+
+
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ("font-size:calc(1px * 1e308 * 10)", Flag.ON),
+        ("font-size:calc(1px * 1e308 * 10 - 1px * 1e308 * 10)", Flag.ON),
+        ("font-size:calc(0.1px + 0.2px - 0.3px)", Flag.ON),
+        ("font-size:calc(0.3px - 0.1px - 0.2px)", Flag.ON),
+        ("font-size:calc(12px + 0.1px + 0.2px - 0.3px)", Flag.INHERIT),
+    ],
+)
+def test_non_finite_and_inexact_font_size_math(css: str, expected: Flag) -> None:
+    assert _tiny(css) is expected
+
+
 def test_non_finite_results_fail_closed_even_where_they_are_not_small() -> None:
     # Without the finite check NaN compares false and +inf is not tiny: both would show the text.
     assert _tiny("font-size:calc(0px / 0)") is Flag.ON
