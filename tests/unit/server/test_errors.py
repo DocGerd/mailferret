@@ -49,7 +49,8 @@ def test_every_tool_answers_not_configured_without_an_account(make: Make, tool: 
     assert result.structured_content is None
     text = result.content[0].text  # type: ignore[union-attr]
     assert text.startswith("[not_configured] ")
-    assert "mailferret setup" in text and "mailferret auth set" in text
+    assert "uvx mailferret setup" in text and "mailferret auth set" in text
+    assert "restart" not in text.lower()
     assert "never paste a password into the chat" in text.lower()
 
 

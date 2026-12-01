@@ -9,7 +9,7 @@ from pathlib import Path
 from mailferret.config import load
 from mailferret.logging import configure_logging
 from mailferret.server.app import build_server
-from mailferret.server.runtime import build_runtime
+from mailferret.server.runtime import Runtime, RuntimeHolder, build_runtime
 
 _FORBIDDEN_PREFIXES = ("mailferret.write", "mailferret.smtp")
 
@@ -33,7 +33,14 @@ def serve(config_path: Path | None = None) -> None:
     if not config.accounts:
         print("no accounts configured; run `mailferret setup`", file=sys.stderr, flush=True)
     runtime = build_runtime(config)
+
+    def reload() -> Runtime | None:
+        """``ConfigError`` leaves the server at zero accounts and answers ``BAD_CONFIG``."""
+        fresh = load(config_path)
+        return build_runtime(fresh, limits=runtime.limits) if fresh.accounts else None
+
+    holder = RuntimeHolder(runtime, reload if not config.accounts else None)
     try:
-        build_server(runtime).run("stdio")
+        build_server(holder).run("stdio")
     finally:
-        runtime.close()
+        holder.current.close()

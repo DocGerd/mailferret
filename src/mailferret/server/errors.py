@@ -47,7 +47,8 @@ def not_configured(core: str) -> str:
 
 
 NO_ACCOUNTS: Final = not_configured(
-    "No account is configured. In a terminal run `mailferret setup`, then "
+    "No account is configured. In a terminal on the machine where the client runs, run "
+    "`uvx mailferret setup` (`mailferret setup` if installed as a tool), then "
     "`mailferret auth set <account>`."
 )
 BAD_CONFIG: Final = not_configured("The config is invalid; run `mailferret doctor` in a terminal.")
