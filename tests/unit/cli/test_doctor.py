@@ -415,7 +415,7 @@ _EXAMPLE = "`export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`"
         ("ok", "null", "no secure keyring backend is installed or running"),
         (None, "plaintext", "no secure keyring backend is installed or running"),
         (None, "chainer_empty", "no secure keyring backend is installed or running"),
-        (None, None, "the probe reported unavailable"),
+        (None, None, "no usable keyring backend is available; install and start"),
     ],
 )
 def test_an_unusable_keyring_is_one_plain_failing_line(
