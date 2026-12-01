@@ -132,7 +132,7 @@ def _raise_for(result: BoundedResult, use_recipe: bool, *, write: bool = False) 
         raise CredentialTimeout from None
     if result.status == "limit_exceeded":
         raise CredentialLimitExceeded from None
-    # pass ends with an unconditional `exit 0`, so a failed commit is only on stderr.
+    # pass ends with an unconditional `exit 0`, so a failed signature is only on stderr.
     if write and use_recipe and recipe.is_commit_failure(result.stderr):
         raise CredentialSigningFailed from None
     if result.returncode == 0:

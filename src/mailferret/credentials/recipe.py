@@ -54,7 +54,7 @@ def is_locked(status: bytes) -> bool:
 
 
 def is_commit_failure(stderr: bytes) -> bool:
-    """Git prints the second marker for any failed commit; an SSH signature skips the first."""
+    """A signing failure: GPG prints the first marker, SSH and X.509 only git's second one."""
     return any(marker in stderr for marker in COMMIT_FAILED)
 
 
