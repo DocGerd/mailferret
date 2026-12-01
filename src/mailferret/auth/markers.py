@@ -10,13 +10,14 @@ or deletes a generation but its owner (nonce-checked), and an expired or ended r
 reclaimed by claiming the next generation, never by replacing it, so the claim is atomic and
 no stale view can take a held one. The highest generation is never deleted or rewritten by
 anyone but its owner (``clear`` releases it by claiming the next one as ended), so numbers
-are never reused: a stale claim lands on a lower name and gives itself back. No claim, no
+are never reused (bar the rename fallback of ``_adopt``, which the rejection re-check in
+``begin_attempt`` covers): a stale claim lands on a lower name and gives itself back. No claim, no
 login: a data directory that cannot be written, or a process killed mid-login, never lets a
 second login go out. After the outcome the owner ends its record (success, nothing sent),
 restamps it (no tagged answer) or writes the rejection.
 
-``blocked`` reads the rejection file, the highest generation and this process's own record and
-takes the strictest. A file that cannot be trusted (unreadable, not a regular file, malformed or
+``blocked`` reads the rejection file, the highest generation (held also while a lower record
+is still in flight) and this process's own record and takes the strictest. A file that cannot be trusted (unreadable, not a regular file, malformed or
 absurd stamp, odd name) counts as a rejection. A stamp in the future stays in force until it has
 aged out.
 """
@@ -170,13 +171,13 @@ class AuthMarkers:
     def clear(self, key: EntryKey) -> None:
         """For `auth set`, `setup` and `auth retry`.
 
-        Removes the rejection and the attempt records below the highest generation. The highest
-        stays, as the high-water mark that keeps generation numbers from being reused: an
-        ended or expired one as it is, a malformed or far-future one is released by claiming
-        the next generation and ending that claim unless the top turns out to be in flight
-        after all, never by rewriting it (its owner may still be writing).
-        One still in flight stays untouched, since that login may be on the wire. A newer
-        generation than the one observed also stays. ``blocked`` reports what remains.
+        Removes the rejection and the attempt records that are not in flight. The highest
+        generation stays as the high-water mark that keeps numbers from being reused: an ended
+        or expired one as it is, a malformed or far-future one released by claiming the next
+        generation and ending that claim unless the top turns out to be in flight after all
+        (never by rewriting it: its owner may still be writing). A record in flight stays, since
+        that login may be on the wire, and so does a newer generation than the one observed.
+        ``blocked`` reports what remains.
         """
         with self._lock:
             self._unwritten.discard(key.username)
@@ -187,7 +188,8 @@ class AuthMarkers:
                 continue
             path = attempt_path(self._dir, key, generation)
             if generation < top:
-                path.unlink(missing_ok=True)
+                if not self._in_flight(self._read(path, key)):
+                    path.unlink(missing_ok=True)
             else:
                 self._release_top(generation, key)
 
@@ -250,7 +252,7 @@ class AuthMarkers:
         return sorted(found), clean
 
     def _top(self, key: EntryKey) -> tuple[int, Held]:
-        """The highest generation and whether it still holds the account."""
+        """The highest generation and whether it, or a lower one still held, holds the account."""
         generations, clean = self._generations(key)
         top = generations[-1] if generations else 0
         if not clean:
@@ -258,11 +260,20 @@ class AuthMarkers:
         if not generations:
             return 0, "free"
         body = self._read(attempt_path(self._dir, key, top), key)
-        if body is None:
-            return top, "free"
         if body is False:
             return top, "untrusted"
-        return top, self._body_state(body)
+        state = "free" if body is None else self._body_state(body)
+        if state == "free" and self._lower_held(key, generations[:-1]):
+            return top, "held"
+        return top, state
+
+    def _lower_held(self, key: EntryKey, lower: list[int]) -> bool:
+        """An owner's record under a released top (see ``_release_top``) still holds the account."""
+        for generation in lower:
+            body = self._read(attempt_path(self._dir, key, generation), key)
+            if self._in_flight(body):
+                return True
+        return False
 
     def _body_state(self, body: dict[str, object]) -> Held:
         if body.get("ended") is True:

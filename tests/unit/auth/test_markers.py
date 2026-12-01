@@ -403,6 +403,35 @@ def test_clear_keeps_a_claim_whose_owner_finishes_writing_meanwhile(tmp_path: Pa
         markers.begin_attempt(key_for())
 
 
+def test_clear_keeps_a_lower_generation_that_is_still_in_flight(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    data.mkdir()
+    lower = attempt_path(data, key_for(), 1)
+    lower.write_bytes(_stamp(at=clock.now))
+    attempt_path(data, key_for(), 2).write_bytes(_stamp(at=clock.now))
+    AuthMarkers(data, clock).clear(key_for())
+    assert lower.exists()
+    assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
+
+
+def test_a_restamp_under_a_released_top_still_holds_the_account(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    data.mkdir()
+    start = clock.now
+    attempt_path(data, key_for(), 1).write_bytes(_stamp(at=start + 60))
+    attempt_path(data, key_for(), 2).write_bytes(_stamp(at=start))
+    clock.now = start + PAUSE_SECONDS + 10
+    markers = AuthMarkers(data, clock)
+    assert markers.blocked(key_for()) == "indeterminate"
+    markers.clear(key_for())
+    with pytest.raises(LoginPaused):
+        markers.begin_attempt(key_for())
+    clock.now = start + 60 + PAUSE_SECONDS
+    assert markers.blocked(key_for()) is None
+
+
 def test_clear_raises_when_the_top_generation_cannot_be_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
