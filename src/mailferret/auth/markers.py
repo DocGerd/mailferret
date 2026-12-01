@@ -17,9 +17,9 @@ second login go out. After the outcome the owner ends its record (success, nothi
 restamps it (no tagged answer) or writes the rejection.
 
 ``blocked`` reads the rejection file, the highest generation (held also while a lower record
-is still in flight) and this process's own record and takes the strictest. A file that cannot be trusted (unreadable, not a regular file, malformed or
-absurd stamp, odd name) counts as a rejection. A stamp in the future stays in force until it has
-aged out.
+is still in flight) and this process's own record and takes the strictest. A file that
+cannot be trusted (unreadable, not a regular file, malformed or absurd stamp, odd name) counts
+as a rejection. A stamp in the future stays in force until it has aged out.
 """
 
 from __future__ import annotations
