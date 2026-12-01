@@ -85,6 +85,8 @@ class PartInfo:
     content_id: str | None = None
     span: tuple[int, int] | None = None
     alternative: str | None = None
+    stripped: bool = False
+    """Characters were removed from ``filename`` or ``content_id``."""
 
     @property
     def is_attachment(self) -> bool:
@@ -161,10 +163,20 @@ def _size(value: object) -> int | None:
     return None
 
 
-def _text(value: object, limits: Limits) -> str | None:
+def _content_id(value: object, limits: Limits) -> tuple[str | None, bool]:
     if isinstance(value, bytes | str):
-        return decode_header_value(value, limits).text
-    return None
+        decoded = decode_header_value(value, limits)
+        return decoded.text, decoded.stripped
+    return None, False
+
+
+def _filename(disposition: Parameters, content_type: Parameters) -> tuple[str | None, bool]:
+    """The name from the disposition, else from the type, and whether its value lost characters."""
+    for source, key in ((disposition, "filename"), (content_type, "name")):
+        name = source.values.get(key)
+        if name:
+            return name, key in source.stripped_names
+    return None, False
 
 
 def _pairs(value: object) -> list[tuple[bytes | str, bytes | str]]:
@@ -182,12 +194,12 @@ def _param_values(value: object, limits: Limits) -> Parameters:
     return decode_parameters(_pairs(value), limits)
 
 
-def _disposition(value: object, limits: Limits) -> tuple[str | None, Mapping[str, str]]:
+def _disposition(value: object, limits: Limits) -> tuple[str | None, Parameters]:
     if isinstance(value, tuple | list) and len(value) >= 1 and isinstance(value[0], bytes | str):
         name = _token(value[0], "")
-        params = _param_values(value[1], limits).values if len(value) > 1 else {}
+        params = _param_values(value[1], limits) if len(value) > 1 else Parameters({}, False)
         return name or None, params
-    return None, {}
+    return None, Parameters({}, False)
 
 
 # --- BODYSTRUCTURE ----------------------------------------------------------------------------
@@ -226,7 +238,8 @@ def _leaf(
     params = _param_values(node[2], limits)
     index = 9 if maintype == "text" else 11 if content_type == "message/rfc822" else 8
     disposition, disp_params = _disposition(node[index] if len(node) > index else None, limits)
-    filename = disp_params.get("filename") or params.values.get("name")
+    filename, name_stripped = _filename(disp_params, params)
+    content_id, id_stripped = _content_id(node[3], limits)
     encoding = node[5]
     encoded = encoding.decode("latin-1") if isinstance(encoding, bytes) else encoding
     return PartInfo(
@@ -237,9 +250,10 @@ def _leaf(
         depth=depth,
         charset=params.values.get("charset"),
         disposition=disposition,
-        filename=filename or None,
-        content_id=_text(node[3], limits),
+        filename=filename,
+        content_id=content_id,
         alternative=alternative,
+        stripped=name_stripped or id_stripped,
     )
 
 
@@ -373,7 +387,8 @@ def _raw_leaf(
     dispo = parse_header_parameters(headers.get(b"content-disposition", b""), limits)
     encoding = headers.get(b"content-transfer-encoding", b"").decode("latin-1")
     cid = headers.get(b"content-id")
-    filename = dispo.parameters.values.get("filename") or ctype.parameters.values.get("name")
+    filename, name_stripped = _filename(dispo.parameters, ctype.parameters)
+    content_id, id_stripped = _content_id(cid, limits)
     return PartInfo(
         section=section,
         content_type=content_type,
@@ -382,10 +397,11 @@ def _raw_leaf(
         depth=depth,
         charset=ctype.parameters.values.get("charset"),
         disposition=_token(dispo.value, "") or None,
-        filename=filename or None,
-        content_id=_text(cid, limits) if cid is not None else None,
+        filename=filename,
+        content_id=content_id,
         span=body,
         alternative=alternative,
+        stripped=name_stripped or id_stripped,
     )
 
 
