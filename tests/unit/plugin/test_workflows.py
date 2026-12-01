@@ -636,6 +636,13 @@ def test_the_claude_cli_pin_names_its_owner() -> None:
     assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" in CI
 
 
+def test_plugin_validate_checks_plugin_and_marketplace_strictly() -> None:
+    job = "\n".join(jobs(CI)["plugin-validate"])
+    assert "plugin validate --strict plugin </dev/null" in job
+    assert "plugin validate --strict . </dev/null" in job
+    assert "plugin validate ." not in job
+
+
 def test_install_smoke_covers_every_os_and_dist_with_read_only_permissions() -> None:
     job = "\n".join(jobs(CI)["install-smoke"])
     axes = {k: re.search(rf"{k}: \[(.*?)\]", job) for k in ("os", "dist")}
