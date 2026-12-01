@@ -13,8 +13,9 @@ from mailferret.imap import (
     ReadOnlyViolation,
     ServerError,
     SessionTimeout,
+    guard,
 )
-from mailferret.limits import KIB, LINE_OVERHEAD_BYTES, MIB, Limits
+from mailferret.limits import CEILINGS, KIB, LINE_OVERHEAD_BYTES, MIB, Limits
 from tests.support.imap_fake import FakeImapServer, Literal
 from tests.unit.imap import support
 from tests.unit.imap.conftest import Opener
@@ -235,7 +236,18 @@ def test_only_the_exact_expunge_line_is_exempt_from_the_line_total(
     assert (err.value.kind, err.value.limit) == ("response_over_line_total", "L-32")
 
 
-@pytest.mark.parametrize("digits", [b"1" + b"0" * 10, b"9" * 20, b"0" * 5 + b"1" + b"0" * 10])
+DIGITS = guard._MAX_LITERAL_DIGITS
+
+
+def test_the_digit_limit_is_the_length_of_the_largest_literal_ceiling() -> None:
+    keys = [str(item.value[1]) for item in LiteralItem]
+    assert len(str(max(CEILINGS[key] for key in keys))) == DIGITS
+
+
+@pytest.mark.parametrize(
+    "digits",
+    [b"1" + b"0" * DIGITS, b"9" * 20, b"0" * 5 + b"1" + b"0" * DIGITS],
+)
 def test_a_literal_announced_with_too_many_digits_is_a_breach_not_a_bypass(
     digits: bytes,
 ) -> None:
@@ -247,16 +259,24 @@ def test_a_literal_announced_with_too_many_digits_is_a_breach_not_a_bypass(
     assert imap.discarded
 
 
+def test_the_largest_honest_announcement_passes_the_digit_check() -> None:
+    largest = max(CEILINGS[str(item.value[1])] for item in LiteralItem)
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {%d}\r\n" % largest])
+    arm(imap)
+    imap.readline()
+    assert imap._mf.pending_literal == largest
+
+
 def test_a_literal_with_leading_zeros_is_read_as_the_number_it_says() -> None:
-    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * 9 + b"3}\r\n", b"abc"])
+    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * (DIGITS - 1) + b"3}\r\n", b"abc"])
     arm(imap)
     imap.readline()
     assert imap._mf.pending_literal == 3
     assert imap.read(3) == b"abc"
 
 
-@pytest.mark.parametrize("zeros", [10, 4300, 4301, 5000])
-def test_a_padded_literal_announcement_past_ten_digits_is_a_breach(zeros: int) -> None:
+@pytest.mark.parametrize("zeros", [DIGITS, 4300, 4301, 5000])
+def test_a_padded_literal_announcement_past_the_digit_limit_is_a_breach(zeros: int) -> None:
     imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {" + b"0" * zeros + b"1}\r\n"])
     arm(imap)
     with pytest.raises(LimitBreach) as err:
