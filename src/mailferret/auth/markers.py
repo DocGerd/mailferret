@@ -174,11 +174,14 @@ class AuthMarkers:
             path.unlink(missing_ok=True)
 
     def _in_flight(self, body: dict[str, object] | Literal[False] | None) -> bool:
-        """A trusted record stamped now or in the past that has not yet aged out."""
+        """A trusted, un-ended record that has not aged out and is stamped at most one pause ahead.
+
+        A small backwards clock step must not release a login still in progress.
+        """
         if not isinstance(body, dict) or self._body_state(body) != "held":
             return False
         at = body["at"]
-        return isinstance(at, int | float) and self._clock() - at >= 0
+        return isinstance(at, int | float) and at - self._clock() <= self._pause
 
     def _rejection_in_force(self, key: EntryKey) -> bool:
         with self._lock:
