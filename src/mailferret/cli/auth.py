@@ -122,14 +122,16 @@ def prompt_secret(limit: int) -> Secret:
         raise _refusal(body, limit) from None
 
 
-def check_channel(use_stdin: bool, account: str = "<account>") -> None:
+def check_channel(use_stdin: bool, account: str | None = None) -> None:
     if use_stdin:
         if _under_agent():
+            command = (
+                f"`mailferret auth set {account}`" if account else "the command without --stdin"
+            )
             raise click.ClickException(
                 "--stdin is refused in agent sessions (Claude Code or other agents; "
                 "CLAUDECODE or CLAUDE_CODE_CHILD_SESSION is set); "
-                f"run `mailferret auth set {account}` in your own terminal and type the "
-                "password at the prompt"
+                f"run {command} in your own terminal and type the password at the prompt"
             )
         if _is_tty():
             raise click.ClickException(
