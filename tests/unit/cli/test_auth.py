@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -23,6 +24,7 @@ from mailferret.cli import main
 from mailferret.cli.auth import check_channel
 from mailferret.credentials import CredentialBackendError, EntryKey
 from mailferret.credentials.bindings import check_binding
+from mailferret.limits import AUTH_STDIN_SECONDS
 from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, PASSWORD, Env, auth_cli
 
 KEY = EntryKey("work", LOGIN, HOST)
@@ -684,3 +686,8 @@ def test_the_agent_refusal_without_an_account_does_not_name_auth_set(
         check_channel(True)
     assert "without --stdin" in raised.value.message
     assert "auth set" not in raised.value.message
+
+
+def test_the_stdin_deadline_defaults_to_the_limits_constant() -> None:
+    default = inspect.signature(auth_cli.read_stdin).parameters["timeout"].default
+    assert default == AUTH_STDIN_SECONDS

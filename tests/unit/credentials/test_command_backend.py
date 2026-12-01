@@ -28,10 +28,11 @@ from mailferret.credentials import (
     CredentialTimeout,
     EntryKey,
     Secret,
+    bindings,
     recipe,
 )
 from mailferret.credentials import command_backend as cb
-from mailferret.credentials.bindings import binding_path, write_binding
+from mailferret.credentials.bindings import binding_path, check_binding, write_binding
 from mailferret.credentials.errors import CredentialSigningFailed, CredentialWriteTimeout
 from mailferret.limits import CEILINGS, Limits
 from tests.unit.credentials.helpers import pid_dead, py, read_pid
@@ -882,3 +883,12 @@ def test_set_child_that_neither_reads_stdin_nor_exits_on_windows(tmp_path: Path)
     with pytest.raises(CredentialTimeout):
         b.set(KEY, Secret(SECRET))
     assert time.monotonic() - start < SECONDS + MARGIN
+
+
+def test_a_binding_file_past_its_cap_is_no_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bind(tmp_path)
+    assert check_binding(tmp_path / "data", KEY)
+    monkeypatch.setattr(bindings, "BINDING_MAX_BYTES", 10)
+    assert not check_binding(tmp_path / "data", KEY)

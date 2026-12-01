@@ -6,6 +6,7 @@ import http.client
 import os
 import signal
 import ssl
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -273,3 +274,36 @@ def test_a_grandchild_holding_the_output_does_not_block_the_return(tmp_path: Pat
 def test_a_helper_that_cannot_start_is_a_process_error(tmp_path: Path) -> None:
     with pytest.raises(ProcessError, match="could not run"):
         run_process([str(tmp_path / "absent")], tmp_path)
+
+
+def test_the_wsl_conf_is_read_only_up_to_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conf = _conf(tmp_path, "[automount]\nroot = /win\n")
+    assert automount_roots(conf) == (Path("/win"),)
+    monkeypatch.setattr(runtime, "WSL_CONF_BYTES", 12)
+    assert automount_roots(conf) == ()
+
+
+def test_a_helper_past_its_deadline_is_waited_for_by_the_kill_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float | None] = []
+
+    class Hung:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            waits.append(timeout)
+            raise subprocess.TimeoutExpired("helper", timeout or 0)
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", Hung)
+    monkeypatch.setattr(runtime, "REGISTER_HELPER_SECONDS", 0.25)
+    monkeypatch.setattr(runtime, "REGISTER_KILL_WAIT_SECONDS", 0.5)
+    with pytest.raises(ProcessError, match="TimeoutExpired"):
+        run_process(["helper"], tmp_path)
+    assert waits == [0.25, 0.5]

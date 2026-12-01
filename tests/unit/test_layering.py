@@ -509,3 +509,35 @@ def test_client_config_files_are_named_only_by_registration() -> None:
             ):
                 bad.append(f"src/mailferret/{rel.as_posix()}:{node.lineno}: {node.value!r}")
     assert not bad, _fail("client config file named outside registration/", bad)
+
+
+TOUCHED_BY_LIMITS: Final = (
+    "registration/runtime.py",
+    "cli/auth.py",
+    "credentials/bindings.py",
+    "credentials/probe.py",
+    "content/charset.py",
+    "content/mime.py",
+    "content/pdf_host.py",
+)
+
+
+def test_limits_is_importable_by_every_non_leaf_node() -> None:
+    assert "limits" in SHARED
+    assert SHARED.isdisjoint(LEAVES - SHARED)
+    non_leaves = set(ALLOWED) - LEAVES
+    assert non_leaves
+    for node in non_leaves:
+        assert "limits" not in ALLOWED[node], f"{node}: shared nodes are implicit in ALLOWED"
+        assert "limits" in (ALLOWED[node] | SHARED)
+    edges = {(imp.node, dst) for imp, dst in _internal_edges() if dst == "limits"}
+    assert {node for node, _ in edges} <= non_leaves
+
+
+@pytest.mark.parametrize("path", TOUCHED_BY_LIMITS)
+def test_modules_with_moved_caps_import_from_limits(path: str) -> None:
+    tree = ast.parse((PKG / path).read_text(encoding="utf-8"))
+    assert any(
+        isinstance(node, ast.ImportFrom) and node.module == "mailferret.limits"
+        for node in ast.walk(tree)
+    )

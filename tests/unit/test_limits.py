@@ -1,5 +1,6 @@
 import ast
 import inspect
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -198,3 +199,78 @@ def test_the_idle_timeout_is_a_ceiling_that_config_may_lower() -> None:
     for bad in (0, 901):
         with pytest.raises(Exception, match="idle_timeout_seconds"):
             parse(base + f"[limits]\nidle_timeout_seconds = {bad}\n")
+
+
+MOVED_CAPS = {
+    "REGISTER_STDOUT_BYTES": 4 * MIB,
+    "REGISTER_STDERR_BYTES": 64 * 1024,
+    "WSL_CONF_BYTES": 64 * 1024,
+    "REGISTER_KILL_WAIT_SECONDS": 5.0,
+    "AUTH_STDIN_SECONDS": 60.0,
+    "BINDING_MAX_BYTES": 4096,
+    "BACKEND_NAME_CHARS": 200,
+    "CHARSET_LABEL_CHARS": 64,
+    "MIME_BOUNDARY_CHARS": 128,
+    "MIME_ENCODING_CHARS": 32,
+    "PDF_RESULT_OVERHEAD_BYTES": 16 * 1024,
+    "PDF_MAX_NOTES": 16,
+}
+
+
+@pytest.mark.parametrize(("name", "value"), MOVED_CAPS.items())
+def test_the_moved_caps_keep_their_values_and_are_not_config_keys(name: str, value: float) -> None:
+    assert getattr(limits, name) == value
+    assert name.lower() not in CEILINGS
+    assert name.lower() not in Limits.model_fields
+
+
+def test_the_binding_cap_is_its_own_constant_not_an_alias_of_the_marker_cap() -> None:
+    values = {
+        target.id: node.value
+        for node in ast.parse(inspect.getsource(limits)).body
+        if isinstance(node, ast.AnnAssign) and isinstance(target := node.target, ast.Name)
+        if node.value is not None
+    }
+    assert isinstance(values["BINDING_MAX_BYTES"], ast.Constant)
+
+
+MOVED_FROM = [
+    ("registration/runtime.py", "_STDOUT_CAP", "REGISTER_STDOUT_BYTES"),
+    ("registration/runtime.py", "_STDERR_CAP", "REGISTER_STDERR_BYTES"),
+    ("registration/runtime.py", "_WSL_CONF_BYTES", "WSL_CONF_BYTES"),
+    ("registration/runtime.py", "_KILL_WAIT_SECONDS", "REGISTER_KILL_WAIT_SECONDS"),
+    ("cli/auth.py", "STDIN_SECONDS", "AUTH_STDIN_SECONDS"),
+    ("credentials/bindings.py", "_MAX_BYTES", "BINDING_MAX_BYTES"),
+    ("credentials/probe.py", None, "BACKEND_NAME_CHARS"),
+    ("content/charset.py", "_MAX_LABEL_CHARS", "CHARSET_LABEL_CHARS"),
+    ("content/mime.py", "_MAX_BOUNDARY", "MIME_BOUNDARY_CHARS"),
+    ("content/mime.py", "_MAX_ENCODING_CHARS", "MIME_ENCODING_CHARS"),
+    ("content/pdf_host.py", "_OVERHEAD", "PDF_RESULT_OVERHEAD_BYTES"),
+    ("content/pdf_host.py", "_MAX_NOTES", "PDF_MAX_NOTES"),
+]
+
+
+@pytest.mark.parametrize(("path", "old", "new"), MOVED_FROM)
+def test_a_moved_cap_is_imported_from_limits_and_not_redefined(
+    path: str, old: str | None, new: str
+) -> None:
+    root = Path(__file__).resolve().parents[2] / "src" / "mailferret"
+    tree = ast.parse((root / path).read_text(encoding="utf-8"))
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "mailferret.limits"
+        for alias in node.names
+    }
+    assigned = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    }
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    assert new in imported
+    assert new in used
+    assert new not in assigned
+    assert old not in assigned
