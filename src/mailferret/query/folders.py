@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
-from mailferret.content.invisible import strip_format
+from mailferret.content.invisible import strip_invisible
 from mailferret.imap import CommandRejected, ReadOnlySession
 from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
 from mailferret.query.deadline import Deadline
@@ -23,12 +23,14 @@ _UNSELECTABLE: Final = frozenset({"\\noselect", "\\nonexistent"})
 
 
 def display_name(name: str) -> tuple[str, bool]:
-    """The name without ``Cf`` controls, and whether any went: the form shown and addressed by.
+    """The name without invisible characters, and whether any went: the form shown and addressed by.
+
+    Invisible: ``Cf`` controls, blank fillers and stray variation selectors (``strip_invisible``).
 
     The server's own spelling is used only to talk to the server; everything the model reads or
     sends back is this form (A§2.4).
     """
-    return strip_format(name)
+    return strip_invisible(name)
 
 
 def _asked(name: str) -> str:
@@ -84,7 +86,7 @@ class OpenFolder:
 
     @property
     def display(self) -> str:
-        """``name`` as shown and as a ref carries it: no ``Cf`` controls."""
+        """``name`` as shown and as a ref carries it: no ``Cf`` controls or blank fillers."""
         return display_name(self.name)[0]
 
     @property
@@ -151,9 +153,9 @@ def list_folders(
 ) -> FolderList:
     """At most `L-21` folders; ``truncated`` if more exist or the counts were cut short.
 
-    Names are the display form (no ``Cf`` controls). A name with a control character, one over
-    `L-41`, one empty once cleaned and one that shares its cleaned form with another folder is
-    listed but not selectable, and is never sent back to the server.
+    Names are the display form (no ``Cf`` controls or blank fillers). A name with a control
+    character, one over `L-41`, one empty once cleaned and one that shares its cleaned form with
+    another folder is listed but not selectable, and is never sent back to the server.
     """
     limits = limits or Limits()
     entries = _distinct(_entries(session.list_folders()))

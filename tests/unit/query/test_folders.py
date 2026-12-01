@@ -15,6 +15,7 @@ from mailferret.query import (
     open_folder,
     resolve_folder,
 )
+from mailferret.query.folders import display_name
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import FakeMailbox, Msg
@@ -353,3 +354,73 @@ def test_a_dotless_i_name_is_its_own_folder_and_never_folds_to_inbox(
     assert [f.selectable for f in list_folders(session, counts=False).folders] == [True, True]
     assert resolve_folder(session, "\u0131nbox") == name
     assert resolve_folder(session, "inbox") == "INBOX"
+
+
+FILLERS = [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC, 0xFE0E, 0xE0100]
+
+
+@pytest.mark.parametrize("code", FILLERS)
+def test_display_name_strips_every_blank_filler(code: int) -> None:
+    assert display_name(f"Ar{chr(code)}chive") == ("Archive", True)
+
+
+@pytest.mark.parametrize("code", FILLERS)
+def test_a_folder_with_a_filler_is_listed_clean_and_opens_by_the_shown_name(
+    server: FakeImapServer, opener: Opener, code: int
+) -> None:
+    raw = f"Ar{chr(code)}chive"
+    _install(server, "INBOX", raw)
+    session = opener(server)
+    shown = list_folders(session, counts=False).folders[1]
+    assert (shown.name, shown.stripped, shown.selectable) == ("Archive", True, True)
+    assert resolve_folder(session, "Archive") == raw
+    with pytest.raises(QueryError):
+        resolve_folder(session, raw)
+
+
+@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164])
+def test_a_folder_that_is_only_fillers_cannot_be_opened(
+    server: FakeImapServer, opener: Opener, code: int
+) -> None:
+    _install(server, "INBOX", chr(code) * 2)
+    folder = list_folders(opener(server), counts=False).folders[1]
+    assert folder.name == "" and folder.stripped and not folder.selectable
+
+
+@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164, 0xFE0E])
+def test_a_filler_that_cleans_to_inbox_never_opens_inbox_and_inbox_stays_open(
+    server: FakeImapServer, opener: Opener, code: int
+) -> None:
+    _install(server, "INBOX", f"INBOX{chr(code)}", f"in{chr(code)}box")
+    session = opener(server)
+    assert [f.selectable for f in list_folders(session, counts=False).folders] == [
+        True,
+        False,
+        False,
+    ]
+    assert resolve_folder(session, "inbox") == "INBOX"
+
+
+@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164])
+def test_two_folders_that_differ_by_a_filler_cannot_be_opened(
+    server: FakeImapServer, opener: Opener, code: int
+) -> None:
+    _install(server, "Archive", f"Archive{chr(code)}")
+    session = opener(server)
+    assert [f.selectable for f in list_folders(session, counts=False).folders] == [False, False]
+    with pytest.raises(QueryError):
+        resolve_folder(session, "Archive")
+
+
+@pytest.mark.parametrize(
+    "name", ["\U0001f4c1\ufe0f Projects", "\u2764\ufe0f", "Mail \U0001f4ea\ufe0f"]
+)
+def test_an_emoji_presentation_selector_in_a_folder_name_is_kept(
+    server: FakeImapServer, opener: Opener, name: str
+) -> None:
+    assert display_name(name) == (name, False)
+    _install(server, "INBOX", name)
+    session = opener(server)
+    folder = list_folders(session, counts=False).folders[1]
+    assert (folder.name, folder.stripped, folder.selectable) == (name, False, True)
+    assert resolve_folder(session, name) == name
