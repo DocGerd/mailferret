@@ -21,6 +21,7 @@ from mailferret.cli.doctor_registrations import check_registrations
 from mailferret.cli.doctor_report import Report, permission_problems, posix, resolve_links
 from mailferret.config import Config, ConfigError, load, resolve_location
 from mailferret.content.pdf_worker import cap_unenforced_here, free_threaded_build
+from mailferret.credentials.process import job_memory_cap_unavailable
 from mailferret.imap import ConnectError
 from mailferret.imap.selfcheck import check_hooks
 from mailferret.limits import Limits
@@ -55,6 +56,8 @@ def _check_interpreter(report: Report) -> None:
         )
     elif cap_unenforced_here():
         report.warn("the PDF memory cap is not enforced on this platform; PDF results note it")
+    if job_memory_cap_unavailable(Limits().pdf_worker_memory_bytes):
+        report.warn("the PDF memory cap cannot be applied: no job object could be created")
 
 
 def _check_hooks(report: Report) -> bool:
