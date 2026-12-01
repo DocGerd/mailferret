@@ -25,7 +25,8 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Typecheck: `uv run mypy --strict src`
 - Run: `uv run mailferret serve`
 - GreenMail up/down (after D4): `docker compose -f tests/integration/docker-compose.yml up -d` / `... down -v`
-- Plugin validate: `claude plugin validate --strict plugin`; repo root `claude plugin validate .`, with `--strict` only once the marketplace lists the plugin (first release).
+- Plugin validate: `claude plugin validate --strict plugin` and `claude plugin validate --strict .` (repo root).
+- Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z; once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI.
 - PII scan: `python3 scripts/pii_check.py` (tracked files) or `--staged`
 - Test helpers: fake IMAP server `tests/support/imap_fake` (fixtures `fake_imap`, `fake_imap_tls`); MIME/charset/PDF corpus `tests/fixtures`; Hypothesis strategies `tests/strategies`. TLS tests need the `openssl` CLI (skipped locally, fail in CI).
 
@@ -38,6 +39,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - A PR whose CI failed because of a bug since fixed on main needs that same fresh branch; re-running CI reuses the old merge ref.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
+- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound.
 - Tests never touch a real mailbox. Integration tests use GreenMail; `/smoke-test` (manual, the user's own account) never runs in CI.
 
 ## Security rules (R§9, SECURITY.md)
@@ -60,7 +62,9 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Agents report in at most 5 lines (verdict, SHA/URL, blockers); details go in the PR body or thread replies.
 - One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds. Shepherds run reviewers and fixers in the foreground; a subagent can't wait on its own background children and hands back early.
 - A child resumed via SendMessage reports to the main session, not to the shepherd: after resuming one, the shepherd polls the PR's reviews and the child's worktree (`git log`, `git status`) instead of waiting for a notification.
-- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR with both approvals on its head and green CI whose shepherd is idle gets merged by the main session.
+- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR with both approvals on its head (or only a trivial delta since, checked with `git diff --stat`) and green CI whose shepherd is idle gets merged by the main session.
+- Run at most 8 shepherds at once: each one's hooks and tests use every core.
+- Shepherds name scratch files uniquely (`prbody-<branch>.md`); a shared scratchpad file gets overwritten by a parallel shepherd.
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
@@ -72,6 +76,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one at once and forward it to its shepherd in the same turn; shepherds also read verdicts from the PR's reviews instead of waiting.
 - A shepherd can act before reading a later message: put merge holds in its brief or as a PR comment, and TaskStop it and its children once its PR merges (a live one keeps acting and can open duplicate PRs; a late push recreates the merged branch).
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
+- The Claude commit hook runs from `${CLAUDE_PROJECT_DIR}` (the main checkout), so worktree commits are scanned by main's `scripts/pii_check.py`, not the branch's.
 - Commit hooks run `pytest -n auto` on every core: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
