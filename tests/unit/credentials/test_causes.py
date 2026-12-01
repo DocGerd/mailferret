@@ -6,6 +6,8 @@ import os
 import signal
 import stat
 import sys
+import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,7 @@ from mailferret.credentials import (
     EntryKey,
     KeyringBackend,
     Secret,
+    bindings,
 )
 from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.errors import (
@@ -370,3 +373,17 @@ def test_an_uncreatable_data_dir_keeps_no_context(tmp_path: Path) -> None:
     assert (
         str(probe_info.value) == "credential backend failed: the data directory cannot be created"
     )
+
+
+@pytest.mark.parametrize("operation", [bindings.write_binding, bindings.remove_binding])
+def test_a_binding_failure_hides_the_os_error_and_so_its_path(
+    tmp_path: Path, operation: Callable[[Path, EntryKey], None]
+) -> None:
+    blocker = tmp_path / "data-dir-marker"
+    blocker.write_text("")
+    with pytest.raises(CredentialBackendError) as err:
+        operation(blocker / "data", KEY)
+    assert err.value.__suppress_context__
+    assert err.value.__cause__ is None
+    assert str(tmp_path) not in "".join(traceback.format_exception(err.value))
+    assert str(tmp_path) not in attributes(err.value)
