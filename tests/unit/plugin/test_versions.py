@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -511,7 +512,12 @@ def test_flow_style_exclude_fails_by_name(case: Case) -> None:
 
 def release_2(case: Case) -> None:
     """Tag v0.2.0 on a commit with a bumped project, a 3.16 matrix leg and a changed lock."""
-    case.edit("pyproject.toml", 'version = "0.1.0"', 'version = "0.2.0"')
+    pyproject = case.path("pyproject.toml")
+    pyproject.write_text(
+        re.sub(r'(?m)^version = ".*"$', 'version = "0.2.0"', pyproject.read_text("utf-8")),
+        encoding="utf-8",
+        newline="\n",
+    )
     case.edit(".github/workflows/ci.yml", MATRIX, 'python: ["3.13", "3.14", "3.15", "3.16"]')
     case.bump_lock()
     case.git("tag", f"v{VERSION}")
