@@ -30,7 +30,7 @@ from mailferret.credentials import (
     recipe,
 )
 from mailferret.credentials.bindings import binding_path, write_binding
-from mailferret.credentials.command_backend import _raise_for
+from mailferret.credentials.command_backend import _failure_for
 from mailferret.credentials.errors import CredentialSigningFailed
 from mailferret.credentials.process import minimal_env, run_bounded
 from mailferret.limits import Limits
@@ -214,7 +214,9 @@ def run_pass_direct(home: Home, env: dict[str, str]) -> Callable[[], Secret]:
             status_cap=LIMITS.credential_status_bytes,
             status_env=lambda fd: recipe.pass_env(opts, fd),
         )
-        _raise_for(result, True)
+        failure = _failure_for(result, True)
+        if failure is not None:
+            raise failure
         return Secret(result.stdout.decode().strip())
 
     return get

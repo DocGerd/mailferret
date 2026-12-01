@@ -13,6 +13,7 @@ from mailferret.credentials.errors import (
     Cause,
     CredentialBackendError,
     CredentialBackendUnavailable,
+    CredentialError,
     CredentialLimitExceeded,
     CredentialLocked,
     CredentialNotFound,
@@ -99,8 +100,12 @@ class CommandBackend:
             status_cap=self._limits.credential_status_bytes if use_recipe else None,
             status_env=(lambda fd: recipe.pass_env(user_opts, fd)) if use_recipe else None,
         )
-        _raise_for(result, use_recipe, write=write)
-        return result
+        failure = _failure_for(result, use_recipe, write=write)
+        if failure is None:
+            return result
+        # Raised with no `result` in the frame: its stdout may be the secret.
+        del result
+        raise failure from None
 
     def get(self, key: EntryKey) -> Secret:
         if not check_binding(self._data_dir, key):
@@ -131,26 +136,28 @@ class CommandBackend:
         return BackendDescription(kind="command", backend=name, secure=secure, status="configured")
 
 
-def _raise_for(result: BoundedResult, use_recipe: bool, *, write: bool = False) -> None:
+def _failure_for(
+    result: BoundedResult, use_recipe: bool, *, write: bool = False
+) -> CredentialError | None:
     if result.status == "timeout":
         if write and use_recipe:
-            raise CredentialWriteTimeout from None
-        raise CredentialTimeout from None
+            return CredentialWriteTimeout()
+        return CredentialTimeout()
     if result.status == "limit_exceeded":
-        raise CredentialLimitExceeded from None
+        return CredentialLimitExceeded()
     # pass ends with an unconditional `exit 0`, so a failed signature is only on stderr.
     if write and use_recipe and recipe.is_commit_failure(result.stderr):
-        raise CredentialSigningFailed from None
+        return CredentialSigningFailed()
     if result.returncode == 0:
-        return
+        return None
     if use_recipe:
         if recipe.is_locked(result.aux):
-            raise CredentialLocked from None
+            return CredentialLocked()
         if recipe.is_not_found(result.returncode, result.stderr):
-            raise CredentialNotFound from None
+            return CredentialNotFound()
     code = result.returncode
     if code is None:
-        raise CredentialBackendError(Cause.COMMAND_FAILED) from None
+        return CredentialBackendError(Cause.COMMAND_FAILED)
     if code < 0:
-        raise CredentialBackendError(Cause.SIGNAL, exit_status=-code) from None
-    raise CredentialBackendError(Cause.EXIT_STATUS, exit_status=code) from None
+        return CredentialBackendError(Cause.SIGNAL, exit_status=-code)
+    return CredentialBackendError(Cause.EXIT_STATUS, exit_status=code)
