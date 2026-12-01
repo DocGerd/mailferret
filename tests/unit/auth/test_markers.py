@@ -276,7 +276,7 @@ def test_clear_removes_both_kinds(tmp_path: Path) -> None:
     clock.now += PAUSE_SECONDS
     markers.clear(key_for())
     assert AuthMarkers(data, clock).blocked(key_for()) is None
-    assert not list(data.iterdir())
+    assert [p.name for p in data.iterdir()] == [attempt_path(data, key_for(), 1).name]
     markers.clear(key_for())
 
 
@@ -303,12 +303,13 @@ def test_clear_removes_an_attempt_once_it_has_ended_or_expired(tmp_path: Path) -
     assert markers.blocked(key_for()) == "indeterminate"
     markers.end_attempt(attempt)
     markers.clear(key_for())
-    assert not list(data.iterdir())
-    markers.begin_attempt(key_for())
+    assert markers.blocked(key_for()) is None
+    second = markers.begin_attempt(key_for())
+    assert second.generation == attempt.generation + 1
     clock.now += PAUSE_SECONDS
     markers.clear(key_for())
-    assert not list(data.iterdir())
     assert markers.blocked(key_for()) is None
+    assert [p.name for p in data.iterdir()] == [attempt_path(data, key_for(), 2).name]
 
 
 def test_clear_never_deletes_an_attempt_claimed_after_its_snapshot(tmp_path: Path) -> None:
@@ -346,7 +347,7 @@ def test_clear_decides_from_the_file_not_the_snapshot(tmp_path: Path) -> None:
     assert attempt_path(data, key_for(), attempt.generation).exists()
 
 
-def test_clear_removes_an_attempt_stamped_in_the_future(tmp_path: Path) -> None:
+def test_clear_releases_an_attempt_stamped_far_in_the_future(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
     data.mkdir()
@@ -355,8 +356,27 @@ def test_clear_removes_an_attempt_stamped_in_the_future(tmp_path: Path) -> None:
     markers = AuthMarkers(data, clock)
     assert markers.blocked(key_for()) == "indeterminate"
     markers.clear(key_for())
-    assert not path.exists()
     assert markers.blocked(key_for()) is None
+    assert markers.begin_attempt(key_for()).generation == 2
+
+
+def test_clear_releases_a_malformed_attempt_and_keeps_its_number(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    attempt_path(data, key_for(), 1).write_bytes(b"{not json")
+    markers = AuthMarkers(data)
+    assert markers.blocked(key_for()) == "rejected"
+    markers.clear(key_for())
+    assert markers.blocked(key_for()) is None
+    assert markers.begin_attempt(key_for()).generation == 2
+
+
+def test_clear_raises_when_the_top_generation_cannot_be_released(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    attempt_path(data, key_for(), 1).mkdir()
+    with pytest.raises(OSError):
+        AuthMarkers(data).clear(key_for())
 
 
 def test_clear_keeps_an_attempt_stamped_slightly_ahead_of_the_clock(tmp_path: Path) -> None:
@@ -570,6 +590,74 @@ def test_a_claim_below_a_pruned_generation_is_given_back(tmp_path: Path) -> None
     assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
     body = json.loads(attempt_path(data, key_for(), 2).read_bytes())
     assert body["nonce"] == second.nonce and body["ended"] is False
+
+
+def test_a_stale_view_across_a_clear_cannot_win_a_second_claim(tmp_path: Path) -> None:
+    """A racer saw generation 1 free; a clear and a fresh claim land before its own claim."""
+    clock = Clock()
+    data = tmp_path / "data"
+    markers = AuthMarkers(data, clock)
+    markers.end_attempt(markers.begin_attempt(key_for()))
+    winners: list[object] = []
+
+    class Stale(AuthMarkers):
+        seen = False
+
+        def _top(self, key: EntryKey) -> tuple[int, Held]:
+            view = super()._top(key)
+            if not self.seen:
+                self.seen = True
+                AuthMarkers(data, clock).clear(key)
+                winners.append(AuthMarkers(data, clock).begin_attempt(key))
+            return view
+
+    with pytest.raises(LoginPaused):
+        Stale(data, clock).begin_attempt(key_for())
+    assert len(winners) == 1
+    assert winners[0].generation > 1  # type: ignore[attr-defined]
+    assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
+
+
+@pytest.mark.parametrize("round_", range(60))
+def test_racing_claims_around_clears_give_exactly_one_winner(tmp_path: Path, round_: int) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    markers = AuthMarkers(data, clock)
+    markers.end_attempt(markers.begin_attempt(key_for()))
+    racers, clearers = 6, 2
+    barrier = threading.Barrier(racers + clearers)
+    won: list[object] = []
+
+    def race() -> None:
+        barrier.wait()
+        try:
+            attempt = AuthMarkers(data, clock).begin_attempt(key_for())
+        except LoginPaused:
+            return
+        won.append(attempt)
+
+    def clear() -> None:
+        barrier.wait()
+        for _ in range(20):
+            AuthMarkers(data, clock).clear(key_for())
+
+    threads = [threading.Thread(target=race) for _ in range(racers)]
+    threads += [threading.Thread(target=clear) for _ in range(clearers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert len(won) == 1
+
+
+def test_a_generation_number_is_never_reused_after_a_clear(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    markers = AuthMarkers(data, clock)
+    first = markers.begin_attempt(key_for())
+    markers.end_attempt(first)
+    markers.clear(key_for())
+    assert markers.begin_attempt(key_for()).generation > first.generation
 
 
 def test_an_old_owner_never_ends_or_restamps_a_newer_attempt(tmp_path: Path) -> None:

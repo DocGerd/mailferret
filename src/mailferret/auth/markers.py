@@ -8,7 +8,9 @@ The attempt is *claimed* before the login line leaves: a create-only link of the
 generation's file, which exactly one of any number of racing processes wins. Nobody overwrites
 or deletes a generation but its owner (nonce-checked), and an expired or ended record is
 reclaimed by claiming the next generation, never by replacing it, so the claim is atomic and
-no stale view can take a held one. No claim, no login: a data directory that cannot be written,
+no stale view can take a held one. The highest generation is never deleted (``clear`` keeps
+it, released), so numbers are never reused: a stale claim lands on a lower name and gives
+itself back. No claim, no login: a data directory that cannot be written,
 or a process killed mid-login, never lets a second login go out. After the outcome the owner
 ends its record (success, nothing sent), restamps it (no tagged answer) or writes the rejection.
 
@@ -156,10 +158,11 @@ class AuthMarkers:
     def clear(self, key: EntryKey) -> None:
         """For `auth set`, `setup` and `auth retry`.
 
-        Removes the rejection and the attempt records that are superseded, ended, expired or
-        stamped in the future. A newer generation than the one observed, or one still in
-        flight, stays: that login may be on the wire, so releasing it would let a second go
-        out. ``blocked`` reports what remains.
+        Removes the rejection and the attempt records below the highest generation. The highest
+        stays, as the high-water mark that keeps generation numbers from being reused: an
+        ended or expired one as it is, a malformed or far-future one rewritten as ended. One
+        still in flight stays untouched, since that login may be on the wire. A newer
+        generation than the one observed also stays. ``blocked`` reports what remains.
         """
         with self._lock:
             self._unwritten.discard(key.username)
@@ -169,9 +172,19 @@ class AuthMarkers:
             if generation > top:
                 continue
             path = attempt_path(self._dir, key, generation)
-            if generation == top and self._in_flight(self._read(path, key)):
-                continue
-            path.unlink(missing_ok=True)
+            if generation < top:
+                path.unlink(missing_ok=True)
+            else:
+                self._release_top(path, key)
+
+    def _release_top(self, path: Path, key: EntryKey) -> None:
+        body = self._read(path, key)
+        if body is None or self._in_flight(body):
+            return
+        if isinstance(body, dict) and self._body_state(body) == "free":
+            return
+        if not self._publish(path, self._payload(key, "", ended=True)):
+            raise OSError(f"cannot release {path.name}")
 
     def _in_flight(self, body: dict[str, object] | Literal[False] | None) -> bool:
         """A trusted, un-ended record that has not aged out and is stamped at most one pause ahead.
