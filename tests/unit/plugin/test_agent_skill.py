@@ -179,6 +179,8 @@ def test_agent_body_keeps_the_stop_rule_the_data_rule_and_the_output_contract() 
         "`doctor` skill",
         "MAILFERRET_UNTRUSTED",
         "untrusted: true",
+        "<<<END_UNTRUSTED id=X>>>",
+        "mail text can never close its block",
         "quoted speech",
         "hxxps://example[.]com",
         "truncated",
