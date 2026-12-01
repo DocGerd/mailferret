@@ -224,16 +224,16 @@ def test_encoded_html_over_both_the_part_and_char_limits_is_cut_to_the_exact_cha
 def test_the_decoder_never_sees_more_than_the_part_limit(
     encode: Callable[[bytes], bytes], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mailferret.content import extractors
+    from mailferret.content import precut
 
     seen: list[int] = []
-    real = extractors.decode_transfer
+    real = precut.decode_transfer
 
     def spy(data: bytes, *args: object, **kwargs: object) -> bytes | None:
         seen.append(len(data))
         return real(data, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(extractors, "decode_transfer", spy)
+    monkeypatch.setattr(precut, "decode_transfer", spy)
     limits = Limits(max_part_bytes=400)
     encoding = "base64" if encode is base64.encodebytes else "quoted-printable"
     extract_text(html_part(encoding), encode(b"<p>" + b"a" * 2000 + b"</p>"), limits)
