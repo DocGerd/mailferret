@@ -21,7 +21,14 @@ from mailferret.registration.launch import (
     select_launch,
 )
 from mailferret.registration.runtime import persistent_mailferret
-from tests.unit.registration.support import VERSION, posix_only, services, tools_of, unprivileged
+from tests.unit.registration.support import (
+    VERSION,
+    fifo_refused,
+    posix_only,
+    services,
+    tools_of,
+    unprivileged,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -167,6 +174,12 @@ def test_constraints_target_that_is_a_directory_is_a_registration_error(tmp_path
     with pytest.raises(RegistrationError):
         install_constraints(target)
     assert target.is_dir()
+
+
+@posix_only
+def test_constraints_target_that_is_a_fifo_is_refused_without_opening_it(tmp_path: Path) -> None:
+    target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
+    fifo_refused(target, lambda: install_constraints(target), RegistrationError)
 
 
 @unprivileged

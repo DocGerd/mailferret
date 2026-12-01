@@ -15,7 +15,7 @@ from mailferret.registration.launch import (
     select_launch,
 )
 from mailferret.registration.plugin import describe, detect_plugins
-from mailferret.registration.runtime import Services, lookup_tool, plain
+from mailferret.registration.runtime import ProcessError, Services, lookup_tool, plain
 
 NAME = "mailferret"
 
@@ -91,9 +91,16 @@ def register_claude_code(
         present = False
     except OSError as exc:
         raise RegistrationError(f"cannot inspect {scope_file.name}: {type(exc).__name__}") from None
-    if present:
-        out.append(f"Backup: {backup_file(scope_file)}")
-    result = s.run(argv, s.cwd)
+    backup = backup_file(scope_file) if present else None
+    if backup is not None:
+        out.append(f"Backup: {backup}")
+    try:
+        result = s.run(argv, s.cwd)
+    except ProcessError as exc:
+        kept = f"; backup: {backup}" if backup is not None else ""
+        raise RegistrationError(
+            f"claude mcp add-json did not finish ({exc}); {scope_file.name} may have changed{kept}"
+        ) from None
     if result.returncode != 0:
         detail = plain(result.stderr.strip() or result.stdout.strip())[:REGISTER_ERROR_CHARS]
         raise RegistrationError(f"claude mcp add-json failed (exit {result.returncode}): {detail}")

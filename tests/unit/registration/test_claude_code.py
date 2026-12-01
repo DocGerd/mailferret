@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import shutil
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from mailferret.registration.claude_code import (
 )
 from mailferret.registration.desktop import launcher_text, register_claude_desktop
 from mailferret.registration.launch import Launch, LaunchError, select_launch
-from mailferret.registration.runtime import Services
+from mailferret.registration.runtime import ProcessError, RunResult, Services
 from tests.unit.registration.support import (
     VERSION,
     fake_claude,
@@ -104,6 +105,41 @@ def test_claude_failure_is_reported_without_a_traceback(tmp_path: Path) -> None:
     claude = fake_claude(tmp_path, add_exit=1)
     with pytest.raises(RegistrationError, match=r"exit 1.*denied by test"):
         register_claude_code(_s(tmp_path, claude), scope="user")
+
+
+def _raising_runner(claude: Path) -> Callable[..., RunResult]:
+    def run(argv: Sequence[str], cwd: Path | None) -> RunResult:
+        if argv[1:3] == ["mcp", "add-json"]:
+            raise ProcessError("claude could not run: TimeoutExpired")
+        return RunResult(0, "[]", "")
+
+    return run
+
+
+def test_a_helper_that_does_not_finish_after_the_backup_names_the_backup(tmp_path: Path) -> None:
+    claude = fake_claude(tmp_path)
+    scope_file = tmp_path / "home" / ".claude.json"
+    scope_file.write_text("{}", encoding="utf-8")
+    s = _s(tmp_path, claude, run=_raising_runner(claude))
+    with pytest.raises(RegistrationError) as caught:
+        register_claude_code(s, scope="user")
+    (backup,) = scope_file.parent.glob(".claude.json.*.bak")
+    message = str(caught.value)
+    assert "did not finish" in message
+    assert "may have changed" in message
+    assert str(backup) in message
+    assert not isinstance(caught.value, ProcessError)
+
+
+def test_a_helper_that_does_not_finish_without_a_scope_file_names_no_backup(
+    tmp_path: Path,
+) -> None:
+    claude = fake_claude(tmp_path)
+    s = _s(tmp_path, claude, run=_raising_runner(claude))
+    with pytest.raises(RegistrationError) as caught:
+        register_claude_code(s, scope="user")
+    assert "did not finish" in str(caught.value)
+    assert "backup" not in str(caught.value)
 
 
 def test_a_missing_backup_would_make_the_fake_fail(tmp_path: Path) -> None:

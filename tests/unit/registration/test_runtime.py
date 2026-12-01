@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import getpass
 import http.client
+import os
+import signal
 import ssl
 import sys
 import time
@@ -206,13 +209,32 @@ def test_output_is_decoded_leniently(tmp_path: Path) -> None:
     assert run_process(_py(code), tmp_path).stdout == "a�b"
 
 
+def _gone(pid: int) -> bool:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 @posix_only
-def test_a_helper_past_the_deadline_is_a_process_error(
+def test_a_helper_past_the_deadline_is_killed_and_is_a_process_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runtime, "REGISTER_HELPER_SECONDS", 0.5)
+    pid_file = tmp_path / "pid"
+    code = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
     with pytest.raises(ProcessError, match="could not run"):
-        run_process(_py("import time; time.sleep(30)"), tmp_path)
+        run_process(_py(code), tmp_path)
+    pid = int(pid_file.read_text("utf-8"))
+    try:
+        assert _gone(pid)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 @posix_only

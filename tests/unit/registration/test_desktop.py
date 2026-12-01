@@ -23,6 +23,7 @@ from mailferret.registration.launch import Launch, select_launch
 from mailferret.registration.runtime import Services
 from tests.unit.registration.support import (
     VERSION,
+    fifo_refused,
     posix_only,
     script,
     services,
@@ -397,6 +398,18 @@ def test_launcher_path_that_is_a_directory_is_a_registration_error(tmp_path: Pat
     with pytest.raises(RegistrationError):
         write_launcher(target, "#!/bin/sh\n")
     assert target.is_dir()
+
+
+@posix_only
+def test_launcher_path_that_is_a_fifo_is_refused_without_opening_it(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o700)
+    fifo_refused(
+        data / LAUNCHER_NAME,
+        lambda: write_launcher(data / LAUNCHER_NAME, "#!/bin/sh\n"),
+        RegistrationError,
+    )
 
 
 @unprivileged

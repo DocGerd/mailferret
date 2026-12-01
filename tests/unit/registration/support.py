@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -70,3 +72,27 @@ def services(root: Path, **overrides: Any) -> Services:
 
 def tools_of(**paths: Path) -> Callable[..., str | None]:
     return lambda name, path=None: str(paths[name]) if name in paths else None
+
+
+def fifo_refused(fifo: Path, call: Callable[[], object], exc: type[BaseException]) -> None:
+    """Run `call` on a FIFO; it must raise `exc` promptly instead of blocking in open/read."""
+    os.mkfifo(fifo)
+    outcome: list[BaseException | None] = []
+
+    def target() -> None:
+        try:
+            call()
+            outcome.append(None)
+        except BaseException as err:
+            outcome.append(err)
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(5)
+    blocked = worker.is_alive()
+    if blocked:
+        with contextlib.suppress(OSError):
+            os.close(os.open(fifo, os.O_RDWR | os.O_NONBLOCK))
+        worker.join(5)
+    assert not blocked, "the FIFO was opened and blocked the caller"
+    assert len(outcome) == 1 and isinstance(outcome[0], exc)
