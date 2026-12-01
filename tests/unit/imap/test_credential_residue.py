@@ -11,12 +11,13 @@ import pytest
 
 from mailferret import imap as imap_package
 from mailferret.imap import CommandCaps, LimitBreach, ReadOnlyViolation
+from mailferret.imap import guard as guard_module
 from mailferret.imap.errors import LoginInputRefused, SessionError
 from mailferret.imap.session import _Credentials
 from mailferret.limits import KIB
 from tests.support.imap_fake import FakeImapServer, Literal, ReadLine
 from tests.unit.imap.conftest import Opener
-from tests.unit.imap.support import assert_frames_clean, holds_secret, strings
+from tests.unit.imap.support import assert_frames_clean, frames_under, holds_secret, strings
 
 OK = "{tag} OK done\r\n"
 USER = "user@example.com"
@@ -236,3 +237,46 @@ def test_a_login_cut_short_by_the_deadline_leaves_no_secret_on_the_literal(
         session.plain_login(USER, PASSWORD)
     assert imap.literal is None
     _assert_clean(imap)
+
+
+class _Interrupt(BaseException):
+    pass
+
+
+class _BrokenSocket:
+    """Passes ``sendall`` through until the call numbered ``fail_on``, which raises."""
+
+    def __init__(self, sock: Any, fail_on: int) -> None:
+        self._sock = sock
+        self._left = fail_on
+
+    def sendall(self, data: bytes) -> None:
+        if self._left == 0:
+            raise _Interrupt
+        self._left -= 1
+        self._sock.sendall(data)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
+@pytest.mark.parametrize(("method", "fail_on"), [("login", 0), ("plain_login", 1)])
+def test_a_login_cut_short_by_a_base_exception_leaves_no_secret_in_the_guard_frames(
+    server: FakeImapServer, opener: Opener, method: str, fail_on: int
+) -> None:
+    server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), OK])
+    session = opener(server)
+    session._imap.sock = _BrokenSocket(session._imap.sock, fail_on)
+    with pytest.raises(_Interrupt) as err:
+        getattr(session, method)(USER, PASSWORD)
+    guard_frames = [
+        frame
+        for frame in frames_under(err.value, _IMAP_DIR)
+        if frame.f_code.co_filename == guard_module.__file__
+    ]
+    assert {"_command", "send"} <= {frame.f_code.co_name for frame in guard_frames}
+    for frame in guard_frames:
+        leaked = [
+            name for name, value in frame.f_locals.items() if holds_secret(value, PASSWORD, USER)
+        ]
+        assert not leaked, (frame.f_code.co_name, leaked)
