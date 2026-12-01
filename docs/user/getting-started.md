@@ -5,12 +5,10 @@
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13 or newer.
 
 ```console
-$ uvx --from git+https://github.com/DocGerd/mailferret mailferret setup
+$ uvx mailferret setup
 ```
 
-`uvx mailferret setup` applies after the first PyPI release.
-
-For a persistent command, install it as a tool (`uv tool install git+https://github.com/DocGerd/mailferret`) and run `mailferret ...` directly.
+For a persistent command, install it as a tool (`uv tool install mailferret`) and run `mailferret ...` directly.
 
 ## Add an account
 

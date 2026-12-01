@@ -9,19 +9,17 @@
 Read-only by default: folders open with `EXAMINE` and bodies are fetched with `BODY.PEEK`, so nothing is moved, flagged or marked read.
 
 ```console
-$ uv tool install git+https://github.com/DocGerd/mailferret
+$ uv tool install mailferret
 $ mailferret setup
 ```
 
 This puts `mailferret` on PATH, which every later command below needs, `register` in particular.
-Before the first PyPI release, `register` finds no launcher without this install.
 Alternatively, run the setup once with uvx, which leaves no `mailferret` on PATH:
 
 ```console
-$ uvx --from git+https://github.com/DocGerd/mailferret mailferret setup
+$ uvx mailferret setup
 ```
 
-After the first PyPI release the install is `uv tool install mailferret` and the one-shot `uvx mailferret setup`.
 pipx or a venv work too.
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13 or newer.
 
@@ -37,7 +35,7 @@ Status: [docs/STATUS.md](https://github.com/DocGerd/mailferret/blob/main/docs/ST
 Residual risk: mailferret cannot stop a client from obeying instructions hidden in a mail.
 If your assistant can read mail and also run commands or fetch URLs, an injected mail may steer it to send what it has read elsewhere.
 Read mail in a context without shell or web tools, and keep other outbound tools out of it.
-The plugin's `mail-reader` agent is meant for this but is not installable yet, and its runtime tool list is unverified (`T-18`).
+The plugin's `mail-reader` agent is meant for this, and its runtime tool list is unverified (`T-18`).
 A residual path remains: its summary returns to a parent that may have shell and web tools.
 Details: [SECURITY.md](https://github.com/DocGerd/mailferret/blob/main/SECURITY.md) and `T-18` in [docs/SECURITY.md](https://github.com/DocGerd/mailferret/blob/main/docs/SECURITY.md).
 
@@ -60,9 +58,9 @@ Per-platform backends, WSL with `pass`, and exporting `DBUS_SESSION_BUS_ADDRESS`
 ## Connect a client
 
 - Claude Code: `mailferret register claude-code`
-- Claude Desktop: `mailferret register claude-desktop`
+- Claude Desktop: `mailferret register claude-desktop`, or the plugin from `DocGerd/mailferret` (Customize, Plugins, Add marketplace)
 - Any MCP client: a stdio entry with command `mailferret` and args `["serve"]`
-- Claude Code plugin (adds the `mail-reader` agent and `doctor` skill): not installable until the first PyPI release
+- Claude Code plugin (adds the `mail-reader` agent and `doctor` skill): `/plugin marketplace add DocGerd/mailferret`, then `/plugin install mailferret@mailferret`
 - claude.ai zip upload: unverified
 
 All of it: [docs/user/clients.md](https://github.com/DocGerd/mailferret/blob/main/docs/user/clients.md).
