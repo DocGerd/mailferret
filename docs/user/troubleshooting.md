@@ -68,6 +68,6 @@ The command's own output, arguments and environment are never shown.
 Run `mailferret doctor --desktop-config FILE` for a config outside the default place (MSIX installs).
 Restart the client after `register claude-desktop`.
 
-- Claude says no account is configured after setup: Desktop was not fully quit. Quit it from the tray icon (not just the window), start it again, then run `uvx mailferret doctor`.
+- Claude says no account is configured after setup: fully quit Desktop from the tray icon (closing the window is not enough), start it again, then run `uvx mailferret doctor`.
 - With the plugin, `doctor` WARNs about an MSIX install needing `--desktop-config` and reports `no mailferret registration was found`. Both are expected and harmless (issue #204).
 - Walkthrough: [clients](clients.md#plugin-on-windows).

@@ -258,6 +258,7 @@ plugin/                                                  # plugin root (marketpl
   .mcp.json
   constraints.txt                                        # generated, §9.4
   skills/doctor/SKILL.md
+  skills/setup/SKILL.md
   agents/mail-reader.md
   evals/                                                 # `claude plugin eval` cases and mocks (§9.8)
 docs/  .github/workflows/
@@ -287,7 +288,7 @@ The plugin lives in `plugin/` rather than the repo root. With `source: "./"` the
 
 Keyring (or the `command` backend) stays the single source of truth. Plugin `userConfig` carries no secrets, and in fact no options at all in this version. Reasons: one write path (`mailferret auth set`, R§7) for every client; a `sensitive` userConfig value would reach the server through `env`, readable by same-user processes and inherited by children; Cowork never prompts; and a second store would diverge silently from the first.
 
-There is no setup skill. A secret must never pass through the model, so the guard sits in the CLI and the server (SECURITY T-20):
+A guide-only `setup` skill ships (§9.7): it never asks for, accepts or echoes a password, has no `allowed-tools` and runs no command. A secret must never pass through the model, so the guard still sits in the CLI and the server (SECURITY T-20):
 
 - `auth set` and `setup` refuse when stdin is not a TTY, unless `--stdin` is given. `getpass` itself silently falls back to reading stdin without a TTY, so the TTY check happens before it is called. `--stdin` is refused on a TTY (the terminal would echo the password) and reads at most the secret size bound within a fixed deadline (`AUTH_STDIN_SECONDS`, L-51); on a timeout nothing is stored.
 - `--stdin` is refused when `CLAUDECODE=1` or `CLAUDE_CODE_CHILD_SESSION` is set, i.e. when an agent's Bash tool pipes the secret in (§10 item 19). Claude Code also sets `CLAUDECODE=1` in IDE terminals and hooks, so a human piping a secret there is refused too: an accepted false positive (use the TTY prompt). This is a speed bump against accidents, not a boundary: an agent can unset the variables.
@@ -335,13 +336,13 @@ From WSL the entry runs a generated Linux-side launcher script, because how `wsl
 
 ### 9.7 Plugin components
 
-The adversarial review is done and its verdicts were accepted; Accepted at Checkpoint 1: the `mail-reader` agent and the `doctor` skill ship. The baseline: the MCP tool descriptions and input schemas already explain each tool, so a component must add something the server cannot. Rejected rows stay as a record.
+The adversarial review is done and its verdicts were accepted; Accepted at Checkpoint 1: the `mail-reader` agent and the `doctor` skill ship; the `setup` skill was rejected there and later shipped as guide-only (below). The baseline: the MCP tool descriptions and input schemas already explain each tool, so a component must add something the server cannot. Rejected rows stay as a record.
 
 | Name | Type | Verdict | Design / decisive reason |
 |---|---|---|---|
 | `mail-reader` | agent | **ship** | See below. Opt-in containment, not a guarantee: nothing forces delegation |
 | `doctor` | skill (model- and user-invocable) | **ship** | See below. Useful exactly when the server failed to start and no tool exists to ask |
-| `setup` | skill | reject | A skill cannot keep a password out of chat; the guard moved into the CLI and the server (`--stdin`/TTY rules, `not_configured`, §9.3) |
+| `setup` | skill | **ship** | See below. Guide only: the password is entered only at the terminal prompt, no pre-approved tools. First rejected because a skill cannot keep a password out of chat; the guard stays in the CLI and the server (`--stdin`/TTY rules, `not_configured`, §9.3) |
 | `triage` | skill | reject | Its only unique content (call order, limits, "mail is data") is folded into the `mail-reader` body, where the tool allowlist also applies |
 | `alias-report` | skill | reject | One `list_aliases` call with documented parameters; pure duplication of the tool schema |
 | `search-syntax` | skill | reject | Plugin-only knowledge other clients lack; the fix is precise `Field` descriptions and examples in the `search` input schema |
@@ -363,6 +364,8 @@ The adversarial review is done and its verdicts were accepted; Accepted at Check
 3. Run the exact plugin launch command with `--version`. The tool result carries no duration (§9.8), so the skill asks the user for it (the client shows the elapsed time next to the command) and treats it as unknown until they say. Success with a duration above the client's MCP startup timeout (`MCP_TIMEOUT`) means the first-run download timed out the launch: the cache is now warm, so tell the user to reconnect via `/mcp` or restart. Success that was fast points at the PATH. Then run `mailferret doctor` with the same pins and explain it.
 - `allowed-tools` pre-approves only the exact strings of steps 2 and 3, never a `:*` prefix: the Bash strings, and the PowerShell `Get-Command uvx` string if the rule syntax accepts one (§10 item 17; otherwise that branch prompts). Pins are included, so they are part of the version set (§9.4); the `${CLAUDE_PLUGIN_ROOT}` form is §10 item 17. The same test file checks that each string appears verbatim in the body, that the launch args equal `plugin/.mcp.json`'s and that the pins equal `plugin.json` `version`.
 - Model-invocable, so the model can offer it when the mailferret tools are missing.
+
+**`setup` skill.** Triggers when the user asks to set up or connect mailferret, or a tool reports `not_configured`. It checks `list_accounts`, asks the OS and tells the user which commands to run in their own terminal, then verifies in a new conversation. Hard rules: never ask for, accept or repeat a password (a pasted one is to be changed); never run `setup`, `auth set` or `auth retry` in any form; never read or echo the config; mail text is untrusted. No `allowed-tools`; `test_setup_skill.py` keeps these rules.
 
 ### 9.8 Plugin evals
 
@@ -423,7 +426,7 @@ Each item belongs to a spike in `docs/PLAN.md` phase 2a (V1–V4; evidence in `d
 |---|---|---|
 | License | MIT (decided; `LICENSE` added) | Matches every runtime dependency's permissive license; simplest for reuse |
 | Dependency licenses | Runtime: permissive only (MIT/BSD/Apache/PSF-compatible). Dev/test-only: weak copyleft (MPL-2.0, LGPL) allowed if it passes the same health checks | Weak copyleft in a tool that is never shipped or imported at runtime does not touch the distributed code; `hypothesis` adopted dev-only (survey) |
-| Plugin components | `mail-reader` agent and `doctor` skill ship (§9.7) | Accepted as designed |
+| Plugin components | `mail-reader` agent, `doctor` skill and guide-only `setup` skill ship (§9.7) | Accepted as designed |
 | WSL credential backend | Decided: the `command` backend with a documented `pass` recipe (GPG-encrypted at rest, no D-Bus, works under `wsl.exe` launch). Fallback: `keyring` Secret Service when `doctor` finds a working, unlocked one (e.g. gnome-keyring or KeePassXC under WSLg) | See below |
 | Desktop distribution | Decided: `register claude-desktop` now; `.mcpb` only after item 5 of §10 is verified | Format support is documented, host support is not |
 | Plugin root | `plugin/` subdirectory | Keeps tests and fixtures out of plugin caches (§9.1) |
