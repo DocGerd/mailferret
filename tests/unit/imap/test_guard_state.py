@@ -118,6 +118,20 @@ def test_a_caller_total_above_l26_breaches_at_l26(server: FakeImapServer, opener
     assert (err.value.kind, err.value.limit) == ("response_over_total", "L-26")
 
 
+def test_a_caller_line_total_above_l32_breaches_at_l32(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    limits = Limits()
+    row = b"* 1 FETCH (UID 1 FLAGS ())\r\n"
+    rows = 2 * limits.max_response_line_bytes // (len(row) + LINE_OVERHEAD_BYTES)
+    server.on("UID FETCH", [row * rows, OK])
+    session = _logged_in(server, opener, limits)
+    caps = CommandCaps(literal_cap=HUGE, total=HUGE, limit="L-05", line_total=HUGE)
+    with pytest.raises(LimitBreach) as err:
+        session.fetch([1], ["FLAGS"], caps=caps)
+    assert (err.value.kind, err.value.limit) == ("response_over_line_total", "L-32")
+
+
 def test_a_timeout_inside_imaplibs_command_send_is_a_timeout_not_a_server_error(
     server: FakeImapServer, opener: Opener
 ) -> None:
