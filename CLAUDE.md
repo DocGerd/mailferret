@@ -71,6 +71,8 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
 - The Claude commit hook runs from `${CLAUDE_PROJECT_DIR}` (the main checkout), so worktree commits are scanned by main's `scripts/pii_check.py`, not the branch's.
 - Commit hooks run the affected `tests/unit` paths on up to 4 processes: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
+- Hooks match command text: give `gh` comment/PR/review bodies via `--body-file`, since body text that mentions merge or commit trips the guards.
+- `mf-docs-writer` has no Bash, so its edits stay uncommitted; the shepherd commits them.
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
 ## Review gate (PLAN §4)
