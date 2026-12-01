@@ -175,6 +175,21 @@ jobs:
               gh release upload "$GITHUB_REF_NAME" "$file"
             fi
           done
+      - name: The Release holds exactly the built files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}
+        run: |
+          set -eu
+          draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')"
+          if [ "$draft" != "false" ]; then
+            echo "::error::the Release is still a draft"
+            exit 1
+          fi
+          fetched="$(mktemp -d)"
+          gh release download "$GITHUB_REF_NAME" --dir "$fetched"
+          python3 -I scripts/pypi_attestation.py --dist "$fetched" --expect-digests "$EXPECTED_DIGESTS"
 
   smoke:
     # The exact plugin launch from PyPI, the way a client spawns it (scripts/launch_smoke.py).
