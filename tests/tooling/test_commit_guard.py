@@ -224,6 +224,22 @@ class Selection(Guard):
     def test_unseen_content_runs_everything(self) -> None:
         self.stage("docs/a.md")
         for command in ("git rm -q README.md && git commit -m x", "git mv README.md docs/r.md && git commit -m x",
-                        "git merge feature", "c=commit; git $c -m x", "git add -f docs/b.md && git commit -m x"):
+                        "git am p.mbox", "c=commit; git $c -m x", "git add -f docs/b.md && git commit -m x"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
+
+    def test_replay_only_commands_skip_the_tests(self) -> None:
+        for command in ("git pull -q --ff-only", "git rebase main", "git stash", "git stash pop", "git merge feature",
+                        "git cherry-pick abc", "git revert abc"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.argv(command))
+
+    def test_content_creating_and_ambiguous_commands_run_the_tests(self) -> None:
+        for command in ("git commit -m x", "git am p.mbox", "git commit-tree HEAD^{tree}", "git filter-branch -f",
+                        "git pull && git commit -m x", "git frobnicate", "git 'commit -m x", "bash -c 'git $c'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.argv(command), self.CMD + FULL[0])
+
+    def test_pii_scan_still_runs_for_pull(self) -> None:
+        self.stage_hit(self.repo)
+        self.assertEqual(self.guard("git pull -q --ff-only"), 2)
