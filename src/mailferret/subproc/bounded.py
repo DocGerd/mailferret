@@ -94,11 +94,11 @@ def _write_all(fd: int, data: bytes) -> None:
     """Write on an owned duplicate and close it, which is what ends the child's stdin."""
     view = memoryview(data)
     try:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(Exception):
             while view:
                 view = view[os.write(fd, view) :]
     finally:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(Exception):
             os.close(fd)
 
 

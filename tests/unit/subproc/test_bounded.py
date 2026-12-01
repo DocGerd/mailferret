@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -210,3 +211,36 @@ def test_an_optional_job_failure_still_runs_and_is_reported(
     result = run("print('ok')", tmp_path, memory_bytes=1 << 30, job_required=False)
     assert (result.status, result.job_failed) == ("exited", True)
     assert result.stdout.strip() == b"ok"
+
+
+def _fd_is_open(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("error", [ValueError("x"), RuntimeError("x"), OSError("x")])
+def test_a_failing_stdin_write_ends_silently_and_closes_its_fd(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    reported: list[object] = []
+    monkeypatch.setattr(threading, "excepthook", reported.append)
+    read_fd, write_fd = os.pipe()
+
+    def fail(fd: int, data: object) -> int:
+        raise error
+
+    monkeypatch.setattr(os, "write", fail)
+    thread = threading.Thread(target=bounded._write_all, args=(write_fd, b"data"))
+    thread.start()
+    thread.join(5)
+    monkeypatch.undo()
+    try:
+        assert not thread.is_alive()
+        assert reported == []
+        assert not _fd_is_open(write_fd)
+        assert os.read(read_fd, 10) == b""
+    finally:
+        os.close(read_fd)
