@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import socket
 import ssl
@@ -61,13 +62,18 @@ def _strings(root: object) -> Iterator[bytes]:
             queue.extend(obj.values())
         elif isinstance(obj, list | tuple | set | frozenset | deque):
             queue.extend(obj)
+        elif isinstance(obj, types.MethodType):
+            queue.extend((obj.__self__, obj.__func__))
         elif isinstance(obj, types.FunctionType):
             queue.extend(obj.__closure__ or ())
             queue.extend(obj.__defaults__ or ())
+            queue.extend((obj.__kwdefaults__ or {}).values())
+        elif isinstance(obj, functools.partial):
+            queue.extend((obj.func, *obj.args, *obj.keywords.values()))
         elif isinstance(obj, types.CellType):
             if obj.cell_contents is not None:
                 queue.append(obj.cell_contents)
-        elif _is_io(obj) or callable(obj):
+        elif _is_io(obj) or isinstance(obj, type | types.ModuleType):
             continue
         else:
             if hasattr(obj, "__dict__"):
@@ -200,6 +206,33 @@ def test_the_frame_walk_finds_a_secret_held_by_a_closure_or_a_slot() -> None:
     assert any(PASSWORD.encode() in text for text in _strings(Slotted()))
 
 
+def test_the_walk_follows_bound_methods_partials_and_other_callables() -> None:
+    class Authenticator:
+        def __init__(self) -> None:
+            held = PASSWORD  # pii-check: ignore
+            self.authobject = lambda _: held
+
+        def process(self, data: bytes) -> str:
+            return str(self.authobject(data))
+
+    class Callable_:
+        def __init__(self) -> None:
+            self.secret = PASSWORD
+
+        def __call__(self) -> None: ...
+
+    def reaches(root: object) -> bool:
+        return any(PASSWORD.encode() in text for text in _strings(root))
+
+    assert reaches([Authenticator().process])
+    assert reaches(functools.partial(print, PASSWORD))
+    assert reaches(functools.partial(print, secret=PASSWORD))
+    assert reaches(Callable_())
+    cycle: list[Any] = []
+    cycle.append(cycle)
+    assert not reaches(cycle)
+
+
 def _rejected(session: Any, method: str) -> SessionError:
     with pytest.raises(SessionError) as err:
         getattr(session, method)(USER, PASSWORD)
@@ -257,3 +290,21 @@ def test_a_cleared_credential_holder_gives_nothing_out() -> None:
     held.clear()
     with pytest.raises(LoginInputRefused):
         held.take()
+
+
+def test_a_login_cut_short_by_the_deadline_leaves_no_secret_on_the_literal(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    session = opener(server)
+    imap = session._imap
+    arm_caps = imap.arm_caps
+
+    def arm_then_expire(caps: CommandCaps) -> None:
+        arm_caps(caps)
+        session.expire()
+
+    imap.arm_caps = arm_then_expire
+    with pytest.raises(SessionError):
+        session.plain_login(USER, PASSWORD)
+    assert imap.literal is None
+    _assert_clean(imap)
