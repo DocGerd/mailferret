@@ -283,6 +283,36 @@ def test_a_padded_literal_announcement_is_a_limit_breach_not_a_server_error(
     assert not session.usable
 
 
+@pytest.mark.parametrize(
+    "after_blank",
+    ["{tag} NO x\r\njunk\r\n", "+ go\r\n{tag} OK done\r\n", "* 2 EXISTS\r\n{tag} OK done\r\n"],
+)
+def test_a_blank_line_after_a_literal_inside_an_open_response_discards_the_session(
+    server: FakeImapServer, opener: Opener, after_blank: str
+) -> None:
+    server.on("UID FETCH", ["* 1 FETCH (UID 1 BODY[] {3}\r\nabc\r\n\r\n" + after_blank])
+    session = _logged_in(server, opener)
+    caps = CommandCaps(literal_cap=KIB, total=HUGE, limit="L-02", line_total=HUGE)
+    with pytest.raises(ServerError) as err:
+        session.fetch([1], ["BODY.PEEK[1]"], caps=caps)
+    assert not err.value.session_usable
+    assert not session.usable
+    commands = len(server.commands)
+    with pytest.raises(ReadOnlyViolation) as again:
+        session.noop()
+    assert again.value.reason == "session_discarded"
+    assert len(server.commands) == commands
+
+
+def test_a_blank_line_after_a_balanced_literal_ends_the_response(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LIST", ['* LIST () "/" {3}\r\nabc\r\n', OK])
+    session = _logged_in(server, opener)
+    assert [name for *_, name in session.list_folders()] == ["abc"]
+    assert session.usable
+
+
 def test_a_discarded_session_still_refuses_a_new_tag() -> None:
     imap = make_sink()
     imap.discard()
