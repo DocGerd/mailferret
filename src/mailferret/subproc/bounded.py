@@ -51,7 +51,6 @@ class _Reader:
     """Reads its own duplicate of the pipe fd, which only this thread closes."""
 
     def __init__(self, fd: int, cap: int, *, truncate: bool, need_eof: bool) -> None:
-        self._fd = os.dup(fd)
         self._cap = cap
         self._truncate = truncate
         self.need_eof = need_eof
@@ -60,6 +59,7 @@ class _Reader:
         self.breach = threading.Event()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
+        self._fd = os.dup(fd)
 
     def discard(self) -> None:
         """Close the duplicate of a reader whose thread never started."""
@@ -206,7 +206,6 @@ def _start_io(
     """Start one reader per ``(fd, cap, truncate, need_eof)`` and the stdin writer; leak no fd."""
     readers: list[_Reader] = []
     writer_fd: int | None = None
-    started = 0
     try:
         for fd, cap, truncate, need_eof in caps:
             readers.append(_Reader(fd, cap, truncate=truncate, need_eof=need_eof))
@@ -215,20 +214,44 @@ def _start_io(
             proc.stdin.close()
         for reader in readers:
             reader.thread.start()
-            started += 1
         if writer_fd is not None and stdin_data is not None:
-            threading.Thread(target=_write_all, args=(writer_fd, stdin_data), daemon=True).start()
-            writer_fd = None
+            fd, writer_fd = writer_fd, None
+            try:
+                threading.Thread(target=_write_all, args=(fd, stdin_data), daemon=True).start()
+            except BaseException:
+                writer_fd = fd
+                raise
     except BaseException:
-        for reader in readers[started:]:
-            reader.discard()
-        for reader in readers[:started]:
-            reader.stop.set()
+        for reader in readers:
+            if reader.thread.ident is None:
+                reader.discard()
+            else:
+                reader.stop.set()
         if writer_fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(writer_fd)
+            _close_fds(writer_fd)
         raise
     return readers
+
+
+def _abort(
+    proc: subprocess.Popen[bytes],
+    job: JobObject | None,
+    readers: Sequence[_Reader],
+    status_read: int | None,
+) -> None:
+    """Undo a run that raised: kill the tree, then close every end this side still holds."""
+    try:
+        _kill(proc, job)
+    finally:
+        for reader in readers:
+            reader.stop.set()
+        _close_pipes(proc)
+        if status_read is not None:
+            _close_fds(status_read)
+        if job is not None:
+            job.close()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=_JOIN_GRACE)
 
 
 def _attach_job(
@@ -287,90 +310,86 @@ def run_bounded(
             status_pipe = os.pipe()
         except OSError:
             raise BoundedError from None
-    child_env = dict(env)
-    pass_fds: tuple[int, ...] = ()
-    if status_pipe is not None and status_env is not None:
-        child_env.update(status_env(status_pipe[1]))
-        pass_fds = (status_pipe[1],)
     try:
-        proc = _spawn(argv, child_env, cwd, stdin_pipe=stdin_data is not None, pass_fds=pass_fds)
+        try:
+            child_env = dict(env)
+            pass_fds: tuple[int, ...] = ()
+            if status_pipe is not None and status_env is not None:
+                child_env.update(status_env(status_pipe[1]))
+                pass_fds = (status_pipe[1],)
+            proc = _spawn(
+                argv, child_env, cwd, stdin_pipe=stdin_data is not None, pass_fds=pass_fds
+            )
+        finally:
+            if status_pipe is not None:
+                _close_fds(status_pipe[1])
     except BaseException:
         if status_pipe is not None:
-            _close_fds(*status_pipe)
+            _close_fds(status_pipe[0])
         raise
-    if status_pipe is not None:
-        _close_fds(status_pipe[1])
+    status_read = status_pipe[0] if status_pipe is not None else None
     job: JobObject | None = None
     job_failed = False
+    readers: list[_Reader] = []
     try:
         if _USE_JOB:
             job, job_failed = _attach_job(proc, memory_bytes, required=job_required)
         if proc.stdout is None or proc.stderr is None:
             raise BoundedError from None
-    except BaseException:
-        _kill(proc, job)
-        _close_pipes(proc)
-        if status_pipe is not None:
-            _close_fds(status_pipe[0])
-        if job is not None:
-            job.close()
-        raise
-    caps = [
-        (proc.stdout.fileno(), stdout_cap, False, True),
-        (proc.stderr.fileno(), stderr_cap, True, stderr_must_end),
-    ]
-    if status_pipe is not None and status_cap is not None:
-        caps.append((status_pipe[0], status_cap, True, True))
-    try:
-        readers = _start_io(proc, caps, stdin_data)
-    except (OSError, ValueError, RuntimeError):
-        _kill(proc, job)
-        _close_pipes(proc)
-        if status_pipe is not None:
-            _close_fds(status_pipe[0])
-        if job is not None:
-            job.close()
-        raise BoundedError from None
-    if status_pipe is not None:
-        _close_fds(status_pipe[0])
-    out = readers[0]
+        caps = [
+            (proc.stdout.fileno(), stdout_cap, False, True),
+            (proc.stderr.fileno(), stderr_cap, True, stderr_must_end),
+        ]
+        if status_read is not None and status_cap is not None:
+            caps.append((status_read, status_cap, True, True))
+        try:
+            readers = _start_io(proc, caps, stdin_data)
+        except (OSError, ValueError, RuntimeError):
+            raise BoundedError from None
+        if status_read is not None:
+            fd, status_read = status_read, None
+            _close_fds(fd)
+        out = readers[0]
 
-    status: Status = "exited"
-    while True:
-        if out.breach.is_set():
-            status = "limit_exceeded"
-            break
-        if _has_exited(proc):
-            break
-        if time.monotonic() >= end:
-            status = "timeout"
-            break
-        time.sleep(_POLL)
+        status: Status = "exited"
+        while True:
+            if out.breach.is_set():
+                status = "limit_exceeded"
+                break
+            if _has_exited(proc):
+                break
+            if time.monotonic() >= end:
+                status = "timeout"
+                break
+            time.sleep(_POLL)
 
-    if status == "exited":
+        if status == "exited":
+            for reader in readers:
+                if reader.need_eof:
+                    reader.thread.join(max(0.0, end - time.monotonic()))
+            if out.breach.is_set():
+                status = "limit_exceeded"
+            elif not all(r.eof.is_set() for r in readers if r.need_eof):
+                status = "timeout"
+
+        # The leader is still unreaped here where ``waitid`` exists, so its group id is still ours.
+        if status != "exited" or _can_kill_reaped_group():
+            _kill(proc, job)
         for reader in readers:
-            if reader.need_eof:
-                reader.thread.join(max(0.0, end - time.monotonic()))
-        if out.breach.is_set():
-            status = "limit_exceeded"
-        elif not all(r.eof.is_set() for r in readers if r.need_eof):
-            status = "timeout"
-
-    # The leader is still unreaped here where ``waitid`` exists, so its group id is still ours.
-    if status != "exited" or _can_kill_reaped_group():
-        _kill(proc, job)
-    for reader in readers:
-        reader.stop.set()
-    for reader in readers:
-        if status != "exited" or not reader.need_eof:
-            reader.thread.join(_JOIN_GRACE)
-    try:
-        returncode: int | None = proc.wait(timeout=_JOIN_GRACE)
-    except subprocess.TimeoutExpired:
-        returncode = None
-    _close_pipes(proc)
-    if job is not None:
-        job.close()
+            reader.stop.set()
+        for reader in readers:
+            if status != "exited" or not reader.need_eof:
+                reader.thread.join(_JOIN_GRACE)
+        try:
+            returncode: int | None = proc.wait(timeout=_JOIN_GRACE)
+        except subprocess.TimeoutExpired:
+            returncode = None
+        _close_pipes(proc)
+        if job is not None:
+            job.close()
+    except BaseException:
+        _abort(proc, job, readers, status_read)
+        raise
     if status != "exited":
         return BoundedResult(status, returncode, job_failed=job_failed)
     aux = bytes(readers[2].data) if len(readers) > 2 else b""
