@@ -27,8 +27,8 @@ jobs:
     timeout-minutes: 45
     env:
       # Same pin as `plugin-validate` in ci.yml (a test keeps them equal); the post-release bump PR moves both.
-      CLAUDE_PKG: "@anthropic-ai/claude-code-linux-x64@2.1.332"
-      CLAUDE_SHA512: 7f8256873c18bad2481d2702eff75838f5fab36f2db7b6400e1b0e8bccf0387ab97c53c4b94782861d8d31f8a74a0d06ad472463169e79b0b88740ea88accb73
+      CLAUDE_PKG: "@anthropic-ai/claude-code-linux-x64@2.1.333"
+      CLAUDE_SHA512: 0d7e4e84b7bfd8a485f1184d13ea877e092c1804f80a7f2bf5da6ad4f37135c40883fe973e83a2bea3939b7aa31cea740c324f034d52f717aa4aabc3e6b57b8a
       DISABLE_AUTOUPDATER: "1"
       MAX_COST_USD: ${{ inputs.max_cost_usd || '2.00' }}
     steps:
