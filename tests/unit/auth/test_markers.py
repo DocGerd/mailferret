@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import multiprocessing
 import os
@@ -23,7 +24,7 @@ from mailferret.auth import (
     attempt_path,
     rejection_path,
 )
-from mailferret.auth.markers import Held
+from mailferret.auth.markers import Attempt, Held
 from mailferret.credentials import EntryKey
 from mailferret.limits import FLOORS
 from tests.unit.auth.conftest import key_for
@@ -357,7 +358,7 @@ def test_clear_releases_an_attempt_stamped_far_in_the_future(tmp_path: Path) -> 
     assert markers.blocked(key_for()) == "indeterminate"
     markers.clear(key_for())
     assert markers.blocked(key_for()) is None
-    assert markers.begin_attempt(key_for()).generation == 2
+    assert markers.begin_attempt(key_for()).generation == 3
 
 
 def test_clear_releases_a_malformed_attempt_and_keeps_its_number(tmp_path: Path) -> None:
@@ -368,13 +369,28 @@ def test_clear_releases_a_malformed_attempt_and_keeps_its_number(tmp_path: Path)
     assert markers.blocked(key_for()) == "rejected"
     markers.clear(key_for())
     assert markers.blocked(key_for()) is None
-    assert markers.begin_attempt(key_for()).generation == 2
+    assert markers.begin_attempt(key_for()).generation == 3
 
 
-def test_clear_raises_when_the_top_generation_cannot_be_released(tmp_path: Path) -> None:
+def test_clear_never_rewrites_a_half_written_claim(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    attempt_path(data, key_for(), 1).mkdir()
+    path = attempt_path(data, key_for(), 1)
+    path.write_bytes(b"")
+    markers = AuthMarkers(data)
+    markers.clear(key_for())
+    assert path.read_bytes() == b""
+    assert markers.blocked(key_for()) is None
+    assert markers.begin_attempt(key_for()).generation == 3
+
+
+def test_clear_raises_when_the_top_generation_cannot_be_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    attempt_path(data, key_for(), 1).write_bytes(b"{not json")
+    monkeypatch.setattr(AuthMarkers, "_claim", lambda self, *a, **k: "failed")
     with pytest.raises(OSError):
         AuthMarkers(data).clear(key_for())
 
@@ -598,7 +614,7 @@ def test_a_stale_view_across_a_clear_cannot_win_a_second_claim(tmp_path: Path) -
     data = tmp_path / "data"
     markers = AuthMarkers(data, clock)
     markers.end_attempt(markers.begin_attempt(key_for()))
-    winners: list[object] = []
+    winners: list[Attempt] = []
 
     class Stale(AuthMarkers):
         seen = False
@@ -614,37 +630,43 @@ def test_a_stale_view_across_a_clear_cannot_win_a_second_claim(tmp_path: Path) -
     with pytest.raises(LoginPaused):
         Stale(data, clock).begin_attempt(key_for())
     assert len(winners) == 1
-    assert winners[0].generation > 1  # type: ignore[attr-defined]
+    assert winners[0].generation > 1
     assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
 
 
-@pytest.mark.parametrize("round_", range(60))
-def test_racing_claims_around_clears_give_exactly_one_winner(tmp_path: Path, round_: int) -> None:
+def test_racers_with_a_stale_view_across_a_clear_give_exactly_one_winner(tmp_path: Path) -> None:
+    """Every racer read generation 1 free; then a clear and a fresh claim land; then they claim."""
     clock = Clock()
     data = tmp_path / "data"
     markers = AuthMarkers(data, clock)
     markers.end_attempt(markers.begin_attempt(key_for()))
-    racers, clearers = 6, 2
-    barrier = threading.Barrier(racers + clearers)
-    won: list[object] = []
+    racers = 4
+    viewed = threading.Barrier(racers + 1)
+    released = threading.Event()
+    won: list[Attempt] = []
+
+    class Stale(AuthMarkers):
+        seen = False
+
+        def _top(self, key: EntryKey) -> tuple[int, Held]:
+            view = super()._top(key)
+            if not self.seen:
+                self.seen = True
+                viewed.wait(GATE_SECONDS)
+                released.wait(GATE_SECONDS)
+            return view
 
     def race() -> None:
-        barrier.wait()
-        try:
-            attempt = AuthMarkers(data, clock).begin_attempt(key_for())
-        except LoginPaused:
-            return
-        won.append(attempt)
-
-    def clear() -> None:
-        barrier.wait()
-        for _ in range(20):
-            AuthMarkers(data, clock).clear(key_for())
+        with contextlib.suppress(LoginPaused):
+            won.append(Stale(data, clock).begin_attempt(key_for()))
 
     threads = [threading.Thread(target=race) for _ in range(racers)]
-    threads += [threading.Thread(target=clear) for _ in range(clearers)]
     for thread in threads:
         thread.start()
+    viewed.wait(GATE_SECONDS)
+    AuthMarkers(data, clock).clear(key_for())
+    won.append(AuthMarkers(data, clock).begin_attempt(key_for()))
+    released.set()
     for thread in threads:
         thread.join(30)
     assert len(won) == 1
@@ -658,6 +680,34 @@ def test_a_generation_number_is_never_reused_after_a_clear(tmp_path: Path) -> No
     markers.end_attempt(first)
     markers.clear(key_for())
     assert markers.begin_attempt(key_for()).generation > first.generation
+
+
+def test_an_adopted_rejection_keeps_its_generation_against_a_stale_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    markers = AuthMarkers(data, clock)
+    markers.end_attempt(markers.begin_attempt(key_for()))
+
+    class Stale(AuthMarkers):
+        seen = False
+
+        def _top(self, key: EntryKey) -> tuple[int, Held]:
+            view = super()._top(key)
+            if not self.seen:
+                self.seen = True
+                owner = AuthMarkers(data, clock)
+                attempt = owner.begin_attempt(key)
+                monkeypatch.setattr(AuthMarkers, "_publish", lambda self, path, payload: False)
+                assert owner.record_rejected(key, attempt)
+                monkeypatch.undo()
+                owner.end_attempt(attempt)
+            return view
+
+    with pytest.raises(AuthFailed):
+        Stale(data, clock).begin_attempt(key_for())
+    assert attempt_path(data, key_for(), 2).exists()
 
 
 def test_an_old_owner_never_ends_or_restamps_a_newer_attempt(tmp_path: Path) -> None:
@@ -681,7 +731,7 @@ def test_an_old_owner_never_ends_or_restamps_a_newer_attempt(tmp_path: Path) -> 
 def test_a_rejection_that_cannot_be_written_is_adopted_from_the_own_attempt_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A full disk takes no new file, but a rename needs no space."""
+    """A full disk takes no new file, but a hard link needs no space."""
     clock = Clock()
     data = tmp_path / "data"
     markers = AuthMarkers(data, clock)
@@ -695,7 +745,7 @@ def test_a_rejection_that_cannot_be_written_is_adopted_from_the_own_attempt_file
     assert markers.record_rejected(key_for(), attempt) is True
     monkeypatch.undo()
     assert rejection_path(data, key_for()).exists()
-    assert not attempt_path(data, key_for(), 1).exists()
+    assert attempt_path(data, key_for(), 1).exists()
     markers.end_attempt(attempt)
     clock.now += 100 * PAUSE_SECONDS
     assert AuthMarkers(data, clock).blocked(key_for()) == "rejected"
@@ -725,6 +775,6 @@ def test_a_rejection_that_cannot_be_written_or_adopted_stays_in_memory(
     markers = AuthMarkers(tmp_path / "data")
     attempt = markers.begin_attempt(key_for())
     monkeypatch.setattr(AuthMarkers, "_publish", lambda *args: False)
-    monkeypatch.setattr(os, "replace", lambda *args: (_ for _ in ()).throw(OSError("full")))
+    monkeypatch.setattr(os, "link", lambda *args: (_ for _ in ()).throw(OSError("full")))
     assert markers.record_rejected(key_for(), attempt) is False
     assert markers.blocked(key_for()) == "rejected"
