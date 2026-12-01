@@ -48,7 +48,7 @@ class BoundedResult:
 
 
 class _Reader:
-    """Reads its own duplicate of the pipe fd, which only this thread closes."""
+    """Reads its own duplicate of the pipe fd; whoever claims it first alone closes it."""
 
     def __init__(self, fd: int, cap: int, *, truncate: bool, need_eof: bool) -> None:
         self._cap = cap
@@ -59,18 +59,31 @@ class _Reader:
         self.breach = threading.Event()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
+        self._claim_lock = threading.Lock()
+        self._claimed = False
         self._fd = os.dup(fd)
 
-    def discard(self) -> None:
-        """Close the duplicate of a reader whose thread never started."""
+    def _claim(self) -> bool:
+        with self._claim_lock:
+            claimed, self._claimed = self._claimed, True
+        return not claimed
+
+    def _close(self) -> None:
         with contextlib.suppress(OSError):
             os.close(self._fd)
 
+    def discard(self) -> None:
+        """Close the duplicate unless the thread has claimed it; the thread then never reads."""
+        if self._claim():
+            self._close()
+
     def _run(self) -> None:
+        if not self._claim():
+            return
         try:
             self._loop()
         finally:
-            self.discard()
+            self._close()
 
     def _loop(self) -> None:
         while not self.stop.is_set():
@@ -223,10 +236,8 @@ def _start_io(
                 raise
     except BaseException:
         for reader in readers:
-            if reader.thread.ident is None:
-                reader.discard()
-            else:
-                reader.stop.set()
+            reader.stop.set()
+            reader.discard()
         if writer_fd is not None:
             _close_fds(writer_fd)
         raise
@@ -245,6 +256,7 @@ def _abort(
     finally:
         for reader in readers:
             reader.stop.set()
+            reader.discard()
         _close_pipes(proc)
         if status_read is not None:
             _close_fds(status_read)
@@ -310,6 +322,11 @@ def run_bounded(
             status_pipe = os.pipe()
         except OSError:
             raise BoundedError from None
+    status_read = status_pipe[0] if status_pipe is not None else None
+    proc: subprocess.Popen[bytes] | None = None
+    job: JobObject | None = None
+    job_failed = False
+    readers: list[_Reader] = []
     try:
         try:
             child_env = dict(env)
@@ -323,15 +340,6 @@ def run_bounded(
         finally:
             if status_pipe is not None:
                 _close_fds(status_pipe[1])
-    except BaseException:
-        if status_pipe is not None:
-            _close_fds(status_pipe[0])
-        raise
-    status_read = status_pipe[0] if status_pipe is not None else None
-    job: JobObject | None = None
-    job_failed = False
-    readers: list[_Reader] = []
-    try:
         if _USE_JOB:
             job, job_failed = _attach_job(proc, memory_bytes, required=job_required)
         if proc.stdout is None or proc.stderr is None:
@@ -388,7 +396,10 @@ def run_bounded(
         if job is not None:
             job.close()
     except BaseException:
-        _abort(proc, job, readers, status_read)
+        if proc is not None:
+            _abort(proc, job, readers, status_read)
+        elif status_read is not None:
+            _close_fds(status_read)
         raise
     if status != "exited":
         return BoundedResult(status, returncode, job_failed=job_failed)
