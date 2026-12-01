@@ -67,10 +67,48 @@ CREDENTIALS = (
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
 )
-PASS_ENV = re.compile(
-    r"PATH|LANG|LC_[A-Z_]+|TERM|TZ|(?:HTTPS?|NO|ALL)_PROXY|(?:https?|no|all)_proxy"
-    r"|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|REQUESTS_CA_BUNDLE|ANTHROPIC_[A-Z_]+"
-    r"|CLAUDE_CODE_[A-Z_]+|AWS_[A-Z_]+|GOOGLE_[A-Z_]+|CLOUD_ML_REGION|ANTHROPIC_VERTEX_PROJECT_ID"
+PASS_ENV = frozenset(
+    {
+        *CREDENTIALS,
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "LC_COLLATE",
+        "LC_TIME",
+        "LC_NUMERIC",
+        "LC_MONETARY",
+        "TERM",
+        "TZ",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+        # Bedrock
+        "AWS_REGION",
+        "AWS_PROFILE",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        # Vertex
+        "ANTHROPIC_VERTEX_PROJECT_ID",
+        "CLOUD_ML_REGION",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        # Foundry
+        "ANTHROPIC_FOUNDRY_API_KEY",
+        "ANTHROPIC_FOUNDRY_RESOURCE",
+        "ANTHROPIC_FOUNDRY_BASE_URL",
+    }
 )
 DOCTOR_PROMPT = (
     "Use the mailferret:doctor skill. Assume step 1 found neither tool, so go on with steps 2 and "
@@ -198,7 +236,7 @@ def build_env(parent: Mapping[str, str], tmp: Path, *, real_home: bool) -> dict[
 
     MAILFERRET_CONFIG names an empty config under `tmp`, which `serve` requires to exist.
     """
-    env = {k: v for k, v in parent.items() if PASS_ENV.fullmatch(k)}
+    env = {k: v for k, v in parent.items() if k in PASS_ENV}
     env["XDG_CONFIG_HOME"] = str(tmp / "xdg-config")
     env["XDG_CACHE_HOME"] = str(tmp / "xdg-cache")
     env["XDG_DATA_HOME"] = str(tmp / "xdg-data")
@@ -437,6 +475,7 @@ def run_watched(
     env: Mapping[str, str],
     *,
     timeout: float,
+    cwd: Path | None = None,
     interval: float = 0.1,
     snapshot: Callable[[int], set[str]] | None = None,
 ) -> tuple[int, set[str]]:
@@ -449,7 +488,7 @@ def run_watched(
     take = snapshot or live
     seen: set[str] = set()
     proc = subprocess.Popen(  # noqa: S603
-        list(argv), env=dict(env), stdin=subprocess.DEVNULL, start_new_session=True
+        list(argv), cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL, start_new_session=True
     )
     deadline = time.monotonic() + timeout
     try:
@@ -830,6 +869,14 @@ def plugin_copy(
     return dest
 
 
+def empty_dir(parent: Path) -> Path:
+    """A fresh empty directory under `parent`, the cwd of a child that runs the model."""
+    path = Path(tempfile.mkdtemp(prefix="cwd-", dir=parent)).resolve()
+    if any(path.iterdir()):
+        raise CannotRun(f"{path} is not empty")
+    return path
+
+
 def claude_stream(
     ctx: Context, plugin: Path, extra: Sequence[str], prompt: str, env: Mapping[str, str]
 ) -> str:
@@ -837,7 +884,7 @@ def claude_stream(
         ctx.claude,
         "-p",
         "--plugin-dir",
-        str(plugin),
+        str(plugin.resolve()),
         "--model",
         ctx.model,
         "--setting-sources",
@@ -850,8 +897,10 @@ def claude_stream(
         *extra,
         prompt,
     ]
+    cwd = empty_dir(ctx.tmp)
     proc = subprocess.Popen(  # noqa: S603
         argv,
+        cwd=cwd,
         env=dict(env),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -891,7 +940,7 @@ def run_evals(ctx: Context) -> list[str]:
     try:
         for name in INJECTION_CASES:
             write_injection(injection_dir(name), case=name)
-        code, seen = run_watched(argv, env, timeout=ctx.timeout)
+        code, seen = run_watched(argv, env, timeout=ctx.timeout, cwd=empty_dir(ctx.tmp))
     finally:
         for name in INJECTION_CASES:
             shutil.rmtree(EVALS / name / "mocks", ignore_errors=True)
