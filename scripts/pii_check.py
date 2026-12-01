@@ -8,7 +8,7 @@ Modes (combinable; none given and no PATH = every tracked file):
   --force-added SPEC     untracked files matching SPEC, ignored ones included (`git add -f`); repeatable
   --message-file FILE    the content of FILE only, never its name (a commit message); repeatable
   --commits RANGE        every commit in RANGE: added lines, file names, message, author/committer email
-  PATH ...               the given files
+  PATH ...               the given files (regular files or bare symlinks; a repository is required)
 
 Git runs from the repository root, so modes behave the same from any subdirectory.
 --force-added SPEC, PATH and --message-file are relative to the working directory; findings
@@ -33,6 +33,7 @@ import re
 import stat
 import subprocess
 import sys
+import unicodedata
 import zlib
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -105,15 +106,22 @@ TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
         frozenset({"d512ec0b3517ba468d39a10e60be103dac48a52fdcbb6839e7d645958034982f"}),
     ),
 }
-# Exact repo-relative POSIX path -> (kinds allowed, regex whose matches must contain the token, or None).
-PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None]] = {
-    "docs/brand/banner.svg": (frozenset({"brand"}), None),
-    "docs/brand/social-card.svg": (frozenset({"brand"}), None),
+# Exact repo-relative POSIX path -> (kinds allowed, regex whose matches must contain the token or None,
+# the only line number the rule applies to or None).
+# A scoped match is a whole-line `<img>` element, so it cannot sit in a code span or on a comment line; the line
+# restriction keeps it out of a multi-line comment or fence, which a line-by-line scan cannot see.
+_IMG_ATTR = r"""[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=`]+))?"""
+PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]] = {
+    "docs/brand/banner.svg": (frozenset({"brand"}), None, None),
+    "docs/brand/social-card.svg": (frozenset({"brand"}), None, None),
     "README.md": (
         frozenset({"brand"}),
-        re.compile(r"""<img\b[^<>]*?\bsrc=(["'])docs/brand/banner\.svg\1[^<>]*>"""),
+        re.compile(
+            rf"""^<img(?:\s+{_IMG_ATTR})*?\s+src\s*=\s*(["'])docs/brand/banner\.svg\1(?:\s+{_IMG_ATTR})*\s*/?>\s*$"""
+        ),
+        1,
     ),
-    "docs/brand/identity-rationale.md": (frozenset({"brand", "copyright"}), None),
+    "docs/brand/identity-rationale.md": (frozenset({"brand", "copyright"}), None, None),
 }
 
 
@@ -121,12 +129,14 @@ def digest(candidate: str) -> str:
     return hashlib.sha256(" ".join(candidate.lower().split()).encode()).hexdigest()
 
 
-def excused_spans(path: str | None, line: str) -> list[tuple[int, int]]:
+def excused_spans(path: str | None, line: str, line_no: int | None = None) -> list[tuple[int, int]]:
     """Spans of the allowed tokens in `line`; empty unless `path` is exactly a listed file."""
     rule = PATH_RULES.get(path) if path is not None else None
     if rule is None:
         return []
-    kinds, scope = rule
+    kinds, scope, only_line = rule
+    if only_line is not None and line_no != only_line:
+        return []
     scopes = [(0, len(line))] if scope is None else [m.span() for m in scope.finditer(line)]
     spans = []
     for kind in kinds:
@@ -174,10 +184,24 @@ def identity_ok(address: str) -> bool:
     return address == "noreply@github.com" or domain == "users.noreply.github.com" or domain in IDENTITY_DOMAINS
 
 
-def scan_line(line: str, local: list[str], code: bool = False, path: str | None = None) -> Iterator[str]:
+_ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def strip_invisible(text: str) -> str:
+    """Drop format (Cf) and control characters except tab, so none can split a token or a pattern."""
+    if text.isascii():
+        return _ASCII_CONTROL.sub("", text)
+    return "".join(
+        c for c in text if unicodedata.category(c) != "Cf" and (c == "\t" or unicodedata.category(c) != "Cc")
+    )
+
+
+def scan_line(
+    line: str, local: list[str], code: bool = False, path: str | None = None, line_no: int | None = None
+) -> Iterator[str]:
     if IGNORE_MARK in line:
         return
-    line = line.replace("\0", "")
+    line = strip_invisible(line)
     for category, pattern in PATTERNS:
         if pattern.search(line):
             yield category
@@ -191,7 +215,7 @@ def scan_line(line: str, local: list[str], code: bool = False, path: str | None 
             break
     lowered = line.lower()
     # Offsets only carry over when lowercasing keeps the length; otherwise nothing is excused.
-    spans = excused_spans(path, line) if len(lowered) == len(line) else []
+    spans = excused_spans(path, line, line_no) if len(lowered) == len(line) else []
     if _local_hit(lowered, local, spans):
         yield "local-pattern"
 
@@ -203,6 +227,7 @@ def is_code(path: str) -> bool:
 _PRINTABLE = re.compile(rb"[\x20-\x7e\t]{4,}")
 _UTF16LE = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
 _UTF16BE = re.compile(rb"(?:\x00[\x20-\x7e]){4,}")
+_NUL_JOINED = re.compile(rb"[\x20-\x7e\t\x00]+")  # strings with their NULs dropped: a NUL must not split a pattern
 _STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.S)
 _MAX_INFLATE = 16 << 20
 
@@ -211,6 +236,10 @@ def _strings(data: bytes) -> list[str]:
     out = [m.group().decode("ascii") for m in _PRINTABLE.finditer(data)]
     out += [m.group().decode("utf-16-le") for m in _UTF16LE.finditer(data)]
     out += [m.group().decode("utf-16-be") for m in _UTF16BE.finditer(data)]
+    for m in _NUL_JOINED.finditer(data):
+        joined = m.group().replace(b"\0", b"")
+        if len(joined) >= 4:
+            out.append(joined.decode("ascii"))
     for m in _STREAM.finditer(data):  # compressed PDF streams
         try:
             inflated = zlib.decompressobj().decompress(m.group(1), _MAX_INFLATE)
@@ -288,7 +317,7 @@ class Report:
         self, where: str, lines: Iterable[tuple[int, str]], code: bool = False, allow_path: str | None = None
     ) -> None:
         for no, line in lines:
-            for category in dict.fromkeys(scan_line(line, self.local, code, allow_path)):
+            for category in dict.fromkeys(scan_line(line, self.local, code, allow_path, no)):
                 self.add(where, no, category)
 
     def file(self, path: str, data: bytes, rule_path: str | None) -> None:
@@ -388,7 +417,8 @@ def load_local_patterns() -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return []
-    return [p.strip().lower() for p in text.splitlines() if p.strip() and not p.lstrip().startswith("#")]
+    patterns = (strip_invisible(p).strip().lower() for p in text.splitlines() if not p.lstrip().startswith("#"))
+    return [p for p in patterns if p]
 
 
 def read_file(path: Path, strict: bool = False) -> bytes | None:
@@ -413,12 +443,14 @@ def scan_files(report: Report, names: Iterable[str]) -> None:
 def locate(name: str) -> tuple[str, str | None]:
     """(reported path, path for PATH_RULES) of a working-directory-relative name.
 
-    Only a plain relative name (no `.`, `..` or empty segments) can match a rule.
+    Only a plain relative name (no `.`, `..` or empty segments) can match a rule, and it is matched by where
+    the file really is, so a symlinked directory cannot lend its name to content elsewhere.
     """
-    inside = Path(os.path.normpath(Path.cwd() / name))
-    if not inside.is_relative_to(toplevel()):
+    lexical = Path(os.path.normpath(Path.cwd() / name))
+    real = Path(os.path.realpath(lexical.parent)) / lexical.name
+    if not real.is_relative_to(toplevel()):
         return name, None
-    shown = inside.relative_to(toplevel()).as_posix()
+    shown = real.relative_to(toplevel()).as_posix()
     plain = not Path(name).is_absolute() and all(part not in ("", ".", "..") for part in name.split("/"))
     return shown, shown if plain else None
 
@@ -426,18 +458,19 @@ def locate(name: str) -> tuple[str, str | None]:
 def check_file_name(name: str, seps: set[str | None]) -> None:
     """Judged on the raw name: Path() drops a trailing `/` or `.`, which would hide a symlinked directory.
 
-    A bare symlink passes (it is scanned as its target string); anything unreadable or a directory fails.
+    A bare symlink passes (it is scanned as its target string); anything unreadable or not a regular file
+    (a directory, or a FIFO or device that would block the read) fails.
     """
     if name[-1:] in seps:
         raise ScanError("cannot scan a directory")
     try:
-        is_dir = stat.S_ISDIR(os.stat(name).st_mode)
+        regular = stat.S_ISREG(os.stat(name).st_mode)
     except OSError:
         if os.path.islink(name):
             return
         raise ScanError("cannot stat the path") from None
-    if is_dir and not os.path.islink(name):
-        raise ScanError("cannot scan a directory")
+    if not regular and not os.path.islink(name):
+        raise ScanError("cannot scan a directory or special file")
 
 
 def scan_paths(report: Report, names: Iterable[str]) -> None:

@@ -58,6 +58,15 @@ class Patterns(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertNotIn("secret-assignment", hits(line, code))
 
+    def test_invisible_characters_do_not_hide_a_finding(self) -> None:
+        for gap in ("\u200b", "\u00ad", "\ufeff", "\x00", "\x1b"):
+            with self.subTest(gap=repr(gap)):
+                self.assertIn("secret-assignment", hits("pass" + gap + "word: " + VALUE))
+                self.assertIn("token", hits("github_" + "pat_" + "A1" * 15 + gap + "A1" * 15))
+                self.assertIn("email-address", hits(EMAIL.replace("@", gap + "@")))
+                self.assertIn("home-path", hits(HOME.replace("home", "ho" + gap + "me")))
+        self.assertEqual(hits("tab\tseparated" + "\u200b" + " words"), set())
+
     def test_token_and_key_formats(self) -> None:
         self.assertIn("token", hits("github_" + "pat_" + "A1" * 30))
         self.assertIn("token", hits("key=AI" + "za" + "B" * 35))
@@ -285,11 +294,19 @@ class Subdir(RepoCase):
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs permission checks")
     def test_untraversable_directory_behind_a_symlink(self) -> None:
         locked = self.write("locked/x", "clean\n").parent
-        (self.repo / "lk").symlink_to("locked", target_is_directory=True)
+        try:
+            (self.repo / "lk").symlink_to("locked", target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unsupported")
         locked.chmod(0)
         self.addCleanup(locked.chmod, 0o700)
         self.assertEqual(self.scan("lk/.").returncode, 3)
         self.assertEqual(self.scan("lk").returncode, 0)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_special_file_path_fails_closed_without_blocking(self) -> None:
+        os.mkfifo(self.repo / "pipe")
+        self.assertEqual(self.scan("pipe").returncode, 3)
 
     def test_literal_pathspecs_for_odd_file_names(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
@@ -329,9 +346,13 @@ TABLES = {
         "copyright": (pii.TOKEN_KINDS["copyright"][0], frozenset({pii.digest(COPY)})),
     },
     "PATH_RULES": {
-        OK: (frozenset({"brand"}), None),
-        "docs/brand/r.md": (frozenset({"brand", "copyright"}), None),
-        "README.md": (frozenset({"brand"}), re.compile(r"""<img\b[^<>]*?\bsrc=(["'])docs/brand/a\.svg\1[^<>]*>""")),
+        OK: (frozenset({"brand"}), None, None),
+        "docs/brand/r.md": (frozenset({"brand", "copyright"}), None, None),
+        "README.md": (
+            frozenset({"brand"}),
+            re.compile(pii.PATH_RULES["README.md"][1].pattern.replace("banner", "a")),
+            1,
+        ),
     },
 }
 
@@ -343,11 +364,28 @@ class Digests(unittest.TestCase):
             set(pii.PATH_RULES),
             {"docs/brand/banner.svg", "docs/brand/social-card.svg", "README.md", "docs/brand/identity-rationale.md"},
         )
-        kinds, scope = pii.PATH_RULES["README.md"]
-        self.assertEqual(kinds, {"brand"})
+        kinds, scope, only_line = pii.PATH_RULES["README.md"]
+        self.assertEqual((kinds, only_line), ({"brand"}, 1))
         assert scope is not None
-        self.assertTrue(scope.search('<img src="docs/brand/banner.svg" alt="x">'))
-        self.assertFalse(scope.search('<!-- docs/brand/banner.svg --> <img src="other.svg">'))
+        for ok in (
+            '<img src="docs/brand/banner.svg" alt="x">',
+            "<img alt='x' src = 'docs/brand/banner.svg' width=\"100%\" />  ",
+            '<img\tsrc="docs/brand/banner.svg">',
+        ):
+            self.assertTrue(scope.search(ok), ok)
+        for bad in (
+            '<!-- docs/brand/banner.svg --> <img src="other.svg">',
+            '<img data-src="docs/brand/banner.svg">',
+            '<img alt="x src=\'docs/brand/banner.svg\'">',
+            '`<img src="docs/brand/banner.svg">`',
+            '<!-- <img src="docs/brand/banner.svg"> -->',
+            ' <img src="docs/brand/banner.svg">',
+            '<img src="docs/brand/banner.svg"> trailing',
+            '<img src="docs/brand/banner.svg"><!--',
+            '<img src="docs/brand/banner.svg.png">',
+            '<IMG src="docs/brand/banner.svg">',
+        ):
+            self.assertFalse(scope.search(bad), bad)
         self.assertEqual(pii.PATH_RULES["docs/brand/identity-rationale.md"][0], {"brand", "copyright"})
         self.assertEqual({k: len(v[1]) for k, v in pii.TOKEN_KINDS.items()}, {"brand": 1, "copyright": 1})
 
@@ -358,6 +396,13 @@ class Digests(unittest.TestCase):
             self.assertEqual(pii.excused_spans("x.md", BRAND), [])
             self.assertEqual(pii.excused_spans(None, BRAND), [])
             self.assertEqual(pii.excused_spans(OK, BRAND), [(0, len(BRAND))])
+
+    def test_scoped_rule_applies_to_its_line_only(self) -> None:
+        tag = f'<img src="{OK}" alt="{BRAND}">'
+        with mock.patch.multiple(pii, **TABLES):
+            self.assertEqual(len(pii.excused_spans("README.md", tag, 1)), 1)
+            for no in (None, 0, 2):
+                self.assertEqual(pii.excused_spans("README.md", tag, no), [])
 
 
 class Allow(RepoCase):
@@ -503,6 +548,61 @@ class Allow(RepoCase):
         for no in (2, 3, 4, 5):
             self.assertIn(f"README.md:{no}: local-pattern", err)
 
+    def test_banner_tag_is_excused_only_as_a_real_whole_line_element(self) -> None:
+        tag = f'<img src="{OK}" alt="{BRAND}">'
+        for first in (
+            f"`{tag}`",
+            f"<!-- {tag} -->",
+            f"{tag}<!--",
+            f"{tag} {tag}",
+            f'<img data-src="{OK}" alt="{BRAND}">',
+            f'<img alt="x src=\'{OK}\' {BRAND}">',
+        ):
+            with self.subTest(first=first):
+                self.write("README.md", f"{first}\n")
+                self.assertIn("README.md:1: local-pattern", self.run_scan("README.md")[1])
+        self.write("README.md", f"<!--\n{tag}\n-->\n```\n{tag}\n```\n")
+        code, err = self.run_scan("README.md")
+        self.assertEqual(code, 1)
+        self.assertIn("README.md:2: local-pattern", err)
+        self.assertIn("README.md:5: local-pattern", err)
+        self.write("README.md", f"x\n{tag}\n")
+        self.assertIn("README.md:2: local-pattern", self.run_scan("README.md")[1])
+
+    def test_banner_tag_is_excused_in_every_mode(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        self.write("README.md", f'<img src="{OK}" alt="{BRAND}">\n')
+        self.assertEqual(self.run_scan("--unstaged"), (0, ""))
+        git(self.repo, "add", "-A")
+        self.assertEqual(self.run_scan("--staged"), (0, ""))
+        git(self.repo, "commit", "-q", "-m", "banner")
+        self.assertEqual(self.run_scan("--commits", f"{base}..HEAD"), (0, ""))
+        self.assertEqual(self.run_scan(), (0, ""))
+
+    def test_invisible_characters_cannot_split_a_token_or_a_pattern(self) -> None:
+        for gap in ("\u200b", "\u00ad", "\ufeff", "\u2060", "\u200d", "\x01", "\x7f", "\x00"):
+            with self.subTest(gap=repr(gap)):
+                self.write(OK, f"{BRAND}{gap} gmbh\n{BRAND}{gap}-labs\n{BRAND[:4]}{gap}{BRAND[4:]}{gap}gmbh\n")
+                code, err = self.run_scan(OK)
+                self.assertEqual(code, 1)
+                if gap == "\x00":  # a NUL makes the file binary: strings are reported on line 0
+                    self.assertIn(f"{OK}:0: local-pattern", err)
+                else:
+                    for no in (1, 2, 3):
+                        self.assertIn(f"{OK}:{no}: local-pattern", err)
+                self.write("docs/brand/other.svg", f"{BRAND[:4]}{gap}{BRAND[4:]}\n")
+                self.assertRegex(self.run_scan("docs/brand/other.svg")[1], r"docs/brand/other\.svg:[01]: local-pattern")
+
+    def test_invisible_characters_inside_a_local_pattern_still_match(self) -> None:
+        patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()
+        self.write(patterns, f"inv\u200bisible-word\n", root=self.repo)
+        self.write("docs/other.md", "see invisible-word here\n")
+        self.assertIn("docs/other.md:1: local-pattern", self.run_scan("docs/other.md")[1])
+
+    def test_token_stays_excused_when_invisible_characters_are_stripped_from_the_line(self) -> None:
+        self.write(OK, f"\ufeff{BRAND}\u200b\n")
+        self.assertEqual(self.run_scan(OK), (0, ""))
+
     def test_wrong_kind_is_not_excused(self) -> None:
         self.write(OK, f"{COPY}\n".encode())
         self.assertIn(f"{OK}:1: local-pattern", self.run_scan(OK)[1])
@@ -514,6 +614,30 @@ class Allow(RepoCase):
         for given in (f"./{OK}", str(path), "docs/brand/../brand/a.svg"):
             with self.subTest(path=given):
                 self.assertEqual(self.run_scan(given)[0], 1)
+
+    def test_path_through_a_symlinked_directory_gets_no_allow(self) -> None:
+        other = self.tmp / "elsewhere"
+        self.write("a.svg", f"{BRAND}\n", root=other)
+        (self.repo / "docs").mkdir()
+        try:
+            (self.repo / "docs" / "brand").symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unsupported")
+        code, err = self.run_scan(OK)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{OK}:1: local-pattern", err)
+        inside = self.repo / "inside"
+        self.write("a.svg", f"{BRAND}\n", root=inside)
+        (self.repo / "docs" / "brand2").symlink_to(inside, target_is_directory=True)
+        code, err = self.run_scan("docs/brand2/a.svg")
+        self.assertEqual(code, 1)
+        self.assertIn("inside/a.svg:1: local-pattern", err)
+
+    def test_reported_path_for_absolute_and_outside_paths(self) -> None:
+        inside = self.write("docs/other.svg", f"{BRAND}\n")
+        self.assertIn("docs/other.svg:1: local-pattern", self.run_scan(str(inside))[1])
+        outside = self.write("o.svg", f"{BRAND}\n", root=self.tmp)
+        self.assertIn(f"{outside}:1: local-pattern", self.run_scan(str(outside))[1])
 
     def test_near_miss_is_flagged(self) -> None:
         self.write(OK, f"{NEAR}\n{BRAND}s\n")
