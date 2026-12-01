@@ -208,9 +208,11 @@ def test_the_bump_is_rerun_safe() -> None:
     assert "--state all" in bump[listing:create]
     assert "FETCH_HEAD^{tree}" in bump[probe:push]
     assert "HEAD^{tree}" in bump[probe:push]
-    for guard in ('.state == \\"OPEN\\"', ".headRefOid", ".headRepositoryOwner.login"):
+    guards = ['.state == \\"OPEN\\"', ".headRefOid", ".headRepositoryOwner.login"]
+    guards += ['.baseRefName == \\"main\\"', ".isCrossRepository == false", ".author.login"]
+    for guard in guards:
         assert guard in bump[probe:create], guard
-    assert "headRefOid,headRepositoryOwner" in bump[listing:create]
+    assert "isCrossRepository,author" in bump[listing:create]
 
 
 BUMP_FILES = ("plugin/x", "src/mailferret/registration/constraints.txt")
@@ -308,12 +310,16 @@ def bump(tmp_path: Path) -> BumpRun:
     return run
 
 
-def pr(tip: str, state: str = "OPEN", owner: str = "owner") -> dict[str, Any]:
+def pr(tip: str, **changes: Any) -> dict[str, Any]:
     return {
         "number": 7,
-        "state": state,
+        "state": "OPEN",
         "headRefOid": tip,
-        "headRepositoryOwner": {"login": owner},
+        "headRepositoryOwner": {"login": "owner"},
+        "baseRefName": "main",
+        "isCrossRepository": False,
+        "author": {"login": "app/github-actions", "is_bot": True},
+        **changes,
     }
 
 
@@ -343,23 +349,37 @@ def test_a_rerun_with_the_open_pr_at_the_verified_tip_does_nothing(bump: BumpRun
     assert bump.created() == 1
 
 
+@pytest.mark.parametrize("author", ["app/github-actions", "github-actions[bot]"])
+def test_the_actions_bots_open_pr_into_main_counts(bump: BumpRun, author: str) -> None:
+    assert bump.run().returncode == 0
+    tip = bump.remote_tip()
+    bump.next_attempt()
+    assert bump.run([pr(tip, author={"login": author})]).returncode == 0
+    assert bump.created() == 1
+
+
 @pytest.mark.parametrize(
     "other",
     [
         {"state": "CLOSED"},
         {"state": "MERGED"},
-        {"owner": "fork-owner"},
-        {"tip": "0" * 40},
+        {"headRepositoryOwner": {"login": "fork-owner"}},
+        {"headRefOid": "0" * 40},
+        {"baseRefName": "other"},
+        {"isCrossRepository": True},
+        {"author": {"login": "someone"}},
+        {"author": {"login": "app/other-bot"}},
+        {"author": None},
     ],
+    ids=lambda o: next(iter(o)) + "=" + str(next(iter(o.values()))),
 )
 def test_a_closed_foreign_or_stale_pr_does_not_stand_in_for_the_bump(
-    bump: BumpRun, other: dict[str, str]
+    bump: BumpRun, other: dict[str, Any]
 ) -> None:
     assert bump.run().returncode == 0
     tip = bump.remote_tip()
     bump.next_attempt()
-    args = {"tip": tip, **other}
-    bump.run([pr(args["tip"], args.get("state", "OPEN"), args.get("owner", "owner"))])
+    assert bump.run([pr(tip, **other)]).returncode == 0
     assert bump.created() == 2
 
 
