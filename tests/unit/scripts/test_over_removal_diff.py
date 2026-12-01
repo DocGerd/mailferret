@@ -1,6 +1,6 @@
 """scripts/over_removal_diff.py: the diff core, plus end-to-end runs on a throwaway git repo.
 
-The end-to-end cases render real mail, so they need the project's dependencies and skip without them.
+The end-to-end cases render real mail, so they run under pytest with the project's dependencies.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from .support import ENV, REPO, git
+from tests.tooling.support import ENV, REPO, git
 
 SCRIPT = REPO / "scripts" / "over_removal_diff.py"
 FIXTURES = REPO / "tests" / "fixtures"
@@ -26,8 +26,6 @@ spec = importlib.util.spec_from_file_location("over_removal_diff", SCRIPT)
 assert spec and spec.loader
 ord_diff = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ord_diff)
-
-needs_deps = unittest.skipIf(importlib.util.find_spec("lxml") is None, "project dependencies missing")
 
 
 def ok(text: str) -> list[str]:
@@ -63,9 +61,27 @@ class Core(unittest.TestCase):
 
     def test_same_failure_class_at_both_sides_is_one_finding_only_if_it_is_an_error(self) -> None:
         self.assertEqual(ord_diff.diff({"a": ["none"]}, {"a": ["none"]}), [])
-        self.assertEqual(ord_diff.diff({"a": ["error", "X"]}, {"a": ["error", "Y"]}), [
-            "a: base error X; HEAD error Y"
-        ])
+        self.assertEqual(
+            ord_diff.diff({"a": ["error", "X"]}, {"a": ["error", "Y"]}),
+            ["a: base error X; HEAD error Y"],
+        )
+
+    def test_one_sided_ok_payload_is_escaped_cut_and_single_line(self) -> None:
+        evil = "a\x07\u202e\u200b\nb: only at base\n" + "y" * 300
+        lines = ord_diff.diff({"a": ok(evil)}, {"a": ["none"]})
+        self.assertEqual(len(lines), 1)
+        line = lines[0]
+        for raw in ("\x07", "\u202e", "\u200b", "\n"):
+            self.assertNotIn(raw, line)
+        for esc in ("\\u0007", "\\u202e", "\\u200b", "\\u000a"):
+            self.assertIn(esc, line)
+        self.assertTrue(line.startswith("a: base ok "))
+        self.assertTrue(line.endswith('..."; HEAD none'))
+        self.assertLess(len(line), 300)
+        self.assertEqual(
+            ord_diff.diff({"a": ["error", "KeyError"]}, {"a": ok("x")}),
+            ['a: base error KeyError; HEAD ok "x"'],
+        )
 
     def test_input_missing_at_one_side_is_a_finding(self) -> None:
         self.assertEqual(ord_diff.diff({"a": ok("x")}, {}), ["a: only at base"])
@@ -86,11 +102,9 @@ class Corpus(unittest.TestCase):
         self.assertIn(".txt", names)
         self.assertEqual(set(names), {".html", ".txt"})
 
-    @needs_deps
     def test_head_against_head_is_silent(self) -> None:
         self.assertEqual(ord_diff.run_diff(REPO / "src", REPO / "src", FIXTURES), [])
 
-    @needs_deps
     def test_ordinary_snippets_keep_all_their_words(self) -> None:
         shown = ord_diff._emit_side(REPO / "src", FIXTURES)
         for path in sorted(SNIPPETS.iterdir()):
@@ -104,7 +118,6 @@ class Corpus(unittest.TestCase):
                 self.assertIn(word, words, f"{path.name}: {word}")
 
 
-@needs_deps
 class EndToEnd(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="mf-over-removal-")).resolve()
@@ -139,7 +152,9 @@ class EndToEnd(unittest.TestCase):
         source = cleaner.read_text(encoding="utf-8")
         needle = "spaced = text.translate(_CONTROLS)"
         self.assertIn(needle, source)
-        cleaner.write_text(source.replace(needle, needle + '.replace("Thursday", "")'), encoding="utf-8")
+        cleaner.write_text(
+            source.replace(needle, needle + '.replace("Thursday", "")'), encoding="utf-8"
+        )
         code, out, err = self.run_main("HEAD")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("snippet/plain_reply.txt:", out)
