@@ -11,7 +11,7 @@ $ mailferret register claude-code
 
 - `--scope user|project|local` (default `user`) is passed to `claude mcp add-json`, which owns its own file format.
 - `--print` shows the entry and the launch command and changes nothing.
-- It needs the `claude` CLI and a launcher: `uvx` once this version is on PyPI, otherwise a persistent install (pipx, `uv tool install`, venv).
+- It needs the `claude` CLI and a launcher: `uvx`, or a persistent install (pipx, `uv tool install`, venv).
 - With neither it fails with `no usable launcher`, writes nothing and prints no command; use `--print` for the snippet.
 - It backs up the file it changes before the change.
 - It refuses when the mailferret plugin is installed, because two servers would start. `--force` registers anyway.
@@ -24,8 +24,16 @@ The tools then appear as `mcp__mailferret__<tool>`.
 
 The plugin lives in `plugin/` and the repository is its own marketplace (`.claude-plugin/marketplace.json`).
 It adds the `mail-reader` agent and the `doctor` skill.
-The plugin pins a PyPI release, so it can launch only after the first release.
-The marketplace does not list it yet; this section gains the install commands then.
+The plugin pins a PyPI release; the pin follows the mailferret releases.
+
+In Claude Code:
+
+```console
+/plugin marketplace add DocGerd/mailferret
+/plugin install mailferret@mailferret
+```
+
+The CLI equivalents are `claude plugin marketplace add DocGerd/mailferret` and `claude plugin install mailferret@mailferret`.
 
 `mail-reader` is allowed only the mailferret read tools, so mail text is read in a context without shell or web tools.
 Use it for any task that reads mail.
@@ -34,6 +42,12 @@ The plugin's tools appear as `mcp__plugin_mailferret_mailferret__<tool>`.
 If tools are missing or doubled, run the `doctor` skill.
 
 ## Claude Desktop
+
+Plugin route: Customize, Plugins, Add, Add marketplace, `DocGerd/mailferret`, then install mailferret.
+The plugin's MCP server runs on your own computer, so it works in Desktop sessions that run locally and in Claude Code, not in sessions that run in the cloud.
+It needs `uv` and a one-time `mailferret setup` on that same machine. When Desktop runs on Windows, that means the Windows side, not WSL; if mailferret is set up in WSL, use `mailferret register claude-desktop` from WSL instead.
+
+Fallback for any Desktop setup:
 
 ```console
 $ mailferret register claude-desktop
@@ -70,7 +84,7 @@ Add a stdio server whose command is `mailferret` with the argument `serve`:
 
 ## claude.ai (zip upload)
 
-Unverified: [ARCHITECTURE](../ARCHITECTURE.md#10-phase-2-verification-items) item 9 lists it as open, and the plugin cannot launch before the first PyPI release.
+Unverified: [ARCHITECTURE](../ARCHITECTURE.md#10-phase-2-verification-items) item 9 lists it as open.
 The documented rule is that a zip upload accepts the plugin manifest in one top-level directory and refuses a top-level `bin/`; the plugin layout has no `bin/`.
 So: zip the `plugin/` directory so that `.claude-plugin/plugin.json` sits in one top-level directory of the archive, and upload that zip where your claude.ai plan accepts plugins.
 Cowork stays unsupported.
