@@ -10,10 +10,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from mailferret.credentials.errors import CredentialBackendError
-from mailferret.subproc import BoundedError, BoundedResult
+from mailferret.subproc import BoundedError, BoundedResult, JobObject
 from mailferret.subproc import run_bounded as _run_bounded
 
-__all__ = ["BoundedResult", "minimal_env", "run_bounded"]
+__all__ = ["BoundedResult", "job_memory_cap_unavailable", "minimal_env", "run_bounded"]
 
 _POSIX_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
 _WINDOWS_ENV = ("SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "TEMP", "TMP")
@@ -30,6 +30,20 @@ def minimal_env(
     if extra:
         env.update(extra)
     return env
+
+
+def job_memory_cap_unavailable(memory_bytes: int) -> bool:
+    """On Windows, whether no job object with this memory limit could be made; never elsewhere."""
+    if sys.platform != "win32":
+        return False
+    try:
+        job = JobObject.create(memory_bytes)
+    except OSError:
+        return True
+    if job is None:
+        return True
+    job.close()
+    return False
 
 
 def run_bounded(
