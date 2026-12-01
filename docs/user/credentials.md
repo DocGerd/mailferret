@@ -8,7 +8,7 @@ $ mailferret auth set <account>
 ```
 
 - It prompts twice without echo.
-- `--stdin` reads the password from stdin instead (for scripts); it is refused when `CLAUDECODE=1` or `CLAUDE_CODE_CHILD_SESSION` is set.
+- `--stdin` reads the password from stdin instead (for scripts); it is refused in agent sessions (Claude Code or other agents), detected by `CLAUDECODE=1` or `CLAUDE_CODE_CHILD_SESSION`.
 - Without a TTY and without `--stdin` it refuses.
 - Never paste a password into a chat with an assistant. If a tool reports `not_configured`, run the named command in a terminal.
 
