@@ -244,20 +244,31 @@ def _command_account(command: str) -> str:
     )
 
 
-CONTROL = ["\\r", "\\n", "\\u0000", "\\u001f", "\\u007f", "\\u0085"]
+CONTROL = [
+    "\\r",
+    "\\n",
+    "\\u0000",
+    "\\u001f",
+    "\\u007f",
+    "\\u0085",
+    "\\u200b",
+    "\\u202e",
+    "\\u2028",
+    "\\u2029",
+]
 
 
 @pytest.mark.parametrize("char", CONTROL)
 @pytest.mark.parametrize("key", ["login", "host", "ca_file"])
 def test_account_text_with_control_character_rejected(key: str, char: str) -> None:
-    with pytest.raises(ConfigError, match="control characters") as info:
+    with pytest.raises(ConfigError, match="control or invisible characters") as info:
         parse(_account(**{key: f'"a{char}b"'}))
     assert "a" + char not in str(info.value)
 
 
 @pytest.mark.parametrize("char", CONTROL)
 def test_preset_host_with_control_character_rejected(char: str) -> None:
-    with pytest.raises(ConfigError, match="control characters"):
+    with pytest.raises(ConfigError, match="control or invisible characters"):
         parse(f'[presets.mine]\nhost = "a{char}b"\n')
 
 
@@ -325,3 +336,18 @@ def test_an_unsupported_schema_version_names_the_supported_ones() -> None:
     with pytest.raises(ConfigError) as info:
         parse("schema_version = 2\n")
     assert "schema_version: unsupported schema_version; supported: 1" in str(info.value)
+
+
+def test_error_names_declared_fields_but_not_user_chosen_keys() -> None:
+    text = (
+        'distinctive_extra = 1\n[accounts.acct-marker]\nlogin = "user@example.com"\n'
+        'bogus-marker = 1\nhost = 3\n[presets.preset-marker]\nport = "x"\n'
+    )
+    with pytest.raises(ConfigError) as info:
+        parse(text)
+    message = str(info.value)
+    for marker in ("distinctive_extra", "acct-marker", "bogus-marker", "preset-marker"):
+        assert marker not in message
+    assert "accounts.<key>.host" in message
+    assert "presets.<key>.port" in message
+    assert "<key>" in message

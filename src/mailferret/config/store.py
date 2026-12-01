@@ -7,12 +7,12 @@ import re
 import stat
 import tempfile
 import tomllib
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, get_args
 
 import tomlkit
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from mailferret.config.paths import resolve_location
 from mailferret.config.schema import Config
@@ -28,9 +28,36 @@ class ConfigError(Exception):
 _VALUE_ERROR = "Value error, "
 
 
+def _model_types(annotation: object) -> Iterator[type[BaseModel]]:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        yield annotation
+    for arg in get_args(annotation):
+        yield from _model_types(arg)
+
+
+def _field_names(model: type[BaseModel], seen: set[type[BaseModel]]) -> set[str]:
+    if model in seen:
+        return set()
+    seen.add(model)
+    names = set(model.model_fields)
+    for info in model.model_fields.values():
+        for inner in _model_types(info.annotation):
+            names |= _field_names(inner, seen)
+    return names
+
+
+_DECLARED: Final = frozenset(_field_names(Config, set()))
+
+
+def _segment(part: str | int) -> str:
+    if isinstance(part, int):
+        return str(part)
+    return part if part in _DECLARED else "<key>"
+
+
 def _describe(error: ValidationError) -> str:
     lines = [
-        f"{'.'.join(str(part) for part in item['loc']) or '<root>'}: "
+        f"{'.'.join(_segment(part) for part in item['loc']) or '<root>'}: "
         f"{item['msg'].removeprefix(_VALUE_ERROR)}"
         for item in error.errors(include_input=False, include_url=False)
     ]
