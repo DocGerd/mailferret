@@ -151,6 +151,17 @@ class DeadlineExceeded(SessionError):
         super().__init__("timeout", "the tool deadline passed")
 
 
+class AccountBusy(SessionError):
+    """An earlier call for the account is still running past its `L-13` deadline."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "timeout",
+            "the account is busy: an earlier call is still running past its deadline; "
+            "retry shortly",
+        )
+
+
 class ConnectionDropped(SessionError):
     """A dropped connection: the only failure that is re-opened, once per call."""
 
