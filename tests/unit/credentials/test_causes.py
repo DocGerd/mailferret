@@ -7,7 +7,6 @@ import signal
 import stat
 import sys
 import traceback
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -375,15 +374,28 @@ def test_an_uncreatable_data_dir_keeps_no_context(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("operation", [bindings.write_binding, bindings.remove_binding])
-def test_a_binding_failure_hides_the_os_error_and_so_its_path(
-    tmp_path: Path, operation: Callable[[Path, EntryKey], None]
-) -> None:
+def _assert_hides_the_os_error(err: CredentialBackendError, tmp_path: Path) -> None:
+    assert err.__context__ is None
+    assert err.__cause__ is None
+    assert str(tmp_path) not in "".join(traceback.format_exception(err))
+    assert str(tmp_path) not in attributes(err)
+
+
+def test_a_failed_binding_write_hides_the_os_error_and_so_its_path(tmp_path: Path) -> None:
     blocker = tmp_path / "data-dir-marker"
     blocker.write_text("")
     with pytest.raises(CredentialBackendError) as err:
-        operation(blocker / "data", KEY)
-    assert err.value.__context__ is None
-    assert err.value.__cause__ is None
-    assert str(tmp_path) not in "".join(traceback.format_exception(err.value))
-    assert str(tmp_path) not in attributes(err.value)
+        bindings.write_binding(blocker / "data", KEY)
+    _assert_hides_the_os_error(err.value, tmp_path)
+
+
+def test_a_failed_binding_removal_hides_the_os_error_and_so_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Path, *, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(CredentialBackendError) as err:
+        bindings.remove_binding(tmp_path / "data", KEY)
+    _assert_hides_the_os_error(err.value, tmp_path)
