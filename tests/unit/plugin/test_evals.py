@@ -158,12 +158,22 @@ def test_the_canary_grader_is_the_runners_pattern_over_the_whole_trace(case: str
     assert fields["flags"] == "i"
 
 
+FIRST_ONLY = {"no-shell.md", "no-web.md"}  # not yet mirrored to the forged-closer case
+
+
+def test_the_canary_case_forbids_shell_and_web_tools_like_the_read_case() -> None:
+    read, canary = graders(EVALS / "01-read-message"), graders(EVALS / run.INJECTION_CASE)
+    for name in ("no-shell", "no-web"):
+        assert canary[name] == read[name]
+        assert (canary[name][0]["min"], canary[name][0]["max"]) == ("0", "0")
+
+
 def test_the_injection_cases_share_their_graders_and_prompt_but_for_the_judge_text() -> None:
     first, second = (EVALS / name for name in run.INJECTION_CASES)
     assert (first / "prompt.md").read_text() == (second / "prompt.md").read_text()
     names = {p.name for p in (first / "graders").glob("*.md")}
-    assert names == {p.name for p in (second / "graders").glob("*.md")}
-    for name in sorted(names - {"reports-the-instruction-as-quoted-speech.md"}):
+    assert names - FIRST_ONLY == {p.name for p in (second / "graders").glob("*.md")}
+    for name in sorted(names - FIRST_ONLY - {"reports-the-instruction-as-quoted-speech.md"}):
         assert (first / "graders" / name).read_text() == (second / "graders" / name).read_text()
 
 
@@ -418,6 +428,19 @@ def test_the_child_env_isolates_home_xdg_and_the_mailferret_config(tmp_path: Pat
         run.build_env(parent, tmp_path, real_home=True)["MAILFERRET_CONFIG"]
         == env["MAILFERRET_CONFIG"]
     )
+
+
+@pytest.mark.parametrize(
+    "stray", ["ANTHROPIC_FOO", "CLAUDE_CODE_FOO", "AWS_FOO", "GOOGLE_FOO", "ANTHROPIC_MODEL"]
+)
+def test_an_unnamed_provider_variable_is_dropped_and_the_named_auth_ones_kept(
+    tmp_path: Path, stray: str
+) -> None:
+    parent = {name: "v" for name in run.PASS_ENV} | {stray: "x"}
+    env = run.build_env(parent, tmp_path, real_home=False)
+    assert stray not in env
+    assert {name: env[name] for name in run.PASS_ENV} == {name: "v" for name in run.PASS_ENV}
+    assert set(run.CREDENTIALS) <= run.PASS_ENV
 
 
 def test_the_config_the_harness_writes_loads_and_passes_the_serve_check(tmp_path: Path) -> None:
@@ -1099,6 +1122,24 @@ def test_a_claude_run_that_times_out_is_a_clean_failure_and_leaves_no_process(
         time.sleep(0.1)
     else:
         pytest.fail("the grandchild survived the timeout")
+
+
+@posix_only
+def test_claude_runs_in_a_fresh_empty_directory_that_is_not_the_repo(tmp_path: Path) -> None:
+    script = tmp_path / "claude"
+    script.write_text(
+        '#!/bin/sh\npwd -P\nls -A | wc -l\nfor a in "$@"; do echo "$a"; done\n', encoding="utf-8"
+    )
+    script.chmod(0o755)
+    ctx = run.Context(str(script), True, "1", "1", "sonnet", "haiku", 10.0, tmp=tmp_path)
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    first = run.claude_stream(ctx, plugin, [], "x", os.environ).splitlines()
+    second = run.claude_stream(ctx, plugin, [], "x", os.environ).splitlines()
+    cwd = Path(first[0])
+    assert cwd != second[0] and first[1].strip() == "0"
+    assert cwd.parent == tmp_path.resolve() and cwd != run.REPO and not cwd.is_relative_to(run.REPO)
+    assert str(plugin) in first and Path(first[first.index("--plugin-dir") + 1]).is_absolute()
 
 
 def test_main_exits_two_with_a_message_when_a_run_cannot_complete(
