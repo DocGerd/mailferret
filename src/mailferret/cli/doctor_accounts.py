@@ -31,10 +31,24 @@ from mailferret.imap import ConnectError, ConnectHandle, ReadOnlySession, TlsMod
 from mailferret.limits import Limits
 from mailferret.providers import BackendFactory, ProviderError, resolve_account
 
+_BUS_EXAMPLE: Final = "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus"
+_BUS_NEEDS: Final = "(needs a running session bus and a Secret Service provider)"
+_KEYRING_PREFIX: Final = "the system keyring is not usable"
+
 _BUS_HINTS: Final = {
-    "unset": "DBUS_SESSION_BUS_ADDRESS is unset and there is no fallback: export it",
-    "refused": "DBUS_SESSION_BUS_ADDRESS has no `unix:` entry with exactly one of path/abstract",
-    "missing_path": "the socket path in DBUS_SESSION_BUS_ADDRESS does not exist",
+    "unset": "DBUS_SESSION_BUS_ADDRESS is unset; export it",
+    "refused": "DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry; set it to one",
+    "missing_path": (
+        "the socket named in DBUS_SESSION_BUS_ADDRESS does not exist; "
+        "start the session bus or correct the address"
+    ),
+}
+
+_NO_BACKEND_REASONS: Final = frozenset({"fail", "null", "plaintext", "chainer_empty"})
+
+_STATUS_HINTS: Final = {
+    "locked": "the keyring is locked; unlock it",
+    "timeout": "the keyring probe timed out",
 }
 
 _CONNECT_HINTS: Final = {
@@ -50,6 +64,10 @@ _CONNECT_HINTS: Final = {
 }
 
 
+def _with_cause(text: str, exc: CredentialError) -> str:
+    return f"{text}: {exc.cause_text}" if exc.cause_text else text
+
+
 def _lookup_failure(exc: CredentialError, account_id: str) -> str:
     if isinstance(exc, CredentialNotFound):
         return f"no secret stored; run `mailferret auth set {account_id}`"
@@ -58,10 +76,10 @@ def _lookup_failure(exc: CredentialError, account_id: str) -> str:
     if isinstance(exc, CredentialTimeout):
         return "the lookup timed out (it is bounded and was killed)"
     if isinstance(exc, CredentialBackendUnavailable):
-        return "the backend is unavailable"
+        return _with_cause("the backend is unavailable", exc)
     if isinstance(exc, CredentialLimitExceeded):
         return "the backend printed more than the secret limit allows"
-    return "the lookup failed"
+    return _with_cause("the lookup failed", exc)
 
 
 def _check_command(report: Report, name: str, account: Account) -> None:
@@ -90,27 +108,39 @@ def _check_command(report: Report, name: str, account: Account) -> None:
         report.info(f"{name}: no `pass` recipe: a locked store cannot be told from other errors")
 
 
+def _keyring_failure(description: BackendDescription) -> str:
+    if description.bus in _BUS_HINTS:
+        return f"{_BUS_HINTS[description.bus]}, for example `{_BUS_EXAMPLE}` {_BUS_NEEDS}"
+    if description.reason in _NO_BACKEND_REASONS:
+        return (
+            "no secure keyring backend is installed or running; install and start a Secret "
+            "Service provider such as GNOME Keyring or KeePassXC"
+        )
+    hint = _STATUS_HINTS.get(description.status)
+    return hint or f"the probe reported {description.status}"
+
+
 def _describe(report: Report, name: str, backend: CredentialBackend) -> BackendDescription | None:
     try:
         description = backend.describe()
-    except CredentialError:
-        report.fail(f"{name}: the credential backend could not be inspected")
+    except CredentialError as exc:
+        report.fail(_with_cause(f"{name}: the credential backend could not be inspected", exc))
         return None
+    if description.kind == "keyring" and description.status != "ok":
+        line = f"{name}: {_KEYRING_PREFIX}: {_keyring_failure(description)}"
+        if description.wsl:
+            line += (
+                "; a desktop keyring is rarely available on WSL, so use a `pass` command "
+                "backend (`mailferret setup`, see the README)"
+            )
+        report.fail(line)
+        return description
     chosen = description.backend or "not reported"
     secure = "secure" if description.secure else "not confirmed secure"
     line = (
         f"{name}: credential backend {description.kind} ({chosen}), {secure}, {description.status}"
     )
-    if description.kind == "keyring" and description.status != "ok":
-        report.fail(line)
-        if description.bus in _BUS_HINTS:
-            report.info(f"{name}: {_BUS_HINTS[description.bus]}")
-        if description.wsl:
-            report.info(
-                f"{name}: a desktop keyring is rarely available on WSL; use a `pass` command "
-                "backend (`mailferret setup`, see the README)"
-            )
-    elif description.kind == "keyring" and not description.secure:
+    if description.kind == "keyring" and not description.secure:
         report.warn(line)
     else:
         report.ok(line)
