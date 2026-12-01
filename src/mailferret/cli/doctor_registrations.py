@@ -15,7 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Final
 
-from mailferret.cli.doctor_report import Report, permission_problems, posix, writable_by_others
+from mailferret.cli.doctor_report import (
+    Report,
+    permission_problems,
+    posix,
+    shown,
+    writable_by_others,
+)
 from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
 from mailferret.registration.discovery import claude_code_scope_file, desktop_candidates
 from mailferret.registration.plugin import PluginInstall, detect_plugins
@@ -91,11 +97,11 @@ def _claude_code(s: Services, report: Report) -> list[Found]:
     user_file = claude_code_scope_file("user", s.home, s.cwd)
     data, problem = _read_json(user_file)
     if problem:
-        report.warn(f"{user_file} {problem}; its registrations were not checked")
+        report.warn(f"{shown(user_file)} {problem}; its registrations were not checked")
     if data is not None:
         top = _entry_of(data)
         if top is not None:
-            found.append(Found(f"Claude Code user scope ({user_file})", "user", top))
+            found.append(Found(f"Claude Code user scope ({shown(user_file)})", "user", top))
         projects = data.get("projects")
         for project, holder in (projects if isinstance(projects, dict) else {}).items():
             entry = _entry_of(holder)
@@ -105,10 +111,10 @@ def _claude_code(s: Services, report: Report) -> list[Found]:
     project_file = claude_code_scope_file("project", s.home, s.cwd)
     data, problem = _read_json(project_file)
     if problem:
-        report.warn(f"{project_file} {problem}; its registrations were not checked")
+        report.warn(f"{shown(project_file)} {problem}; its registrations were not checked")
     entry = _entry_of(data)
     if entry is not None:
-        found.append(Found(f"Claude Code project scope ({project_file})", "project", entry))
+        found.append(Found(f"Claude Code project scope ({shown(project_file)})", "project", entry))
     return found
 
 
@@ -117,8 +123,9 @@ def _desktop(s: Services, report: Report, extra: tuple[Path, ...]) -> list[Found
     for candidate in desktop_candidates(s.platform, s.env, s.home, wsl_mount=s.wsl_mount):
         if candidate.kind == "msix":
             report.warn(
-                f"Claude Desktop MSIX install at {candidate.path}: its config path is not "
-                "assumed; pass --desktop-config <path> to check it"
+                f"Claude Desktop MSIX install at {shown(candidate.path)}: its config path is not "
+                "assumed, so a mailferret entry there was not checked; pass --desktop-config "
+                "<path> to check it (not needed if you installed the plugin)"
             )
         else:
             paths[os.path.realpath(candidate.path)] = candidate.path
@@ -128,11 +135,11 @@ def _desktop(s: Services, report: Report, extra: tuple[Path, ...]) -> list[Found
     for path in paths.values():
         data, problem = _read_json(path)
         if problem:
-            report.warn(f"Claude Desktop config {path} {problem}; not checked")
+            report.warn(f"Claude Desktop config {shown(path)} {problem}; not checked")
             continue
         entry = _entry_of(data)
         if entry is not None:
-            found.append(Found(f"Claude Desktop ({path})", None, entry))
+            found.append(Found(f"Claude Desktop ({shown(path)})", None, entry))
     return found
 
 
@@ -151,16 +158,16 @@ def _file_problem(s: Services, path: str, *, run: bool) -> str | None:
 
 def _check_launcher(s: Services, report: Report, label: str, command: str) -> None:
     if _is_windows_path(command) and s.platform != "win32":
-        report.info(f"{label}: launcher {command} is a Windows path; not checked from here")
+        report.info(f"{label}: launcher {shown(command)} is a Windows path; not checked from here")
     elif not (PurePosixPath(command).is_absolute() or _is_windows_path(command)):
         report.warn(
-            f"{label}: launcher {command} is not an absolute path; it is resolved on the "
+            f"{label}: launcher {shown(command)} is not an absolute path; it is resolved on the "
             "client's PATH, which doctor cannot see (A§9.2)"
         )
     elif (problem := _file_problem(s, command, run=True)) is not None:
-        report.fail(f"{label}: launcher {command} {problem}")
+        report.fail(f"{label}: launcher {shown(command)} {problem}")
     else:
-        report.ok(f"{label}: launcher {command}")
+        report.ok(f"{label}: launcher {shown(command)}")
 
 
 def _check_constraints(s: Services, report: Report, label: str, args: list[str]) -> None:
@@ -169,35 +176,35 @@ def _check_constraints(s: Services, report: Report, label: str, args: list[str])
             continue
         path = args[index + 1]
         if "${" in path:
-            report.info(f"{label}: constraints path {path} is expanded by the client")
+            report.info(f"{label}: constraints path {shown(path)} is expanded by the client")
         elif not os.path.isabs(path):
-            report.warn(f"{label}: constraints path {path} is not absolute")
+            report.warn(f"{label}: constraints path {shown(path)} is not absolute")
         elif (problem := _file_problem(s, path, run=False)) is not None:
-            report.fail(f"{label}: constraints file {path} {problem}")
+            report.fail(f"{label}: constraints file {shown(path)} {problem}")
         else:
-            report.ok(f"{label}: constraints file {path}")
+            report.ok(f"{label}: constraints file {shown(path)}")
 
 
 def _check_script(s: Services, report: Report, label: str, script: str, user: str | None) -> None:
     path = Path(script)
     if not path.is_absolute():
-        report.fail(f"{label}: launcher script {script} is not an absolute path")
+        report.fail(f"{label}: launcher script {shown(script)} is not an absolute path")
         return
     if any(c.isspace() for c in script):
         report.warn(f"{label}: the script path has whitespace; wsl.exe quoting is undocumented")
     try:
         info = path.lstat()
     except OSError:
-        report.fail(f"{label}: launcher script {script} does not exist")
+        report.fail(f"{label}: launcher script {shown(script)} does not exist")
         return
     if not stat.S_ISREG(info.st_mode):
-        report.fail(f"{label}: launcher script {script} is not a regular file")
+        report.fail(f"{label}: launcher script {shown(script)} is not a regular file")
         return
-    report.ok(f"{label}: launcher script {script}")
+    report.ok(f"{label}: launcher script {shown(script)}")
     if posix():
         _check_script_security(report, label, path, info, user)
     if s.platform != "win32" and not os.access(path, os.X_OK):
-        report.fail(f"{label}: launcher script {script} is not executable")
+        report.fail(f"{label}: launcher script {shown(script)} is not executable")
     _check_script_body(s, report, label, path)
 
 
@@ -208,9 +215,11 @@ def _check_script_security(
     if user is None:
         report.warn(f"{label}: the entry names no -u user; the script owner was not checked")
     elif uid is None:
-        report.warn(f"{label}: user {user} is unknown here; the script owner was not checked")
+        report.warn(
+            f"{label}: user {shown(user)} is unknown here; the script owner was not checked"
+        )
     elif info.st_uid != uid:
-        report.warn(f"{label}: launcher script is owned by another user than {user} (T-11)")
+        report.warn(f"{label}: launcher script is owned by another user than {shown(user)} (T-11)")
     if writable_by_others(info):
         report.warn(f"{label}: launcher script is writable by group or others (T-11)")
     for problem in permission_problems(path.parent):
@@ -254,7 +263,7 @@ def _check_entry(s: Services, report: Report, found: Found) -> None:
     env = found.entry.get("env")
     if isinstance(env, dict) and env:
         names = ", ".join(sorted(str(n) for n in env))
-        report.warn(f"{label}: sets env ({names}); mailferret needs none (values not shown)")
+        report.warn(f"{label}: sets env ({shown(names)}); mailferret needs none (values not shown)")
     if PureWindowsPath(command).name.lower() == "wsl.exe":
         report.info(f"{label}: runs through wsl.exe")
         script = _value_after(args, "--exec")
@@ -263,7 +272,7 @@ def _check_entry(s: Services, report: Report, found: Found) -> None:
         elif s.platform == "linux":
             _check_script(s, report, label, script, _value_after(args, "-u"))
         else:
-            report.info(f"{label}: the Linux-side script {script} is not checked from here")
+            report.info(f"{label}: the Linux-side script {shown(script)} is not checked from here")
         return
     _check_launcher(s, report, label, command)
     _check_constraints(s, report, label, args)
@@ -310,4 +319,7 @@ def check_registrations(s: Services, report: Report, desktop_config: tuple[Path,
         _check_entry(s, report, item)
     _check_duplicates(report, installs, [f for f in found if f.scope in _CLAUDE_CODE_SCOPES], s.cwd)
     if not installs and not found:
-        report.info("no mailferret registration was found in any client config")
+        report.info(
+            "no mailferret registration was found in any client config; a plugin install is "
+            "not visible to doctor, and that is fine"
+        )

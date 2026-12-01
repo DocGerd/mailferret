@@ -9,7 +9,14 @@ from pathlib import Path
 import click
 
 from mailferret.auth import AuthMarkers
-from mailferret.cli.context import Resolved, config_option, deps_of, load_config, resolve
+from mailferret.cli.context import (
+    Resolved,
+    config_option,
+    deps_of,
+    load_config,
+    make_backend,
+    resolve,
+)
 from mailferret.credentials import (
     CredentialBackend,
     CredentialError,
@@ -204,7 +211,9 @@ def bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) ->
         raise click.ClickException(str(exc)) from None
 
 
-def clear_markers(markers: AuthMarkers, info: Resolved) -> None:
+def clear_markers(markers: AuthMarkers, info: Resolved, *, stored: bool = False) -> None:
+    """``stored``: the secret was just saved, so only the marker clear is pending."""
+    saved = "the secret was stored; " if stored else ""
     try:
         markers.clear(info.key)
         remaining = markers.blocked(info.key)
@@ -212,8 +221,8 @@ def clear_markers(markers: AuthMarkers, info: Resolved) -> None:
         remaining = "rejected"
     if remaining == "indeterminate":
         raise click.ClickException(
-            f"a login attempt for {info.account_id} is in progress or paused; wait for it to "
-            f"end, then run `mailferret auth retry {info.account_id}`"
+            f"{saved}a login attempt for {info.account_id} is in progress or paused; wait for it "
+            f"to end, then run `mailferret auth retry {info.account_id}`"
         )
     if remaining is not None:
         raise click.ClickException(
@@ -244,7 +253,7 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
     deps = deps_of(ctx)
     limits = config.limits.resolve()
     data_dir = deps.directory()
-    backend = deps.backend_factory(account, info.account, data_dir, limits)
+    backend = make_backend(deps.backend_factory, account, info, data_dir, limits)
     command = info.account.credential_backend == "command"
     get_only = command and (
         info.account.credential_command is None or info.account.credential_command.set is None
@@ -266,7 +275,7 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
             )
         secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
         store_secret(backend, data_dir, info, secret, command)
-    clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
+    clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info, stored=True)
     click.echo(f"{'Bound' if get_only else 'Stored'} the credential for {account}.")
 
 

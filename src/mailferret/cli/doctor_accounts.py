@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final
 
 from mailferret.auth import AuthMarkers
-from mailferret.cli.doctor_report import Report
+from mailferret.cli.doctor_report import Report, shown
 from mailferret.config import Account, Config
 from mailferret.credentials import (
     BackendDescription,
@@ -28,6 +28,7 @@ from mailferret.credentials import (
 )
 from mailferret.credentials.errors import Cause
 from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_recipe
+from mailferret.credentials.registry import BackendSelectionError
 from mailferret.imap import ConnectError, ConnectHandle, ReadOnlySession, TlsMode, connect
 from mailferret.limits import Limits
 from mailferret.providers import BackendFactory, ProviderError, resolve_account
@@ -97,7 +98,7 @@ def _check_command(report: Report, name: str, account: Account) -> None:
     for kind, argv in (("get", command.get), ("set", command.set)):
         if argv is None:
             continue
-        report.info(f"{name}: credential command {kind}: {shlex.join(argv)}")
+        report.info(f"{name}: credential command {kind}: {shown(shlex.join(argv))}")
         exe = Path(argv[0])
         if not exe.is_absolute():
             report.fail(f"{name}: the {kind} command's executable is not an absolute path")
@@ -109,7 +110,9 @@ def _check_command(report: Report, name: str, account: Account) -> None:
             "(--pinentry-mode=error, --quiet, --no-tty); the backend refuses it"
         )
     if command.env:
-        report.info(f"{name}: credential command env names: {', '.join(sorted(command.env))}")
+        report.info(
+            f"{name}: credential command env names: {shown(', '.join(sorted(command.env)))}"
+        )
     if is_pass_recipe(command.get):
         report.ok(f"{name}: the `pass` recipe applies (locked store detected, no pinentry)")
     else:
@@ -227,16 +230,22 @@ def check_account(
         return
     account, host, port, tls = found.account, found.host, found.port, found.tls
     ca_file = Path(account.ca_file).expanduser() if account.ca_file else None
-    report.info(f"{name}: {host}:{port}, tls {tls}" + (f", ca_file {ca_file}" if ca_file else ""))
+    report.info(
+        f"{name}: {host}:{port}, tls {tls}" + (f", ca_file {shown(ca_file)}" if ca_file else "")
+    )
     if ca_file is not None and not os.access(ca_file, os.R_OK):
-        report.fail(f"{name}: ca_file {ca_file} is not readable")
+        report.fail(f"{name}: ca_file {shown(ca_file)} is not readable")
     try:
         key = EntryKey(account_id, account.login, host)
     except CredentialError:
         report.fail(f"{name}: the host or login is not usable as a credential key")
         return
     _check_command(report, name, account)
-    backend = factory(account_id, account, data_dir, limits)
+    try:
+        backend = factory(account_id, account, data_dir, limits)
+    except BackendSelectionError as exc:
+        report.fail(f"{name}: credential backend: {shown(exc)}")
+        return
     description = _describe(report, name, backend)
     if description is not None and description.status != "unavailable":
         _lookup(report, name, backend, key, account_id)

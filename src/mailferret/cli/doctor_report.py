@@ -12,6 +12,16 @@ from typing import Literal
 
 from mailferret.registration.runtime import plain
 
+VALUE_CAP = 120
+LINE_CAP = 600
+
+
+def shown(value: object, cap: int = VALUE_CAP) -> str:
+    """A value from a config or registration file made printable and cut to ``cap`` characters."""
+    text = plain(str(value))
+    return text if len(text) <= cap else text[: cap - 1] + "…"
+
+
 Level = Literal["ok", "info", "warn", "fail"]
 
 _LABELS: dict[Level, str] = {"ok": "ok  ", "info": "info", "warn": "WARN", "fail": "FAIL"}
@@ -41,7 +51,7 @@ class Report:
         return any(level == "fail" for level, _ in self.entries)
 
     def lines(self) -> list[str]:
-        return [f"[{_LABELS[level]}] {plain(text)}" for level, text in self.entries]
+        return [f"[{_LABELS[level]}] {shown(text, LINE_CAP)}" for level, text in self.entries]
 
 
 def writable_by_others(info: os.stat_result) -> bool:

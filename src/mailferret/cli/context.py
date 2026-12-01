@@ -17,7 +17,9 @@ from mailferret.config import (
     load,
     resolve_location,
 )
-from mailferret.credentials import CredentialError, EntryKey
+from mailferret.credentials import CredentialBackend, CredentialError, EntryKey
+from mailferret.credentials.registry import BackendSelectionError
+from mailferret.limits import Limits
 from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 from mailferret.registration.runtime import plain
 
@@ -88,3 +90,16 @@ def resolve(config: Config, account_id: str) -> Resolved:
     except (ProviderError, CredentialError) as exc:
         raise click.ClickException(f"account {account_id} is unusable: {exc}") from None
     return Resolved(account_id, found.account, key, found.host)
+
+
+def backend_error(account_id: str, exc: BackendSelectionError) -> click.ClickException:
+    return click.ClickException(f"account {account_id}: credential backend: {exc}")
+
+
+def make_backend(
+    factory: BackendFactory, account_id: str, resolved: Resolved, data_dir: Path, limits: Limits
+) -> CredentialBackend:
+    try:
+        return factory(account_id, resolved.account, data_dir, limits)
+    except BackendSelectionError as exc:
+        raise backend_error(account_id, exc) from None
