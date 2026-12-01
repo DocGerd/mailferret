@@ -425,3 +425,25 @@ def test_rules_of_several_style_elements_apply_in_document_order() -> None:
     assert CANARY not in shown.text  # display:none always wins, whatever follows
     colours = "<style>.a{color:#fff}</style><style>.a{color:#000}</style>"
     assert CANARY in html_to_text(f'{colours}<p class="a">{CANARY}</p>').text
+
+
+# --- nested selects -------------------------------------------------------------------------
+
+
+def _nested_selects(depth: int, tail_bytes: int) -> str:
+    chain = "<select><option>" * depth
+    return chain + "<b>x</b>" * (tail_bytes // 8)
+
+
+def test_a_chain_of_nested_selects_is_not_scanned_once_per_level() -> None:
+    source = _nested_selects(119, 1024 * 1024)
+    with cpu_budget(2):
+        result = html_to_text(source)
+    assert NOTE_HIDDEN in result.notes
+
+
+def test_a_select_inside_a_select_is_dropped_and_noted() -> None:
+    source = f"<select><option>shown<select><option>{CANARY}</option></select></option></select>"
+    result = html_to_text(source)
+    assert CANARY not in result.text and NOTE_HIDDEN in result.notes
+    assert html_to_text("<select><option>a</option><option>b</option></select>").text == "a"

@@ -536,6 +536,12 @@ def _collapse_switch(el: Any, flags: _Flags) -> None:
 def _collapse_select(el: Any, flags: _Flags) -> None:
     """A closed dropdown shows one option: the last ``selected`` one, else the first, or its
     ``label`` where it has one. Everything else in the select, text included, is dropped."""
+    nested = [inner for inner in el.iter("select") if inner is not el]
+    for inner in nested:  # no parser nests one, and each would be scanned again below
+        flags.hidden = True
+        parent = inner.getparent()
+        if parent is not None:
+            parent.remove(inner)
     options = list(el.iter("option"))
     selected = [o for o in options if "selected" in o.attrib]
     keep: Any = selected[-1] if selected else (options[0] if options else None)
