@@ -55,3 +55,18 @@ def test_the_listing_carries_the_cleaned_name_and_the_rest_unchanged() -> None:
     meta = attachment_meta(part, Limits(), notes)
     assert (meta.section, meta.content_type, meta.size) == ("2", "application/pdf", 10)
     assert (meta.filename, meta.disposition, meta.content_id) == ("a.pdf", "attachment", "<c>")
+
+
+def test_a_name_or_content_id_cleaned_upstream_is_noted() -> None:
+    part = PartInfo("2", "application/pdf", "base64", 10, 1, filename="a.pdf", stripped=True)
+    notes = Notes()
+    meta = attachment_meta(part, Limits(), notes)
+    assert meta.filename == "a.pdf"
+    assert notes.items == [Note("format_stripped", part="2")]
+
+
+def test_an_untouched_part_gets_no_stripped_note() -> None:
+    part = PartInfo("2", "application/pdf", "base64", 10, 1, filename="a.pdf")
+    notes = Notes()
+    attachment_meta(part, Limits(), notes)
+    assert notes.items == []
