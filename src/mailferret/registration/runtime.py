@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import configparser
 import contextlib
 import getpass
 import http.client
@@ -69,19 +68,52 @@ def login_name() -> str:
         raise RegistrationError("the current user has no passwd entry") from None
 
 
-def automount_root(conf: Path | None = None) -> Path:
-    """`automount.root` of wsl.conf when it is an absolute path, else `/mnt`."""
-    parser = configparser.ConfigParser(strict=False, interpolation=None)
+def _conf_roots(text: str) -> list[Path]:
+    """Every absolute `root` value of an `[automount]` section; malformed lines are skipped."""
+    roots: list[Path] = []
+    section = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line[1:].split("]", 1)[0].strip().lower()
+            continue
+        key, sep, raw = line.partition("=")
+        if not sep or section != "automount" or key.strip().lower() != "root":
+            continue
+        raw = raw.strip()
+        candidates = []
+        if raw[:1] in ('"', "'") and raw[0] in raw[1:]:
+            candidates.append(raw[1:].split(raw[0], 1)[0])
+        candidates.append(re.split(r"[\s#]", raw, maxsplit=1)[0].strip("\"'"))
+        for value in candidates:
+            if value and value.isprintable() and PurePosixPath(value).is_absolute():
+                roots.append(Path(value))
+    return roots
+
+
+def automount_roots(conf: Path | None = None) -> tuple[Path, ...]:
+    """Every `automount.root` the wsl.conf names (duplicates included), without `/mnt`."""
     try:
         with (conf or _WSL_CONF).open("r", encoding="utf-8") as fh:
-            parser.read_string(fh.read(_WSL_CONF_BYTES))
-        raw = parser.get("automount", "root", fallback="")
-    except (OSError, UnicodeDecodeError, configparser.Error):
-        return _DEFAULT_MOUNT
-    value = raw.strip().strip("\"'").strip()
-    if not value or not value.isprintable() or not PurePosixPath(value).is_absolute():
-        return _DEFAULT_MOUNT
-    return Path(value)
+            text = fh.read(_WSL_CONF_BYTES)
+    except (OSError, UnicodeDecodeError):
+        return ()
+    return tuple(dict.fromkeys(_conf_roots(text)))
+
+
+def automount_root(conf: Path | None = None) -> Path:
+    """The first `automount.root` of wsl.conf (WSL keeps the first), else `/mnt`."""
+    return next(iter(automount_roots(conf)), _DEFAULT_MOUNT)
+
+
+def excluded_mount_roots(conf: Path | None = None) -> tuple[Path, ...]:
+    """The roots whose binaries are never run: every configured root and always `/mnt`."""
+    return tuple(dict.fromkeys((*automount_roots(conf), _DEFAULT_MOUNT)))
+
+
+def _mount_roots(s: Services) -> list[str]:
+    roots = (*s.excluded_mounts, s.wsl_mount, _DEFAULT_MOUNT)
+    return [os.path.realpath(r) for r in roots]
 
 
 def _inside(path: str, root: str) -> bool:
@@ -91,13 +123,13 @@ def _inside(path: str, root: str) -> bool:
 def search_path(s: Services) -> str:
     """PATH without empty or relative entries, the cwd itself and WSL mount entries."""
     cwd = os.path.realpath(s.cwd)
-    mount = os.path.realpath(s.wsl_mount)
+    mounts = _mount_roots(s)
     keep = []
     for entry in (s.env.get("PATH") or "").split(os.pathsep):
         if not entry or not os.path.isabs(entry):
             continue
         real = os.path.realpath(entry)
-        if real == cwd or (s.platform == "linux" and _inside(real, mount)):
+        if real == cwd or (s.platform == "linux" and any(_inside(real, m) for m in mounts)):
             continue
         keep.append(entry)
     return os.pathsep.join(keep)
@@ -114,7 +146,7 @@ def _exclusion(s: Services, found: str, *, exe_only: bool) -> str | None:
         return f"found at a relative path ({plain(found)})"
     if os.path.realpath(os.path.dirname(found)) == os.path.realpath(s.cwd):
         return "found in the current directory"
-    if s.platform == "linux" and _inside(os.path.realpath(found), os.path.realpath(s.wsl_mount)):
+    if s.platform == "linux" and any(_inside(os.path.realpath(found), m) for m in _mount_roots(s)):
         return "a Windows binary under the WSL mount"
     if exe_only and s.platform == "win32" and not found.lower().endswith(".exe"):
         return f"{plain(Path(found).name)} is not an .exe"
@@ -242,3 +274,4 @@ class Services:
     persistent: Callable[[], Path | None] = persistent_mailferret
     user: Callable[[], str] = login_name
     wsl_mount: Path = field(default_factory=automount_root)
+    excluded_mounts: tuple[Path, ...] = field(default_factory=excluded_mount_roots)

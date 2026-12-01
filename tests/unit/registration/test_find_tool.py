@@ -137,3 +137,25 @@ def test_excluded_is_told_apart_from_missing(tmp_path: Path) -> None:
     assert lookup_tool(_s(tmp_path, str(tmp_path / "bin")), "uvx") == Lookup(None, None)
     in_cwd = lookup_tool(_fixed(tmp_path, str(tmp_path / "project" / "uvx")), "uvx")
     assert in_cwd.excluded == "found in the current directory"
+
+
+@posix_only
+def test_the_default_mount_stays_excluded_when_the_mount_root_differs(tmp_path: Path) -> None:
+    s = _fixed(tmp_path, "/mnt/c/Windows/claude.exe")
+    assert find_tool(s, "claude") is None
+    assert search_path(_s(tmp_path, "/mnt/c/Windows")) == ""
+
+
+@posix_only
+def test_every_configured_mount_root_is_excluded_besides_the_drive_root(tmp_path: Path) -> None:
+    extra = tmp_path / "other"
+    _exe(extra / "c" / "uvx")
+    s = services(
+        tmp_path,
+        which=tools_of(uvx=extra / "c" / "uvx"),
+        env={"PATH": str(extra / "c")},
+        excluded_mounts=(extra,),
+    )
+    assert search_path(s) == ""
+    assert find_tool(s, "uvx") is None
+    assert find_tool(services(tmp_path, which=tools_of(uvx=extra / "c" / "uvx")), "uvx") is not None
