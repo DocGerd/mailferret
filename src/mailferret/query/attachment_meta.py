@@ -56,6 +56,8 @@ def safe_filename(name: str, limits: Limits, notes: Notes, section: str) -> str 
 
 def attachment_meta(part: PartInfo, limits: Limits, notes: Notes) -> AttachmentMeta:
     name = safe_filename(part.filename, limits, notes, part.section) if part.filename else None
+    if part.stripped:
+        notes.add(Note("format_stripped", part=part.section))
     return AttachmentMeta(
         part.section,
         part.content_type,

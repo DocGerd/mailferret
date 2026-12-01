@@ -1,13 +1,11 @@
 """Read-only queries over a guarded session: folders, search and messages (A§2.6, A§3)."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from mailferret.query.aliases import AliasListing, list_aliases
 from mailferret.query.attachment_meta import AttachmentMeta
-from mailferret.query.attachments import (
-    AttachmentList,
-    AttachmentText,
-    get_attachment_text,
-    list_attachments,
-)
 from mailferret.query.criteria import BuiltCriteria, SearchFilters, build_criteria
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
@@ -25,6 +23,26 @@ from mailferret.query.scan import Order, SortKey
 from mailferret.query.search import Hit, SearchPage, SearchRequest, search
 from mailferret.query.thread import ThreadMessage, ThreadResult, get_thread
 from mailferret.query.windows import window_span
+
+if TYPE_CHECKING:
+    from mailferret.query.attachments import (
+        AttachmentList,
+        AttachmentText,
+        get_attachment_text,
+        list_attachments,
+    )
+
+
+# Resolved on first use so importing a query module does not load the PDF host.
+def __getattr__(name: str) -> Any:
+    if name in {"AttachmentList", "AttachmentText", "get_attachment_text", "list_attachments"}:
+        from mailferret.query import attachments
+
+        value = getattr(attachments, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "AliasListing",
