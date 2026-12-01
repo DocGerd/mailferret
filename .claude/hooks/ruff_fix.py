@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 # uvx with a pinned ruff never syncs or builds the project; keep in step with the locked dev ruff.
-RUFF = ["uvx", "--quiet", "ruff@0.17.5"]
+RUFF = ["uvx", "--quiet", "ruff@0.17.6"]
 
 
 def project_root(path: Path, project: Path) -> Path | None:
