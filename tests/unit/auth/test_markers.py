@@ -359,6 +359,18 @@ def test_clear_removes_an_attempt_stamped_in_the_future(tmp_path: Path) -> None:
     assert markers.blocked(key_for()) is None
 
 
+def test_clear_keeps_an_attempt_stamped_slightly_ahead_of_the_clock(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    data.mkdir()
+    path = attempt_path(data, key_for(), 1)
+    path.write_bytes(_stamp(at=clock.now + 5))
+    markers = AuthMarkers(data, clock)
+    markers.clear(key_for())
+    assert path.exists()
+    assert markers.blocked(key_for()) == "indeterminate"
+
+
 def test_an_unwritten_rejection_wins_over_an_expired_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
