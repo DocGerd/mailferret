@@ -52,21 +52,18 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 
 ## Orchestration
 - The main session plans, delegates and reviews summaries. Subagents write code, run searches and read large files.
-- Use the project agents (`.claude/agents/mf-*`) at their set model/effort, with no model/effort override: `mf-mime-specialist` for C1–C4, `mf-reviewer` + `mf-security-reviewer` as the gate.
+- Use the project agents (`.claude/agents/mf-*`) at their set model/effort, with no model/effort override: `mf-mime-specialist` for C1–C4, `mf-reviewer` + `mf-security-reviewer` as the gate, `mf-shepherd` per PR.
 - Briefs give scope, a path allowlist, a definition of done, and ask for a concise summary.
 - Agents report in at most 5 lines (verdict, SHA/URL, blockers); details go in the PR body or thread replies.
-- One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds. Shepherds run reviewers and fixers in the foreground; a subagent can't wait on its own background children and hands back early.
-- A child resumed via SendMessage reports to the main session, not to the shepherd: after resuming one, the shepherd polls the PR's reviews and the child's worktree (`git log`, `git status`) instead of waiting for a notification.
-- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR with both approvals on its head (or only a trivial delta since, checked with `git diff --stat`) and green CI whose shepherd is idle gets merged by the main session with `gh pr merge <n> --rebase --match-head-commit <sha>`.
+- One `mf-shepherd` per PR owns implementation → gate → merge (its rules: `.claude/agents/mf-shepherd.md`) and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds.
+- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR whose gate passed on its head (or with only a docs-only delta since) and green CI whose shepherd is idle gets merged by the main session with `gh pr merge <n> --rebase --match-head-commit <sha>`.
 - Run at most 8 shepherds at once: each one's hooks and tests compete for the cores.
-- Shepherds name scratch files uniquely (`prbody-<branch>.md`); a shared scratchpad file gets overwritten by a parallel shepherd.
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
 - Isolated agent worktrees are auto-removed when the agent stops with no changes; before resuming such an agent, tell it to check/recreate its worktree, or create a named task worktree up front.
-- Scratch worktrees (reviewers): unique path per agent (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
-- Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge; scan findings are batched for one security-reviewer triage on the final head.
+- Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge (`uv run python scripts/over_removal_diff.py <base-ref>`); scan findings are batched for one security-reviewer triage on the final head.
 - Automated security-scan findings that arrive mid-task go to the task's current fixer, in the same round.
 - Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one at once and forward it to its shepherd in the same turn; shepherds also read verdicts from the PR's reviews instead of waiting.
 - A shepherd can act before reading a later message: put merge holds in its brief or as a PR comment, and TaskStop it and its children once its PR merges (a live one keeps acting and can open duplicate PRs; a late push recreates the merged branch).
@@ -76,12 +73,12 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
 ## Review gate (PLAN §4)
-- Every module PR gets a fresh-agent review: `/review-module <task> <PR>` runs `mf-reviewer` and `mf-security-reviewer` in parallel.
-- One review thread per finding. Every finding is fixed or answered before the next dependent task starts. Merge needs CI green and both verdicts approve.
+- Every PR gets a fresh-agent review once CI is green: `/review-module <task> <PR>` runs `mf-reviewer` always and `mf-security-reviewer` unless docs-only; the skill owns tiering, re-verification and the 2-round cap.
+- One review thread per finding. Every finding is fixed or answered before the next dependent task starts. Merge needs CI green and every required reviewer's approve on the head.
 - Reviewers read via `git show origin/<branch>:<path>` or their own worktree, never by checking out in the main tree.
 - Reviews are posted as event COMMENT with the verdict (approve/request-changes) on the first body line; GitHub rejects APPROVE from the author account.
 - Threads are for defects only; hardening ideas go in a "For task owners" list in the review body and are collected on issue #14.
-- Re-verify fixes by resuming the same reviewers (SendMessage) on the new head SHA, not fresh ones.
+- Re-verify fixes by resuming the reviewer that raised threads (SendMessage) on the delta, not a fresh one.
 - Merge on each reviewer's latest verdict, not GitHub's review state: a posted approve is void if that reviewer later reports a reproduced defect.
 - Fixers never merge main into a PR branch: the merge commit makes `gh pr merge --rebase` fail ("can't be rebased"). On a conflict, stop and decide (normally a fresh PR, as above); the ruleset allows rebase merges only.
 
