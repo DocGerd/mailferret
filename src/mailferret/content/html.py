@@ -275,6 +275,8 @@ def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
     image without a fallback or otherwise not evaluated, and translucent text over anything but
     a plain colour. Over several colours (gradient stops, a fallback) the text must differ from all.
     """
+    if isinstance(color, frozenset):
+        return any(_camouflaged(c, background) for c in color)
     if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN):
         return True
     text = _BLACK if color is None else color
@@ -393,6 +395,20 @@ def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
+def _link_color(
+    inherited: ColorValue, background: ColorValue, body_links: tuple[ColorValue, ...]
+) -> ColorValue:
+    """The text colour of a link with none of its own: whichever of the body's link colours and
+    the browser's defaults its state paints, or the inherited colour. Over a backdrop that is
+    not a colour or colours it is unknown."""
+    if isinstance(background, (str, Backdrop)):
+        return UNKNOWN
+    members = inherited if isinstance(inherited, frozenset) else {inherited}
+    candidates: set[Any] = {_BLACK if c is None else c for c in members}
+    candidates.update(c for c in (*body_links, _LINK_TEXT, _VISITED_TEXT) if c)
+    return frozenset(candidates)
+
+
 def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _State]:
     """Return (structural, subtree hidden, the element's own state)."""
     tag: str = el.tag
@@ -444,9 +460,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     background = _resolve_backdrop(style.background, inherited.background)
     color = inherited.color if style.color is None else style.color
     if tag == "a" and "href" in attrs and style.color is None:
-        # a link takes the body's link colours, whichever state it is in
-        links = (*walk.link_colors, _LINK_TEXT, _VISITED_TEXT)
-        color = next((c for c in links if c and _camouflaged(c, background)), color)
+        color = _link_color(color, background, walk.link_colors)
     fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
