@@ -8,11 +8,12 @@ The attempt is *claimed* before the login line leaves: a create-only link of the
 generation's file, which exactly one of any number of racing processes wins. Nobody overwrites
 or deletes a generation but its owner (nonce-checked), and an expired or ended record is
 reclaimed by claiming the next generation, never by replacing it, so the claim is atomic and
-no stale view can take a held one. The highest generation is never deleted (``clear`` keeps
-it, released), so numbers are never reused: a stale claim lands on a lower name and gives
-itself back. No claim, no login: a data directory that cannot be written,
-or a process killed mid-login, never lets a second login go out. After the outcome the owner
-ends its record (success, nothing sent), restamps it (no tagged answer) or writes the rejection.
+no stale view can take a held one. The highest generation is never deleted or rewritten by
+anyone but its owner (``clear`` releases it by claiming the next one as ended), so numbers
+are never reused: a stale claim lands on a lower name and gives itself back. No claim, no
+login: a data directory that cannot be written, or a process killed mid-login, never lets a
+second login go out. After the outcome the owner ends its record (success, nothing sent),
+restamps it (no tagged answer) or writes the rejection.
 
 ``blocked`` reads the rejection file, the highest generation and this process's own record and
 takes the strictest. A file that cannot be trusted (unreadable, not a regular file, malformed or
@@ -133,7 +134,8 @@ class AuthMarkers:
         """Persist a rejection; ``False``: only this process knows, the claim stays.
 
         When the new file cannot be written (a full disk), the owner's own attempt file is
-        renamed onto the rejection path instead: a rename needs no free space.
+        hard-linked to the rejection path instead: a link needs no free space, and the attempt
+        file stays as the generation's high-water mark.
         """
         payload = self._payload(key, "", ended=False)
         if self._publish(rejection_path(self._dir, key), payload):
@@ -150,7 +152,9 @@ class AuthMarkers:
         if not isinstance(body, dict) or body.get("nonce") != attempt.nonce:
             return False
         try:
-            os.replace(path, rejection_path(self._dir, attempt.key))
+            os.link(path, rejection_path(self._dir, attempt.key))
+        except FileExistsError:
+            return True
         except OSError:
             return False
         return True
@@ -160,8 +164,9 @@ class AuthMarkers:
 
         Removes the rejection and the attempt records below the highest generation. The highest
         stays, as the high-water mark that keeps generation numbers from being reused: an
-        ended or expired one as it is, a malformed or far-future one rewritten as ended. One
-        still in flight stays untouched, since that login may be on the wire. A newer
+        ended or expired one as it is, a malformed or far-future one is released by claiming
+        the next generation as ended, never by rewriting it (its owner may still be writing).
+        One still in flight stays untouched, since that login may be on the wire. A newer
         generation than the one observed also stays. ``blocked`` reports what remains.
         """
         with self._lock:
@@ -175,16 +180,16 @@ class AuthMarkers:
             if generation < top:
                 path.unlink(missing_ok=True)
             else:
-                self._release_top(path, key)
+                self._release_top(generation, key)
 
-    def _release_top(self, path: Path, key: EntryKey) -> None:
-        body = self._read(path, key)
+    def _release_top(self, top: int, key: EntryKey) -> None:
+        body = self._read(attempt_path(self._dir, key, top), key)
         if body is None or self._in_flight(body):
             return
         if isinstance(body, dict) and self._body_state(body) == "free":
             return
-        if not self._publish(path, self._payload(key, "", ended=True)):
-            raise OSError(f"cannot release {path.name}")
+        if top + 1 >= _MAX_GENERATION or self._claim(key, top + 1, "", ended=True) == "failed":
+            raise OSError(f"cannot release generation {top}")
 
     def _in_flight(self, body: dict[str, object] | Literal[False] | None) -> bool:
         """A trusted, un-ended record that has not aged out and is stamped at most one pause ahead.
@@ -279,9 +284,9 @@ class AuthMarkers:
             return False
         return body
 
-    def _claim(self, key: EntryKey, generation: int, nonce: str) -> Claim:
+    def _claim(self, key: EntryKey, generation: int, nonce: str, *, ended: bool = False) -> Claim:
         path = attempt_path(self._dir, key, generation)
-        payload = self._payload(key, nonce, ended=False)
+        payload = self._payload(key, nonce, ended=ended)
         tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
         try:
             self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
