@@ -29,8 +29,9 @@ from mailferret.credentials import (
     Secret,
     recipe,
 )
-from mailferret.credentials.bindings import write_binding
+from mailferret.credentials.bindings import binding_path, write_binding
 from mailferret.credentials.command_backend import _raise_for
+from mailferret.credentials.errors import CredentialSigningFailed
 from mailferret.credentials.process import minimal_env, run_bounded
 from mailferret.limits import Limits
 
@@ -315,3 +316,26 @@ def test_documented_config_env_runs_through_set_and_get(stored: Home) -> None:
     b.set(KEY, Secret(SECRET))
     home.unlock()
     assert b.get(KEY).reveal() == SECRET
+
+
+def test_a_store_that_cannot_sign_reports_it_although_pass_exits_zero(stored: Home) -> None:
+    home = stored
+    never = shutil.which("false") or "/bin/false"
+    for args in (
+        ["init", "-q"],
+        ["config", "user.name", "mf"],
+        ["config", "user.email", "user@example.com"],
+        ["config", "commit.gpgsign", "true"],
+        ["config", "gpg.program", never],
+    ):
+        done = subprocess.run(  # noqa: S603
+            ["git", "-C", str(home.store), *args],  # noqa: S607
+            env=home.env(),
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == 0
+    with pytest.raises(CredentialSigningFailed):
+        backend(home, home.env()).set(KEY, Secret(SECRET))
+    assert not binding_path(home.base / "data", KEY).exists()
