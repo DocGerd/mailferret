@@ -52,6 +52,10 @@ def write_binding(data_dir: Path, key: EntryKey) -> None:
     except OSError:
         with contextlib.suppress(OSError):
             tmp.unlink()
+        failed = True
+    else:
+        failed = False
+    if failed:
         raise CredentialBackendError from None
 
 
@@ -59,4 +63,8 @@ def remove_binding(data_dir: Path, key: EntryKey) -> None:
     try:
         binding_path(data_dir, key).unlink(missing_ok=True)
     except OSError:
+        failed = True
+    else:
+        failed = False
+    if failed:
         raise CredentialBackendError from None
