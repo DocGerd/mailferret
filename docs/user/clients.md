@@ -43,7 +43,9 @@ $ mailferret register claude-desktop
 - `--desktop-config FILE` is required for a Windows MSIX install or when no config is found.
 - From WSL it edits the Windows-side config and writes a launcher script into the mailferret data directory.
 - `--print` shows the entry; `--force` replaces a different existing entry.
-- The entry has no `--config` and no `env`, so the server reads the default config location. For another location add `"env": {"MAILFERRET_CONFIG": "<path>"}` to the entry in `claude_desktop_config.json`, or `--config <path>` to its args. A later `register claude-desktop` then sees a different entry and needs `--force`.
+- The entry has no `--config` and no `env`, so the server reads the default config location.
+- Native (non-WSL) install: for another location add `"env": {"MAILFERRET_CONFIG": "<path>"}` to the entry in `claude_desktop_config.json`, or `--config <path>` to its args. A later `register claude-desktop` then sees a different entry and needs `--force`.
+- From WSL a custom location is not supported: the launcher script is one `exec` line that forwards no extra arguments, `wsl.exe --exec` starts no shell so profile files are not read, and a Windows-side `env` does not reach the WSL process. The default location is used.
 
 Restart Claude Desktop afterwards.
 

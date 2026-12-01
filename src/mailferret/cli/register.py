@@ -20,7 +20,7 @@ def _services(ctx: click.Context) -> Services:
 
 
 def _check_env_config(s: Services) -> None:
-    require_existing_config(None, s.env)
+    require_existing_config(None, s.env, flag=False)
 
 
 @click.group()
