@@ -68,6 +68,55 @@ class MergeGuard(unittest.TestCase):
         self.denied("timeout 60 gh pr merge 12 --rebase")
         self.allowed(f"git -C /tmp/x log -1 && gh pr merge 12 --rebase --match-head-commit {SHA}")
 
+    def test_gh_options_before_subcommand(self) -> None:
+        for command in (
+            "gh -R o/r pr merge 12 --admin",
+            "gh --repo o/r pr merge 12 --rebase",
+            "gh pr --repo=o/r merge 12 --admin",
+            "gh -Ro/r pr merge 12 --rebase",
+        ):
+            self.denied(command)
+        self.allowed(f"gh -R o/r pr merge 12 --rebase --match-head-commit {SHA}")
+
+    def test_pin_must_be_literal_sha(self) -> None:
+        for pin in ("''", '""', '"$SHA"', "$SHA", "x", "HEAD", "abc123", f"$(git rev-parse HEAD)"):
+            self.denied(f"gh pr merge 1 --rebase --match-head-commit {pin}")
+            self.denied(f"gh pr merge 1 --rebase --match-head-commit={pin}")
+        self.denied(f"gh pr merge 1 --rebase --match-head-commit {SHA}0")
+
+    def test_nested_and_indirect_denied(self) -> None:
+        for command in (
+            "sh -lc 'gh pr merge 12 --admin'",
+            "bash -ec 'gh pr merge 12 --rebase'",
+            "eval 'gh pr merge 12 --admin'",
+            "echo `gh pr merge 12 --admin`",
+            'echo "$(gh pr merge 12 --admin)"',
+            "timeout 60 bash -c 'gh pr merge 1 --rebase'",
+            "env bash -c 'gh pr merge 1 --rebase'",
+            "FOO=1 bash -c 'gh pr merge 1 --rebase'",
+            "/bin/bash -lc 'gh pr merge 1 --rebase'",
+            "gh${IFS}pr merge 1 --rebase",
+            "bash -c 'gh -R o/r pr merge 1 --rebase'",
+        ):
+            self.denied(command)
+        self.allowed(f"bash -lc 'gh pr merge 1 --rebase --match-head-commit {SHA}'")
+
+    def test_heredoc(self) -> None:
+        self.allowed("gh pr comment 5 --body-file - <<'EOF'\ngh pr merge 5 --rebase\nEOF")
+        self.denied("bash <<'EOF'\ngh pr merge 5 --rebase\nEOF")
+        self.denied("cat <<EOF | sh\ngh pr merge 5 --rebase\nEOF")
+        self.denied("gh pr comment 5 -F - <<'EOF'\nx\nEOF\ngh pr merge 5 --rebase")
+
+    def test_api_merge(self) -> None:
+        self.denied("gh api -X PUT repos/o/r/pulls/12/merge")
+        self.denied("gh api -X PUT repos/o/r/pulls/12/merge -f sha=abc")
+        self.denied("gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'")
+        self.allowed(f"gh api -X PUT repos/o/r/pulls/12/merge -f sha={SHA}")
+        self.allowed(
+            f'gh api graphql -f query=\'mutation{{mergePullRequest(input:{{pullRequestId:"x",expectedHeadOid:"{SHA}"}}){{clientMutationId}}}}\''
+        )
+        self.allowed("gh api repos/o/r/pulls/12")
+
     def test_malformed_input(self) -> None:
         self.assertEqual(guard(raw="not json gh pr merge 1").returncode, 2)
         self.assertEqual(guard(raw="not json at all").returncode, 0)
