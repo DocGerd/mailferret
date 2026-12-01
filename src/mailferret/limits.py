@@ -65,6 +65,30 @@ DOCTOR_FILE_MAX_BYTES: Final = 32 * MIB
 DOCTOR_SCRIPT_MAX_BYTES: Final = 64 * KIB
 # L-45: bytes of the config file `load` and `write` read. Not a [limits] key.
 MAX_CONFIG_BYTES: Final = MIB
+# L-47: bytes of a `register` helper's stdout; more fails the helper. Not a [limits] key.
+REGISTER_STDOUT_BYTES: Final = 4 * MIB
+# L-48: bytes of a `register` helper's stderr kept; the rest is dropped. Not a [limits] key.
+REGISTER_STDERR_BYTES: Final = 64 * KIB
+# L-49: bytes read of `/etc/wsl.conf`. Not a [limits] key.
+WSL_CONF_BYTES: Final = 64 * KIB
+# L-50: seconds to wait for a timed-out `register` helper to die after the kill. Not a [limits] key.
+REGISTER_KILL_WAIT_SECONDS: Final = 5.0
+# L-51: seconds `auth set --stdin` waits for the secret to arrive. Not a [limits] key.
+AUTH_STDIN_SECONDS: Final = 60.0
+# L-52: bytes read of a command-binding file (T-11). Not a [limits] key.
+BINDING_MAX_BYTES: Final = 4096
+# L-53: characters of the backend class name a probe worker reports. Not a [limits] key.
+BACKEND_NAME_CHARS: Final = 200
+# L-54: characters of a charset label looked up. Not a [limits] key.
+CHARSET_LABEL_CHARS: Final = 64
+# L-55: characters of a multipart boundary parsed. Not a [limits] key.
+MIME_BOUNDARY_CHARS: Final = 128
+# L-56: characters of a Content-Transfer-Encoding value kept. Not a [limits] key.
+MIME_ENCODING_CHARS: Final = 32
+# L-57: bytes added to the PDF worker's stdout bound for its non-text fields. Not a [limits] key.
+PDF_RESULT_OVERHEAD_BYTES: Final = 16 * KIB
+# L-58: notes accepted from the PDF worker. Not a [limits] key.
+PDF_MAX_NOTES: Final = 16
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.

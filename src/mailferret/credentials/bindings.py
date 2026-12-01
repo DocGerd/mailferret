@@ -15,8 +15,7 @@ from pathlib import Path
 
 from mailferret.credentials.errors import CredentialBackendError
 from mailferret.credentials.protocol import EntryKey
-
-_MAX_BYTES = 4096
+from mailferret.limits import BINDING_MAX_BYTES
 
 
 def binding_path(data_dir: Path, key: EntryKey) -> Path:
@@ -28,8 +27,8 @@ def check_binding(data_dir: Path, key: EntryKey) -> bool:
     path = binding_path(data_dir, key)
     try:
         with path.open("rb") as handle:
-            raw = handle.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
+            raw = handle.read(BINDING_MAX_BYTES + 1)
+        if len(raw) > BINDING_MAX_BYTES:
             return False
         body = json.loads(raw)
     except (OSError, ValueError):

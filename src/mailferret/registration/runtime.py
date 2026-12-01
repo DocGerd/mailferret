@@ -20,16 +20,18 @@ from urllib.parse import quote
 from platformdirs import user_cache_path
 
 from mailferret import __version__
-from mailferret.limits import REGISTER_HELPER_SECONDS
+from mailferret.limits import (
+    REGISTER_HELPER_SECONDS,
+    REGISTER_KILL_WAIT_SECONDS,
+    REGISTER_STDERR_BYTES,
+    REGISTER_STDOUT_BYTES,
+    WSL_CONF_BYTES,
+)
 from mailferret.registration.files import RegistrationError
 
 _UV_CACHE_PART = re.compile(r"(archive|environments|builds)-v\d+")
 _WSL_CONF = Path("/etc/wsl.conf")
-_WSL_CONF_BYTES = 64 * 1024
 _DEFAULT_MOUNT = Path("/mnt")
-_STDOUT_CAP = 4 * 1024 * 1024
-_STDERR_CAP = 64 * 1024
-_KILL_WAIT_SECONDS = 5.0
 
 
 class ProcessError(RegistrationError):
@@ -95,7 +97,7 @@ def automount_roots(conf: Path | None = None) -> tuple[Path, ...]:
     """Every `automount.root` the wsl.conf names (duplicates included), without `/mnt`."""
     try:
         with (conf or _WSL_CONF).open("r", encoding="utf-8") as fh:
-            text = fh.read(_WSL_CONF_BYTES)
+            text = fh.read(WSL_CONF_BYTES)
     except (OSError, UnicodeDecodeError):
         return ()
     return tuple(dict.fromkeys(_conf_roots(text)))
@@ -202,18 +204,18 @@ def run_process(argv: Sequence[str], cwd: Path | None = None) -> RunResult:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=_KILL_WAIT_SECONDS)
+                    proc.wait(timeout=REGISTER_KILL_WAIT_SECONDS)
                 raise ProcessError(f"{name} could not run: TimeoutExpired") from None
-            stdout = _read_capped(out, _STDOUT_CAP)
-            stderr = _read_capped(err, _STDERR_CAP)
+            stdout = _read_capped(out, REGISTER_STDOUT_BYTES)
+            stderr = _read_capped(err, REGISTER_STDERR_BYTES)
     except OSError as exc:
         raise ProcessError(f"{name} could not run: {type(exc).__name__}") from None
-    if len(stdout) > _STDOUT_CAP:
+    if len(stdout) > REGISTER_STDOUT_BYTES:
         raise ProcessError(f"{name} could not run: output limit exceeded")
     return RunResult(
         returncode,
         stdout.decode("utf-8", errors="replace"),
-        stderr[:_STDERR_CAP].decode("utf-8", errors="replace"),
+        stderr[:REGISTER_STDERR_BYTES].decode("utf-8", errors="replace"),
     )
 
 

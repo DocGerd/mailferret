@@ -6,10 +6,9 @@ import codecs
 from dataclasses import dataclass
 from typing import Final
 
-from mailferret.limits import Limits
+from mailferret.limits import CHARSET_LABEL_CHARS, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
-_MAX_LABEL_CHARS: Final = 64
 _UTF8: Final = "utf-8"
 _CP1252: Final = "cp1252"
 _LATIN1: Final = "iso8859-1"
@@ -45,7 +44,7 @@ def resolve_charset(label: str | bytes | None) -> str | None:
     try:
         text = label.decode("ascii") if isinstance(label, bytes) else label
         text = text.strip().strip("\"'").strip()
-        if not text or len(text) > _MAX_LABEL_CHARS or not text.isascii():
+        if not text or len(text) > CHARSET_LABEL_CHARS or not text.isascii():
             return None
         name = codecs.lookup(text).name
         if name in _DENIED:

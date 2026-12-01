@@ -241,14 +241,14 @@ def test_a_helper_past_the_deadline_is_killed_and_is_a_process_error(
 def test_a_helper_past_the_stdout_cap_is_a_process_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(runtime, "_STDOUT_CAP", 1024)
+    monkeypatch.setattr(runtime, "REGISTER_STDOUT_BYTES", 1024)
     with pytest.raises(ProcessError, match="limit exceeded"):
         run_process(_py("import sys; sys.stdout.write('x' * 2048)"), tmp_path)
 
 
 @posix_only
 def test_stdout_at_the_cap_is_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runtime, "_STDOUT_CAP", 1024)
+    monkeypatch.setattr(runtime, "REGISTER_STDOUT_BYTES", 1024)
     assert (
         run_process(_py("import sys; sys.stdout.write('x' * 1024)"), tmp_path).stdout == "x" * 1024
     )
@@ -256,7 +256,7 @@ def test_stdout_at_the_cap_is_returned(tmp_path: Path, monkeypatch: pytest.Monke
 
 @posix_only
 def test_stderr_past_its_cap_is_truncated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runtime, "_STDERR_CAP", 100)
+    monkeypatch.setattr(runtime, "REGISTER_STDERR_BYTES", 100)
     result = run_process(_py("import sys; sys.stderr.write('e' * 5000)"), tmp_path)
     assert result.stderr == "e" * 100
 
