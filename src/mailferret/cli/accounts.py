@@ -44,7 +44,7 @@ def list_accounts(ctx: click.Context, config_path: Path | None) -> None:
         state = _STATES[AuthMarkers(data_dir, pause_seconds=pause).blocked(info.key)]
         click.echo(
             _plain(
-                f"{marker} {account_id}  {info.account.login}@{info.host}"
+                f"{marker} {account_id}  {info.account.login} ({info.host})"
                 f"  {info.account.credential_backend}  {state}"
             )
         )
