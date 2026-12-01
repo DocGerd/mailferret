@@ -38,7 +38,7 @@ from mailferret.content.html_notes import HTML_NOTES
 from mailferret.content.mime import PartInfo
 from mailferret.limits import MAX_BACKDROP_COLOURS
 from mailferret.query.message_text import Notes, render_part
-from tests.unit.content.timing import cpu_budget
+from tests.unit.content.timing import assert_costs_at_most, cpu_budget
 
 CAP = MAX_BACKDROP_COLOURS
 CORNERS = [(r, g, b) for r in (0, 255) for g in (0, 255) for b in (0, 255)]
@@ -436,10 +436,11 @@ def _nested_selects(depth: int, tail_bytes: int) -> str:
 
 
 def test_a_chain_of_nested_selects_is_not_scanned_once_per_level() -> None:
-    source = _nested_selects(119, 1024 * 1024)
-    with cpu_budget(2):
-        result = html_to_text(source)
-    assert NOTE_HIDDEN in result.notes
+    chain = _nested_selects(119, 1024 * 1024)
+    single = _nested_selects(1, 1024 * 1024)
+    assert NOTE_HIDDEN in html_to_text(chain).notes
+    # One select over the same tail is one scan; a scan per level costs several times that.
+    assert_costs_at_most(lambda: html_to_text(chain), lambda: html_to_text(single), 2)
 
 
 def test_a_select_inside_a_select_is_dropped_and_noted() -> None:
