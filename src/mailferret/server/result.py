@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from collections.abc import Iterator, Mapping
 from typing import Any, Final
@@ -20,6 +21,7 @@ _JOINER: Final = "\u200d"
 _MAX_BACKOFF: Final = 32
 _TRIM_ORDER: Final = ("body", "attachment_text")
 _KEPT_KINDS: Final = frozenset({"folder_name"})
+_JSON_RAW: Final = re.compile(r"[\x7f-\x9f\u2028\u2029]")
 
 
 class ResponseTooLargeError(Exception):
@@ -258,7 +260,8 @@ def _cut(text: str, count: int) -> str:
 
 def _scalar(value: object) -> str:
     plain: Any = pydantic_core.to_jsonable_python(value)
-    return escape(json.dumps(plain, ensure_ascii=False))
+    dumped = json.dumps(plain, ensure_ascii=False)
+    return escape(_JSON_RAW.sub(lambda m: f"\\u{ord(m.group()):04x}", dumped))
 
 
 def _render(value: object, path: str, nonce: str, lines: list[str]) -> None:

@@ -54,6 +54,35 @@ def test_a_folder_name_with_a_control_character_is_listed_but_never_sent_back(
         resolve_folder(opener(server), "bad\x01name")
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["esc\x1b]52;c;eA==\x07x", "nel\x85x", "c1\x9fx", "del\x7fx", "ls\u2028x", "ps\u2029x"],
+)
+def test_a_folder_name_with_a_c1_or_separator_control_is_listed_but_never_selectable(
+    server: FakeImapServer, opener: Opener, bad: str
+) -> None:
+    _install(server, "INBOX", bad)
+    listing = list_folders(opener(server))
+    assert [(f.name, f.selectable) for f in listing.folders] == [("INBOX", True), (bad, False)]
+    assert listing.folders[1].total is None
+    assert not [c for c in server.commands if _wire(bad) in c.line]
+    with pytest.raises(QueryError):
+        resolve_folder(opener(server), bad)
+
+
+def test_a_replacement_character_folder_is_not_confused_with_a_control_one(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", "a\ufffdb", "a\x85b")
+    listing = list_folders(opener(server))
+    assert [(f.name, f.selectable) for f in listing.folders] == [
+        ("INBOX", True),
+        ("a\ufffdb", True),
+        ("a\x85b", False),
+    ]
+    assert resolve_folder(opener(server), "a\ufffdb") == "a\ufffdb"
+
+
 @pytest.mark.parametrize("name", ["inbox", "Inbox", "INBOX"])
 def test_inbox_matches_whatever_its_case(server: FakeImapServer, opener: Opener, name: str) -> None:
     FakeMailbox({}, folders=("INBOX", "inbox2")).install(server)

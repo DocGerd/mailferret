@@ -488,3 +488,30 @@ def test_result_notes_survive_the_drop_stage() -> None:
     kept = [(n.kind, n.uid) for n in data.notes]
     assert ("sort_unavailable", None) in kept and ("unreadable", 9) in kept
     assert ("limit_exceeded", None) in kept
+
+
+@pytest.mark.parametrize("char", ["\x7f", "\x80", "\x85", "\x9b", "\x9f", "\u2028", "\u2029"])
+def test_a_plain_string_with_a_raw_control_is_escaped_in_the_text_channel(char: str) -> None:
+    class Odd(ToolResult):
+        label: str = f"a{char}b"
+        extra: dict[str, int] = Field(default={f"k{char}": 1})
+
+    text = text_of(build_result(Odd(), nonce=NONCE))
+    assert char not in text
+    escaped = f"\\u{ord(char):04x}"
+    assert f'label: "a{escaped}b"' in text
+    assert f'extra["k{escaped}"]: 1' in text
+
+
+@pytest.mark.parametrize("kind", ["subject", "address", "folder_name", "body"])
+def test_both_channels_carry_the_same_sanitised_text(kind: UntrustedKind) -> None:
+    class One(ToolResult):
+        value: Untrusted
+
+    model = One(value=Untrusted(kind=kind, text="a\x1b]52;c;eA==\x07b\x85c\u2028d\x7f"))
+    result = build_result(model, nonce=NONCE)
+    structured = structured_of(result)["value"]
+    assert isinstance(structured, dict)
+    (shown,) = block_texts(result, kind)
+    assert shown == structured["text"] == "a\ufffd]52;c;eA==\ufffdb\ufffdc\ufffdd\ufffd"
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text_of(result))
