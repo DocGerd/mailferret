@@ -194,12 +194,18 @@ def mock_tools(mocks: Path = MOCKS) -> list[str]:
 
 
 def build_env(parent: Mapping[str, str], tmp: Path, *, real_home: bool) -> dict[str, str]:
-    """The child environment: an allowlist of the caller's, never a MAILFERRET_* value."""
+    """The child environment: an allowlist of the caller's, never a MAILFERRET_* value.
+
+    MAILFERRET_CONFIG names an empty config under `tmp`, which `serve` requires to exist.
+    """
     env = {k: v for k, v in parent.items() if PASS_ENV.fullmatch(k)}
     env["XDG_CONFIG_HOME"] = str(tmp / "xdg-config")
     env["XDG_CACHE_HOME"] = str(tmp / "xdg-cache")
     env["XDG_DATA_HOME"] = str(tmp / "xdg-data")
-    env["MAILFERRET_CONFIG"] = str(tmp / "no-such-config.toml")
+    config = tmp / "xdg-config" / "mailferret.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("", encoding="utf-8")
+    env["MAILFERRET_CONFIG"] = str(config)
     env["DISABLE_AUTOUPDATER"] = "1"
     if real_home:
         if "HOME" in parent:
