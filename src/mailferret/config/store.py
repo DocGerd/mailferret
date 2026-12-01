@@ -42,6 +42,8 @@ def parse(text: str) -> Config:
         position = _TOML_POSITION.search(str(exc))
         if position:
             message += f" (line {position[1]}, column {position[2]})"
+    except RecursionError:
+        message = "config is not valid TOML (nesting too deep)"
     except ValidationError as exc:
         message = _describe(exc)
     else:
@@ -54,6 +56,21 @@ def parse(text: str) -> Config:
         message = "invalid config:\npresets: shadows a built-in preset: " + ", ".join(shadowed)
     # Raised outside the handlers so __context__ holds neither the file text nor its values.
     raise ConfigError(message)
+
+
+def _read_fd(fd: int) -> bytes | None:
+    """Close `fd` and return its bytes, capped at L-45 plus one; None unless a regular file."""
+    handle = None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        handle = os.fdopen(fd, "rb")
+        return handle.read(MAX_CONFIG_BYTES + 1)
+    finally:
+        if handle is None:
+            os.close(fd)
+        else:
+            handle.close()
 
 
 def _read_text(path: Path) -> str | None:
@@ -71,23 +88,21 @@ def _read_text(path: Path) -> str | None:
         message = f"cannot read config: {type(exc).__name__}"
     else:
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                os.close(fd)
-                message = "cannot read config: not a regular file"
-            else:
-                with os.fdopen(fd, "rb") as handle:
-                    data = handle.read(MAX_CONFIG_BYTES + 1)
-                if len(data) > MAX_CONFIG_BYTES:
-                    message = f"cannot read config: larger than L-45 ({MAX_CONFIG_BYTES} bytes)"
-                else:
-                    try:
-                        text = data.decode("utf-8")
-                    except UnicodeDecodeError as exc:
-                        message = f"cannot read config: {type(exc).__name__}"
-                    else:
-                        return text.replace("\r\n", "\n").replace("\r", "\n")
+            data = _read_fd(fd)
         except OSError as exc:
             message = f"cannot read config: {type(exc).__name__}"
+        else:
+            if data is None:
+                message = "cannot read config: not a regular file"
+            elif len(data) > MAX_CONFIG_BYTES:
+                message = f"cannot read config: larger than L-45 ({MAX_CONFIG_BYTES} bytes)"
+            else:
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    message = f"cannot read config: {type(exc).__name__}"
+                else:
+                    return text.replace("\r\n", "\n").replace("\r", "\n")
     # Raised outside the handlers so __context__ stays empty.
     raise ConfigError(message)
 
