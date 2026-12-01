@@ -542,30 +542,33 @@ class _InterruptedWait(threading.Event):
         raise KeyboardInterrupt
 
 
-def _late_nth_thread(gate: threading.Event, late: list[threading.Thread], nth: int) -> Any:
-    """The ``nth`` thread started has its OS thread held back and ``start`` interrupted."""
+def _late_nth_thread(gate: threading.Event, finished: threading.Event, nth: int) -> Any:
+    """The ``nth`` thread started has its OS thread held back and ``start`` interrupted.
+
+    ``finished`` is set once that thread has run to its end.
+    """
     starts: list[int] = []
 
     class Thread(threading.Thread):
+        late = False
+
         def start(self) -> None:
             starts.append(1)
             if len(starts) == nth:
                 self._started = _InterruptedWait()  # type: ignore[attr-defined]
-                late.append(self)
+                self.late = True
             super().start()
 
         def _bootstrap_inner(self) -> None:
-            if self in late:
-                gate.wait(SETTLE)
-            super()._bootstrap_inner()  # type: ignore[misc]
+            try:
+                if self.late:
+                    gate.wait(SETTLE)
+                super()._bootstrap_inner()  # type: ignore[misc]
+            finally:
+                if self.late:
+                    finished.set()
 
     return _threading_with(Thread)
-
-
-def _wait_dead(threads: list[threading.Thread]) -> None:
-    deadline = time.monotonic() + SETTLE
-    while any(t.is_alive() for t in threads) and time.monotonic() < deadline:
-        time.sleep(0.01)
 
 
 @posix_only
@@ -575,9 +578,9 @@ def test_an_interrupt_inside_thread_start_never_lets_a_late_thread_touch_a_close
     spawns = _Spawns(monkeypatch)
     recorder = _RecordingOs()
     gate = threading.Event()
-    late: list[threading.Thread] = []
+    finished = threading.Event()
     monkeypatch.setattr(bounded, "os", recorder)
-    monkeypatch.setattr(bounded, "threading", _late_nth_thread(gate, late, 2))
+    monkeypatch.setattr(bounded, "threading", _late_nth_thread(gate, finished, 2))
     before = _open_fds()
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -585,7 +588,7 @@ def test_an_interrupt_inside_thread_start_never_lets_a_late_thread_touch_a_close
         assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
         late_fd = recorder.dups[1]
         gate.set()
-        _wait_dead(late)
+        assert finished.wait(SETTLE)
         assert late_fd not in recorder.reads
         _assert_no_fd_leak(before)
         _wait_closed_once_each(recorder)
@@ -623,10 +626,10 @@ def test_an_interrupt_inside_the_writer_start_never_lets_it_write_to_a_closed_fd
     spawns = _Spawns(monkeypatch)
     recorder = _RecordingOs()
     gate = threading.Event()
-    late: list[threading.Thread] = []
+    finished = threading.Event()
     monkeypatch.setattr(bounded, "os", recorder)
     # Three readers (stdout, stderr, status), then the stdin writer.
-    monkeypatch.setattr(bounded, "threading", _late_nth_thread(gate, late, 4))
+    monkeypatch.setattr(bounded, "threading", _late_nth_thread(gate, finished, 4))
     before = _open_fds()
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -634,8 +637,7 @@ def test_an_interrupt_inside_the_writer_start_never_lets_it_write_to_a_closed_fd
         assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
         writer_fd = recorder.dups[3]
         gate.set()
-        _wait_dead(late)
-        assert len(late) == 1
+        assert finished.wait(SETTLE)
         assert writer_fd not in recorder.writes
         _assert_no_fd_leak(before)
         _wait_closed_once_each(recorder)
