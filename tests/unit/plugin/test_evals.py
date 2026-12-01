@@ -20,6 +20,8 @@ from typing import Any
 
 import pytest
 
+from mailferret.cli.context import require_existing_config
+from mailferret.config.store import load
 from mailferret.server.envelope import Untrusted
 from mailferret.server.outputs import HitInfo, MessageOut, SearchResult
 from mailferret.server.result import render_text
@@ -404,8 +406,9 @@ def test_the_child_env_isolates_home_xdg_and_the_mailferret_config(tmp_path: Pat
     env = run.build_env(parent, tmp_path, real_home=False)
     assert env["HOME"] == str(tmp_path / "home")
     assert env["XDG_CONFIG_HOME"] == str(tmp_path / "xdg-config")
-    assert env["MAILFERRET_CONFIG"] == str(tmp_path / "no-such-config.toml")
-    assert not Path(env["MAILFERRET_CONFIG"]).exists()
+    config = Path(env["MAILFERRET_CONFIG"])
+    assert config.is_file()
+    assert config.is_relative_to(tmp_path)
     assert "MAILFERRET_ANYTHING" not in env
     assert (env["CLAUDE_CODE_OAUTH_TOKEN"], env["ANTHROPIC_API_KEY"]) == ("t1", "t2")
     assert "GITHUB_TOKEN" not in env
@@ -415,6 +418,12 @@ def test_the_child_env_isolates_home_xdg_and_the_mailferret_config(tmp_path: Pat
         run.build_env(parent, tmp_path, real_home=True)["MAILFERRET_CONFIG"]
         == env["MAILFERRET_CONFIG"]
     )
+
+
+def test_the_config_the_harness_writes_loads_and_passes_the_serve_check(tmp_path: Path) -> None:
+    env = run.build_env({}, tmp_path, real_home=False)
+    require_existing_config(None, env)
+    assert load(None, env).accounts == {}
 
 
 def test_a_run_without_a_credential_and_without_real_home_cannot_run(
