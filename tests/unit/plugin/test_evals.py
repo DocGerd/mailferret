@@ -863,6 +863,39 @@ def test_a_cost_cap_above_its_hard_ceiling_is_refused_and_the_ceiling_itself_is_
         parser_ok(above)
 
 
+NON_PLAIN = ["99_9e-2", "1000000_0e-7", "0_5", "٣", " 5", "5\n", "1e1", "+5", "5.", ".5", "1_0"]
+
+
+@pytest.mark.parametrize("bad", NON_PLAIN)
+def test_a_cost_cap_the_clis_parser_could_read_differently_is_refused(
+    bad: str, tmp_path: Path
+) -> None:
+    for parse in (run.positive_usd, run.budget_usd):
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse(bad)
+    for flag in ("--max-cost-usd", "--max-budget-usd"):
+        with pytest.raises(SystemExit):
+            run.main(["evals", flag, bad])
+    argv = good_argv(tmp_path)
+    argv[argv.index("--max-cost-usd") + 1] = bad
+    assert any("--max-cost-usd" in e for e in run.argv_errors(argv))
+    assert any(
+        "--max-budget-usd" in e
+        for e in run.argv_errors([*good_argv(tmp_path), "--max-budget-usd", bad])
+    )
+
+
+@pytest.mark.parametrize("good", ["10", "10.00", "0.01"])
+def test_a_plain_decimal_cost_cap_is_kept(good: str) -> None:
+    assert run.positive_usd(good) == good
+
+
+def test_the_argv_check_refuses_a_budget_above_its_ceiling(tmp_path: Path) -> None:
+    argv = [*good_argv(tmp_path), "--max-budget-usd"]
+    assert run.argv_errors([*argv, "2.00"]) == []
+    assert any("--max-budget-usd" in e for e in run.argv_errors([*argv, "2.01"]))
+
+
 def test_positive_usd_takes_the_ceiling_it_enforces() -> None:
     assert run.positive_usd("3", 3.0) == "3"
     with pytest.raises(argparse.ArgumentTypeError):

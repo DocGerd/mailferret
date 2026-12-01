@@ -242,6 +242,11 @@ def argv_errors(argv: Sequence[str]) -> list[str]:
             positive_usd(argv[argv.index("--max-cost-usd") + 1])
         except (argparse.ArgumentTypeError, IndexError):
             errors.append("--max-cost-usd must be above zero and at most the ceiling")
+    if "--max-budget-usd" in argv:
+        try:
+            budget_usd(argv[argv.index("--max-budget-usd") + 1])
+        except (argparse.ArgumentTypeError, IndexError):
+            errors.append("--max-budget-usd must be above zero and at most the ceiling")
     for flag in ("--trust-plugin", "--no-publish"):
         if flag not in argv:
             errors.append(f"missing {flag}")
@@ -938,12 +943,14 @@ def is_posix() -> bool:
 
 
 def positive_usd(value: str, ceiling: float = MAX_COST_CEILING_USD) -> str:
-    """A cost cap above zero and at most `ceiling`; an empty, zero or unbounded one defeats it."""
-    try:
-        amount = float(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
-    if not 0 < amount <= ceiling:
+    """A cost cap above zero and at most `ceiling`; an empty, zero or unbounded one defeats it.
+
+    Only ASCII digits and one point: float() also reads `_` and Unicode digits, which the CLI's own
+    parser reads differently.
+    """
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
+        raise argparse.ArgumentTypeError(f"not a plain decimal number: {value!r}")
+    if not 0 < float(value) <= ceiling:
         raise argparse.ArgumentTypeError(f"must be above zero and at most {ceiling:.2f}: {value!r}")
     return value
 
