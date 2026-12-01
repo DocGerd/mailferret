@@ -49,7 +49,7 @@ set = ["/usr/bin/pass", "insert", "--multiline", "--force", "mailferret/work"]
 ```
 
 - `get` prints the secret on stdout.
-- `set` (optional) reads the secret from stdin. Without it, store the secret with your own tool; `setup` then asks you to confirm and binds the account to what `get` returns.
+- `set` (optional) reads the secret from stdin. Without it, store the secret with your own tool; `setup` then asks you to confirm and binds the account to what `get` returns. At the `setup` prompt for the set command, answer `-` for none.
 - `env` may hold only `PASSWORD_STORE_GPG_OPTS`, `PASSWORD_STORE_DIR` and `GNUPGHOME`.
 
 ### WSL
@@ -59,7 +59,7 @@ A desktop keyring is rarely available on WSL.
 
 1. Install `pass` and `gnupg` in the distribution.
 2. Create a key (`gpg --quick-generate-key user@example.com`) and initialise the store (`pass init user@example.com`).
-3. Run `mailferret setup` and accept the suggested get and set commands for `mailferret/<account>`.
+3. Run `mailferret setup` and accept the suggested get and set commands for `mailferret/<account>` (answer `-` to the set prompt to store the secret yourself).
 4. If `get` is a `pass` command, `setup` adds `PASSWORD_STORE_GPG_OPTS = "--pinentry-mode=error"` itself.
 
 Why `--pinentry-mode=error`: a server has no terminal, so a passphrase prompt must fail at once instead of hanging.
