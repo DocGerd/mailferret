@@ -101,8 +101,11 @@ def _is_io(obj: object) -> bool:
     return isinstance(obj, io.IOBase | socket.socket | ssl.SSLObject | ssl.SSLContext)
 
 
-def strings(root: object) -> Iterator[bytes]:
-    """Every str and bytes reachable from ``root``'s attributes, containers and instances."""
+def strings(root: object, skip: tuple[type, ...] = ()) -> Iterator[bytes]:
+    """Every str and bytes reachable from ``root``'s attributes, containers and instances.
+
+    ``skip`` names holders that keep the secret by design (a credential store), not walked into.
+    """
     seen: set[int] = set()
     queue: deque[Any] = deque([root])
     while queue:
@@ -133,7 +136,7 @@ def strings(root: object) -> Iterator[bytes]:
         elif isinstance(obj, types.CellType):
             if obj.cell_contents is not None:
                 queue.append(obj.cell_contents)
-        elif _is_io(obj) or isinstance(obj, type | types.ModuleType):
+        elif _is_io(obj) or isinstance(obj, (type, types.ModuleType, *skip)):
             continue
         else:
             if hasattr(obj, "__dict__"):
@@ -146,8 +149,8 @@ def strings(root: object) -> Iterator[bytes]:
                 )
 
 
-def holds_secret(root: object, password: str, user: str) -> bool:
-    haystack = list(strings(root))
+def holds_secret(root: object, password: str, user: str, skip: tuple[type, ...] = ()) -> bool:
+    haystack = list(strings(root, skip))
     return any(form in text for form in secret_forms(password, user) for text in haystack)
 
 
@@ -174,14 +177,16 @@ def frames_under(err: BaseException, root: Path) -> list[types.FrameType]:
 
 
 def assert_frames_clean(
-    err: BaseException, root: Path, password: str, user: str
+    err: BaseException, root: Path, password: str, user: str, skip: tuple[type, ...] = ()
 ) -> list[types.FrameType]:
     """No frame of the traceback chain under ``root`` holds the secret in any local."""
     frames = frames_under(err, root)
     assert frames
     for frame in frames:
-        assert not holds_secret(dict(frame.f_locals), password, user), (
-            frame.f_code.co_filename,
-            frame.f_code.co_name,
-        )
+        leaked = [
+            name
+            for name, value in frame.f_locals.items()
+            if holds_secret(value, password, user, skip)
+        ]
+        assert not leaked, (frame.f_code.co_filename, frame.f_code.co_name, leaked)
     return frames
