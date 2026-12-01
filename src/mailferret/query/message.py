@@ -232,7 +232,7 @@ def _from_structure(
     if data is None:
         notes.add(Note("unreadable", part=part.section))
         return body
-    return _decoded(body, part, data, partial, cap, limits, notes)
+    return _decoded(body, part, data, partial, cap, limits, notes, deadline)
 
 
 def _from_whole(
@@ -274,15 +274,28 @@ def _from_whole(
     if selection.part is None:
         return body
     data = part_bytes(raw, selection.part, limits)
-    return _decoded(body, selection.part, data, False, cap, limits, notes)
+    return _decoded(body, selection.part, data, False, cap, limits, notes, deadline)
 
 
 def _decoded(
-    body: _Body, part: PartInfo, data: bytes, partial: bool, cap: int, limits: Limits, notes: Notes
+    body: _Body,
+    part: PartInfo,
+    data: bytes,
+    partial: bool,
+    cap: int,
+    limits: Limits,
+    notes: Notes,
+    deadline: Deadline,
 ) -> _Body:
     try:
         rendered = render_part(
-            part, data, partial=partial, max_chars=cap, limits=limits, notes=notes
+            part,
+            data,
+            partial=partial,
+            max_chars=cap,
+            limits=limits,
+            notes=notes,
+            expired=deadline.near,
         )
     except Exception:  # per-part fault isolation: hostile bytes can fail any codec
         notes.add(Note("part_failed", part=part.section))
