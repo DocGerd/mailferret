@@ -615,18 +615,23 @@ def sign_failure(code: int) -> str:
 
 SIGN_FAILURE = sign_failure(1)
 SIGNING_MESSAGE = (
-    "pass could not sign the commit; unlock your GPG agent (decrypt an entry once in a "
-    "terminal) or fix your git signing setup"
+    "pass could not commit to the store (for example signing failed); unlock your GPG agent "
+    "(decrypt an entry once in a terminal) or fix your git signing setup"
 )
 
 
+def commit_failure(code: int) -> str:
+    return f"sys.stderr.write('fatal: failed to write commit object\\n')\nsys.exit({code})"
+
+
 @posix_only
+@pytest.mark.parametrize("make", [sign_failure, commit_failure])
 @pytest.mark.parametrize("code", [0, 1])
-def test_a_pass_set_that_fails_to_sign_is_reported_and_leaves_no_binding(
-    tmp_path: Path, fake_pass: Callable[[str], list[str]], code: int
+def test_a_pass_set_that_fails_to_commit_is_reported_and_leaves_no_binding(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]], code: int, make: Callable[[int], str]
 ) -> None:
     bind(tmp_path)
-    b = backend(tmp_path, fake_pass("print('x')"), fake_pass(sign_failure(code)))
+    b = backend(tmp_path, fake_pass("print('x')"), fake_pass(make(code)))
     with pytest.raises(CredentialSigningFailed) as caught:
         b.set(KEY, Secret(SECRET))
     assert str(caught.value) == SIGNING_MESSAGE

@@ -318,15 +318,25 @@ def test_documented_config_env_runs_through_set_and_get(stored: Home) -> None:
     assert b.get(KEY).reveal() == SECRET
 
 
-def test_a_store_that_cannot_sign_reports_it_although_pass_exits_zero(stored: Home) -> None:
+@pytest.mark.parametrize(
+    "signing",
+    [
+        [["gpg.program", "{never}"]],
+        [["gpg.format", "ssh"], ["user.signingkey", "{key}"], ["gpg.ssh.program", "{never}"]],
+    ],
+    ids=["gpg", "ssh"],
+)
+def test_a_store_that_cannot_sign_reports_it_although_pass_exits_zero(
+    stored: Home, signing: list[list[str]]
+) -> None:
     home = stored
-    never = shutil.which("false") or "/bin/false"
+    values = {"never": shutil.which("false") or "/bin/false", "key": str(home.base / "no-key.pub")}
     for args in (
         ["init", "-q"],
         ["config", "user.name", "mf"],
         ["config", "user.email", "user@example.com"],
         ["config", "commit.gpgsign", "true"],
-        ["config", "gpg.program", never],
+        *(["config", name, value.format(**values)] for name, value in signing),
     ):
         done = subprocess.run(  # noqa: S603
             ["git", "-C", str(home.store), *args],  # noqa: S607

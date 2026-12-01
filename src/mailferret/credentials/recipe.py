@@ -15,7 +15,7 @@ SIGNING_KEY = "PASSWORD_STORE_SIGNING_KEY"
 CREDENTIAL_ENV_ALLOWLIST = frozenset({GPG_OPTS, "PASSWORD_STORE_DIR", "GNUPGHOME", SIGNING_KEY})
 PINENTRY_UNAVAILABLE = 67108949
 NOT_IN_STORE = b"is not in the password store"
-SIGN_FAILED = b"failed to sign"
+COMMIT_FAILED = (b"failed to sign", b"failed to write commit object")
 
 # Everything else is refused: gpg takes unique abbreviations and many options redirect output,
 # channels, the agent or the keyring, so only these exact tokens are known harmless.
@@ -53,8 +53,9 @@ def is_locked(status: bytes) -> bool:
     return False
 
 
-def is_sign_failure(stderr: bytes) -> bool:
-    return SIGN_FAILED in stderr
+def is_commit_failure(stderr: bytes) -> bool:
+    """Git prints the second marker for any failed commit; an SSH signature skips the first."""
+    return any(marker in stderr for marker in COMMIT_FAILED)
 
 
 def is_not_found(returncode: int | None, stderr: bytes) -> bool:
