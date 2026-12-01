@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from typing import Final
 
 _CONTINUATION_MASK = 0xC0
 _CONTINUATION = 0x80
 _MAX_SEQUENCE = 4
+_SURROGATES: Final = re.compile("[\ud800-\udfff]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,9 +44,12 @@ def truncate_utf8_bytes(data: bytes, max_bytes: int) -> tuple[bytes, bool]:
 
 
 def truncate_text_bytes(text: str, max_bytes: int) -> Truncated:
-    """Keep the longest prefix of ``text`` whose UTF-8 form fits ``max_bytes``."""
-    encoded = text.encode("utf-8", errors="replace")
-    kept, truncated = truncate_utf8_bytes(encoded, max_bytes)
+    """Keep the longest prefix of ``text`` whose UTF-8 form fits ``max_bytes``.
+
+    A lone surrogate becomes U+FFFD first (``stripped``), so the result always encodes strictly.
+    """
+    cleaned, replaced = _SURROGATES.subn("\ufffd", text)
+    kept, truncated = truncate_utf8_bytes(cleaned.encode("utf-8"), max_bytes)
     if not truncated:
-        return Truncated(text, False)
-    return Truncated(kept.decode("utf-8", errors="ignore"), True)
+        return Truncated(cleaned, False, replaced > 0)
+    return Truncated(kept.decode("utf-8"), True, replaced > 0)
