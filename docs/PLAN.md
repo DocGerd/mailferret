@@ -128,10 +128,11 @@ No test touches a real mailbox. Integration tests are marked and skipped when Do
 
 ## 4. Review gate (per PR)
 
-1. CI green on every matrix job the task touches.
-2. Two fresh opus / high agents review in parallel (`/review-module`): `mf-reviewer` (correctness, tests, design fit) and `mf-security-reviewer` (SECURITY threats, limits, §6). Each gets the diff, the cited `T-nn`/`L-nn` and SECURITY §6, not the implementer's reasoning, and posts one review thread per finding. Each finding is fixed or explicitly answered.
+1. CI green on every matrix job the task touches, before any reviewer starts.
+2. Fresh opus / high agents review (`/review-module`): `mf-reviewer` (correctness, tests, design fit) always; `mf-security-reviewer` (SECURITY threats, limits, §6) unless every changed path is docs-only (`docs/**/*.md`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`; anything else runs both). Each gets the diff, the cited `T-nn`/`L-nn` and SECURITY §6, not the implementer's reasoning, and posts one review thread per finding. Each finding is fixed or explicitly answered.
 3. For every cited threat, the reviewers check that its test fails when the mitigation is removed (mutation spot check).
-4. Merge only with no open findings and both verdicts approve on the latest commit.
+4. At most 2 fix rounds, each re-verified by only the reviewer that raised threads. Afterwards minors go to a follow-up issue and blockers to a user decision.
+5. Merge only with no open findings and an approve on the latest commit from every reviewer that ran.
 
 ## 5. Parallelism (worktrees)
 
