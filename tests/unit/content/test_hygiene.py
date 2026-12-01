@@ -318,3 +318,40 @@ def test_a_boundary_cut_short_by_the_parameter_cap_is_never_used() -> None:
     assert [p.content_type for p in tree.parts] == ["application/octet-stream"]
     assert select_body(tree).part is None
     assert any(n.kind == "limit_exceeded" and n.limit == "L-05" for n in tree.notes)
+
+
+# --- a header block cut by L-05 ----------------------------------------------------------------
+
+_CUT_LIMITS = Limits(max_header_bytes=256)
+
+
+def _cut_between_segments(prefix: str = "") -> bytes:
+    html = f"<p>Shown</p><div style='display:none'>{CANARY}</div>"
+    pad = " ".join(f"x{i}=v;" for i in range(60))
+    return (
+        f"{prefix}Content-Type: multipart/alternative; boundary*0=bb;\r\n"
+        f" {pad}\r\n boundary*1=zz\r\n\r\n"
+        f"--bb\r\nContent-Type: text/html\r\n\r\n{html}\r\n--bb--\r\n"
+    ).encode()
+
+
+def test_a_boundary_read_from_a_cut_header_block_is_never_used() -> None:
+    tree = walk_message(_cut_between_segments(), _CUT_LIMITS)
+    assert [p.content_type for p in tree.parts] == ["application/octet-stream"]
+    assert select_body(tree, _CUT_LIMITS).part is None
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-05" for n in tree.notes)
+
+
+def test_a_nested_part_with_a_cut_header_block_is_opaque() -> None:
+    inner = _cut_between_segments().decode()
+    raw = (
+        f'Content-Type: multipart/mixed; boundary="o"\r\n\r\n--o\r\n{inner}\r\n--o--\r\n'
+    ).encode()
+    tree = walk_message(raw, _CUT_LIMITS)
+    assert [p.content_type for p in tree.parts] == ["application/octet-stream"]
+    assert select_body(tree, _CUT_LIMITS).part is None
+
+
+def test_a_header_block_within_the_cap_is_read_as_before() -> None:
+    raw = b"Content-Type: text/html\r\n\r\n<p>x</p>"
+    assert [p.content_type for p in walk_message(raw, _CUT_LIMITS).parts] == ["text/html"]

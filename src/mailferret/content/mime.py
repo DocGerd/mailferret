@@ -454,6 +454,11 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
         try:
             header_end, body_start = _header_block(raw, start, stop)
             headers = _read_headers(raw, start, header_end, limits, notes)
+            if header_end - start > limits.max_header_bytes:
+                parts.append(
+                    _opaque(raw, headers, section, depth, (body_start, stop), limits, alternative)
+                )
+                continue
             ctype = parse_header_parameters(headers.get(b"content-type", b""), limits)
             content_type = ctype.value if _TYPE.fullmatch(ctype.value) else default
             if content_type.startswith("multipart/"):
