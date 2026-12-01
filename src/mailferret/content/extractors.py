@@ -63,7 +63,9 @@ def extract_pdf_part(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart
     return DecodedPart(part.section, text, None, result.truncated, notes)
 
 
-def extract_html(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
+def extract_html(
+    part: PartInfo, data: bytes, limits: Limits, expired: Callable[[], bool] | None = None
+) -> DecodedPart:
     notes: list[Note] = []
 
     def add(kind: NoteKind, limit: str | None = None) -> None:
@@ -78,7 +80,7 @@ def extract_html(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
     if cut.undecodable:
         add("unsupported")
     raw = cut.raw
-    html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
+    html = html_to_text(raw, part.charset, partial=incomplete, limits=limits, expired=expired)
     for name in html.notes:
         known = HTML_NOTES.get(name, Note("unsupported"))
         add(known.kind, known.limit)
@@ -104,14 +106,20 @@ def extract_text(
     limits: Limits = _DEFAULT_LIMITS,
     *,
     extractors: Mapping[str, Extractor] = DEFAULT_EXTRACTORS,
+    expired: Callable[[], bool] | None = None,
 ) -> DecodedPart:
-    """Text of one attachment, from the extractor for its MIME type; never raises."""
+    """Text of one attachment, from the extractor for its MIME type; never raises.
+
+    ``expired`` is the caller's L-13 deadline; only the HTML extractor looks at it.
+    """
     try:
         extractor = extractors.get(part.content_type.lower())
         if extractor is None:
             return _failed(part, Note("unsupported", part=part.section))
         if len(data) > limits.max_attachment_bytes:
             return _failed(part, Note("limit_exceeded", "L-08", part.section))
+        if extractor is extract_html:
+            return _sanitize(extract_html(part, data, limits, expired))
         return _sanitize(extractor(part, data, limits))
     except Exception:  # per-part fault isolation
         return _failed(part, Note("part_failed", part=part.section))

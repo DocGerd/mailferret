@@ -55,6 +55,10 @@ MAX_VAR_VALUE_CHARS: Final = 256
 MAX_VAR_SCAN_CHARS: Final = MIB
 # L-36: custom properties tracked in one part (those of inline styles); past it no var() resolves.
 MAX_VAR_CUSTOM_PROPERTIES: Final = 4096
+# L-46: colours in one backdrop (opaque and translucent together) and blends one layer or element
+# computes; past either the backdrop is unknown, so its text is hidden (T-04, L-13). Not a
+# [limits] key.
+MAX_BACKDROP_COLOURS: Final = 128
 
 # L-41. Not [limits] keys. A folder name longer than the cap, in UTF-8 bytes, is listed cut and
 # cannot be opened; the ref ceiling is the encoded `message_ref`, sized so that the longest

@@ -7,7 +7,7 @@ cut counts what the reader would see. Notes use the fixed vocabulary of ``query.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from itertools import islice
 from typing import Final
@@ -80,9 +80,19 @@ class Rendered:
 
 
 def render_part(
-    part: PartInfo, data: bytes, *, partial: bool, max_chars: int, limits: Limits, notes: Notes
+    part: PartInfo,
+    data: bytes,
+    *,
+    partial: bool,
+    max_chars: int,
+    limits: Limits,
+    notes: Notes,
+    expired: Callable[[], bool] | None = None,
 ) -> Rendered:
-    """Decode one fetched text part; ``partial`` says the fetch was cut at its range."""
+    """Decode one fetched text part; ``partial`` says the fetch was cut at its range.
+
+    ``expired`` is the call's `L-13` deadline, which an HTML part's conversion looks at.
+    """
     cut = precut(part, data, limits, partial=partial)
     incomplete = cut.incomplete
     if incomplete:
@@ -91,7 +101,7 @@ def render_part(
         notes.add(Note("unsupported", part=part.section))
     raw = cut.raw
     if part.content_type == "text/html":
-        html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
+        html = html_to_text(raw, part.charset, partial=incomplete, limits=limits, expired=expired)
         notes.extend(_html_note(n, part.section) for n in html.notes)
         if NOTE_PARSE_FAILED in html.notes:
             return Rendered(None, incomplete)
