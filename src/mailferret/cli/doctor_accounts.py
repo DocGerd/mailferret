@@ -46,7 +46,14 @@ _BUS_HINTS: Final = {
 
 _NO_BACKEND_REASONS: Final = frozenset({"fail", "null", "plaintext", "chainer_empty"})
 
+_NO_BACKEND: Final = (
+    "no usable keyring backend is available; install and start a Secret Service provider "
+    "such as GNOME Keyring or KeePassXC"
+)
+
 _STATUS_HINTS: Final = {
+    "unavailable": _NO_BACKEND,
+    "error": "the keyring probe failed",
     "locked": "the keyring is locked; unlock it",
     "timeout": "the keyring probe timed out",
 }

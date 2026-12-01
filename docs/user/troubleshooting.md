@@ -24,14 +24,14 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 
 ## Credential backend causes
 
-Credential errors end in a short, fixed cause, for example `credential backend failed: the command exited with status 3`.
+Credential errors name a short, fixed cause, for example `credential backend failed: the command exited with status 3`.
 The command's own output, arguments and environment are never shown.
 `mailferret doctor` prints the same causes and, for an unusable `keyring`, one line with the fix.
 
 | Cause | Fix |
 |---|---|
 | `DBUS_SESSION_BUS_ADDRESS is unset` | Export it in the environment that starts `mailferret`, for example `export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`; it needs a running session bus and a Secret Service provider. |
-| `DBUS_SESSION_BUS_ADDRESS has no usable unix: entry` | Use a `unix:path=...` or `unix:abstract=...` address, as in the example above. |
+| ``DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry`` | Use a `unix:path=...` or `unix:abstract=...` address, as in the example above. |
 | `the socket named in DBUS_SESSION_BUS_ADDRESS does not exist` | Start the session bus or correct the address. |
 | `no usable keyring backend is available` | Install and start a Secret Service provider (GNOME Keyring, KeePassXC). On WSL prefer a `pass` command backend ([credentials](credentials.md#wsl)). |
 | `the keyring probe failed` | Run `mailferret doctor`; the keyring raised an error it could not classify. |

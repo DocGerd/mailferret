@@ -38,11 +38,11 @@ Clients launched from a desktop session normally inherit it; a bare SSH session 
 `mailferret doctor` prints one line naming the problem and a fix when it is unset, malformed or points nowhere, for example:
 
 ```console
-account work: the system keyring is not usable: DBUS_SESSION_BUS_ADDRESS is unset; export it, for example `export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus` (needs a running session bus and a Secret Service provider)
+[FAIL] account work: the system keyring is not usable: DBUS_SESSION_BUS_ADDRESS is unset; export it, for example `export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus` (needs a running session bus and a Secret Service provider)
 ```
 
 If no Secret Service provider runs, it says that no secure keyring backend is installed or running.
-Error messages from `setup`, `auth set` and the tools end in a short cause; see [credential backend causes](troubleshooting.md#credential-backend-causes).
+Error messages from `setup`, `auth set` and the tools name a short cause; see [credential backend causes](troubleshooting.md#credential-backend-causes).
 
 ### `command`
 
