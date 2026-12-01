@@ -11,12 +11,13 @@ import pytest
 from mailferret import credentials as credentials_package
 from mailferret.credentials import (
     CommandBackend,
+    CredentialError,
     CredentialRejected,
     EntryKey,
     KeyringBackend,
 )
 from mailferret.credentials.bindings import write_binding
-from mailferret.credentials.secret import accept_registered
+from mailferret.credentials.secret import Secret, accept_registered
 from mailferret.limits import Limits
 from tests.unit.credentials.helpers import py
 from tests.unit.imap.support import frames_under, holds_secret
@@ -100,3 +101,44 @@ def test_a_registered_secret_is_returned_whole(monkeypatch: pytest.MonkeyPatch) 
     )
     assert accept_registered(f"{SECRET}\n".encode(), KEY.login).reveal() == SECRET
     assert seen == [(SECRET, KEY.login)]
+
+
+def _failing_command(tmp_path: Path, tail: str, limits: Limits) -> CommandBackend:
+    data = tmp_path / "data"
+    data.mkdir()
+    write_binding(data, KEY)
+    store = tmp_path / "store"
+    store.write_text(SECRET)
+    read = f"import sys; sys.stdout.write(open({str(store)!r}).read()); sys.stdout.flush(); "
+    argv = py(read + tail)
+    return CommandBackend(data, argv, set_argv=argv, limits=limits)
+
+
+@pytest.mark.parametrize(
+    ("tail", "limits"),
+    [
+        ("sys.exit(3)", Limits(credential_command_seconds=10)),
+        ("import time; time.sleep(30)", Limits(credential_command_seconds=1)),
+        ("pass", Limits(credential_command_output_bytes=4)),
+    ],
+    ids=["exit_status", "timeout", "limit_exceeded"],
+)
+@pytest.mark.parametrize("op", ["get", "set"])
+def test_a_failing_command_leaves_its_stdout_in_no_frame(
+    tmp_path: Path, tail: str, limits: Limits, op: str
+) -> None:
+    backend = _failing_command(tmp_path, tail, limits)
+    with pytest.raises(CredentialError) as err:
+        if op == "get":
+            backend.get(KEY)
+        else:
+            backend.set(KEY, Secret("ab"))
+    frames = frames_under(err.value, _ROOT)
+    assert "_run" in {frame.f_code.co_name for frame in frames}
+    for frame in frames:
+        leaked = [
+            name for name, value in frame.f_locals.items() if holds_secret(value, SECRET, KEY.login)
+        ]
+        assert not leaked, (frame.f_code.co_name, leaked)
+    assert err.value.__cause__ is None
+    assert err.value.__context__ is None
