@@ -10,8 +10,9 @@ or deletes a generation but its owner (nonce-checked), and an expired or ended r
 reclaimed by claiming the next generation, never by replacing it, so the claim is atomic and
 no stale view can take a held one. The highest generation is never deleted or rewritten by
 anyone but its owner (``clear`` releases it by claiming the next one as ended), so numbers
-are never reused (bar the rename fallback of ``_adopt``, which the rejection re-check in
-``begin_attempt`` covers): a stale claim lands on a lower name and gives itself back. No claim, no
+are never reused (bar the rename fallback of ``_adopt``: a full disk without hard links,
+where a ``clear`` in between can still let two claims overlap): a stale claim lands on a lower
+name and gives itself back. No claim, no
 login: a data directory that cannot be written, or a process killed mid-login, never lets a
 second login go out. After the outcome the owner ends its record (success, nothing sent),
 restamps it (no tagged answer) or writes the rejection.
