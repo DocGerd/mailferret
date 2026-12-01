@@ -69,7 +69,7 @@ Run steps 1 to 3 in a Windows terminal (PowerShell), not WSL.
    > uvx mailferret doctor
    ```
 
-   For a plugin install the `MSIX ... pass --desktop-config` WARN and `no mailferret registration was found` are expected and harmless (issue #204).
+   For a plugin install the MSIX WARN (`not needed if you installed the plugin`) and `no mailferret registration was found in any client config; a plugin install is not visible to doctor, and that is fine` are expected and harmless (issue #204).
 4. Fully quit Desktop (tray icon, Quit; closing the window is not enough), start it again, and in a new conversation ask Claude to list the mail folders.
 
 If Claude reports no account, see [troubleshooting](troubleshooting.md#claude-desktop).

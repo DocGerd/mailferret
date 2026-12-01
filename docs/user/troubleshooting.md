@@ -69,5 +69,5 @@ Run `mailferret doctor --desktop-config FILE` for a config outside the default p
 Restart the client after `register claude-desktop`.
 
 - Claude says no account is configured after setup: fully quit Desktop from the tray icon (closing the window is not enough), start it again, then run `uvx mailferret doctor`.
-- With the plugin, `doctor` WARNs about an MSIX install needing `--desktop-config` and reports `no mailferret registration was found`. Both are expected and harmless (issue #204).
+- With the plugin, `doctor` WARNs about an MSIX install whose config it did not check (`--desktop-config`) and reports `no mailferret registration was found in any client config; a plugin install is not visible to doctor, and that is fine`. Both are expected and harmless (issue #204).
 - Walkthrough: [clients](clients.md#plugin-on-windows).
