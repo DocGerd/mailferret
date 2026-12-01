@@ -20,6 +20,7 @@ from mailferret.limits import Limits
 
 _DEFAULT_LIMITS: Final = Limits()
 _MAX_INDEX_DIGITS: Final = 6
+MAX_PARAMETER_PAIRS: Final = 64
 _CONTROLS: Final = dict.fromkeys([*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029], " ")
 _ENCODED_WORD: Final = re.compile(r"=\?([^?\s*]+)(?:\*[^?\s]*)?\?([bBqQ])\?([^?\s]*)\?=")
 _FOLD: Final = re.compile(r"\r?\n(?=[ \t])")
@@ -200,14 +201,14 @@ def decode_parameters(
 
     ``pairs`` are raw ``(name, value)`` parameters, as a BODYSTRUCTURE or a header yields
     them. Names are lower-cased; the first occurrence wins; indexes only order segments. Pairs past
-    ``max_header_bytes`` (L-05) in total are dropped.
+    ``max_header_bytes`` (L-05) in total, and past ``MAX_PARAMETER_PAIRS`` of any kind, are dropped.
     """
     groups: dict[str, dict[int, tuple[bool, str]]] = {}
     truncated = False
     stripped = False
     budget = limits.max_header_bytes
-    for raw_name, raw_value in pairs:
-        if budget <= 0:
+    for seen, (raw_name, raw_value) in enumerate(pairs):
+        if budget <= 0 or seen >= MAX_PARAMETER_PAIRS:
             truncated = True
             break
         name, name_cut = _header_text(raw_name, limits)
