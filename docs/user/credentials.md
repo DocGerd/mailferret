@@ -68,7 +68,7 @@ When the store is locked, `mailferret doctor` reports `locked`: decrypt any entr
 mailferret never overrides git or `pass` signing: `pass insert` follows your own configuration, and `PASSWORD_STORE_SIGNING_KEY` is forwarded from the launching environment or `env`.
 Git reads its config from `HOME` and `XDG_CONFIG_HOME`; a config redirected with `GIT_CONFIG_GLOBAL` or similar is not seen, so put signing in the store repository's own config or in `~/.gitconfig`.
 If your store signs commits, the gpg-agent must be unlocked; a non-interactive run cannot prompt and fails with "pass could not commit to the store (for example signing failed); unlock your GPG agent (decrypt an entry once in a terminal) or fix your git signing setup".
-`pass` itself exits 0 when the commit fails (any signing method, any cause); mailferret detects it from stderr (`failed to sign` or `failed to write commit object`) and reports the same error.
+`pass` itself exits 0 when the commit fails; mailferret detects a signing failure (GPG, X.509 or SSH) from the commit-failure marker on stderr (`failed to sign` or `failed to write commit object`) and reports the same error. Other failed commits, such as a store hook rejection or a missing git identity, print no marker: `pass` exits 0 and `set` can report success although the entry is written but not committed.
 A `set` that times out with a `pass` command gets a similar hint: unlock the agent and retry.
 
 If you prefer `keyring` on WSL, you need a running Secret Service provider and an exported `DBUS_SESSION_BUS_ADDRESS` as above.

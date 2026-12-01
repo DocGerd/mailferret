@@ -620,14 +620,14 @@ SIGNING_MESSAGE = (
 )
 
 
-def commit_failure(code: int) -> str:
+def sign_failure_marker_only(code: int) -> str:
     return f"sys.stderr.write('fatal: failed to write commit object\\n')\nsys.exit({code})"
 
 
 @posix_only
-@pytest.mark.parametrize("make", [sign_failure, commit_failure])
+@pytest.mark.parametrize("make", [sign_failure, sign_failure_marker_only])
 @pytest.mark.parametrize("code", [0, 1])
-def test_a_pass_set_that_fails_to_commit_is_reported_and_leaves_no_binding(
+def test_a_pass_set_that_fails_to_sign_is_reported_and_leaves_no_binding(
     tmp_path: Path, fake_pass: Callable[[str], list[str]], code: int, make: Callable[[int], str]
 ) -> None:
     bind(tmp_path)
