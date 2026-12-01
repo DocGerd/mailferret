@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import click
 
-from mailferret.config import Account, Config, ConfigError, default_data_dir, load
+from mailferret.config import (
+    Account,
+    Config,
+    ConfigError,
+    default_data_dir,
+    load,
+    resolve_location,
+)
 from mailferret.credentials import CredentialError, EntryKey
 from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 
@@ -39,7 +46,18 @@ def deps_of(ctx: click.Context) -> Deps:
     return obj if obj is not None else Deps()
 
 
-def load_config(config_path: Path | None) -> Config:
+def require_existing_config(config_path: Path | None, env: Mapping[str, str] | None = None) -> None:
+    location = resolve_location(config_path, env)
+    if location.overridden and not location.path.exists():
+        raise click.ClickException(
+            f"config file {location.path} does not exist; it was set by --config or "
+            "MAILFERRET_CONFIG. `mailferret setup` creates it."
+        )
+
+
+def load_config(config_path: Path | None, *, must_exist: bool = False) -> Config:
+    if must_exist:
+        require_existing_config(config_path)
     try:
         return load(config_path)
     except ConfigError as exc:

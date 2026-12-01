@@ -188,6 +188,22 @@ def test_no_accounts_is_a_warning_not_a_failure(env: Env) -> None:
     assert "mailferret setup" in result.output
 
 
+def test_an_explicit_missing_config_fails_and_names_the_path(env: Env) -> None:
+    env.config.unlink()
+    result = run(env)
+    assert result.exit_code == 1
+    assert f"no config file at {env.config} (set by flag or MAILFERRET_CONFIG)" in result.output
+    assert "mailferret setup" in result.output
+
+
+def test_a_missing_default_config_is_only_informational(env: Env) -> None:
+    obj = DoctorEnv(Deps(env.data_dir, lambda *_: env.backend), services(env.config.parent))
+    result = env.runner.invoke(main, ["doctor"], obj=obj, catch_exceptions=False)
+    line = next(x for x in result.output.splitlines() if "no config file at" in x)
+    assert line.startswith("[info]")
+    assert "default location" in line
+
+
 @posix_only
 def test_a_config_or_directory_writable_by_others_is_warned(
     env: Env, server: FakeImapServer, tls_material: TlsMaterial

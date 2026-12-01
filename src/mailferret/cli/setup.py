@@ -243,12 +243,12 @@ def _store(
     "--preset",
     help="Provider preset (default `generic`), or `none` to choose TLS mode and port.",
 )
-@click.option("--host")
+@click.option("--host", help="IMAP server host (manual entry).")
 @click.option("--port", type=click.IntRange(1, 65535), help="Overrides the preset's port.")
 @click.option(
     "--tls", type=click.Choice(["implicit", "starttls"]), help="Overrides the preset's TLS mode."
 )
-@click.option("--login")
+@click.option("--login", help="Login name, usually the mail address.")
 @click.option("--backend", type=click.Choice(["keyring", "command"]))
 @click.option("--get-command", help="With --backend command: prints the secret.")
 @click.option("--set-command", help="With --backend command: stores the secret from stdin.")
@@ -264,7 +264,10 @@ def setup(
     set_command: str | None,
     **values: Any,
 ) -> None:
-    """Add an account, store its password and test the connection read-only."""
+    """Add an account and test it read-only.
+
+    Stores its password, then tests the connection.
+    """
     check_channel(use_stdin)
     interactive = not use_stdin
     config = load_config(config_path)

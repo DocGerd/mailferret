@@ -4,7 +4,7 @@ from pathlib import Path
 
 import click
 
-from mailferret.cli.context import config_option
+from mailferret.cli.context import config_option, require_existing_config
 from mailferret.config import ConfigError
 
 
@@ -15,6 +15,7 @@ def serve(config_path: Path | None) -> None:
     from mailferret.server.serve import ServeRefused
     from mailferret.server.serve import serve as run
 
+    require_existing_config(config_path)
     try:
         run(config_path)
     except (ConfigError, ServeRefused) as exc:

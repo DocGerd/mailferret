@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from mailferret.auth import AuthMarkers
+from mailferret.cli import main
+from mailferret.cli.context import Deps
 from mailferret.credentials import EntryKey
 from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, Env
 
@@ -42,3 +48,28 @@ def test_an_invalid_config_is_an_error_without_values(env: Env) -> None:
     result = env.run("accounts", "list")
     assert result.exit_code != 0
     assert "canary-value" not in result.output
+
+
+def test_an_explicit_missing_config_is_an_error_naming_the_path(env: Env) -> None:
+    env.config.unlink()
+    result = env.run("accounts", "list")
+    assert result.exit_code != 0
+    assert str(env.config) in result.output
+    assert "--config or MAILFERRET_CONFIG" in result.output
+    assert "mailferret setup" in result.output
+
+
+def test_a_missing_config_from_the_environment_is_an_error(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "from-env.toml"
+    monkeypatch.setenv("MAILFERRET_CONFIG", str(missing))
+    result = env.runner.invoke(main, ["accounts", "list"], obj=Deps(env.data_dir))
+    assert result.exit_code != 0
+    assert str(missing) in result.output
+
+
+def test_a_missing_default_config_stays_friendly(env: Env) -> None:
+    result = env.runner.invoke(main, ["accounts", "list"], obj=Deps(env.data_dir))
+    assert result.exit_code == 0
+    assert "No accounts configured" in result.output
