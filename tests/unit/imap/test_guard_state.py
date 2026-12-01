@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import imaplib
 from typing import Any
 
 import pytest
@@ -331,6 +332,113 @@ def test_a_blank_line_after_a_balanced_literal_ends_the_response(
     session = _logged_in(server, opener)
     assert [name for *_, name in session.list_folders()] == ["abc"]
     assert session.usable
+
+
+_Step = tuple[str, bytes]
+
+
+def _chain(*steps: _Step) -> Any:
+    """Read a response step by step: ``("line", text)`` through readline, ``("lit", data)`` read."""
+    imap = make_sink(
+        incoming=[text + b"\r\n" if kind == "line" else text for kind, text in steps],
+    )
+    arm(imap)
+    for kind, text in steps[:-1]:
+        if kind == "line":
+            imap.readline()
+        else:
+            assert imap.read(len(text)) == text
+    return imap
+
+
+_BLANK: _Step = ("line", b"")
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param(
+            [
+                ("line", b"* 1 FETCH (BODY[1] {3}"),
+                ("lit", b"abc"),
+                ("line", b" BODY[2] {2}"),
+                ("lit", b"de"),
+                _BLANK,
+            ],
+            id="chain-stays-open",
+        ),
+        pytest.param(
+            [
+                ("line", b"* 1 FETCH (A {3}"),
+                ("lit", b"abc"),
+                ("line", b") (B {2}"),
+                ("lit", b"de"),
+                _BLANK,
+            ],
+            id="trailer-closes-and-reopens",
+        ),
+        pytest.param(
+            [
+                ("line", b"* LIST () {3}"),
+                ("lit", b"abc"),
+                ("line", b" (\\Marked {2}"),
+                ("lit", b"de"),
+                _BLANK,
+            ],
+            id="trailer-opens",
+        ),
+    ],
+)
+def test_a_blank_line_after_a_chained_literal_in_an_open_response_discards_the_session(
+    steps: list[_Step],
+) -> None:
+    imap = _chain(*steps)
+    with pytest.raises(imaplib.IMAP4.abort):
+        imap.readline()
+    assert imap.discarded
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param(
+            [
+                ("line", b"* LIST () {3}"),
+                ("lit", b"abc"),
+                ("line", b" () {2}"),
+                ("lit", b"de"),
+                _BLANK,
+            ],
+            id="balanced-chain",
+        ),
+        pytest.param(
+            [
+                ("line", b"* 1 FETCH (A {3}"),
+                ("lit", b"abc"),
+                ("line", b") B {2}"),
+                ("lit", b"de"),
+                _BLANK,
+            ],
+            id="trailer-closes-the-response",
+        ),
+        pytest.param(
+            [
+                ("line", b"* LIST () {3}"),
+                ("lit", b"abc"),
+                ("line", b' "(" {2}'),
+                ("lit", b"de"),
+                _BLANK,
+            ],
+            id="quoted-paren-is-not-counted",
+        ),
+    ],
+)
+def test_a_blank_line_after_a_balanced_chained_literal_ends_the_response(
+    steps: list[_Step],
+) -> None:
+    imap = _chain(*steps)
+    assert imap.readline() == b"\r\n"
+    assert not imap.discarded
 
 
 def test_a_discarded_session_still_refuses_a_new_tag() -> None:
