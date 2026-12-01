@@ -3,7 +3,7 @@
 
 Stops accidental unpinned or `--admin` merges; it does not stop deliberate obfuscation.
 The server-side ruleset enforces CI and thread resolution.
-Exit 2 denies. Commands without a standalone `gh` word are not this hook's concern.
+Exit 2 denies. Commands without a `gh` word or a merge API path are not this hook's concern.
 """
 
 from __future__ import annotations
@@ -16,14 +16,15 @@ DENY = (
     "Blocked: the only allowed merge is `gh pr merge <n> --rebase --match-head-commit <sha>`. "
     "A body quoting the command must be passed with --body-file."
 )
-GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])")
+GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])", re.I)
+MERGE_API = re.compile(r"pulls/[^/\s]+/merge|mergePullRequest")
 MERGE_WORD = re.compile(r"(?<![\w-])merge(?![\w-])|mergePullRequest")
 ALLOWED = re.compile(r"gh pr merge [0-9]+ --rebase --match-head-commit [0-9a-f]{40}")
 
 
 def violates(command: str) -> bool:
     command = command.strip()
-    if GH_WORD.search(command) is None:
+    if GH_WORD.search(command) is None and MERGE_API.search(command) is None:
         return False
     return MERGE_WORD.search(command) is not None and ALLOWED.fullmatch(command) is None
 
