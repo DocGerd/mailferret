@@ -141,7 +141,7 @@ class AuthMarkers:
         When the new file cannot be written (a full disk), the owner's own attempt file is
         hard-linked to the rejection path instead (renamed where links are unavailable): neither
         needs free space. A link keeps the attempt file as the generation's high-water mark; a
-        rename does not, which ``begin_attempt``'s rejection re-check covers.
+        rename does not (a residual: see the module docstring).
         """
         payload = self._payload(key, "", ended=False)
         if self._publish(rejection_path(self._dir, key), payload):
