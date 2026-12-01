@@ -171,12 +171,17 @@ def _content_id(value: object, limits: Limits) -> tuple[str | None, bool]:
 
 
 def _filename(disposition: Parameters, content_type: Parameters) -> tuple[str | None, bool]:
-    """The name from the disposition, else from the type, and whether its value lost characters."""
+    """The name from the disposition, else from the type, and whether a name read lost characters.
+
+    A name that is empty once cleaned counts as read; one after the chosen name does not.
+    """
+    stripped = False
     for source, key in ((disposition, "filename"), (content_type, "name")):
+        stripped = stripped or key in source.stripped_names
         name = source.values.get(key)
         if name:
-            return name, key in source.stripped_names
-    return None, False
+            return name, stripped
+    return None, stripped
 
 
 def _pairs(value: object) -> list[tuple[bytes | str, bytes | str]]:
