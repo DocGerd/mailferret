@@ -30,6 +30,7 @@ from mailferret.credentials import (
     Secret,
 )
 from mailferret.credentials.bindings import write_binding
+from mailferret.credentials.errors import Cause
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.imap import ConnectError
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
@@ -321,7 +322,7 @@ def test_each_lookup_result_is_named(
     ("bus", "text"),
     [
         (None, "DBUS_SESSION_BUS_ADDRESS is unset"),
-        ("unixexec:path=/bin/sh", "no `unix:` entry"),
+        ("unixexec:path=/bin/sh", "no usable `unix:` entry"),
         ("unix:path=/nonexistent-doctor-bus", "does not exist"),
     ],
 )
@@ -350,6 +351,107 @@ def test_on_wsl_an_unavailable_keyring_points_at_the_pass_backend(
         factory=lambda *_: KeyringBackend(env.data_dir, environ={"WSL_DISTRO_NAME": "d"}),
     )
     assert "`pass` command backend" in result.output
+
+
+def _line(output: str, needle: str) -> str:
+    lines = [line for line in output.splitlines() if needle in line]
+    assert len(lines) == 1, output
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (
+            CredentialBackendError(Cause.EXIT_STATUS, exit_status=3),
+            "the lookup failed: the command exited with status 3",
+        ),
+        (
+            CredentialBackendError(Cause.COMMAND_NOT_FOUND),
+            "the lookup failed: the command was not found",
+        ),
+        (
+            CredentialBackendUnavailable(Cause.NO_KEYRING),
+            "the backend is unavailable: no usable keyring backend is available",
+        ),
+    ],
+)
+def test_a_lookup_failure_names_its_cause_on_the_same_line(
+    env: Env,
+    server: FakeImapServer,
+    tls_material: TlsMaterial,
+    error: CredentialError,
+    text: str,
+) -> None:
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: _Failing(error))
+    assert text in _line(result.output, "the lookup failed" if "lookup" in text else "backend is")
+
+
+def test_an_uninspectable_backend_names_its_cause(
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    class Broken(_Failing):
+        def describe(self) -> BackendDescription:
+            raise CredentialBackendError(Cause.COMMAND_NOT_ABSOLUTE)
+
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: Broken(CredentialBackendError()))
+    assert (
+        "the credential backend could not be inspected: the command is not an absolute path"
+        in result.output
+    )
+
+
+_EXAMPLE = "`export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`"
+
+
+@pytest.mark.parametrize(
+    ("bus", "reason", "text"),
+    [
+        ("unset", None, "DBUS_SESSION_BUS_ADDRESS is unset; export it, for example " + _EXAMPLE),
+        ("refused", None, "has no usable `unix:` entry; set it to one, for example " + _EXAMPLE),
+        ("missing_path", None, "socket named in DBUS_SESSION_BUS_ADDRESS does not exist"),
+        ("ok", "null", "no secure keyring backend is installed or running"),
+        (None, "plaintext", "no secure keyring backend is installed or running"),
+        (None, "chainer_empty", "no secure keyring backend is installed or running"),
+        (None, None, "the probe reported unavailable"),
+    ],
+)
+def test_an_unusable_keyring_is_one_plain_failing_line(
+    env: Env,
+    server: FakeImapServer,
+    tls_material: TlsMaterial,
+    bus: str | None,
+    reason: str | None,
+    text: str,
+) -> None:
+    class Keyring(_Failing):
+        def describe(self) -> BackendDescription:
+            return BackendDescription("keyring", None, False, "unavailable", bus=bus, reason=reason)
+
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: Keyring(CredentialBackendError()))
+    assert result.exit_code != 0
+    line = _line(result.output, "the system keyring is not usable")
+    assert text in line
+    assert "not confirmed secure" not in result.output
+    assert "not reported" not in result.output
+
+
+def test_on_wsl_the_pass_pointer_shares_the_failing_line(
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    class Keyring(_Failing):
+        def describe(self) -> BackendDescription:
+            return BackendDescription("keyring", None, False, "unavailable", wsl=True, bus="unset")
+
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: Keyring(CredentialBackendError()))
+    line = _line(result.output, "the system keyring is not usable")
+    assert "DBUS_SESSION_BUS_ADDRESS is unset" in line
+    assert "`pass` command backend" in line
+    assert "rarely available on WSL" in line
 
 
 def test_the_chosen_backend_is_reported(

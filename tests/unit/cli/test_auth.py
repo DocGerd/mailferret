@@ -548,6 +548,18 @@ def _failing_remove(*_: object) -> None:
     raise CredentialBackendError
 
 
+def test_a_failing_set_command_names_its_cause_and_nothing_else(env: Env, tty: Tty) -> None:
+    tty(False)
+    marker = "zq9-marker-7f3a"
+    code = f"import sys; sys.stdin.read(); sys.stderr.write({marker!r}); sys.exit(3)"
+    env.config.write_text(_command_config("pass", code), encoding="utf-8")
+    result = env.run("auth", "set", "work", "--stdin", input=PASSWORD, memory=False)
+    assert result.exit_code != 0
+    assert "credential backend failed: the command exited with status 3" in result.output
+    assert marker not in result.output
+    assert PASSWORD not in result.output
+
+
 def test_a_binding_that_cannot_be_removed_after_a_failed_read_back_is_reported(
     env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
 ) -> None:
