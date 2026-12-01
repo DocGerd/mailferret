@@ -394,6 +394,7 @@ class Digests(unittest.TestCase):
             f'<img src="{url}" alt="x">',
             f"<img alt='x' src = '{url}' width=\"100%\" />  ",
             f'<img\tsrc="{url}">',
+            f'<img data-src="x" src="{url}" srcsetx="y" data-srcset="z">',
         ):
             self.assertTrue(scope.search(ok), ok)
         for bad in (
@@ -415,6 +416,15 @@ class Digests(unittest.TestCase):
             f'<img src="{url.replace("/main/", "/dev/")}">',
             f'<img src="{url.replace("banner", "social-card")}">',
             f'<img src="{url}?x=1">',
+            f'<img src="{url}" src="other.svg">',
+            f'<img src="other.svg" src="{url}">',
+            f'<img src="{url}" SRC="other.svg">',
+            f'<img src="{url}" src>',
+            f'<img src="{url}" src=other.svg>',
+            f'<img src="{url}" srcset="other.svg 2x">',
+            f'<img srcset="other.svg 2x" src="{url}">',
+            f"<img src='{url}' SrcSet='other.svg'>",
+            f'<img src="{url}" srcset>',
             f'<img src="x{url}">',
         ):
             self.assertFalse(scope.search(bad), bad)

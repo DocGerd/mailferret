@@ -182,6 +182,15 @@ def test_missing_package_data_fails(tmp_path: Path) -> None:
     assert any("registration/constraints.txt is not shipped" in e for e in errors)
 
 
+def test_py_typed_must_ship_even_when_the_source_tree_lacks_it(tmp_path: Path) -> None:
+    dist = make_dist(tmp_path)
+    rewrite_wheel(dist, drop="mailferret/py.typed")
+    repo = dist_repo(tmp_path)
+    (repo / "src" / "mailferret" / "py.typed").unlink()
+    errors = check_dist.check(repo, dist, VERSION)
+    assert any("no mailferret/py.typed" in e for e in errors)
+
+
 def test_changed_package_data_fails(tmp_path: Path) -> None:
     dist = make_dist(tmp_path)
     rewrite_wheel(dist, replace=("mailferret/registration/constraints.txt", b"click==1.0\n"))

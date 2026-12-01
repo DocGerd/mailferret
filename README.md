@@ -9,17 +9,19 @@
 Read-only by default: folders open with `EXAMINE` and bodies are fetched with `BODY.PEEK`, so nothing is moved, flagged or marked read.
 
 ```console
+$ uv tool install git+https://github.com/DocGerd/mailferret
+$ mailferret setup
+```
+
+This puts `mailferret` on PATH, which every later command below needs, `register` in particular.
+Before the first PyPI release, `register` finds no launcher without this install.
+Alternatively, run the setup once with uvx, which leaves no `mailferret` on PATH:
+
+```console
 $ uvx --from git+https://github.com/DocGerd/mailferret mailferret setup
 ```
 
-`uvx mailferret setup` applies after the first PyPI release.
-The one-shot leaves no `mailferret` on PATH.
-Every later command below, and `register` in particular, needs a persistent install (before the first PyPI release, `register` finds no launcher without one):
-
-```console
-$ uv tool install git+https://github.com/DocGerd/mailferret
-```
-
+After the first PyPI release the install is `uv tool install mailferret` and the one-shot `uvx mailferret setup`.
 pipx or a venv work too.
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13 or newer.
 
