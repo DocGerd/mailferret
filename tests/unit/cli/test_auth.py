@@ -20,6 +20,7 @@ from click.testing import CliRunner
 from mailferret.auth import AuthMarkers
 from mailferret.auth.markers import attempt_path
 from mailferret.cli import main
+from mailferret.cli.auth import check_channel
 from mailferret.credentials import CredentialBackendError, EntryKey
 from mailferret.credentials.bindings import check_binding
 from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, PASSWORD, Env, auth_cli
@@ -673,3 +674,13 @@ def test_no_listed_summary_in_the_auth_help_is_truncated() -> None:
     listed = result.output.partition("Commands:")[2]
     assert listed and "..." not in listed
     assert "Allow one more login for ACCOUNT." in result.output
+
+
+def test_the_agent_refusal_without_an_account_does_not_name_auth_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDECODE", "1")
+    with pytest.raises(click.ClickException) as raised:
+        check_channel(True)
+    assert "without --stdin" in raised.value.message
+    assert "auth set" not in raised.value.message
