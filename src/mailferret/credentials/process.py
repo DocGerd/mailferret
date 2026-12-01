@@ -5,11 +5,12 @@ Fail closed: every runner failure is a :class:`CredentialBackendError`. A job ob
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from mailferret.credentials.errors import CredentialBackendError
+from mailferret.credentials.errors import Cause, CredentialBackendError
 from mailferret.subproc import BoundedError, BoundedResult, JobObject
 from mailferret.subproc import run_bounded as _run_bounded
 
@@ -46,6 +47,21 @@ def job_memory_cap_unavailable(memory_bytes: int) -> bool:
     return False
 
 
+def _start_cause(argv: Sequence[str]) -> Cause:
+    """Why the command did not start, from the file system state of ``argv[0]`` alone."""
+    try:
+        exe = Path(argv[0])
+        if not exe.is_absolute():
+            return Cause.COMMAND_NOT_ABSOLUTE
+        if not exe.exists():
+            return Cause.COMMAND_NOT_FOUND
+        if exe.is_dir() or not os.access(exe, os.X_OK):
+            return Cause.COMMAND_NOT_EXECUTABLE
+    except (IndexError, OSError, ValueError):
+        pass
+    return Cause.COMMAND_NOT_STARTED
+
+
 def run_bounded(
     argv: Sequence[str],
     *,
@@ -72,4 +88,4 @@ def run_bounded(
             status_env=status_env,
         )
     except BoundedError:
-        raise CredentialBackendError from None
+        raise CredentialBackendError(_start_cause(argv)) from None

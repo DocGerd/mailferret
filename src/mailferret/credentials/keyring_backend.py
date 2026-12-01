@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from mailferret.credentials.probe import PROBE_ARGV, parse_description, run_probe
+from mailferret.credentials.probe import PROBE_ARGV, parse_description, parse_reason, run_probe
 from mailferret.credentials.protocol import BackendDescription, EntryKey
 from mailferret.credentials.secret import Secret, accept_output
 from mailferret.credentials.wsl import is_wsl
@@ -71,4 +71,5 @@ class KeyringBackend:
             status=outcome.status,
             wsl=is_wsl(environ),
             bus=outcome.bus,
+            reason=parse_reason(outcome.stdout),
         )

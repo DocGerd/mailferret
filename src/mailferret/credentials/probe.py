@@ -17,6 +17,7 @@ from typing import Literal
 from mailferret.credentials import probe_protocol as proto
 from mailferret.credentials.dbus import check_bus_address
 from mailferret.credentials.errors import (
+    Cause,
     CredentialBackendError,
     CredentialBackendUnavailable,
     CredentialError,
@@ -47,6 +48,14 @@ _EXIT_STATUS: dict[int, ProbeStatus] = {
     proto.LOCKED: "locked",
 }
 
+_BUS_CAUSES: dict[str, Cause] = {
+    "unset": Cause.BUS_UNSET,
+    "refused": Cause.BUS_NO_UNIX_ENTRY,
+    "missing_path": Cause.BUS_SOCKET_MISSING,
+}
+
+_REASONS = frozenset({"fail", "null", "plaintext", "chainer_empty"})
+
 _ERRORS: dict[str, type[CredentialError]] = {
     "not_found": CredentialNotFound,
     "unavailable": CredentialBackendUnavailable,
@@ -65,6 +74,10 @@ class ProbeOutcome:
     stdout: bytes = field(default=b"", repr=False)
 
     def raise_for_status(self) -> None:
+        if self.status == "unavailable":
+            raise CredentialBackendUnavailable(_BUS_CAUSES.get(self.bus or "", Cause.NO_KEYRING))
+        if self.status == "error":
+            raise CredentialBackendError(Cause.PROBE_FAILED)
         if self.status != "ok":
             raise _ERRORS[self.status]
 
@@ -108,7 +121,7 @@ def run_probe(
     try:
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError:
-        raise CredentialBackendError from None
+        raise CredentialBackendError(Cause.DATA_DIR) from None
     command = [*argv, op] if key is None else [*argv, op, key.service, key.username]
     result = run_bounded(
         command,
@@ -135,3 +148,12 @@ def parse_description(stdout: bytes) -> tuple[str | None, bool]:
         return None, False
     name = backend if isinstance(backend, str) and len(backend) <= 200 else None
     return name, secure is True
+
+
+def parse_reason(stdout: bytes) -> str | None:
+    """The classifier's refusal reason from a ``describe`` result, only if it is a known one."""
+    try:
+        reason = json.loads(stdout.decode("ascii")).get("reason")
+    except (ValueError, AttributeError):
+        return None
+    return reason if isinstance(reason, str) and reason in _REASONS else None

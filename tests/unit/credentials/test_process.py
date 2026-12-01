@@ -195,7 +195,8 @@ def test_job_object_kills_descendant_that_tries_to_break_away(tmp_path: Path) ->
 def test_spawn_failure_is_a_typed_error(tmp_path: Path) -> None:
     with pytest.raises(CredentialBackendError) as info:
         run(["/nonexistent/executable-for-test"], tmp_path)
-    assert info.value.args == (CredentialBackendError.message,)
+    assert str(info.value) == "credential backend failed: the command was not found"
+    assert "executable-for-test" not in repr(info.value)
 
 
 def test_minimal_env_drops_unlisted_variables() -> None:
@@ -224,7 +225,7 @@ def test_job_object_failure_kills_the_child_and_fails_closed(
     monkeypatch.setattr(bounded.JobObject, "create", classmethod(lambda _cls, _memory=None: None))
     with pytest.raises(CredentialBackendError) as info:
         run("import time; time.sleep(60)", tmp_path, deadline=5.0)
-    assert info.value.args == (CredentialBackendError.message,)
+    assert str(info.value) == "credential backend failed: the command could not be started"
     assert spawned
     assert spawned[0].wait(timeout=5) is not None
 
