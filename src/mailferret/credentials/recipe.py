@@ -28,10 +28,19 @@ def gpg_opts_allowed(value: str) -> bool:
     return all(token in ALLOWED_OPTIONS for token in value.split())
 
 
+# ``pass insert`` commits to the store's git repository; signing would reach gpg and pinentry.
+_GIT_SETTINGS = (("commit.gpgsign", "false"), ("pass.signcommits", "false"))
+
+
 def pass_env(user_opts: str, status_fd: int) -> dict[str, str]:
     """Environment entries of the recipe; ours come last so they win over the user's."""
     ours = f"--pinentry-mode=error --status-fd={status_fd}"
-    return {GPG_OPTS: f"{user_opts} {ours}".strip(), "LC_ALL": "C"}
+    env = {GPG_OPTS: f"{user_opts} {ours}".strip(), "LC_ALL": "C"}
+    env["GIT_CONFIG_COUNT"] = str(len(_GIT_SETTINGS))
+    for index, (key, value) in enumerate(_GIT_SETTINGS):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    return env
 
 
 def is_locked(status: bytes) -> bool:
