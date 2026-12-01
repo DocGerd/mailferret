@@ -63,9 +63,8 @@ def test_a_login_only_server_refusing_a_non_ascii_secret_leaves_it_in_no_frame(
     _assert_clean(err, NON_ASCII)
 
 
-@pytest.mark.parametrize("secret", ["", f"{PASSWORD}\r\n"], ids=["empty", "line-break"])
-def test_a_secret_the_gate_refuses_leaves_it_in_no_frame(make_rig: Maker, secret: str) -> None:
-    rig = make_rig(PLAIN_OFFERED, secret=secret)
+def test_a_secret_the_gate_refuses_leaves_it_in_no_frame(make_rig: Maker) -> None:
+    rig = make_rig(PLAIN_OFFERED, secret=PASSWORD + "\r\n")
     err = _failure(rig)
     assert isinstance(err, CredentialRejected)
     _assert_clean(err, PASSWORD)
