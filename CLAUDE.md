@@ -16,7 +16,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Flow: `server/` → `query/` → `imap/` (ReadOnlySession + command guard) → TLS → IMAP; `auth/` ← `credentials/`.
 - `tests/unit/test_layering.py` enforces the layer rules; widening `ALLOWED`/`EXTERNAL_OWNERS`/`PURE_EXCEPTIONS` is an A§1 design change for review, not a test fix.
 - `content/` (MIME, charset, HTML) and `aliases/` are pure: no I/O, fuzzable. Exceptions: `content/pdf_host.py` spawns the PDF worker, `content/pdf_worker.py` is that worker.
-- `limits.py` (the L-table) and `logging.py` are the only modules every layer may import. Only `imap/` talks IMAP (`registration/` checks PyPI over HTTPS), only `credentials/` touches secrets, only `registration/` writes client configs.
+- `limits.py` (the L-table) and `logging.py` are the only modules every layer may import. Only `imap/` opens network connections (sole exception: `registration/` checks PyPI over HTTPS), only `credentials/` touches secrets, only `registration/` writes client configs.
 - Write/SMTP exist only as interfaces (A§2.5); the config schema rejects enabling them.
 - Plugin in `plugin/` (A§9); the repo is its own marketplace.
 
