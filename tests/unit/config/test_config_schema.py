@@ -312,3 +312,16 @@ def test_gpg_opts_empty_and_allowed_accepted() -> None:
             f'get = ["/usr/bin/pass", "show"]\nenv = {{ PASSWORD_STORE_GPG_OPTS = "{opts}" }}\n'
         )
         assert parse(text).accounts["work"].credential_command is not None
+
+
+def test_config_errors_drop_pydantics_value_error_prefix() -> None:
+    with pytest.raises(ConfigError) as info:
+        parse('default_account = "ghost"\n')
+    assert "default_account names no configured account" in str(info.value)
+    assert "Value error" not in str(info.value)
+
+
+def test_an_unsupported_schema_version_names_the_supported_ones() -> None:
+    with pytest.raises(ConfigError) as info:
+        parse("schema_version = 2\n")
+    assert "schema_version: unsupported schema_version; supported: 1" in str(info.value)
