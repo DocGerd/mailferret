@@ -42,6 +42,9 @@ class MergeGuard(unittest.TestCase):
             "gh pr view 1 --json mergeable_state",
             "git log --merges",
             "git merge-base main HEAD",
+            "git merge-base a b",
+            "git merge main",
+            'git commit -m "merge guard"',
             "git status",
             "",
         ):
@@ -99,7 +102,9 @@ class MergeGuard(unittest.TestCase):
             "X=1; gh api -F sha=$X -X PUT repos/o/r/pulls/1/merge",
             "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){a}}'",
             "gh alias set m 'pr merge'",
-            "git merge main",
+            'gh pr create --body "... gh pr merge 1 ..."',
+            "xargs gh pr merge 1",
+            "gh pr merge 1 --admin --rebase",
         ):
             self.denied(command)
 
