@@ -311,6 +311,54 @@ def test_clear_removes_an_attempt_once_it_has_ended_or_expired(tmp_path: Path) -
     assert markers.blocked(key_for()) is None
 
 
+def test_clear_never_deletes_an_attempt_claimed_after_its_snapshot(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+
+    class Racing(AuthMarkers):
+        fired = False
+
+        def _top(self, key: EntryKey) -> tuple[int, Held]:
+            seen = super()._top(key)
+            if not self.fired:
+                self.fired = True
+                self.claimed = AuthMarkers(data, clock).begin_attempt(key)
+            return seen
+
+    markers = Racing(data, clock)
+    markers.clear(key_for())
+    assert attempt_path(data, key_for(), markers.claimed.generation).exists()
+    assert AuthMarkers(data, clock).blocked(key_for()) == "indeterminate"
+
+
+def test_clear_decides_from_the_file_not_the_snapshot(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    other = AuthMarkers(data, clock)
+    attempt = other.begin_attempt(key_for())
+
+    class Stale(AuthMarkers):
+        def _top(self, key: EntryKey) -> tuple[int, Held]:
+            return super()._top(key)[0], "free"
+
+    other.restamp(attempt)
+    Stale(data, clock).clear(key_for())
+    assert attempt_path(data, key_for(), attempt.generation).exists()
+
+
+def test_clear_removes_an_attempt_stamped_in_the_future(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    data.mkdir()
+    path = attempt_path(data, key_for(), 1)
+    path.write_bytes(_stamp(at=clock.now + 10_000))
+    markers = AuthMarkers(data, clock)
+    assert markers.blocked(key_for()) == "indeterminate"
+    markers.clear(key_for())
+    assert not path.exists()
+    assert markers.blocked(key_for()) is None
+
+
 def test_an_unwritten_rejection_wins_over_an_expired_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

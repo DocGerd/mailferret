@@ -156,18 +156,29 @@ class AuthMarkers:
     def clear(self, key: EntryKey) -> None:
         """For `auth set`, `setup` and `auth retry`.
 
-        Removes the rejection and every attempt record except one still in flight: that login
-        may be on the wire, so releasing it would let a second go out. ``blocked`` reports
-        what remains.
+        Removes the rejection and the attempt records that are superseded, ended, expired or
+        stamped in the future. A newer generation than the one observed, or one still in
+        flight, stays: that login may be on the wire, so releasing it would let a second go
+        out. ``blocked`` reports what remains.
         """
         with self._lock:
             self._unwritten.discard(key.username)
         rejection_path(self._dir, key).unlink(missing_ok=True)
-        top, state = self._top(key)
+        top, _ = self._top(key)
         for generation in self._generations(key)[0]:
-            if generation == top and state == "held":
+            if generation > top:
                 continue
-            attempt_path(self._dir, key, generation).unlink(missing_ok=True)
+            path = attempt_path(self._dir, key, generation)
+            if generation == top and self._in_flight(self._read(path, key)):
+                continue
+            path.unlink(missing_ok=True)
+
+    def _in_flight(self, body: dict[str, object] | Literal[False] | None) -> bool:
+        """A trusted record stamped now or in the past that has not yet aged out."""
+        if not isinstance(body, dict) or self._body_state(body) != "held":
+            return False
+        at = body["at"]
+        return isinstance(at, int | float) and self._clock() - at >= 0
 
     def _rejection_in_force(self, key: EntryKey) -> bool:
         with self._lock:
@@ -214,14 +225,17 @@ class AuthMarkers:
             return top, "free"
         if body is False:
             return top, "untrusted"
+        return top, self._body_state(body)
+
+    def _body_state(self, body: dict[str, object]) -> Held:
         if body.get("ended") is True:
-            return top, "free"
+            return "free"
         at = body.get("at")
         if isinstance(at, bool) or not isinstance(at, int | float):
-            return top, "untrusted"
+            return "untrusted"
         if not math.isfinite(at) or not 0 <= at <= _MAX_STAMP:
-            return top, "untrusted"
-        return top, "held" if self._clock() - at < self._pause else "free"
+            return "untrusted"
+        return "held" if self._clock() - at < self._pause else "free"
 
     @staticmethod
     def _read(path: Path, key: EntryKey) -> dict[str, object] | Literal[False] | None:
