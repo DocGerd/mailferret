@@ -1,5 +1,6 @@
 import base64
 import logging
+from collections import UserDict
 from collections.abc import Iterator
 from typing import Any
 
@@ -310,7 +311,9 @@ def test_extra_fields_are_scrubbed(name: str, configured: bool) -> None:
             "x",
             extra={
                 "tok": f"a {SECRET} b",
-                "sub": _SecretStr(f"c {SECRET} d"),
+                "sub": _SecretStr("plain-id"),
+                "ident": "abc-123",
+                "line": "A1 LOGIN",
                 "obj": _Opaque(),
                 "items": [SECRET],
                 "n": 3,
@@ -323,8 +326,10 @@ def test_extra_fields_are_scrubbed(name: str, configured: bool) -> None:
         log.setLevel(logging.NOTSET)
         log.removeHandler(handler)
     (fields,) = seen
-    assert fields["tok"] == "a *** b"
-    assert fields["sub"] == "c *** d"
+    assert fields["tok"] == "***"
+    assert fields["sub"] == "plain-id"
+    assert fields["ident"] == "abc-123"
+    assert fields["line"] == "***"
     assert type(fields["sub"]) is str
     assert fields["obj"] == "***"
     assert fields["items"] == "***"
@@ -351,6 +356,42 @@ def test_extra_fields_are_scrubbed_for_unfiltered_handlers() -> None:
     assert seen == ["***"]
 
 
+def test_filter_scrubs_extras_on_a_prebuilt_record() -> None:
+    mflog.register_secret(SECRET, LOGIN)
+    seen: list[object] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.__dict__["tok"])
+
+    handler = _Capture()
+    handler.addFilter(mflog.RedactionFilter())
+    handler.handle(logging.makeLogRecord({"msg": "m", "tok": SECRET}))
+    assert seen == ["***"]
+
+
+def test_extras_are_replaced_while_authenticating() -> None:
+    log = logging.getLogger("thirdparty")
+    seen: list[dict[str, Any]] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(dict(record.__dict__))
+
+    handler = _Capture()
+    log.addHandler(handler)
+    log.setLevel(logging.DEBUG)
+    try:
+        with mflog.authenticate_in_progress():
+            log.error("x", extra={"tok": "unregistered-token-NOT-REAL", "n": 3})
+    finally:
+        log.setLevel(logging.NOTSET)
+        log.removeHandler(handler)
+    (fields,) = seen
+    assert fields["tok"] == "***"
+    assert fields["n"] == "***"
+
+
 def _raising() -> ValueError:
     return ValueError("NO server-text-NOT-REAL")
 
@@ -367,7 +408,48 @@ def _log_exception_msg(log: logging.Logger) -> None:
     log.warning(_raising())  # type: ignore[arg-type]
 
 
-EXCEPTION_FORMS = [_log_exception_arg, _log_exception_dict_arg, _log_exception_msg]
+class _ReprOfException:
+    def __repr__(self) -> str:
+        return repr(_raising())
+
+    __str__ = __repr__
+
+
+def _log_list_arg(log: logging.Logger) -> None:
+    log.warning("failed: %s", [_raising()])
+
+
+def _log_nested_tuple_arg(log: logging.Logger) -> None:
+    log.warning("failed: %s", (1, (_raising(),)))
+
+
+def _log_container_dict_arg(log: logging.Logger) -> None:
+    log.warning("failed: %s", {"k": [_raising()]})
+
+
+def _log_userdict_arg(log: logging.Logger) -> None:
+    log.warning("failed: %(e)s", UserDict({"e": _raising()}))
+
+
+def _log_userdict_container_arg(log: logging.Logger) -> None:
+    log.warning("failed: %(e)s", UserDict({"e": (_raising(),)}))
+
+
+def _log_repr_wrapped_arg(log: logging.Logger) -> None:
+    log.warning("failed: %s %r", _ReprOfException(), _ReprOfException())
+
+
+EXCEPTION_FORMS = [
+    _log_exception_arg,
+    _log_exception_dict_arg,
+    _log_exception_msg,
+    _log_list_arg,
+    _log_nested_tuple_arg,
+    _log_container_dict_arg,
+    _log_userdict_arg,
+    _log_userdict_container_arg,
+    _log_repr_wrapped_arg,
+]
 
 
 @pytest.mark.parametrize("emit", EXCEPTION_FORMS)
@@ -377,8 +459,17 @@ def test_exception_as_log_argument_keeps_class_name_only_on_stderr(
     mflog.configure_logging(logging.DEBUG)
     emit(mflog.get_logger("t"))
     err = capfd.readouterr().err
-    assert "ValueError" in err
     assert "server-text-NOT-REAL" not in err
+    assert err.strip()
+
+
+@pytest.mark.parametrize("emit", EXCEPTION_FORMS[:3])
+def test_exception_as_log_argument_keeps_the_class_name(
+    emit: Any, capfd: pytest.CaptureFixture[str]
+) -> None:
+    mflog.configure_logging(logging.DEBUG)
+    emit(mflog.get_logger("t"))
+    assert "ValueError" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("emit", EXCEPTION_FORMS)
@@ -388,8 +479,8 @@ def test_exception_as_log_argument_keeps_class_name_only_in_records(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     emit(logging.getLogger(name))
-    assert "ValueError" in caplog.text
     assert "server-text-NOT-REAL" not in caplog.text
+    assert caplog.text.strip()
 
 
 def test_stack_info_is_dropped(

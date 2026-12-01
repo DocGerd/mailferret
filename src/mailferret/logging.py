@@ -5,7 +5,7 @@ import logging
 import re
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -72,34 +72,41 @@ _STANDARD_ATTRS = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict
 }
 
 
-def _without_exceptions(value: Any) -> Any:
-    """An exception's text is server text (T-21): keep only its class name."""
-    if isinstance(value, BaseException):
-        return type(value).__qualname__
-    return value
+_PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
+
+
+def _plain(value: Any) -> Any:
+    """Keep exact scalars; anything else may render server text (T-21): keep its class name."""
+    return value if type(value) in _PLAIN_TYPES else type(value).__qualname__
 
 
 def _message(record: logging.LogRecord) -> str:
     try:
-        record.msg = _without_exceptions(record.msg)
+        record.msg = _plain(record.msg)
         args = record.args
         if isinstance(args, tuple):
-            record.args = tuple(_without_exceptions(arg) for arg in args)
-        elif isinstance(args, dict):
-            record.args = {key: _without_exceptions(arg) for key, arg in args.items()}
+            record.args = tuple(_plain(arg) for arg in args)
+        elif isinstance(args, Mapping):
+            record.args = {key: _plain(arg) for key, arg in args.items()}
         return record.getMessage()
     except Exception:
         return _UNFORMATTABLE
 
 
 def _scrub_extras(record: logging.LogRecord) -> None:
-    """Fail closed on ``extra=`` attributes: scalars stay, strings are redacted, the rest goes."""
+    """Fail closed on ``extra=`` attributes: scalars and plain identifiers stay, the rest goes."""
+    with _lock:
+        pending = _auth_depth > 0
     for key, value in list(record.__dict__.items()):
         if key in _STANDARD_ATTRS:
             continue
-        if isinstance(value, str):
-            record.__dict__[key] = redact(str.__str__(value))
-        elif type(value) not in (int, float, bool, type(None)):
+        if pending:
+            record.__dict__[key] = REDACTED
+        elif isinstance(value, str):
+            plain = str.__str__(value)
+            ok = _SAFE_VALUE.fullmatch(plain) and not _COMMAND_LINE.search(plain)
+            record.__dict__[key] = redact(plain) if ok else REDACTED
+        elif type(value) not in _PLAIN_TYPES:
             record.__dict__[key] = REDACTED
 
 
