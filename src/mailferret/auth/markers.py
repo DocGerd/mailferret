@@ -118,6 +118,9 @@ class AuthMarkers:
             if self._generations(key)[0][-1:] != [attempt.generation]:
                 self._finish(attempt, ended=True)
                 raise LoginPaused
+            if self._rejection_in_force(key):
+                self._finish(attempt, ended=True)
+                raise AuthFailed("blocked", key.account_id)
             self._prune(key, attempt.generation)
             return attempt
         raise LoginPaused
@@ -134,8 +137,9 @@ class AuthMarkers:
         """Persist a rejection; ``False``: only this process knows, the claim stays.
 
         When the new file cannot be written (a full disk), the owner's own attempt file is
-        hard-linked to the rejection path instead: a link needs no free space, and the attempt
-        file stays as the generation's high-water mark.
+        hard-linked to the rejection path instead (renamed where links are unavailable): neither
+        needs free space. A link keeps the attempt file as the generation's high-water mark; a
+        rename does not, which ``begin_attempt``'s rejection re-check covers.
         """
         payload = self._payload(key, "", ended=False)
         if self._publish(rejection_path(self._dir, key), payload):
@@ -151,12 +155,16 @@ class AuthMarkers:
         body = self._read(path, attempt.key)
         if not isinstance(body, dict) or body.get("nonce") != attempt.nonce:
             return False
+        target = rejection_path(self._dir, attempt.key)
         try:
-            os.link(path, rejection_path(self._dir, attempt.key))
+            os.link(path, target)
         except FileExistsError:
             return True
         except OSError:
-            return False
+            try:
+                os.replace(path, target)
+            except OSError:
+                return False
         return True
 
     def clear(self, key: EntryKey) -> None:
@@ -165,7 +173,8 @@ class AuthMarkers:
         Removes the rejection and the attempt records below the highest generation. The highest
         stays, as the high-water mark that keeps generation numbers from being reused: an
         ended or expired one as it is, a malformed or far-future one is released by claiming
-        the next generation as ended, never by rewriting it (its owner may still be writing).
+        the next generation and ending that claim unless the top turns out to be in flight
+        after all, never by rewriting it (its owner may still be writing).
         One still in flight stays untouched, since that login may be on the wire. A newer
         generation than the one observed also stays. ``blocked`` reports what remains.
         """
@@ -183,13 +192,20 @@ class AuthMarkers:
                 self._release_top(generation, key)
 
     def _release_top(self, top: int, key: EntryKey) -> None:
-        body = self._read(attempt_path(self._dir, key, top), key)
+        path = attempt_path(self._dir, key, top)
+        body = self._read(path, key)
         if body is None or self._in_flight(body):
             return
         if isinstance(body, dict) and self._body_state(body) == "free":
             return
-        if top + 1 >= _MAX_GENERATION or self._claim(key, top + 1, "", ended=True) == "failed":
+        nonce = secrets.token_hex(8)
+        if top + 1 >= _MAX_GENERATION:
             raise OSError(f"cannot release generation {top}")
+        outcome = self._claim(key, top + 1, nonce)
+        if outcome == "failed":
+            raise OSError(f"cannot release generation {top}")
+        if outcome == "won" and not self._in_flight(self._read(path, key)):
+            self._finish(Attempt(key, top + 1, nonce), ended=True)
 
     def _in_flight(self, body: dict[str, object] | Literal[False] | None) -> bool:
         """A trusted, un-ended record that has not aged out and is stamped at most one pause ahead.
