@@ -8,7 +8,8 @@ from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, Env
 def test_lists_accounts_without_a_secret(env: Env) -> None:
     result = env.run("accounts", "list")
     assert result.exit_code == 0
-    assert f"work  {LOGIN}@{HOST}  keyring  ok" in result.output
+    assert f"work  {LOGIN} ({HOST})  keyring  ok" in result.output
+    assert f"{LOGIN}@" not in result.output
     assert env.backend._store == {}
 
 
