@@ -583,6 +583,21 @@ def test_signing_key_is_absent_when_unset(
     assert got.reveal() == "unset"
 
 
+@posix_only
+def test_xdg_config_home_reaches_the_pass_child_but_git_config_variables_do_not(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    body = (
+        "import json\n"
+        "names = ('XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL')\n"
+        "print(json.dumps([os.environ.get(name) for name in names]))"
+    )
+    environ = {**os.environ, "XDG_CONFIG_HOME": "/x/config", "GIT_CONFIG_GLOBAL": "/x/gitconfig"}
+    got = backend(tmp_path, fake_pass(body), environ=environ).get(KEY)
+    assert json.loads(got.reveal()) == ["/x/config", None]
+
+
 def test_signing_key_is_an_allowed_env_name_and_obeys_the_newline_rule(tmp_path: Path) -> None:
     assert "PASSWORD_STORE_SIGNING_KEY" in recipe.CREDENTIAL_ENV_ALLOWLIST
     bind(tmp_path)
@@ -591,10 +606,14 @@ def test_signing_key_is_an_allowed_env_name_and_obeys_the_newline_rule(tmp_path:
         b.get(KEY)
 
 
-SIGN_FAILURE = (
-    "sys.stderr.write('error: gpg failed to sign the data\\nfatal: failed to write commit')\n"
-    "sys.exit(1)"
-)
+def sign_failure(code: int) -> str:
+    return (
+        "sys.stderr.write('error: gpg failed to sign the data\\nfatal: failed to write commit')\n"
+        f"sys.exit({code})"
+    )
+
+
+SIGN_FAILURE = sign_failure(1)
 SIGNING_MESSAGE = (
     "pass could not sign the commit; unlock your GPG agent (decrypt an entry once in a "
     "terminal) or fix your git signing setup"
@@ -602,11 +621,12 @@ SIGNING_MESSAGE = (
 
 
 @posix_only
+@pytest.mark.parametrize("code", [0, 1])
 def test_a_pass_set_that_fails_to_sign_is_reported_and_leaves_no_binding(
-    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+    tmp_path: Path, fake_pass: Callable[[str], list[str]], code: int
 ) -> None:
     bind(tmp_path)
-    b = backend(tmp_path, fake_pass("print('x')"), fake_pass(SIGN_FAILURE))
+    b = backend(tmp_path, fake_pass("print('x')"), fake_pass(sign_failure(code)))
     with pytest.raises(CredentialSigningFailed) as caught:
         b.set(KEY, Secret(SECRET))
     assert str(caught.value) == SIGNING_MESSAGE
@@ -628,6 +648,18 @@ def test_the_signing_failure_text_from_other_commands_or_reads_stays_a_plain_err
     with pytest.raises(CredentialBackendError) as caught:
         reader.get(KEY)
     assert type(caught.value) is CredentialBackendError
+
+
+@posix_only
+def test_the_signing_failure_text_with_exit_zero_is_success_for_a_get_or_a_non_pass_set(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    reader = fake_pass("sys.stderr.write('gpg failed to sign the data')\nprint('x')\nsys.exit(0)")
+    assert backend(tmp_path, reader).get(KEY).reveal() == "x"
+    code = "import sys; sys.stderr.write('gpg failed to sign the data')"
+    backend(tmp_path, py(code), py(code)).set(KEY, Secret(SECRET))
+    assert binding_path(tmp_path / "data", KEY).exists()
 
 
 @posix_only

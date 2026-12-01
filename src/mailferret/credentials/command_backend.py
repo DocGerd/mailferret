@@ -60,7 +60,12 @@ class CommandBackend:
         except OSError:
             raise CredentialBackendError from None
         environ = os.environ if self._environ is None else self._environ
-        names: tuple[str, ...] = ("GNUPGHOME", "PASSWORD_STORE_DIR", recipe.SIGNING_KEY)
+        names: tuple[str, ...] = (
+            "GNUPGHOME",
+            "PASSWORD_STORE_DIR",
+            recipe.SIGNING_KEY,
+            "XDG_CONFIG_HOME",
+        )
         if sys.platform.startswith("linux"):
             names += _SESSION_NAMES
         return minimal_env(environ, self._env, names=names)
@@ -127,6 +132,9 @@ def _raise_for(result: BoundedResult, use_recipe: bool, *, write: bool = False) 
         raise CredentialTimeout from None
     if result.status == "limit_exceeded":
         raise CredentialLimitExceeded from None
+    # pass ends with an unconditional `exit 0`, so a failed signature is only on stderr.
+    if write and use_recipe and recipe.is_sign_failure(result.stderr):
+        raise CredentialSigningFailed from None
     if result.returncode == 0:
         return
     if use_recipe:
@@ -134,6 +142,4 @@ def _raise_for(result: BoundedResult, use_recipe: bool, *, write: bool = False) 
             raise CredentialLocked from None
         if recipe.is_not_found(result.returncode, result.stderr):
             raise CredentialNotFound from None
-        if write and recipe.is_sign_failure(result.stderr):
-            raise CredentialSigningFailed from None
     raise CredentialBackendError from None
