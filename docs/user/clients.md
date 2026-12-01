@@ -15,6 +15,8 @@ $ mailferret register claude-code
 - With neither it fails with `no usable launcher`, writes nothing and prints no command; use `--print` for the snippet.
 - It backs up the file it changes before the change.
 - It refuses when the mailferret plugin is installed, because two servers would start. `--force` registers anyway.
+- The entry launches `mailferret serve` with no `--config` and no environment, so the server reads the default config location. For another location put `"env": {"MAILFERRET_CONFIG": "<path>"}` in the entry's JSON (`claude mcp add-json` accepts it; `claude mcp add` takes `-e MAILFERRET_CONFIG=<path>`), or add `--config <path>` to its args.
+- If an entry already exists, `claude mcp remove mailferret --scope <scope>` and register again.
 
 The tools then appear as `mcp__mailferret__<tool>`.
 
@@ -41,6 +43,7 @@ $ mailferret register claude-desktop
 - `--desktop-config FILE` is required for a Windows MSIX install or when no config is found.
 - From WSL it edits the Windows-side config and writes a launcher script into the mailferret data directory.
 - `--print` shows the entry; `--force` replaces a different existing entry.
+- The entry has no `--config` and no `env`, so the server reads the default config location. For another location add `"env": {"MAILFERRET_CONFIG": "<path>"}` to the entry in `claude_desktop_config.json`, or `--config <path>` to its args. A later `register claude-desktop` then sees a different entry and needs `--force`.
 
 Restart Claude Desktop afterwards.
 

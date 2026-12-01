@@ -32,9 +32,15 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 
 - Run the `doctor` skill, or `mailferret doctor`.
 - Two tool sets (`mcp__mailferret__*` beside `mcp__plugin_mailferret_mailferret__*`) mean a manual registration duplicates the plugin: `claude mcp remove mailferret` (add `-s user`, `-s local` or `-s project` for its scope).
+- `register claude-code` fails with `already exists`: an entry from an earlier registration is in that scope. Run `claude mcp remove mailferret --scope <scope>`, then register again (`--force` only bypasses the plugin check).
 - A launcher (`uvx`) missing from the PATH the client inherits is a silent start failure. Install uv, put it on that PATH and restart the client.
 - A slow first launch can exceed the client's MCP startup timeout; reconnect with `/mcp` once the download is cached.
 - On a free-threaded Python, `doctor` advises installing the GIL build of the same minor.
+
+## Config file not found
+
+- `accounts list`, `doctor`, `serve` and `register` fail when `--config` or `MAILFERRET_CONFIG` names a file that does not exist. Fix the path, or run `mailferret setup --config <path>` to create it.
+- With no `--config` and no `MAILFERRET_CONFIG`, a missing default config is not an error: no account is configured yet.
 
 ## Claude Desktop
 
