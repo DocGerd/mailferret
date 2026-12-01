@@ -65,8 +65,10 @@ A desktop keyring is rarely available on WSL.
 Why `--pinentry-mode=error`: a server has no terminal, so a passphrase prompt must fail at once instead of hanging.
 When the store is locked, `mailferret doctor` reports `locked`: decrypt any entry once (`pass show mailferret/<account>`) in a terminal to warm the gpg-agent, then retry.
 
-mailferret never changes git or `pass` signing: `pass insert` follows your own git and `pass` configuration, and `PASSWORD_STORE_SIGNING_KEY` is forwarded from the launching environment or `env`.
+mailferret never overrides git or `pass` signing: `pass insert` follows your own configuration, and `PASSWORD_STORE_SIGNING_KEY` is forwarded from the launching environment or `env`.
+Git reads its config from `HOME` and `XDG_CONFIG_HOME`; a config redirected with `GIT_CONFIG_GLOBAL` or similar is not seen, so put signing in the store repository's own config or in `~/.gitconfig`.
 If your store signs commits, the gpg-agent must be unlocked; a non-interactive run cannot prompt and fails with "pass could not sign the commit; unlock your GPG agent (decrypt an entry once in a terminal) or fix your git signing setup".
+`pass` itself exits 0 when the commit fails; mailferret detects it from stderr and reports the same error.
 A `set` that times out with a `pass` command gets a similar hint: unlock the agent and retry.
 
 If you prefer `keyring` on WSL, you need a running Secret Service provider and an exported `DBUS_SESSION_BUS_ADDRESS` as above.
