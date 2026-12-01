@@ -80,7 +80,15 @@ def audit(constraints: Path, requires_python: str) -> int:
         print(f"auditing {len(deps)} pins from {constraints.name}", flush=True)
         # cwd is the throwaway directory: the project's own uv settings must not apply.
         res = subprocess.run(  # noqa: S603
-            [uv, "audit", "--script", target.name, "--preview-features", "audit-command"],
+            [
+                uv,
+                "--no-config",
+                "audit",
+                "--script",
+                target.name,
+                "--preview-features",
+                "audit-command",
+            ],
             cwd=tmp,
             env=env,
             capture_output=True,

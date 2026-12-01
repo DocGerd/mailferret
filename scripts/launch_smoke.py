@@ -105,11 +105,13 @@ def check_uv(expect_uv: str | None, expect_minor: int | None, python_range: str,
     env = clean_env(cwd / "cache-probe")
     uv = which("uv")
     if expect_uv is not None:
-        out = run_checked([uv, "--version"], cwd, env).stdout.split()
+        out = run_checked([uv, "--no-config", "--version"], cwd, env).stdout.split()
         if out[:2] != ["uv", expect_uv]:
             raise CannotRun(f"uv is {' '.join(out[:2])!r}, expected 'uv {expect_uv}'")
     if expect_minor is not None:
-        found = run_checked([uv, "python", "find", "--no-project", python_range], cwd, env)
+        found = run_checked(
+            [uv, "--no-config", "python", "find", "--no-project", python_range], cwd, env
+        )
         if found.returncode != 0:
             raise CannotRun(f"no interpreter for {python_range}: {found.stderr.strip()}")
         probe = (
@@ -137,7 +139,7 @@ def smoke(args: argparse.Namespace) -> int:
             with tempfile.TemporaryDirectory(prefix="mf-smoke-") as tmp:
                 cwd = Path(tmp)
                 check_uv(args.expect_uv, args.expect_minor, python_range, cwd)
-                res = run_checked([uvx, *argv_tail], cwd, clean_env(cwd / "cache"))
+                res = run_checked([uvx, "--no-config", *argv_tail], cwd, clean_env(cwd / "cache"))
             shown = res.stdout.strip()
             if res.returncode == 0 and re.search(rf"\bversion {re.escape(args.version)}$", shown):
                 print(shown)

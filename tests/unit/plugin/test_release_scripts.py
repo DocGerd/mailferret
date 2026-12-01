@@ -285,7 +285,7 @@ class FakeRun:
 
     def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.argv, self.env, self.cwd = argv, kwargs["env"], str(kwargs["cwd"])
-        self.script = (Path(self.cwd) / argv[3]).read_text(encoding="utf-8")
+        self.script = (Path(self.cwd) / argv[4]).read_text(encoding="utf-8")
         return subprocess.CompletedProcess(argv, self.code, "", self.stderr)
 
 
@@ -325,7 +325,7 @@ def test_only_a_reported_finding_fails_the_audit(
         assert audit_constraints.main([str(constraints)]) == 2
         return
     assert audit_constraints.audit(constraints, ">=3.13") == expected
-    assert fake.argv[1:3] == ["audit", "--script"]
+    assert fake.argv[1:4] == ["--no-config", "audit", "--script"]
     assert "UV_LOCKED" not in fake.env
     assert fake.env["NO_COLOR"] == "1"
     assert '"click==8.5.1"' in fake.script
@@ -497,7 +497,7 @@ def stand_in_uv(bin_dir: Path, version: str, interpreter: str) -> None:
     script.write_text(
         f"#!{sys.executable}\n"
         "import sys\n"
-        f"print({f'uv {version}'!r} if sys.argv[1:] == ['--version'] else {interpreter!r})\n",
+        f"print({f'uv {version}'!r} if sys.argv[-1] == '--version' else {interpreter!r})\n",
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -528,3 +528,15 @@ def test_the_floor_assertions_stop_a_run_on_the_wrong_uv_or_interpreter(
     argv = ["--repo", str(REPO), "run", "--version", "0.1.0", "--constraints", str(constraints)]
     assert launch_smoke.main([*argv, flag, value]) == code
     assert record.exists() == (code == 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in uvx is a POSIX script")
+def test_the_smoke_runner_ignores_user_uv_config_but_compares_the_plugins_own_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status, seen = run_smoke(tmp_path, monkeypatch, "mailferret, version 0.1.0")
+    assert status == 0
+    assert seen["argv"][0] == "--no-config"
+    constraints = tmp_path / "constraints.txt"
+    assert seen["argv"][1:] == launch_smoke.launch_args(REPO, "0.1.0", constraints, None)
+    assert "--no-config" not in launch_smoke.launch_args(REPO, "0.1.0", constraints, None)
