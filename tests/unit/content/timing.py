@@ -24,11 +24,11 @@ def cpu_budget(limit: float, label: object = "") -> Iterator[None]:
     assert used < limit, (label, used, limit)
 
 
-def _best(work: Callable[[int], object], size: int, runs: int = 3) -> float:
+def _best(run: Callable[[], object], runs: int = 3) -> float:
     best = float("inf")
     for _ in range(runs):
         started = time.thread_time()
-        work(size)
+        run()
         best = min(best, time.thread_time() - started)
     return best
 
@@ -38,6 +38,16 @@ def assert_scales_linearly(
 ) -> None:
     """Fail if ``work(large)`` takes much more than ``large / small`` times ``work(small)``."""
     factor = large / small
-    baseline = _best(work, small)
-    elapsed = _best(work, large)
+    baseline = _best(lambda: work(small))
+    elapsed = _best(lambda: work(large))
     assert elapsed < slack * factor * max(baseline, _FLOOR), (small, large, baseline, elapsed)
+
+
+def assert_costs_at_most(
+    work: Callable[[], object], reference: Callable[[], object], factor: float
+) -> None:
+    """Fail if ``work`` takes more than ``factor`` times as long as ``reference``, which does one
+    linear pass over the same input."""
+    baseline = _best(reference)
+    elapsed = _best(work)
+    assert elapsed < factor * max(baseline, _FLOOR), (factor, baseline, elapsed)
