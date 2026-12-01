@@ -8,7 +8,7 @@ from pathlib import Path
 
 from mailferret.credentials.probe import PROBE_ARGV, parse_description, parse_reason, run_probe
 from mailferret.credentials.protocol import BackendDescription, EntryKey
-from mailferret.credentials.secret import Secret, accept_output
+from mailferret.credentials.secret import Secret, accept_registered
 from mailferret.credentials.wsl import is_wsl
 from mailferret.limits import Limits
 from mailferret.logging import register_secret
@@ -42,9 +42,7 @@ class KeyringBackend:
         return outcome.stdout
 
     def get(self, key: EntryKey) -> Secret:
-        secret = accept_output(self._run("get", key))
-        register_secret(secret.reveal(), key.login)
-        return secret
+        return accept_registered(self._run("get", key), key.login)
 
     def set(self, key: EntryKey, secret: Secret) -> None:
         register_secret(secret.reveal(), key.login)

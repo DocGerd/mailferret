@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import traceback
 from typing import NoReturn
 
 from mailferret.credentials.errors import CredentialRejected
+from mailferret.logging import register_secret
 
 REDACTED = "***"
 _FORBIDDEN = frozenset("\r\n\0")
@@ -68,6 +70,21 @@ def accept_output(raw: bytes, *, strip: bool = True) -> Secret:
     if text is None or not text or _FORBIDDEN.intersection(text):
         raise CredentialRejected from None
     return Secret(text)
+
+
+def accept_registered(raw: bytes, login: str) -> Secret:
+    """``accept_output`` then ``register_secret``, leaving no secret in a failed call's frames."""
+    try:
+        return _register(accept_output(raw), login)
+    except BaseException as exc:
+        del raw
+        traceback.clear_frames(exc.__traceback__)
+        raise
+
+
+def _register(secret: Secret, login: str) -> Secret:
+    register_secret(secret.reveal(), login)
+    return secret
 
 
 def validate_new_secret(value: str | Secret, max_stdout_bytes: int) -> Secret:

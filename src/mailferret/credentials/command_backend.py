@@ -22,7 +22,7 @@ from mailferret.credentials.errors import (
 )
 from mailferret.credentials.process import BoundedResult, minimal_env, run_bounded
 from mailferret.credentials.protocol import BackendDescription, EntryKey
-from mailferret.credentials.secret import Secret, accept_output, validate_new_secret
+from mailferret.credentials.secret import Secret, accept_registered, validate_new_secret
 from mailferret.limits import Limits
 from mailferret.logging import register_secret
 
@@ -106,9 +106,10 @@ class CommandBackend:
         if not check_binding(self._data_dir, key):
             raise CredentialNotFound from None
         result = self._invoke(self._get_argv, None)
-        secret = accept_output(result.stdout)
-        register_secret(secret.reveal(), key.login)
-        return secret
+        try:
+            return accept_registered(result.stdout, key.login)
+        finally:
+            del result
 
     def set(self, key: EntryKey, secret: Secret) -> None:
         if self._set_argv is None:
