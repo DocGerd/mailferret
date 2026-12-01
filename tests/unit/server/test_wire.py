@@ -13,14 +13,13 @@ import pytest
 from mcp.types import CallToolResult
 
 from tests.support.imap_fake import FakeImapServer
+from tests.support.imap_verbs import assert_read_only
 from tests.unit.query.message_box import Stored, plain
 from tests.unit.server.boxes import box
 from tests.unit.server.conftest import Harness, Make
 
 CANARY = "CANARY-9c1e"
 EIGHT_BIT = "NO-é-CANARY-5d2b"
-ALLOWED_UID = {"SEARCH", "SORT", "FETCH", "THREAD"}
-ALLOWED = {"CAPABILITY", "LOGIN", "LIST", "STATUS", "EXAMINE", "UID", "LOGOUT", "NOOP"}
 TEXT_ATTACHMENT = (
     '("TEXT" "PLAIN" ("NAME" "n.txt") NIL NIL "7BIT" 5 1 NIL ("ATTACHMENT" ("FILENAME" "n.txt"))'
     " NIL NIL)"
@@ -102,10 +101,7 @@ def test_every_tool_and_option_stays_on_the_read_allowlist(
     verbs = {c.verb for c in fake.commands}
     assert {"LIST", "EXAMINE", "UID"} <= verbs
     assert {c.sub for c in fake.commands if c.verb == "UID"} >= {"SEARCH", "FETCH"}
-    for command in fake.commands:
-        assert command.verb in ALLOWED, command.verb
-        if command.verb == "UID":
-            assert command.sub in ALLOWED_UID, command.sub
+    assert_read_only(fake.commands)
     for line in fake.wire:
         assert not re.search(r"\b(STORE|EXPUNGE|APPEND|COPY|MOVE|SELECT)\b", line), line
         assert "BODY[" not in line and "RFC822 " not in line + " "
