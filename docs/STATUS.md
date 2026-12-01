@@ -1,6 +1,6 @@
 # Status
 
-Phase: 2 (modules, CLI, plugin, evals, README and user docs and the release workflow are merged). Next: the first release (user actions below).
+Phase: 0.1.0 released to PyPI (modules, CLI, plugin, evals, docs and the release workflow are all merged).
 
 ## Done
 
@@ -10,22 +10,22 @@ Phase: 2 (modules, CLI, plugin, evals, README and user docs and the release work
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
+- First release 0.1.0 on PyPI, marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
 
 ## Next
 
 1. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-2. First release (user actions, A§9.4): register the PyPI pending trusted publisher (this repository, `release.yml`, environment `pypi`), then push the `v0.1.0` tag; the `pypi` environment needs a maintainer approval at publish.
-3. After the release: the bump PR adds the marketplace entry (A§9.4) and switches the README install lines to `uvx mailferret setup` and `uv tool install mailferret`, dropping the "until the first release" notes (a published PyPI page is frozen).
-4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips.
+2. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips.
+3. Manual checks only a user can run (see Open and ARCHITECTURE §10).
 
 ## Open
 
 - Decisions for the user: the OpenSSF maintainer answers on issue #50.
-- First PyPI release: not yet published; a TestPyPI run was skipped.
-- Issue #120 is still open; what remains is the real first release.
+- Issue #120 (release pipeline test) is still open; a TestPyPI run was skipped. Close it or keep it for that run.
+- The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires only `scan`); the matrix tiering is a separate PR.
-- The Claude Code CLI pin of `plugin-validate` is owned by the post-release bump PR checklist.
+- The Claude Code CLI pin (`plugin-validate`, `plugin-evals`) is bumped by hand; Dependabot does not cover it.
 - Open after P3 (ARCHITECTURE §10): item 17, the `PowerShell(Get-Command uvx)` rule on Windows (manual); item 18, the tool list of the agent started as a subagent is not observable (the `/smoke-test` is the backstop); item 24, an eval run with a valid token under the isolated `HOME` and the first CI run (needs the secret above).
 - Item 23: the platform-keyring probe test counts only on a runner with a usable keyring.
 - Manual checks only a user can run: ARCHITECTURE §10 items 5, 7 (the client- or `wsl.exe`-launched part), 9, 14, 19, 21 and 22.
