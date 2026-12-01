@@ -113,15 +113,17 @@ TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
 _BANNER_SRC = "https://raw.githubusercontent.com/DocGerd/mailferret/main/docs/brand/banner.svg"
 _WS = r"[ \t\f]"
 _IMG_ATTR = rf"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:{_WS}*={_WS}*(?:"[^"]*"|'[^']*'|[^ \t\f"'<>=`]+))?"""
+# Any attribute but a second `src` or a `srcset`, which could point the banner somewhere else.
+_OTHER_ATTR = rf"(?!(?i:srcset|src)(?![A-Za-z0-9_.:-])){_IMG_ATTR}"
 PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]] = {
     "docs/brand/banner.svg": (frozenset({"brand"}), None, None),
     "docs/brand/social-card.svg": (frozenset({"brand"}), None, None),
     "README.md": (
         frozenset({"brand"}),
         re.compile(
-            rf"""^<img(?:{_WS}+{_IMG_ATTR})*?{_WS}+src{_WS}*={_WS}*(["'])"""
+            rf"""^<img(?:{_WS}+{_OTHER_ATTR})*?{_WS}+src{_WS}*={_WS}*(["'])"""
             rf"""{re.escape(_BANNER_SRC)}\1"""
-            rf"""(?:{_WS}+{_IMG_ATTR})*{_WS}*/?>{_WS}*$"""
+            rf"""(?:{_WS}+{_OTHER_ATTR})*{_WS}*/?>{_WS}*$"""
         ),
         1,
     ),

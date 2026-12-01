@@ -45,8 +45,9 @@ def wheel_errors(
             members = {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
     except (OSError, zipfile.BadZipFile) as exc:
         raise CannotCheck(f"{wheel.name}: {exc}") from exc
-    if f"{PACKAGE}/__init__.py" not in members:
-        errors.append(f"{wheel.name}: no {PACKAGE}/__init__.py")
+    for required in ("__init__.py", "py.typed"):
+        if f"{PACKAGE}/{required}" not in members:
+            errors.append(f"{wheel.name}: no {PACKAGE}/{required}")
     for name, content in data.items():
         if name not in members:
             errors.append(f"{wheel.name}: package data {name} is not shipped")
