@@ -180,7 +180,7 @@ The alias and has-attachment filters cannot be fully expressed in IMAP SEARCH, s
 | `register claude-code` | yes | yes | yes | yes |
 | `register claude-desktop` | not targeted | writes the Windows-side config: launch via absolute `wsl.exe … --exec <abs launcher script>` (§9.6) | regular config path (documented); MSIX requires `--desktop-config` (§10 item 21) | yes (documented path) |
 | Plugin | yes | yes | yes (needs `uvx` on the client PATH) | yes |
-| Plugin in Cowork | unverified (§10 item 14) | unverified | unverified | unverified |
+| Plugin in Claude Desktop (local sessions) | documented, manual check (§10 item 14) | documented, manual check | documented, manual check | documented, manual check |
 | CI unit tests | yes | covered by Linux, plus WSL detection unit tests with a faked `/proc` | yes | yes |
 | CI GreenMail integration | yes | — | — (Linux runners only; decided, §11) | — (Linux runners only; decided, §11) |
 | Architectures | x86_64, aarch64 | x86_64, aarch64 | x86_64 only (Windows arm64 unsupported) | arm64 only (Intel unsupported) |
@@ -405,7 +405,7 @@ Each item belongs to a spike in `docs/PLAN.md` phase 2a (V1–V4; evidence in `d
 11. Bash tool PATH vs MCP launch PATH. **Resolved for the MCP half (V4):** the stdio child gets the launcher's PATH. The Bash half is documented only, so `doctor` keeps treating a `uvx` hit as inconclusive.
 12. `command -v` on Windows. **Decided (V4):** the Bash tool exists on Windows only with Git Bash, else PowerShell; the `doctor` skill branches on the available shell tool (§9.7).
 13. `claude mcp add-json` flags and scope files. **Resolved (V4):** `-s local|user|project`, default `local`; `user` and `local` write `~/.claude.json`, `project` writes `<cwd>/.mcp.json` (§9.5).
-14. Cowork stdio server on the host or in the sandbox VM. **Open (manual, a user):** docs say the host. Cowork stays "unverified" in §5.
+14. Plugin in Claude Desktop local sessions. **Open (manual, a user):** docs say Customize -> Plugins installs it and its stdio server runs on the host in local sessions only; the install and launch per platform are unverified. Fallback: `register claude-desktop` (§9.6).
 15. `${VAR:-default}` in plugin `.mcp.json`; env inheritance. **Resolved (V4):** both work (set-but-empty yields the empty string). No config is injected through `${…}`; the eval isolation does not rely on env inheritance (§9.8).
 16. `uvx --constraints <file> --from pkg==ver`; `${CLAUDE_PLUGIN_ROOT}` in `args`. **Resolved (V4):** the constraints apply to the tool environment (a conflicting constraint fails resolution), and the variable expands (§9.2).
 17. `${CLAUDE_PLUGIN_ROOT}` in skill `allowed-tools`. **Resolved on Linux (P3), PowerShell open:** a model run (§9.8, `doctor`) shows the client expands the variable in the rules and in the skill body, runs `command -v uvx` and the pinned `--version` and `doctor` commands with no permission denial (`permission_decision` `rule`), and denies the same commands in a copy without `allowed-tools`. `plugin validate --strict` is no evidence either way: it passes `Bash(uvx:*)`, an unknown tool name and an unbalanced parenthesis, so the run is the check. **Open (manual, a user on Windows):** whether the `PowerShell(Get-Command uvx)` rule pre-approves and whether the variable expands there; the PowerShell branch of step 2 and 3 prompts until shown. The tool result carries no elapsed time, so step 3 asks the user for the duration.
