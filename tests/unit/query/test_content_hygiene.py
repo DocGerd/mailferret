@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import subprocess
 import sys
 from dataclasses import replace
 
 import pytest
 
-from mailferret.content.mime import MimeTree
+from mailferret.content.extractors import DEFAULT_EXTRACTORS
+from mailferret.content.mime import DecodedPart, MimeTree, PartInfo
 from mailferret.imap import ReadOnlySession
 from mailferret.limits import Limits
 from mailferret.query import attachments, get_attachment_text
@@ -41,11 +43,16 @@ def test_the_body_path_does_not_load_the_pdf_host() -> None:
 # --- attachment type check ---------------------------------------------------------------------
 
 
+def _stub_pdf(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
+    return DecodedPart(part.section, "pdf text", None, False)
+
+
 @pytest.mark.parametrize(
     ("kind", "body", "expected"),
     [
         ("Text/Plain", b"Hello attachment", "Hello attachment"),
         ("TEXT/HTML", b"<p>Hello page</p>", "Hello page"),
+        ("APPLICATION/PDF", b"%PDF", "pdf text"),
     ],
 )
 def test_the_type_check_is_case_insensitive_like_the_extractor(
@@ -56,7 +63,9 @@ def test_the_type_check_is_case_insensitive_like_the_extractor(
     body: bytes,
     expected: str,
 ) -> None:
-    box = build(stored(mixed(leaf(kind.lower(), len(body), "n.bin", "7BIT")), {"2": body}))
+    encoding = "BASE64" if kind == "APPLICATION/PDF" else "7BIT"
+    stored_body = base64.b64encode(body) if encoding == "BASE64" else body
+    box = build(stored(mixed(leaf(kind.lower(), len(body), "n.bin", encoding)), {"2": stored_body}))
     box.install(server)
     real = attachments._structure
 
@@ -66,6 +75,9 @@ def test_the_type_check_is_case_insensitive_like_the_extractor(
         return replace(tree, parts=tuple(replace(p, content_type=kind) for p in tree.parts))
 
     monkeypatch.setattr(attachments, "_structure", shouty)
-    got = get_attachment_text(opener(server), "INBOX", 1, box.uidvalidity, "2")
+    extractors = {**DEFAULT_EXTRACTORS, "application/pdf": _stub_pdf}
+    got = get_attachment_text(
+        opener(server), "INBOX", 1, box.uidvalidity, "2", extractors=extractors
+    )
     assert got.text is not None and got.text.strip() == expected
     assert "unsupported" not in {n.kind for n in got.notes}
