@@ -28,7 +28,7 @@ def accounts() -> None:
 @click.pass_context
 def list_accounts(ctx: click.Context, config_path: Path | None) -> None:
     """List configured accounts and their login state; no secret is read."""
-    config = load_config(config_path)
+    config = load_config(config_path, must_exist=True)
     if not config.accounts:
         click.echo("No accounts configured. Run `mailferret setup`.")
         return

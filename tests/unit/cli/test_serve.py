@@ -127,3 +127,19 @@ def test_serve_refuses_when_a_write_module_is_loaded(monkeypatch: pytest.MonkeyP
     assert result.exit_code == 1
     assert "refusing to serve" in result.output
     assert "mailferret.writer_x" in result.output
+
+
+def test_an_explicit_missing_config_is_refused_before_serving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("served")
+
+    monkeypatch.setattr(serve_module, "build_runtime", never)
+    missing = tmp_path / "missing.toml"
+    result = CliRunner().invoke(main, ["serve", "--config", str(missing)])
+    assert result.exit_code != 0
+    assert str(missing) in result.output
+    assert "--config or MAILFERRET_CONFIG" in result.output
+    monkeypatch.setenv("MAILFERRET_CONFIG", str(missing))
+    assert CliRunner().invoke(main, ["serve"]).exit_code != 0
