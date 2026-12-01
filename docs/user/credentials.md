@@ -35,7 +35,14 @@ On Linux the session bus must be reachable.
 mailferret never discovers it: export `DBUS_SESSION_BUS_ADDRESS` in the environment that starts `mailferret`, for example `unix:path=/run/user/<uid>/bus`.
 Only `unix:` entries with exactly one of `path` or `abstract` are accepted.
 Clients launched from a desktop session normally inherit it; a bare SSH session or a service does not.
-`mailferret doctor` names the problem when it is unset or points nowhere.
+`mailferret doctor` prints one line naming the problem and a fix when it is unset, malformed or points nowhere, for example:
+
+```console
+account work: the system keyring is not usable: DBUS_SESSION_BUS_ADDRESS is unset; export it, for example `export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus` (needs a running session bus and a Secret Service provider)
+```
+
+If no Secret Service provider runs, it says that no secure keyring backend is installed or running.
+Error messages from `setup`, `auth set` and the tools end in a short cause; see [credential backend causes](troubleshooting.md#credential-backend-causes).
 
 ### `command`
 
@@ -55,6 +62,7 @@ set = ["/usr/bin/pass", "insert", "--multiline", "--force", "mailferret/work"]
 ### WSL
 
 A desktop keyring is rarely available on WSL.
+On WSL, `mailferret doctor` adds the `pass` pointer to the failing keyring line.
 `mailferret setup` detects WSL and defaults to the `command` backend with `pass` commands.
 
 1. Install `pass` and `gnupg` in the distribution.
