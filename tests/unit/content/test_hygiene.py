@@ -98,7 +98,17 @@ def test_text_without_surrogates_is_not_flagged_stripped() -> None:
     assert truncate_text_bytes("a�b", 10).stripped is False
 
 
-@given(st.text(max_size=60), st.integers(0, 200))
+# ``st.text`` drops surrogates from any alphabet, so the text is joined from a list.
+_WITH_SURROGATES = st.lists(
+    st.one_of(
+        st.characters(codec="utf-8"),
+        st.sampled_from([chr(0xD800), chr(0xDBFF), chr(0xDC00), chr(0xDFFF)]),
+    ),
+    max_size=60,
+).map("".join)
+
+
+@given(_WITH_SURROGATES, st.integers(0, 200))
 def test_truncate_text_bytes_is_strict_utf8_prefix_of_the_cleaned_text(
     text: str, limit: int
 ) -> None:
@@ -183,6 +193,13 @@ STRIPPED_CASES: dict[str, Case] = {
         (("filename", "clean.txt"),),
         None,
         False,
+    ),
+    "filename_emptied_by_stripping": ((), (("filename", ZWSP),), None, True),
+    "filename_emptied_then_type_name": (
+        (("name", "b.txt"),),
+        (("filename", ZWSP),),
+        None,
+        True,
     ),
     "disposition_custom_parameter": (
         (),
