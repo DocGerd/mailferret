@@ -14,19 +14,20 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 ## Architecture (A§1–2)
 - One package `src/mailferret`: the `mailferret` CLI and `mailferret serve` (async MCP SDK v2; sync `imapclient` in worker threads, one lock per account).
 - Flow: `server/` → `query/` → `imap/` (ReadOnlySession + command guard) → TLS → IMAP; `auth/` ← `credentials/`.
-- `content/` (MIME, charset, HTML) and `aliases/` are pure: no I/O, fuzzable. Exception: `content/pdf_host.py` spawns the PDF worker.
-- `limits.py` (the L-table) and `logging.py` are the only modules every layer may import. Only `imap/` touches sockets, only `credentials/` touches secrets, only `registration/` writes client configs.
+- `tests/unit/test_layering.py` enforces the layer rules; widening `ALLOWED`/`EXTERNAL_OWNERS`/`PURE_EXCEPTIONS` is an A§1 design change for review, not a test fix.
+- `content/` (MIME, charset, HTML) and `aliases/` are pure: no I/O, fuzzable. Exceptions: `content/pdf_host.py` spawns the PDF worker, `content/pdf_worker.py` is that worker.
+- `limits.py` (the L-table) and `logging.py` are the only modules every layer may import. Only `imap/` talks IMAP (`registration/` checks PyPI over HTTPS), only `credentials/` touches secrets, only `registration/` writes client configs.
 - Write/SMTP exist only as interfaces (A§2.5); the config schema rejects enabling them.
 - Plugin in `plugin/` (A§9); the repo is its own marketplace.
 
-## Commands (valid after the scaffold task F0)
+## Commands
 - Test: `uv run pytest -q`
 - Lint/format: `uv run ruff check .` / `uv run ruff format .`
 - Typecheck: `uv run mypy --strict src`
 - Run: `uv run mailferret serve`
-- GreenMail up/down (after D4): `docker compose -f tests/integration/docker-compose.yml up -d` / `... down -v`
+- Integration tests start their own GreenMail container (Docker); under xdist they need `--dist loadgroup`.
 - Plugin validate: `claude plugin validate --strict plugin` and `claude plugin validate --strict .` (repo root).
-- Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z; once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI.
+- Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z; once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI. The Claude CLI pin (`CLAUDE_PKG` + sha512 in `ci.yml` and `plugin-evals.yml`) is bumped by hand.
 - PII scan: `python3 scripts/pii_check.py` (tracked files) or `--staged`
 - Test helpers: fake IMAP server `tests/support/imap_fake` (fixtures `fake_imap`, `fake_imap_tls`); MIME/charset/PDF corpus `tests/fixtures`; Hypothesis strategies `tests/strategies`. TLS tests need the `openssl` CLI (skipped locally, fail in CI).
 
@@ -51,19 +52,13 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 
 ## Orchestration
 - The main session plans, delegates and reviews summaries. Subagents write code, run searches and read large files.
-- Use the project agents at their set model/effort:
-  - `mf-discovery`: lookups
-  - `mf-researcher`: spikes and vetting (read-only, returns notes)
-  - `mf-implementer`: module + tests
-  - `mf-mime-specialist`: C1–C4
-  - `mf-reviewer`, `mf-security-reviewer`: the gate
-  - `mf-docs-writer`: prose
+- Use the project agents (`.claude/agents/mf-*`) at their set model/effort, with no model/effort override: `mf-mime-specialist` for C1–C4, `mf-reviewer` + `mf-security-reviewer` as the gate.
 - Briefs give scope, a path allowlist, a definition of done, and ask for a concise summary.
 - Agents report in at most 5 lines (verdict, SHA/URL, blockers); details go in the PR body or thread replies.
 - One shepherd agent (general-purpose, sonnet/high) per PR owns review → fix → re-verify → merge and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds. Shepherds run reviewers and fixers in the foreground; a subagent can't wait on its own background children and hands back early.
 - A child resumed via SendMessage reports to the main session, not to the shepherd: after resuming one, the shepherd polls the PR's reviews and the child's worktree (`git log`, `git status`) instead of waiting for a notification.
-- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR with both approvals on its head (or only a trivial delta since, checked with `git diff --stat`) and green CI whose shepherd is idle gets merged by the main session.
-- Run at most 8 shepherds at once: each one's hooks and tests use every core.
+- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR with both approvals on its head (or only a trivial delta since, checked with `git diff --stat`) and green CI whose shepherd is idle gets merged by the main session with `gh pr merge <n> --rebase --match-head-commit <sha>`.
+- Run at most 8 shepherds at once: each one's hooks and tests compete for the cores.
 - Shepherds name scratch files uniquely (`prbody-<branch>.md`); a shared scratchpad file gets overwritten by a parallel shepherd.
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
@@ -77,7 +72,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - A shepherd can act before reading a later message: put merge holds in its brief or as a PR comment, and TaskStop it and its children once its PR merges (a live one keeps acting and can open duplicate PRs; a late push recreates the merged branch).
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
 - The Claude commit hook runs from `${CLAUDE_PROJECT_DIR}` (the main checkout), so worktree commits are scanned by main's `scripts/pii_check.py`, not the branch's.
-- Commit hooks run `pytest -n auto` on every core: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
+- Commit hooks run the affected `tests/unit` paths on up to 4 processes: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
 ## Review gate (PLAN §4)
@@ -88,7 +83,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Threads are for defects only; hardening ideas go in a "For task owners" list in the review body and are collected on issue #14.
 - Re-verify fixes by resuming the same reviewers (SendMessage) on the new head SHA, not fresh ones.
 - Merge on each reviewer's latest verdict, not GitHub's review state: a posted approve is void if that reviewer later reports a reproduced defect.
-- Fixers never merge main into a PR branch: the merge commit makes `gh pr merge --rebase` fail ("can't be rebased"). On a conflict, stop and decide (squash needs the user's OK).
+- Fixers never merge main into a PR branch: the merge commit makes `gh pr merge --rebase` fail ("can't be rebased"). On a conflict, stop and decide (normally a fresh PR, as above); the ruleset allows rebase merges only.
 
 ## PII guard
 - Commit identity: the GitHub noreply address only.
