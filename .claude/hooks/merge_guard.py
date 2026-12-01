@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) guard: a command with a standalone `merge` word must be exactly one form.
+"""PreToolUse(Bash) guard: a command mentioning `gh` and `merge` must be exactly one pinned form.
 
-Exit 2 denies. Anything without that word is not this hook's concern.
+Stops accidental unpinned or `--admin` merges; it does not stop deliberate obfuscation.
+The server-side ruleset enforces CI and thread resolution.
+Exit 2 denies. Commands without a standalone `gh` word are not this hook's concern.
 """
 
 from __future__ import annotations
@@ -10,13 +12,19 @@ import json
 import re
 import sys
 
-DENY = "Blocked: the only allowed merge is `gh pr merge <n> --rebase --match-head-commit <sha>`."
+DENY = (
+    "Blocked: the only allowed merge is `gh pr merge <n> --rebase --match-head-commit <sha>`. "
+    "A body quoting the command must be passed with --body-file."
+)
+GH_WORD = re.compile(r"(?<![\w-])gh(?![\w-])")
 MERGE_WORD = re.compile(r"(?<![\w-])merge(?![\w-])|mergePullRequest")
 ALLOWED = re.compile(r"gh pr merge [0-9]+ --rebase --match-head-commit [0-9a-f]{40}")
 
 
 def violates(command: str) -> bool:
     command = command.strip()
+    if GH_WORD.search(command) is None:
+        return False
     return MERGE_WORD.search(command) is not None and ALLOWED.fullmatch(command) is None
 
 
