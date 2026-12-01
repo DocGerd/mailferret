@@ -4,6 +4,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -398,3 +399,77 @@ def test_a_config_over_l45_is_refused_by_load_and_write(tmp_path: Path) -> None:
     assert "left untouched" in str(written.value)
     assert path.read_bytes() == data
     assert "work" not in str(loaded.value)
+
+
+def _watch_open(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    opened: list[int] = []
+    real = os.open
+
+    def recording(*args: Any, **kwargs: Any) -> int:
+        fd = real(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", recording)
+    return opened
+
+
+def _is_closed(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize("failing", ["fstat", "fdopen"])
+def test_the_descriptor_is_closed_when_inspecting_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(ACCOUNT)
+    opened = _watch_open(monkeypatch)
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, failing, boom)
+    with pytest.raises(ConfigError, match="OSError"):
+        load(path)
+    monkeypatch.undo()
+    assert len(opened) == 1
+    assert _is_closed(opened[0])
+
+
+def test_deeply_nested_toml_is_a_config_error() -> None:
+    text = "a = " + "[" * 100_000 + "]" * 100_000 + "\n"
+    with pytest.raises(ConfigError, match=r"not valid TOML \(nesting too deep\)") as info:
+        parse(text)
+    assert info.value.__context__ is None
+
+
+def test_write_refuses_a_deeply_nested_existing_file(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    text = "a = " + "[" * 100_000 + "]" * 100_000 + "\n"
+    path.write_text(text)
+    with pytest.raises(ConfigError, match="left untouched"):
+        write(parse(ACCOUNT), path)
+    assert path.read_text() == text
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_write_leaves_an_unreadable_config_untouched(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_bytes(ACCOUNT.encode())
+    path.chmod(0)
+    try:
+        with pytest.raises(ConfigError, match="left untouched") as info:
+            write(parse(ACCOUNT), path)
+        assert info.value.__context__ is None
+    finally:
+        path.chmod(0o600)
+    assert path.read_bytes() == ACCOUNT.encode()
+    assert list(tmp_path.iterdir()) == [path]
