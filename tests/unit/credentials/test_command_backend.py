@@ -32,6 +32,7 @@ from mailferret.credentials import (
 )
 from mailferret.credentials import command_backend as cb
 from mailferret.credentials.bindings import binding_path, write_binding
+from mailferret.credentials.errors import CredentialSigningFailed, CredentialWriteTimeout
 from mailferret.limits import CEILINGS, Limits
 from tests.unit.credentials.helpers import pid_dead, py, read_pid
 
@@ -513,39 +514,31 @@ def test_recipe_environment(
     assert int(fd) >= 12
 
 
-def test_pass_env_turns_commit_signing_off() -> None:
+def test_pass_env_never_touches_git_signing() -> None:
     env = recipe.pass_env("", 9)
-    count = int(env["GIT_CONFIG_COUNT"])
-    settings = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)}
-    assert settings == {"commit.gpgsign": "false", "pass.signcommits": "false"}
+    assert set(env) == {"PASSWORD_STORE_GPG_OPTS", "LC_ALL"}
+    assert not [name for name in env if name.startswith("GIT_CONFIG")]
 
 
 @posix_only
-def test_the_recipe_child_sees_signing_off_whatever_the_parent_environ_says(
+def test_the_recipe_child_gets_no_git_config_whatever_the_parent_environ_says(
     tmp_path: Path, fake_pass: Callable[[str], list[str]]
 ) -> None:
     bind(tmp_path)
     body = (
         "import json\n"
-        "print(json.dumps({k: v for k, v in os.environ.items() if k.startswith('GIT_CONFIG')}))"
+        "print(json.dumps(sorted(k for k in os.environ if k.startswith('GIT_CONFIG'))))"
     )
     hostile = {
         **os.environ,
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "commit.gpgsign",
-        "GIT_CONFIG_VALUE_0": "true",
-        "GIT_CONFIG_KEY_1": "pass.signcommits",
-        "GIT_CONFIG_VALUE_1": "true",
+        "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_GLOBAL": "/x",
+        "GIT_CONFIG_PARAMETERS": "'commit.gpgsign=false'",
     }
     out = backend(tmp_path, fake_pass(body), environ=hostile).get(KEY)
-    seen = json.loads(out.reveal())
-    assert seen == {
-        "GIT_CONFIG_COUNT": "2",
-        "GIT_CONFIG_KEY_0": "commit.gpgsign",
-        "GIT_CONFIG_VALUE_0": "false",
-        "GIT_CONFIG_KEY_1": "pass.signcommits",
-        "GIT_CONFIG_VALUE_1": "false",
-    }
+    assert json.loads(out.reveal()) == []
 
 
 @posix_only
@@ -553,6 +546,112 @@ def test_a_command_that_is_not_pass_gets_no_git_config(tmp_path: Path) -> None:
     bind(tmp_path)
     code = "import os; print(sorted(k for k in os.environ if k.startswith('GIT_CONFIG')))"
     assert backend(tmp_path, py(code)).get(KEY).reveal() == "[]"
+
+
+SIGNING_KEY = "0123456789ABCDEF"
+SHOW_SIGNING_KEY = "print(os.environ.get('PASSWORD_STORE_SIGNING_KEY', 'unset'))"
+
+
+@posix_only
+def test_signing_key_from_the_launching_environ_reaches_the_pass_child(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    environ = {**os.environ, "PASSWORD_STORE_SIGNING_KEY": SIGNING_KEY}
+    got = backend(tmp_path, fake_pass(SHOW_SIGNING_KEY), environ=environ).get(KEY)
+    assert got.reveal() == SIGNING_KEY
+
+
+@posix_only
+def test_signing_key_from_the_config_env_reaches_the_pass_child(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    environ = {k: v for k, v in os.environ.items() if k != "PASSWORD_STORE_SIGNING_KEY"}
+    env = {"PASSWORD_STORE_SIGNING_KEY": SIGNING_KEY}
+    got = backend(tmp_path, fake_pass(SHOW_SIGNING_KEY), env=env, environ=environ).get(KEY)
+    assert got.reveal() == SIGNING_KEY
+
+
+@posix_only
+def test_signing_key_is_absent_when_unset(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    environ = {k: v for k, v in os.environ.items() if k != "PASSWORD_STORE_SIGNING_KEY"}
+    got = backend(tmp_path, fake_pass(SHOW_SIGNING_KEY), environ=environ).get(KEY)
+    assert got.reveal() == "unset"
+
+
+def test_signing_key_is_an_allowed_env_name_and_obeys_the_newline_rule(tmp_path: Path) -> None:
+    assert "PASSWORD_STORE_SIGNING_KEY" in recipe.CREDENTIAL_ENV_ALLOWLIST
+    bind(tmp_path)
+    b = backend(tmp_path, py("print('x')"), env={"PASSWORD_STORE_SIGNING_KEY": "A\nB"})
+    with pytest.raises(CredentialBackendError):
+        b.get(KEY)
+
+
+SIGN_FAILURE = (
+    "sys.stderr.write('error: gpg failed to sign the data\\nfatal: failed to write commit')\n"
+    "sys.exit(1)"
+)
+SIGNING_MESSAGE = (
+    "pass could not sign the commit; unlock your GPG agent (decrypt an entry once in a "
+    "terminal) or fix your git signing setup"
+)
+
+
+@posix_only
+def test_a_pass_set_that_fails_to_sign_is_reported_and_leaves_no_binding(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    b = backend(tmp_path, fake_pass("print('x')"), fake_pass(SIGN_FAILURE))
+    with pytest.raises(CredentialSigningFailed) as caught:
+        b.set(KEY, Secret(SECRET))
+    assert str(caught.value) == SIGNING_MESSAGE
+    assert not binding_path(tmp_path / "data", KEY).exists()
+
+
+@posix_only
+def test_the_signing_failure_text_from_other_commands_or_reads_stays_a_plain_error(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    code = "import sys; sys.stderr.write('gpg failed to sign the data'); sys.exit(1)"
+    other = backend(tmp_path, py(code), py(code))
+    with pytest.raises(CredentialBackendError) as caught:
+        other.set(KEY, Secret(SECRET))
+    assert type(caught.value) is CredentialBackendError
+    bind(tmp_path)
+    reader = backend(tmp_path, fake_pass(SIGN_FAILURE))
+    with pytest.raises(CredentialBackendError) as caught:
+        reader.get(KEY)
+    assert type(caught.value) is CredentialBackendError
+
+
+@posix_only
+def test_a_hanging_pass_set_raises_the_write_timeout_and_a_hanging_get_the_plain_one(
+    tmp_path: Path, fake_pass: Callable[[str], list[str]]
+) -> None:
+    bind(tmp_path)
+    hang = fake_pass("time.sleep(30)")
+    b = backend(tmp_path, hang, hang)
+    with pytest.raises(CredentialWriteTimeout):
+        b.set(KEY, Secret(SECRET))
+    assert not binding_path(tmp_path / "data", KEY).exists()
+    bind(tmp_path)
+    with pytest.raises(CredentialTimeout) as caught:
+        b.get(KEY)
+    assert type(caught.value) is CredentialTimeout
+
+
+@posix_only
+def test_a_hanging_non_pass_set_keeps_the_plain_timeout(tmp_path: Path) -> None:
+    hang = py("import time; time.sleep(30)")
+    with pytest.raises(CredentialTimeout) as caught:
+        backend(tmp_path, hang, hang).set(KEY, Secret(SECRET))
+    assert type(caught.value) is CredentialTimeout
 
 
 @posix_only
