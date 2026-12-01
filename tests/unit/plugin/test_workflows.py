@@ -110,20 +110,20 @@ def test_every_release_job_declares_its_own_permissions() -> None:
         assert "    permissions:" in job, name
 
 
-def test_only_publish_may_mint_an_id_token_and_only_bump_may_write() -> None:
+def test_only_publish_may_mint_an_id_token_and_only_bump_and_the_release_may_write() -> None:
     for name, job in jobs(RELEASE).items():
         text = "\n".join(job)
         assert ("id-token: write" in text) == (name == "publish"), name
-        assert ("contents: write" in text) == (name == "bump"), name
+        assert ("contents: write" in text) == (name in ("bump", "github-release")), name
         assert ("pull-requests: write" in text) == (name == "bump"), name
     assert "secrets." not in RELEASE
 
 
 def test_publishing_is_unreachable_from_a_dry_run() -> None:
     release_jobs = jobs(RELEASE)
-    for name in ("publish", "smoke", "attest", "bump"):
+    for name in ("publish", "github-release", "smoke", "attest", "bump"):
         assert "    if: github.event_name == 'push'" in "\n".join(release_jobs[name]) or (
-            name == "publish"
+            name in ("publish", "github-release")
             and "github.event_name == 'push' && github.ref_type == 'tag'"
             in "\n".join(release_jobs[name])
         ), name
@@ -142,6 +142,7 @@ def test_job_order_gates_the_bump_on_smoke_and_attestation() -> None:
     assert needs(release_jobs["build"]) == {"verify"}
     assert needs(release_jobs["uv-floor"]) == {"build"}
     assert needs(release_jobs["publish"]) == {"build", "uv-floor"}
+    assert needs(release_jobs["github-release"]) == {"build", "publish"}
     assert needs(release_jobs["smoke"]) == {"publish"}
     assert needs(release_jobs["attest"]) == {"build", "publish"}
     assert needs(release_jobs["bump"]) == {"smoke", "attest"}
@@ -192,6 +193,24 @@ def test_the_attestation_job_checks_the_marketplace_pin_after_the_release() -> N
     attest = "\n".join(jobs(RELEASE)["attest"])
     assert attest.index("--version") < attest.index("--marketplace .claude-plugin/marketplace.json")
     assert "--environment pypi" in attest.split("--marketplace")[1]
+
+
+def test_the_github_release_attaches_the_published_files_and_is_rerun_safe() -> None:
+    job = "\n".join(jobs(RELEASE)["github-release"])
+    assert "contents: write" in job
+    assert job.count("permissions:") == 1
+    assert "id-token" not in job
+    check = '--dist dist --expect-digests "$EXPECTED_DIGESTS"'
+    assert job.index("actions/download-artifact@") < job.index(check) < job.index("gh release")
+    assert "EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}" in job
+    assert "GH_TOKEN: ${{ github.token }}" in job
+    assert "uses: softprops" not in job and "uv build" not in job
+    view = job.index('gh release view "$GITHUB_REF_NAME" >/dev/null')
+    create = job.index('gh release create "$GITHUB_REF_NAME"')
+    upload = job.index("gh release upload")
+    assert view < create < upload
+    assert "--verify-tag" in job and "--generate-notes" in job and "dist/*" in job[create:upload]
+    assert "--clobber" not in job
 
 
 def test_the_bump_is_rerun_safe() -> None:
