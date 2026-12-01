@@ -861,3 +861,33 @@ def test_cf_controls_are_stripped_from_every_extractor_and_noted() -> None:
     assert [n.kind for n in plain.notes] == ["format_stripped"]
     clean = extract_text(part("text/plain"), b"abc")
     assert clean.notes == ()
+
+
+def _result_with_notes(count: int) -> bytes:
+    notes = [["limit_exceeded", "L-08"]] * count
+    body = {"v": pdf_worker.RESULT_VERSION, "text": "hi", "truncated": False, "notes": notes}
+    return json.dumps(body).encode()
+
+
+def test_a_worker_result_with_more_notes_than_the_cap_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert parse_result(_result_with_notes(2), LIMITS).text == "hi"
+    monkeypatch.setattr(pdf_host, "PDF_MAX_NOTES", 1)
+    assert parse_result(_result_with_notes(2), LIMITS).text is None
+    assert parse_result(_result_with_notes(1), LIMITS).text == "hi"
+
+
+def test_the_worker_stdout_bound_adds_the_result_overhead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+
+    def capture(*_args: object, stdout_cap: int, **_kwargs: object) -> object:
+        seen.append(stdout_cap)
+        raise RuntimeError
+
+    monkeypatch.setattr(pdf_host, "run_bounded", capture)
+    monkeypatch.setattr(pdf_host, "PDF_RESULT_OVERHEAD_BYTES", 7)
+    extract_pdf(b"%PDF-", LIMITS)
+    assert seen == [6 * LIMITS.max_body_chars + 7]

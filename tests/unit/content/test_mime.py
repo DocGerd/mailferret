@@ -844,3 +844,22 @@ def test_nested_alternatives_belong_to_the_outermost_group() -> None:
     raw_selection = select_body(walk_message(mail))
     assert raw_selection.part is not None and raw_selection.part.section == "1"
     assert raw_selection.extra == ()
+
+
+_SMALL_MAIL = (
+    b"Content-Type: multipart/mixed; boundary=abcdefgh\r\n\r\n"
+    b"--abcdefgh\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: Quoted-Printable\r\n"
+    b"\r\nhi\r\n--abcdefgh--\r\n"
+)
+
+
+def test_a_boundary_past_its_cap_is_malformed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ("malformed", None) not in _notes(walk_message(_SMALL_MAIL))
+    monkeypatch.setattr(mime, "MIME_BOUNDARY_CHARS", 4)
+    assert ("malformed", None) in _notes(walk_message(_SMALL_MAIL))
+
+
+def test_a_transfer_encoding_is_cut_at_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert [p.encoding for p in walk_message(_SMALL_MAIL).parts] == ["quoted-printable"]
+    monkeypatch.setattr(mime, "MIME_ENCODING_CHARS", 6)
+    assert [p.encoding for p in walk_message(_SMALL_MAIL).parts] == ["quoted"]

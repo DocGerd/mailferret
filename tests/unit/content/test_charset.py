@@ -7,6 +7,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from mailferret.content import charset
 from mailferret.content.charset import decode_text, resolve_charset
 from mailferret.limits import Limits
 from tests.fixtures import corpus
@@ -247,3 +248,9 @@ def test_arbitrary_bytes_with_every_accepted_codec(data: bytes, codec: str, part
     result = decode_text(data, codec, partial=partial)
     result.text.encode("utf-8")
     assert len(result.text) <= len(data)
+
+
+def test_a_label_past_its_cap_is_unusable(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resolve_charset("utf-8") == "utf-8"
+    monkeypatch.setattr(charset, "CHARSET_LABEL_CHARS", 4)
+    assert resolve_charset("utf-8") is None

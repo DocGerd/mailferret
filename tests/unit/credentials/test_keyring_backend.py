@@ -579,3 +579,10 @@ def test_the_environment_selector_still_chooses_the_probes_backend(
     assert "null" in name.lower()
     assert not secure
     assert outcome.status == "unavailable"
+
+
+def test_a_backend_name_past_its_cap_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = b'{"backend": "abcdef", "secure": true}'
+    assert parse_description(stdout) == ("abcdef", True)
+    monkeypatch.setattr(probe_module, "BACKEND_NAME_CHARS", 5)
+    assert parse_description(stdout) == (None, True)
