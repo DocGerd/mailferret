@@ -105,6 +105,10 @@ class MergeGuard(unittest.TestCase):
             'gh pr create --body "... gh pr merge 1 ..."',
             "xargs gh pr merge 1",
             "gh pr merge 1 --admin --rebase",
+            "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge",
+            "curl -X PUT https://api.github.com/repos/o/r/pulls/$N/merge",
+            "GH pr merge 12 --admin",
+            "GH pr merge 12 --rebase",
         ):
             self.denied(command)
 
