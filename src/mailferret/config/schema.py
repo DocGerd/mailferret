@@ -32,6 +32,11 @@ from mailferret.limits import (
 from mailferret.limits import Limits as EffectiveLimits
 
 ACCOUNT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
+ACCOUNT_ID_RULE = (
+    "start with a lowercase letter or digit, then lowercase letters, digits, `_` or `-`; "
+    "at most 32 characters"
+)
+SUPPORTED_SCHEMA_VERSIONS = (1,)
 AccountId = Annotated[str, StringConstraints(pattern=ACCOUNT_ID_PATTERN)]
 PresetName = AccountId
 
@@ -227,8 +232,9 @@ class Config(_Strict):
     @field_validator("schema_version")
     @classmethod
     def _known_version(cls, version: int) -> int:
-        if version != 1:
-            raise ValueError("unsupported schema_version")
+        if version not in SUPPORTED_SCHEMA_VERSIONS:
+            supported = ", ".join(str(v) for v in SUPPORTED_SCHEMA_VERSIONS)
+            raise ValueError(f"unsupported schema_version; supported: {supported}")
         return version
 
     @model_validator(mode="after")
