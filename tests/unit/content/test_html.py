@@ -1524,6 +1524,77 @@ def test_a_link_shows_on_white_and_on_a_contrasting_backdrop() -> None:
         assert (CANARY in text) is (backdrop != "#000000"), backdrop
 
 
+UNKNOWN_BACKDROPS = (
+    "var(--x)",
+    "linear-gradient(foo)",
+    "currentcolor",
+    "image-set(url(a.png) 1x)",
+)
+LINK = '<a href="https://example.com/">'
+
+
+@pytest.mark.parametrize("backdrop", UNKNOWN_BACKDROPS)
+@pytest.mark.parametrize("inner", ["#0000ee", "#551a8b", "#123456"])
+def test_a_link_descendant_on_a_link_colour_is_hidden_over_an_unknown_backdrop(
+    backdrop: str, inner: str
+) -> None:
+    html = (
+        f'<body vlink="#123456"><div style="background:{backdrop}">{LINK}'
+        f'<span style="background:{inner}">{CANARY}</span></a></div></body>'
+    )
+    result = html_to_text(html)
+    assert CANARY not in result.text
+    assert NOTE_HIDDEN in result.notes
+
+
+@pytest.mark.parametrize("backdrop", UNKNOWN_BACKDROPS)
+def test_link_text_over_an_unknown_backdrop_is_hidden(backdrop: str) -> None:
+    html = f'<div style="background:{backdrop}">{LINK}{CANARY}<b>{CANARY}</b></a></div>'
+    result = html_to_text(html)
+    assert CANARY not in result.text
+    assert NOTE_HIDDEN in result.notes
+
+
+def test_a_nested_link_over_an_unknown_backdrop_is_hidden() -> None:
+    html = (
+        f'<div style="background:var(--x)">{LINK}<div style="background:#ffffff">'
+        f'<a href="https://example.com/b">{CANARY}</a></div></a></div>'
+    )
+    assert CANARY not in html_to_text(html).text
+
+
+@pytest.mark.parametrize("inner", ["#0000ee", "#551a8b", "#123456"])
+def test_a_link_descendant_on_a_link_colour_is_hidden_over_a_known_backdrop(inner: str) -> None:
+    html = (
+        f'<body vlink="#123456"><div style="background:#ffffff">{LINK}'
+        f'<span style="background:{inner}">{CANARY}</span></a></div></body>'
+    )
+    assert CANARY not in html_to_text(html).text
+
+
+@pytest.mark.parametrize(
+    ("backdrop", "inner"),
+    [
+        ("#ffffff", CANARY),
+        ("#00ff00", CANARY),
+        ("#ffffff", f'<span style="background:#00ff00">{CANARY}</span>'),
+        ("#ffffff", f'<span style="color:#000">{CANARY}</span>'),
+        ("#ffffff", f"<b>{CANARY}</b>"),
+    ],
+)
+def test_a_link_over_a_known_backdrop_is_unchanged(backdrop: str, inner: str) -> None:
+    html = f'<div style="background:{backdrop}">{LINK}{inner}</a></div>'
+    assert CANARY in html_to_text(html).text
+
+
+def test_a_link_fill_matching_the_backdrop_is_hidden() -> None:
+    link = '<a href="https://example.com/" style="color:#000;-webkit-text-fill-color:#fff">'
+    assert CANARY in html_to_text(f'<div style="background:#00ff00">{link}{CANARY}</a></div>').text
+    assert CANARY not in html_to_text(f'<div style="background:#fff">{link}{CANARY}</a></div>').text
+    unknown = f'<div style="background:var(--x)">{link}{CANARY}</a></div>'
+    assert CANARY not in html_to_text(unknown).text
+
+
 def _variable_flood(declarations: int, own: bool = False) -> str:
     """One style sheet with a 16-step chain of 4000-character fallbacks, and ``<b>`` elements
     that fill the part with declarations reading its head (the L-13 attack on var()). With
