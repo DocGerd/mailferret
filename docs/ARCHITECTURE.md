@@ -180,7 +180,7 @@ The alias and has-attachment filters cannot be fully expressed in IMAP SEARCH, s
 | `register claude-code` | yes | yes | yes | yes |
 | `register claude-desktop` | not targeted | writes the Windows-side config: launch via absolute `wsl.exe … --exec <abs launcher script>` (§9.6) | regular config path (documented); MSIX requires `--desktop-config` (§10 item 21) | yes (documented path) |
 | Plugin | yes | yes | yes (needs `uvx` on the client PATH) | yes |
-| Plugin in Claude Desktop (local sessions) | documented, manual check (§10 item 14) | documented, manual check | documented, manual check | documented, manual check |
+| Plugin in Claude Desktop (local sessions) | n/a | plugin and setup on the Windows side (§10 item 14) | documented, manual check | documented, manual check |
 | CI unit tests | yes | covered by Linux, plus WSL detection unit tests with a faked `/proc` | yes | yes |
 | CI GreenMail integration | yes | — | — (Linux runners only; decided, §11) | — (Linux runners only; decided, §11) |
 | Architectures | x86_64, aarch64 | x86_64, aarch64 | x86_64 only (Windows arm64 unsupported) | arm64 only (Intel unsupported) |
