@@ -11,6 +11,7 @@ import contextlib
 import imaplib
 import socket
 import threading
+import traceback
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -36,6 +37,19 @@ from mailferret.imap.errors import (
 from mailferret.limits import Limits
 
 T = TypeVar("T")
+
+
+def _clear_frames(exc: BaseException) -> None:
+    """Clear the finished frames of ``exc`` and of everything it chains to."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        link = pending.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        traceback.clear_frames(link.__traceback__)
+        pending += [link.__cause__, link.__context__]
 
 
 class _Credentials:
@@ -208,7 +222,10 @@ class ReadOnlySession:
             if login:
                 self.login_sent = started
             failure = self._classify(exc, login=login, sent=started)
-        except BaseException:
+            # The finished library frames still hold the credentials passed to them.
+            _clear_frames(exc)
+        except BaseException as exc:
+            _clear_frames(exc)
             self.close()
             raise
         if not self._keeps(failure):
