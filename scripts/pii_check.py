@@ -46,74 +46,19 @@ ALLOWED_EMAILS = ("git@github.com", "noreply@github.com", "noreply@anthropic.com
 IDENTITY_DOMAINS = ("example.com", "example.org", "example.net")
 # Placeholders plus well-known default, CI and container accounts: none of them is personal data.
 PLACEHOLDER_NAMES = {
-    "user",
-    "username",
-    "name",
-    "me",
-    "you",
-    "example",
-    "alice",
-    "bob",
-    "default",
-    "public",
-    "shared",
-    "all users",
-    "...",
-    "runner",
-    "runneradmin",
-    "ubuntu",
-    "debian",
-    "ec2-user",
-    "vscode",
-    "node",
-    "codespace",
-    "linuxbrew",
+    "user", "username", "name", "me", "you", "example", "alice", "bob",
+    "default", "public", "shared", "all users", "...",
+    "runner", "runneradmin", "ubuntu", "debian", "ec2-user", "vscode", "node", "codespace", "linuxbrew",
 }
 CODE_SUFFIXES = {
-    ".py",
-    ".pyi",
-    ".js",
-    ".mjs",
-    ".cjs",
-    ".ts",
-    ".tsx",
-    ".jsx",
-    ".go",
-    ".rs",
-    ".java",
-    ".kt",
-    ".c",
-    ".h",
-    ".cc",
-    ".cpp",
-    ".hpp",
-    ".cs",
-    ".rb",
-    ".php",
-    ".swift",
+    ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt",
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift",
 }
 
 # Neutralise repo config that could run programs (fsmonitor, hooks, external diff, textconv).
-GIT = [
-    "git",
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.quotePath=false",
-]
-DIFF_OPTS = [
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--text",
-    "-U0",
-    "--no-relative",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "--diff-filter=d",
-]  # every status except deletions
+GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"]
+DIFF_OPTS = ["--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0", "--no-relative",
+             "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d"]  # every status except deletions
 
 # Split so the scanner does not flag its own source.
 _KEY_HEADER = "-----BEGIN " + r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?" + "-----"
@@ -143,9 +88,7 @@ QUOTED_SECRET = re.compile(
 UNQUOTED_SECRET = re.compile(
     rf"(?i){_SECRET_KEY}\s*[:=]\s*{_NOT_PLACEHOLDER}(?!{_WORDS}(?:[\s,;#]|$))[^\s\"'`,;#]{{6,}}"
 )
-EMAIL = re.compile(
-    r"(?<![\w.%+-])[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b"
-)
+EMAIL = re.compile(r"(?<![\w.%+-])[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 _NAME = r"([^/\\\s\"'`<>*$%{}()\[\]]+)"
 HOME_POSIX = re.compile(r"(?:^|[^\w.-])(?:/var)?/(?:home|Users)/" + _NAME)
 HOME_WSL = re.compile(r"(?i)/mnt/[a-z]/Users/" + _NAME)
@@ -205,9 +148,7 @@ def excused_spans(path: str | None, line: str, line_no: int | None = None) -> li
     for kind in kinds:
         pattern, digests = TOKEN_KINDS[kind]
         for m in pattern.finditer(line):
-            if digest(m.group()) in digests and any(
-                a <= m.start() and m.end() <= b for a, b in scopes
-            ):
+            if digest(m.group()) in digests and any(a <= m.start() and m.end() <= b for a, b in scopes):
                 spans.append(m.span())
     return spans
 
@@ -246,28 +187,15 @@ def _email_ok(match: re.Match[str]) -> bool:
 def identity_ok(address: str) -> bool:
     address = address.strip().lower()
     domain = address.rpartition("@")[2]
-    return (
-        address == "noreply@github.com"
-        or domain == "users.noreply.github.com"
-        or domain in IDENTITY_DOMAINS
-    )
+    return address == "noreply@github.com" or domain == "users.noreply.github.com" or domain in IDENTITY_DOMAINS
 
 
 _ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Default-ignorable and blank-filler code points outside Cf/Cc, plus the line separators U+2028/2029.
 _BLANK_RANGES = (
-    (0x034F, 0x034F),
-    (0x115F, 0x1160),
-    (0x17B4, 0x17B5),
-    (0x180B, 0x180F),
-    (0x2028, 0x2029),
-    (0x2065, 0x2065),
-    (0x2800, 0x2800),
-    (0x3164, 0x3164),
-    (0xFE00, 0xFE0F),
-    (0xFFA0, 0xFFA0),
-    (0xFFF0, 0xFFF8),
-    (0xE0000, 0xE0FFF),
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2028, 0x2029),
+    (0x2065, 0x2065), (0x2800, 0x2800), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8), (0xE0000, 0xE0FFF),
 )
 
 
@@ -295,11 +223,7 @@ def split_lines(text: str) -> list[str]:
 
 
 def scan_line(
-    line: str,
-    local: list[str],
-    code: bool = False,
-    path: str | None = None,
-    line_no: int | None = None,
+    line: str, local: list[str], code: bool = False, path: str | None = None, line_no: int | None = None
 ) -> Iterator[str]:
     if IGNORE_MARK in line:
         return
@@ -353,9 +277,7 @@ def _strings(data: bytes) -> list[str]:
     out = [m.group().decode("ascii") for m in _PRINTABLE.finditer(data)]
     out += [m.group().decode("utf-16-le") for m in _UTF16LE.finditer(data)]
     out += [m.group().decode("utf-16-be") for m in _UTF16BE.finditer(data)]
-    out += split_lines(
-        data.replace(b"\0", b"").decode("utf-8", "replace")
-    )  # a NUL must not split a pattern
+    out += split_lines(data.replace(b"\0", b"").decode("utf-8", "replace"))  # a NUL must not split a pattern
     for m in _STREAM.finditer(data):  # compressed PDF streams
         try:
             inflated = zlib.decompressobj().decompress(m.group(1), _MAX_INFLATE)
@@ -391,9 +313,7 @@ def toplevel() -> Path:
 
 
 def find_toplevel() -> Path:
-    out = subprocess.run(
-        [*GIT, "rev-parse", "--show-toplevel"], capture_output=True, check=True, timeout=120
-    )
+    out = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], capture_output=True, check=True, timeout=120)
     top = out.stdout.decode("utf-8", "replace").rstrip("\n")
     if not top:
         raise ScanError("no repository root")
@@ -401,12 +321,7 @@ def find_toplevel() -> Path:
 
 
 def git_bytes(*args: str, cwd: Path | None = None) -> bytes:
-    return (
-        subprocess.run(
-            [*GIT, *args], capture_output=True, check=True, timeout=120, cwd=cwd or toplevel()
-        ).stdout
-        or b""
-    )
+    return subprocess.run([*GIT, *args], capture_output=True, check=True, timeout=120, cwd=cwd or toplevel()).stdout or b""
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
@@ -426,11 +341,7 @@ class Report:
     def label(self, path: str) -> str:
         if path not in self._labels:
             hit = any(True for _ in scan_line(path, self.local))
-            self._labels[path] = (
-                f"<path redacted #{sum(v.startswith('<') for v in self._labels.values()) + 1}>"
-                if hit
-                else path
-            )
+            self._labels[path] = f"<path redacted #{sum(v.startswith('<') for v in self._labels.values()) + 1}>" if hit else path
         return self._labels[path]
 
     def add(self, where: str, line_no: int, category: str) -> None:
@@ -441,11 +352,7 @@ class Report:
             self.add(prefix + self.label(path), 0, category)
 
     def text(
-        self,
-        where: str,
-        lines: Iterable[tuple[int, str]],
-        code: bool = False,
-        allow_path: str | None = None,
+        self, where: str, lines: Iterable[tuple[int, str]], code: bool = False, allow_path: str | None = None
     ) -> None:
         for no, line in lines:
             for category in dict.fromkeys(scan_line(line, self.local, code, allow_path, no)):
@@ -462,9 +369,7 @@ HANDLED_STATUSES = frozenset("ACMRT")
 
 def changed_paths(*extra: str) -> list[str]:
     """New-side paths of a diff; a status the scanner does not handle is an error."""
-    fields = git(
-        "diff", "--name-status", "-z", "--no-color", "--no-relative", "--diff-filter=d", *extra
-    ).split("\0")
+    fields = git("diff", "--name-status", "-z", "--no-color", "--no-relative", "--diff-filter=d", *extra).split("\0")
     paths, i = [], 0
     while i < len(fields) and fields[i]:
         status = fields[i]
@@ -506,24 +411,15 @@ def scan_patch(report: Report, path: str, patch: bytes, prefix: str = "") -> Non
     if b"\0" in b"".join(r for _, r in rows):
         # UTF-16 or binary: newline splitting is meaningless, scan the added bytes as one blob.
         # Its line numbers are not the file's, so they are 0 and a line-scoped rule never applies.
-        report.text(
-            where, [(0, t) for _, t in extract_lines(b"\n".join(r for _, r in rows))], code, path
-        )
+        report.text(where, [(0, t) for _, t in extract_lines(b"\n".join(r for _, r in rows))], code, path)
     else:
-        report.text(
-            where,
-            ((no, r.decode("utf-8", "replace").removesuffix("\r")) for no, r in rows),
-            code,
-            path,
-        )
+        report.text(where, ((no, r.decode("utf-8", "replace").removesuffix("\r")) for no, r in rows), code, path)
 
 
 def scan_changes(report: Report, *extra: str) -> None:
     for path in changed_paths(*extra):
         report.path(path)
-        scan_patch(
-            report, path, git_bytes("--literal-pathspecs", "diff", *DIFF_OPTS, *extra, "--", path)
-        )
+        scan_patch(report, path, git_bytes("--literal-pathspecs", "diff", *DIFF_OPTS, *extra, "--", path))
 
 
 def scan_commits(report: Report, rev_range: str) -> None:
@@ -543,25 +439,14 @@ def scan_commits(report: Report, rev_range: str) -> None:
         sha, *parents = line.split()
         # A merge is diffed against its first parent, so content it introduces itself is scanned too.
         trees = [parents[0], sha] if parents else ["--root", sha]
-        names = git(
-            "diff-tree", "-r", "--no-commit-id", "--name-status", "-z", "--diff-filter=d", *trees
-        )
+        names = git("diff-tree", "-r", "--no-commit-id", "--name-status", "-z", "--diff-filter=d", *trees)
         fields, i = names.split("\0"), 0
         while i < len(fields) and fields[i]:
             step = 2 if fields[i][0] in "RC" else 1
             path = fields[i + step]
             i += 1 + step
             report.path(path, f"commit {sha[:12]}:")
-            patch = git_bytes(
-                "--literal-pathspecs",
-                "diff-tree",
-                "-p",
-                "--no-commit-id",
-                *DIFF_OPTS,
-                *trees,
-                "--",
-                path,
-            )
+            patch = git_bytes("--literal-pathspecs", "diff-tree", "-p", "--no-commit-id", *DIFF_OPTS, *trees, "--", path)
             scan_patch(report, path, patch, f"commit {sha[:12]}:")
 
 
@@ -571,9 +456,7 @@ def load_local_patterns() -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return []
-    patterns = (
-        strip_invisible(p).strip().lower() for p in text.splitlines()
-    )  # any separator ends a pattern
+    patterns = (strip_invisible(p).strip().lower() for p in text.splitlines())  # any separator ends a pattern
     return [p for p in patterns if p and not p.startswith("#")]
 
 
@@ -607,9 +490,7 @@ def locate(name: str) -> tuple[str, str | None]:
     if not real.is_relative_to(toplevel()):
         return name, None
     shown = real.relative_to(toplevel()).as_posix()
-    plain = not Path(name).is_absolute() and all(
-        part not in ("", ".", "..") for part in name.split("/")
-    )
+    plain = not Path(name).is_absolute() and all(part not in ("", ".", "..") for part in name.split("/"))
     return shown, shown if plain else None
 
 
@@ -662,20 +543,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.unstaged:
             scan_changes(report)
         if args.include_untracked:
-            scan_files(
-                report,
-                [
-                    p
-                    for p in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
-                    if p
-                ],
-            )
+            scan_files(report, [p for p in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if p])
         if args.force_added:
             # No exclude options: ignored files are listed too.
             # Specs stay working-directory-relative; --full-name makes the names repo-relative.
-            listed = git(
-                "ls-files", "--others", "--full-name", "-z", "--", *args.force_added, cwd=Path.cwd()
-            )
+            listed = git("ls-files", "--others", "--full-name", "-z", "--", *args.force_added, cwd=Path.cwd())
             scan_files(report, [p for p in listed.split("\0") if p])
         for i, name in enumerate(args.message_file, 1):
             if not stat.S_ISREG(os.stat(name).st_mode):
@@ -685,31 +557,18 @@ def main(argv: list[str] | None = None) -> int:
             scan_commits(report, args.commits)
         if args.paths:
             scan_paths(report, args.paths)
-        if not (
-            args.staged
-            or args.unstaged
-            or args.include_untracked
-            or args.force_added
-            or args.message_file
-            or args.commits
-            or args.paths
-        ):
+        if not (args.staged or args.unstaged or args.include_untracked or args.force_added
+                or args.message_file or args.commits or args.paths):
             scan_files(report, [p for p in git("ls-files", "-z").split("\0") if p])
     except (subprocess.SubprocessError, OSError, ScanError) as exc:
-        print(
-            f"pii_check: scan failed ({exc.__class__.__name__}); treating as a failure",
-            file=sys.stderr,
-        )
+        print(f"pii_check: scan failed ({exc.__class__.__name__}); treating as a failure", file=sys.stderr)
         return 3
 
     if report.findings:
         print("pii_check: possible credentials or personal data (text not shown):", file=sys.stderr)
         for f in report.findings:
             print(f"  {f}", file=sys.stderr)
-        print(
-            f"Use example.com, <user> placeholders, or mark a false positive with '{IGNORE_MARK}'.",
-            file=sys.stderr,
-        )
+        print(f"Use example.com, <user> placeholders, or mark a false positive with '{IGNORE_MARK}'.", file=sys.stderr)
         return 1
     return 0
 
