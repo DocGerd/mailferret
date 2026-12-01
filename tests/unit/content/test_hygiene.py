@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterator
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from mailferret.content.headers import (
+    MAX_PARAMETER_PAIRS,
+    Parameters,
+    decode_parameters,
+    parse_header_parameters,
+)
 from mailferret.content.mime import PartInfo
 from mailferret.content.precut import PreCut, precut
 from mailferret.content.truncate import Truncated, truncate_text_bytes
@@ -102,3 +109,48 @@ def test_truncate_text_bytes_is_strict_utf8_prefix_of_the_cleaned_text(
     assert cleaned.startswith(result.text)
     assert result.truncated == (len(cleaned.encode("utf-8")) > limit)
     assert result.stripped == (cleaned != text)
+
+
+# --- parameter pair cap ------------------------------------------------------------------------
+
+
+def _consumed(pairs: list[tuple[str, str]]) -> tuple[Parameters, int]:
+    taken = 0
+
+    def feed() -> Iterator[tuple[str, str]]:
+        nonlocal taken
+        for pair in pairs:
+            taken += 1
+            yield pair
+
+    return decode_parameters(feed()), taken
+
+
+def test_a_header_with_many_parameters_keeps_only_the_first_pairs() -> None:
+    header = "attachment; " + "; ".join(f"p{i}=v" for i in range(10_000))
+    parsed = parse_header_parameters(header)
+    assert parsed.truncated
+    assert len(parsed.parameters.values) == MAX_PARAMETER_PAIRS
+    assert "p0" in parsed.parameters.values and "p64" not in parsed.parameters.values
+
+
+def test_many_pairs_of_any_name_stop_the_scan_without_reading_the_rest() -> None:
+    pairs = [(f"x*bad*name{i}", "v") for i in range(10_000)]
+    result, taken = _consumed(pairs)
+    assert result.truncated and result.values == {}
+    assert taken == MAX_PARAMETER_PAIRS + 1
+
+
+def test_exactly_the_cap_is_not_truncated() -> None:
+    pairs = [(f"p{i}", "v") for i in range(MAX_PARAMETER_PAIRS)]
+    result, taken = _consumed(pairs)
+    assert not result.truncated and len(result.values) == MAX_PARAMETER_PAIRS
+    assert taken == MAX_PARAMETER_PAIRS
+    assert decode_parameters([*pairs, ("extra", "v")]).truncated
+
+
+def test_continuations_beyond_the_cap_are_dropped() -> None:
+    pairs = [(f"filename*{i}", chr(ord("a") + i % 26)) for i in range(200)]
+    result = decode_parameters(pairs)
+    assert result.truncated
+    assert len(result.values["filename"]) == MAX_PARAMETER_PAIRS

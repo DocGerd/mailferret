@@ -18,6 +18,7 @@ from typing import Final, Literal
 
 from mailferret.content.charset import decode_text
 from mailferret.content.headers import (
+    MAX_PARAMETER_PAIRS,
     Parameters,
     decode_header_value,
     decode_parameters,
@@ -31,7 +32,6 @@ _TOKEN: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}")
 _TYPE: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}/[a-z0-9!#$&^_.+-]{1,64}")
 _MAX_BOUNDARY: Final = 128
 _PADDING: Final = re.compile(rb"=+")
-_MAX_PARAM_PAIRS: Final = 64
 _MAX_ENCODING_CHARS: Final = 32
 _HEADERS: Final = frozenset(
     {b"content-type", b"content-transfer-encoding", b"content-disposition", b"content-id"}
@@ -170,7 +170,7 @@ def _text(value: object, limits: Limits) -> str | None:
 def _pairs(value: object) -> list[tuple[bytes | str, bytes | str]]:
     if not isinstance(value, tuple | list):
         return []
-    flat = list(islice(value, _MAX_PARAM_PAIRS * 2))
+    flat = list(islice(value, MAX_PARAMETER_PAIRS * 2))
     return [
         (name, val)
         for name, val in zip(flat[0::2], flat[1::2], strict=False)
