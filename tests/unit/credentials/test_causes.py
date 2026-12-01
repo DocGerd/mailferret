@@ -383,7 +383,7 @@ def test_a_binding_failure_hides_the_os_error_and_so_its_path(
     blocker.write_text("")
     with pytest.raises(CredentialBackendError) as err:
         operation(blocker / "data", KEY)
-    assert err.value.__suppress_context__
+    assert err.value.__context__ is None
     assert err.value.__cause__ is None
     assert str(tmp_path) not in "".join(traceback.format_exception(err.value))
     assert str(tmp_path) not in attributes(err.value)
