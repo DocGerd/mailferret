@@ -343,22 +343,51 @@ def _assert_no_fd_leak(before: set[int]) -> None:
     pytest.fail(f"leaked fds: {sorted(leaked)}")
 
 
-class _FlakyOs:
-    """Stands in for ``os`` inside ``bounded``: the n-th ``dup`` raises."""
+class _RecordingOs:
+    """Stands in for ``os`` inside ``bounded``: records dup, read and close; the n-th dup raises."""
 
-    def __init__(self, fail_at: int, error: BaseException) -> None:
-        self.calls = 0
+    def __init__(self, fail_at: int | None = None, error: BaseException | None = None) -> None:
+        self.dups: list[int] = []
+        self.reads: list[int] = []
+        self.closes_of: dict[int, int] = {}
+        self._calls = 0
         self._fail_at = fail_at
         self._error = error
 
     def dup(self, fd: int) -> int:
-        self.calls += 1
-        if self.calls - 1 == self._fail_at:
+        self._calls += 1
+        if self._error is not None and self._calls - 1 == self._fail_at:
             raise self._error
-        return os.dup(fd)
+        new = os.dup(fd)
+        self.dups.append(new)
+        self.closes_of[new] = 0
+        return new
+
+    def read(self, fd: int, size: int) -> bytes:
+        self.reads.append(fd)
+        return os.read(fd, size)
+
+    def close(self, fd: int) -> None:
+        if fd in self.closes_of:
+            self.closes_of[fd] += 1
+        os.close(fd)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(os, name)
+
+    def closed_once_each(self) -> bool:
+        return all(count == 1 for count in self.closes_of.values())
+
+
+def _wait_closed_once_each(recorder: _RecordingOs) -> None:
+    deadline = time.monotonic() + SETTLE
+    while not recorder.closed_once_each() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert set(recorder.closes_of.values()) <= {1}, recorder.closes_of
+
+
+def _threading_with(thread_class: type[threading.Thread]) -> Any:
+    return types.SimpleNamespace(Event=threading.Event, Lock=threading.Lock, Thread=thread_class)
 
 
 def _flaky_threading(fail_at: int, error: BaseException) -> Any:
@@ -371,7 +400,7 @@ def _flaky_threading(fail_at: int, error: BaseException) -> Any:
                 raise error
             super().start()
 
-    return types.SimpleNamespace(Event=threading.Event, Thread=Flaky)
+    return _threading_with(Flaky)
 
 
 class _FakeJob(JobObject):
@@ -436,9 +465,9 @@ def test_a_failure_while_starting_the_io_leaks_nothing_and_kills_the_child(
     error, expected = fault
     spawns = _Spawns(monkeypatch)
     job = _use_fake_job(monkeypatch)
-    if what == "dup":
-        monkeypatch.setattr(bounded, "os", _FlakyOs(step, error))
-    else:
+    recorder = _RecordingOs(step if what == "dup" else None, error if what == "dup" else None)
+    monkeypatch.setattr(bounded, "os", recorder)
+    if what == "thread":
         monkeypatch.setattr(bounded, "threading", _flaky_threading(step, error))
     before = _open_fds()
     with pytest.raises(expected) as info:
@@ -451,6 +480,7 @@ def test_a_failure_while_starting_the_io_leaks_nothing_and_kills_the_child(
     assert spawns.pipes_closed()
     assert (job.terminated, job.closed) == (1, 1)
     _assert_no_fd_leak(before)
+    _wait_closed_once_each(recorder)
 
 
 @posix_only
@@ -481,4 +511,97 @@ def test_a_failing_status_env_leaks_no_pipe(tmp_path: Path) -> None:
     before = _open_fds()
     with pytest.raises(KeyboardInterrupt):
         run(SLEEP, tmp_path, status_cap=64, status_env=explode)
+    _assert_no_fd_leak(before)
+
+
+@posix_only
+def test_every_duplicate_is_closed_exactly_once_on_a_normal_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = _RecordingOs()
+    monkeypatch.setattr(bounded, "os", recorder)
+    result = run(
+        "print('x')",
+        tmp_path,
+        stdin_data=b"data",
+        status_cap=64,
+        status_env=lambda fd: {"MF_STATUS_FD": str(fd)},
+    )
+    assert result.status == "exited"
+    assert len(recorder.dups) == 4
+    _wait_closed_once_each(recorder)
+
+
+class _InterruptedWait(threading.Event):
+    def wait(self, timeout: float | None = None) -> bool:
+        raise KeyboardInterrupt
+
+
+def _late_second_thread(gate: threading.Event, late: list[threading.Thread]) -> Any:
+    """The second thread started has its OS thread held back and ``start`` interrupted."""
+    starts: list[int] = []
+
+    class Thread(threading.Thread):
+        def start(self) -> None:
+            starts.append(1)
+            if len(starts) == 2:
+                self._started = _InterruptedWait()  # type: ignore[attr-defined]
+                late.append(self)
+            super().start()
+
+        def _bootstrap_inner(self) -> None:
+            if self in late:
+                gate.wait(SETTLE)
+            super()._bootstrap_inner()  # type: ignore[misc]
+
+    return _threading_with(Thread)
+
+
+@posix_only
+def test_an_interrupt_inside_thread_start_never_lets_a_late_thread_touch_a_closed_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    recorder = _RecordingOs()
+    gate = threading.Event()
+    late: list[threading.Thread] = []
+    monkeypatch.setattr(bounded, "os", recorder)
+    monkeypatch.setattr(bounded, "threading", _late_second_thread(gate, late))
+    before = _open_fds()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _run_with_io(tmp_path)
+        assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+        late_fd = recorder.dups[1]
+        gate.set()
+        deadline = time.monotonic() + SETTLE
+        while any(t.is_alive() for t in late) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert late_fd not in recorder.reads
+        _assert_no_fd_leak(before)
+        _wait_closed_once_each(recorder)
+    finally:
+        gate.set()
+
+
+@posix_only
+def test_an_interrupt_right_after_the_spawn_kills_the_child_and_leaks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    real = bounded._close_fds
+    calls: list[tuple[int, ...]] = []
+
+    def interrupt_after_first(*fds: int) -> None:
+        real(*fds)
+        calls.append(fds)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(bounded, "_close_fds", interrupt_after_first)
+    before = _open_fds()
+    with pytest.raises(KeyboardInterrupt):
+        _run_with_io(tmp_path)
+    assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+    assert spawns.pipes_closed()
     _assert_no_fd_leak(before)
