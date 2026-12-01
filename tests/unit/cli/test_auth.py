@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import types
 from collections.abc import Callable, Iterator
@@ -447,9 +448,11 @@ def test_stdin_over_the_limit_on_a_real_pipe_is_refused(
 ) -> None:
     tty(False)
     reader, write_fd = pipe
-    os.write(write_fd, b"x" * 5000)
-    os.close(write_fd)
+    writer = threading.Thread(target=os.write, args=(write_fd, b"x" * 5000), daemon=True)
+    writer.start()
     result = env.run("auth", "set", "work", "--stdin", input=reader)
+    writer.join(10)
+    assert not writer.is_alive()
     assert result.exit_code != 0
     assert env.backend._store == {}
 
