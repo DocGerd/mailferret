@@ -67,6 +67,24 @@ class Patterns(unittest.TestCase):
                 self.assertIn("home-path", hits(HOME.replace("home", "ho" + gap + "me")))
         self.assertEqual(hits("tab\tseparated" + "\u200b" + " words"), set())
 
+    def test_non_ascii_lines_are_stripped_too(self) -> None:
+        self.assertIn("secret-assignment", hits("pass\x9dword: " + VALUE + " \u00e9"))
+        self.assertEqual(pii.strip_invisible("a\tb\u00e9\x9d\u2028\u034fc"), "a\tb\u00e9c")
+
+    def test_blank_and_default_ignorable_code_points_do_not_hide_a_finding(self) -> None:
+        for gap in ("\u034f", "\ufe0f", "\U000e0100", "\u180b", "\u3164", "\u115f", "\uffa0", "\u2800", "\u2028"):
+            with self.subTest(gap=hex(ord(gap))):
+                self.assertIn("secret-assignment", hits("pass" + gap + "word: " + VALUE))
+                self.assertIn("email-address", hits(EMAIL.replace("@", gap + "@")))
+
+    def test_stripping_does_not_glue_a_word_onto_the_next_token(self) -> None:
+        pat = "github_" + "pat_" + "A1" * 30
+        for gap in ("\u200b", "\u00ad", "\ufeff", "\x01"):
+            with self.subTest(gap=repr(gap)):
+                self.assertIn("token", hits("x" + gap + pat))
+                self.assertIn("token", hits("x" + gap + "AK" + "IA" + "A" * 16))
+                self.assertIn("home-path", hits("abc" + gap + HOME + "/x"))
+
     def test_token_and_key_formats(self) -> None:
         self.assertIn("token", hits("github_" + "pat_" + "A1" * 30))
         self.assertIn("token", hits("key=AI" + "za" + "B" * 35))
@@ -306,7 +324,11 @@ class Subdir(RepoCase):
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
     def test_special_file_path_fails_closed_without_blocking(self) -> None:
         os.mkfifo(self.repo / "pipe")
-        self.assertEqual(self.scan("pipe").returncode, 3)
+        for args in (["pipe"], ["--message-file", "pipe"]):
+            with self.subTest(args=args):
+                res = subprocess.run(["python3", str(SCANNER), *args], cwd=self.repo, env=ENV, capture_output=True,
+                                     text=True, timeout=20)
+                self.assertEqual(res.returncode, 3)
 
     def test_literal_pathspecs_for_odd_file_names(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
@@ -569,6 +591,32 @@ class Allow(RepoCase):
         self.write("README.md", f"x\n{tag}\n")
         self.assertIn("README.md:2: local-pattern", self.run_scan("README.md")[1])
 
+    def test_banner_tag_with_lookalike_or_blank_separators_is_not_excused(self) -> None:
+        for first in (
+            f'<img` src="{OK}" alt="{BRAND}">',
+            f'<img src="{OK}" `{BRAND}`>',
+            f'<img\u200b src="{OK}" alt="{BRAND}">',
+            f'<img\u00a0src="{OK}" alt="{BRAND}">',
+            f'<img src="{OK}"\u00a0alt="{BRAND}">',
+            f'\ufeff<img src="{OK}" alt="{BRAND}">',
+        ):
+            with self.subTest(first=first):
+                self.write("README.md", f"{first}\n")
+                self.assertIn("README.md:1: local-pattern", self.run_scan("README.md")[1])
+
+    def test_banner_tag_with_crlf_line_ending_is_excused(self) -> None:
+        self.write("README.md", f'<img src="{OK}" alt="{BRAND}">\r\nx\r\n'.encode())
+        self.assertEqual(self.run_scan("README.md"), (0, ""))
+
+    def test_utf16_banner_in_a_patch_is_not_excused_by_a_renumbered_line(self) -> None:
+        self.write("README.md", "a\nb\nc\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "readme")
+        tag = f'<img src="{OK}" alt="{BRAND}">'
+        self.write("README.md", b"a\nb\nc\n" + b"\xff\xfe" + (tag + "\n").encode("utf-16-le"))
+        git(self.repo, "add", "-A")
+        self.assertEqual(self.run_scan("--staged")[0], 1)
+
     def test_banner_tag_is_excused_in_every_mode(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
         self.write("README.md", f'<img src="{OK}" alt="{BRAND}">\n')
@@ -592,6 +640,33 @@ class Allow(RepoCase):
                         self.assertIn(f"{OK}:{no}: local-pattern", err)
                 self.write("docs/brand/other.svg", f"{BRAND[:4]}{gap}{BRAND[4:]}\n")
                 self.assertRegex(self.run_scan("docs/brand/other.svg")[1], r"docs/brand/other\.svg:[01]: local-pattern")
+
+    def test_blank_code_points_and_line_separators_cannot_split_a_pattern(self) -> None:
+        for gap in ("\u034f", "\ufe0f", "\u3164", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\r"):
+            with self.subTest(gap=repr(gap)):
+                self.write("docs/other.md", f"{BRAND[:4]}{gap}{BRAND[4:]}\n")
+                self.assertIn("docs/other.md:1: local-pattern", self.run_scan("docs/other.md")[1])
+                self.assertIn("docs/other.md:1: local-pattern", self.run_scan("--include-untracked")[1])
+                msg = self.write("msg.txt", f"{BRAND[:4]}{gap}{BRAND[4:]}\n", root=self.tmp)
+                self.assertIn(": local-pattern", self.run_scan("--message-file", str(msg))[1])
+
+    def test_a_gap_before_a_suffix_does_not_extend_the_token(self) -> None:
+        self.write(OK, f"{BRAND}\u034fs\n")
+        self.assertIn(f"{OK}:1: local-pattern", self.run_scan(OK)[1])
+
+    def test_nul_files_are_scanned_with_invisible_characters_removed(self) -> None:
+        for gap in ("\u200b", "\x01", "\x1b", "\x7f"):
+            with self.subTest(gap=repr(gap)):
+                self.write("docs/other.bin", f"{BRAND[:4]}{gap}{BRAND[4:]}\nfoo\0bar\n".encode())
+                self.assertIn("docs/other.bin:0: local-pattern", self.run_scan("docs/other.bin")[1])
+
+    def test_local_patterns_with_a_bom_before_a_comment_stay_comments(self) -> None:
+        patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()
+        self.write(patterns, "\ufeff# comment-word\nreal-pattern\n", root=self.repo)
+        self.write("docs/other.md", "# comment-word\n")
+        self.assertEqual(self.run_scan("docs/other.md"), (0, ""))
+        self.write("docs/other.md", "a real-pattern here\n")
+        self.assertEqual(self.run_scan("docs/other.md")[0], 1)
 
     def test_invisible_characters_inside_a_local_pattern_still_match(self) -> None:
         patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()

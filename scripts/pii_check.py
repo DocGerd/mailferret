@@ -110,14 +110,16 @@ TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
 # the only line number the rule applies to or None).
 # A scoped match is a whole-line `<img>` element, so it cannot sit in a code span or on a comment line; the line
 # restriction keeps it out of a multi-line comment or fence, which a line-by-line scan cannot see.
-_IMG_ATTR = r"""[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=`]+))?"""
+_WS = r"[ \t\f]"
+_IMG_ATTR = rf"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:{_WS}*={_WS}*(?:"[^"]*"|'[^']*'|[^ \t\f"'<>=`]+))?"""
 PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]] = {
     "docs/brand/banner.svg": (frozenset({"brand"}), None, None),
     "docs/brand/social-card.svg": (frozenset({"brand"}), None, None),
     "README.md": (
         frozenset({"brand"}),
         re.compile(
-            rf"""^<img(?:\s+{_IMG_ATTR})*?\s+src\s*=\s*(["'])docs/brand/banner\.svg\1(?:\s+{_IMG_ATTR})*\s*/?>\s*$"""
+            rf"""^<img(?:{_WS}+{_IMG_ATTR})*?{_WS}+src{_WS}*={_WS}*(["'])docs/brand/banner\.svg\1"""
+            rf"""(?:{_WS}+{_IMG_ATTR})*{_WS}*/?>{_WS}*$"""
         ),
         1,
     ),
@@ -185,15 +187,33 @@ def identity_ok(address: str) -> bool:
 
 
 _ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Default-ignorable and blank-filler code points outside Cf/Cc, plus the line separators U+2028/2029.
+_BLANK_RANGES = (
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2028, 0x2029),
+    (0x2065, 0x2065), (0x2800, 0x2800), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8), (0xE0000, 0xE0FFF),
+)
+
+
+def _invisible(char: str) -> bool:
+    code = ord(char)
+    if any(lo <= code <= hi for lo, hi in _BLANK_RANGES):
+        return True
+    category = unicodedata.category(char)
+    return category == "Cf" or (category == "Cc" and char != "\t")
 
 
 def strip_invisible(text: str) -> str:
-    """Drop format (Cf) and control characters except tab, so none can split a token or a pattern."""
+    """Drop format, control (except tab) and blank code points, so none can split a token or a pattern."""
     if text.isascii():
         return _ASCII_CONTROL.sub("", text)
-    return "".join(
-        c for c in text if unicodedata.category(c) != "Cf" and (c == "\t" or unicodedata.category(c) != "Cc")
-    )
+    return "".join(c for c in text if not _invisible(c))
+
+
+def split_lines(text: str) -> list[str]:
+    """Split on `\\n` only, as git does; other separators are control characters that scanning strips."""
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    return lines[:-1] if lines and not lines[-1] else lines
 
 
 def scan_line(
@@ -201,7 +221,19 @@ def scan_line(
 ) -> Iterator[str]:
     if IGNORE_MARK in line:
         return
-    line = strip_invisible(line)
+    # Both forms: stripping can glue a word character onto the next token and defeat its boundary.
+    raw = line.replace("\0", "")
+    seen: set[str] = set()
+    for variant in dict.fromkeys((raw, strip_invisible(raw))):
+        for category in _scan_variant(variant, local, code, path, line_no):
+            if category not in seen:
+                seen.add(category)
+                yield category
+
+
+def _scan_variant(
+    line: str, local: list[str], code: bool, path: str | None, line_no: int | None
+) -> Iterator[str]:
     for category, pattern in PATTERNS:
         if pattern.search(line):
             yield category
@@ -227,7 +259,6 @@ def is_code(path: str) -> bool:
 _PRINTABLE = re.compile(rb"[\x20-\x7e\t]{4,}")
 _UTF16LE = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
 _UTF16BE = re.compile(rb"(?:\x00[\x20-\x7e]){4,}")
-_NUL_JOINED = re.compile(rb"[\x20-\x7e\t\x00]+")  # strings with their NULs dropped: a NUL must not split a pattern
 _STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.S)
 _MAX_INFLATE = 16 << 20
 
@@ -236,10 +267,7 @@ def _strings(data: bytes) -> list[str]:
     out = [m.group().decode("ascii") for m in _PRINTABLE.finditer(data)]
     out += [m.group().decode("utf-16-le") for m in _UTF16LE.finditer(data)]
     out += [m.group().decode("utf-16-be") for m in _UTF16BE.finditer(data)]
-    for m in _NUL_JOINED.finditer(data):
-        joined = m.group().replace(b"\0", b"")
-        if len(joined) >= 4:
-            out.append(joined.decode("ascii"))
+    out += split_lines(data.replace(b"\0", b"").decode("utf-8", "replace"))  # a NUL must not split a pattern
     for m in _STREAM.finditer(data):  # compressed PDF streams
         try:
             inflated = zlib.decompressobj().decompress(m.group(1), _MAX_INFLATE)
@@ -252,16 +280,16 @@ def _strings(data: bytes) -> list[str]:
 def extract_lines(data: bytes) -> list[tuple[int, str]]:
     """(line number, text) pairs; line 0 for strings pulled out of binary data."""
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return list(enumerate(data.decode("utf-16", "replace").splitlines(), 1))
+        return list(enumerate(split_lines(data.decode("utf-16", "replace")), 1))
     if b"\0" not in data:
-        return list(enumerate(data.decode("utf-8", "replace").splitlines(), 1))
+        return list(enumerate(split_lines(data.decode("utf-8", "replace")), 1))
     sample = data[:8192]
     half = max(len(sample) // 2, 1)
     even, odd = sample[0::2].count(0), sample[1::2].count(0)
     if odd > 0.4 * half and even < 0.05 * half:
-        return list(enumerate(data.decode("utf-16-le", "replace").splitlines(), 1))
+        return list(enumerate(split_lines(data.decode("utf-16-le", "replace")), 1))
     if even > 0.4 * half and odd < 0.05 * half:
-        return list(enumerate(data.decode("utf-16-be", "replace").splitlines(), 1))
+        return list(enumerate(split_lines(data.decode("utf-16-be", "replace")), 1))
     return [(0, s) for s in _strings(data)]
 
 
@@ -372,9 +400,10 @@ def scan_patch(report: Report, path: str, patch: bytes, prefix: str = "") -> Non
     where, code = prefix + report.label(path), is_code(path)
     if b"\0" in b"".join(r for _, r in rows):
         # UTF-16 or binary: newline splitting is meaningless, scan the added bytes as one blob.
-        report.text(where, extract_lines(b"\n".join(r for _, r in rows)), code, path)
+        # Its line numbers are not the file's, so they are 0 and a line-scoped rule never applies.
+        report.text(where, [(0, t) for _, t in extract_lines(b"\n".join(r for _, r in rows))], code, path)
     else:
-        report.text(where, ((no, r.decode("utf-8", "replace")) for no, r in rows), code, path)
+        report.text(where, ((no, r.decode("utf-8", "replace").removesuffix("\r")) for no, r in rows), code, path)
 
 
 def scan_changes(report: Report, *extra: str) -> None:
@@ -395,7 +424,7 @@ def scan_commits(report: Report, rev_range: str) -> None:
             report.add(where, 0, "author-email")
         if not identity_ok(committer):
             report.add(where, 0, "committer-email")
-        report.text(f"{where} message", enumerate(message.splitlines(), 1))
+        report.text(f"{where} message", enumerate(split_lines(message), 1))
     for line in git("rev-list", "--parents", rev_range).splitlines():
         sha, *parents = line.split()
         # A merge is diffed against its first parent, so content it introduces itself is scanned too.
@@ -417,8 +446,8 @@ def load_local_patterns() -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return []
-    patterns = (strip_invisible(p).strip().lower() for p in text.splitlines() if not p.lstrip().startswith("#"))
-    return [p for p in patterns if p]
+    patterns = (strip_invisible(p).strip().lower() for p in split_lines(text))
+    return [p for p in patterns if p and not p.startswith("#")]
 
 
 def read_file(path: Path, strict: bool = False) -> bytes | None:
@@ -511,6 +540,8 @@ def main(argv: list[str] | None = None) -> int:
             listed = git("ls-files", "--others", "--full-name", "-z", "--", *args.force_added, cwd=Path.cwd())
             scan_files(report, [p for p in listed.split("\0") if p])
         for i, name in enumerate(args.message_file, 1):
+            if not stat.S_ISREG(os.stat(name).st_mode):
+                raise ScanError("cannot scan a directory or special file")
             report.text(f"commit message #{i}", extract_lines(Path(name).read_bytes()))
         if args.commits:
             scan_commits(report, args.commits)
