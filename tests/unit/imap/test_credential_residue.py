@@ -2,94 +2,29 @@
 
 from __future__ import annotations
 
-import base64
 import functools
-import io
-import socket
-import ssl
 import traceback
-import types
-from collections import deque
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from mailferret import imap as imap_package
 from mailferret.imap import CommandCaps, LimitBreach, ReadOnlyViolation
 from mailferret.imap.errors import LoginInputRefused, SessionError
 from mailferret.imap.session import _Credentials
 from mailferret.limits import KIB
 from tests.support.imap_fake import FakeImapServer, Literal, ReadLine
 from tests.unit.imap.conftest import Opener
+from tests.unit.imap.support import assert_frames_clean, holds_secret, strings
 
 OK = "{tag} OK done\r\n"
 USER = "user@example.com"
 PASSWORD = "pw-CANARY-7f3a"  # noqa: S105  # pii-check: ignore
 
 
-def _forms(password: str, user: str) -> list[bytes]:
-    plain = password.encode()
-    sasl = b"\0" + user.encode() + b"\0" + plain
-    return [
-        plain,
-        repr(password).encode(),
-        base64.b64encode(plain),
-        base64.b64encode(sasl),
-        base64.b64encode(user.encode() + b"\0" + plain),
-    ]
-
-
-def _is_io(obj: object) -> bool:
-    return isinstance(obj, io.IOBase | socket.socket | ssl.SSLObject | ssl.SSLContext)
-
-
-def _strings(root: object) -> Iterator[bytes]:
-    """Every str and bytes reachable from ``root``'s attributes, containers and instances."""
-    seen: set[int] = set()
-    queue: deque[Any] = deque([root])
-    while queue:
-        obj = queue.popleft()
-        if id(obj) in seen:
-            continue
-        seen.add(id(obj))
-        if isinstance(obj, bytes | bytearray):
-            yield bytes(obj)
-        elif isinstance(obj, str):
-            yield obj.encode("utf-8", "replace")
-        elif isinstance(obj, dict):
-            queue.extend(obj.keys())
-            queue.extend(obj.values())
-        elif isinstance(obj, list | tuple | set | frozenset | deque):
-            queue.extend(obj)
-        elif isinstance(obj, types.MethodType):
-            queue.extend((obj.__self__, obj.__func__))
-        elif isinstance(obj, types.FunctionType):
-            queue.extend(obj.__closure__ or ())
-            queue.extend(obj.__defaults__ or ())
-            queue.extend((obj.__kwdefaults__ or {}).values())
-        elif isinstance(obj, functools.partial):
-            queue.extend((obj.func, *obj.args, *obj.keywords.values()))
-        elif isinstance(obj, types.CellType):
-            if obj.cell_contents is not None:
-                queue.append(obj.cell_contents)
-        elif _is_io(obj) or isinstance(obj, type | types.ModuleType):
-            continue
-        else:
-            if hasattr(obj, "__dict__"):
-                queue.extend(vars(obj).values())
-            for cls in type(obj).__mro__:
-                queue.extend(
-                    getattr(obj, name)
-                    for name in getattr(cls, "__slots__", ())
-                    if hasattr(obj, name)
-                )
-
-
 def _assert_clean(imap: Any) -> None:
-    haystack = list(_strings(imap))
-    for form in _forms(PASSWORD, USER):
-        assert not any(form in text for text in haystack), form
+    assert not holds_secret(imap, PASSWORD, USER)
     if hasattr(imap, "_cmd_log"):
         assert imap._cmd_log == {}
 
@@ -114,7 +49,7 @@ def test_the_walk_would_find_a_secret_it_is_looking_for() -> None:
         def __init__(self) -> None:
             self.ring = {0: (f"> {'A1 LOGIN u ' + PASSWORD!r}", 0.0)}
 
-    assert any(PASSWORD.encode() in text for text in _strings(Holder()))
+    assert any(PASSWORD.encode() in text for text in strings(Holder()))
 
 
 def test_a_rejected_login_leaves_no_secret_either(server: FakeImapServer, opener: Opener) -> None:
@@ -174,21 +109,11 @@ def test_a_limit_breach_carries_no_library_frame(server: FakeImapServer, opener:
     )
 
 
-def _mailferret_frames(err: BaseException) -> list[types.FrameType]:
-    return [
-        frame
-        for frame, _ in traceback.walk_tb(err.__traceback__)
-        if Path(frame.f_code.co_filename).parts[-3:-1] == ("mailferret", "imap")
-    ]
+_IMAP_DIR = Path(imap_package.__file__).parent
 
 
-def _assert_frames_clean(err: BaseException) -> None:
-    frames = _mailferret_frames(err)
-    assert frames
-    for frame in frames:
-        haystack = list(_strings(dict(frame.f_locals)))
-        for form in _forms(PASSWORD, USER):
-            assert not any(form in text for text in haystack), (frame.f_code.co_name, form)
+def _frames_clean(err: BaseException) -> None:
+    assert_frames_clean(err, _IMAP_DIR, PASSWORD, USER)
 
 
 def test_the_frame_walk_finds_a_secret_held_by_a_closure_or_a_slot() -> None:
@@ -202,8 +127,8 @@ def test_the_frame_walk_finds_a_secret_held_by_a_closure_or_a_slot() -> None:
         password = PASSWORD
         return lambda: password
 
-    assert any(PASSWORD.encode() in text for text in _strings({"call": make()}))
-    assert any(PASSWORD.encode() in text for text in _strings(Slotted()))
+    assert any(PASSWORD.encode() in text for text in strings({"call": make()}))
+    assert any(PASSWORD.encode() in text for text in strings(Slotted()))
 
 
 def test_the_walk_follows_bound_methods_partials_and_other_callables() -> None:
@@ -222,12 +147,15 @@ def test_the_walk_follows_bound_methods_partials_and_other_callables() -> None:
         def __call__(self) -> None: ...
 
     def reaches(root: object) -> bool:
-        return any(PASSWORD.encode() in text for text in _strings(root))
+        return any(PASSWORD.encode() in text for text in strings(root))
 
     assert reaches([Authenticator().process])
     assert reaches(functools.partial(print, PASSWORD))
     assert reaches(functools.partial(print, secret=PASSWORD))
     assert reaches(Callable_())
+    assert reaches([PASSWORD.encode])
+    assert reaches([[PASSWORD].copy])
+    assert not reaches([len, print])
     cycle: list[Any] = []
     cycle.append(cycle)
     assert not reaches(cycle)
@@ -255,7 +183,7 @@ def test_a_rejected_login_leaves_the_secret_in_no_frame_of_its_traceback(
     server.on("LOGIN", ["{tag} NO nope\r\n"])
     server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), "{tag} NO nope\r\n"])
     session = opener(server)
-    _assert_frames_clean(_rejected(session, method))
+    _frames_clean(_rejected(session, method))
 
 
 @pytest.mark.parametrize("method", ["login", "plain_login"])
@@ -264,7 +192,7 @@ def test_a_login_on_an_expired_session_leaves_the_secret_in_no_frame_of_its_trac
 ) -> None:
     session = opener(server)
     session.expire()
-    _assert_frames_clean(_rejected(session, method))
+    _frames_clean(_rejected(session, method))
 
 
 @pytest.mark.parametrize(("method", "_why", "user", "password"), _REFUSED)
@@ -274,7 +202,7 @@ def test_a_refused_login_input_leaves_the_secret_in_no_frame_of_its_traceback(
     session = opener(server)
     with pytest.raises(LoginInputRefused) as err:
         getattr(session, method)(user, password)
-    _assert_frames_clean(err.value)
+    _frames_clean(err.value)
 
 
 def test_the_credential_holder_gives_the_pair_out_once() -> None:
@@ -282,7 +210,7 @@ def test_the_credential_holder_gives_the_pair_out_once() -> None:
     assert held.take() == (USER, PASSWORD)
     with pytest.raises(LoginInputRefused):
         held.take()
-    assert not any(PASSWORD.encode() in text for text in _strings(held))
+    assert not any(PASSWORD.encode() in text for text in strings(held))
 
 
 def test_a_cleared_credential_holder_gives_nothing_out() -> None:

@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import functools
 import imaplib
+import io
 import re
+import socket
+import ssl
+import traceback
+import types
+from collections import deque
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from mailferret.imap.caps import default_caps
@@ -73,3 +83,105 @@ def line(tag: bytes, text: bytes) -> bytes:
 
 def dead(imap: Any) -> bool:
     return bool(imap.discarded)
+
+
+def secret_forms(password: str, user: str) -> list[bytes]:
+    plain = password.encode()
+    sasl = b"\0" + user.encode() + b"\0" + plain
+    return [
+        plain,
+        repr(password).encode(),
+        base64.b64encode(plain),
+        base64.b64encode(sasl),
+        base64.b64encode(user.encode() + b"\0" + plain),
+    ]
+
+
+def _is_io(obj: object) -> bool:
+    return isinstance(obj, io.IOBase | socket.socket | ssl.SSLObject | ssl.SSLContext)
+
+
+def strings(root: object) -> Iterator[bytes]:
+    """Every str and bytes reachable from ``root``'s attributes, containers and instances."""
+    seen: set[int] = set()
+    queue: deque[Any] = deque([root])
+    while queue:
+        obj = queue.popleft()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, bytes | bytearray):
+            yield bytes(obj)
+        elif isinstance(obj, str):
+            yield obj.encode("utf-8", "replace")
+        elif isinstance(obj, dict):
+            queue.extend(obj.keys())
+            queue.extend(obj.values())
+        elif isinstance(obj, list | tuple | set | frozenset | deque):
+            queue.extend(obj)
+        elif isinstance(obj, types.MethodType):
+            queue.extend((obj.__self__, obj.__func__))
+        elif isinstance(obj, types.BuiltinMethodType | types.MethodWrapperType):
+            if not isinstance(obj.__self__, types.ModuleType):
+                queue.append(obj.__self__)
+        elif isinstance(obj, types.FunctionType):
+            queue.extend(obj.__closure__ or ())
+            queue.extend(obj.__defaults__ or ())
+            queue.extend((obj.__kwdefaults__ or {}).values())
+        elif isinstance(obj, functools.partial):
+            queue.extend((obj.func, *obj.args, *obj.keywords.values()))
+        elif isinstance(obj, types.CellType):
+            if obj.cell_contents is not None:
+                queue.append(obj.cell_contents)
+        elif _is_io(obj) or isinstance(obj, type | types.ModuleType):
+            continue
+        else:
+            if hasattr(obj, "__dict__"):
+                queue.extend(vars(obj).values())
+            for cls in type(obj).__mro__:
+                queue.extend(
+                    getattr(obj, name)
+                    for name in getattr(cls, "__slots__", ())
+                    if hasattr(obj, name)
+                )
+
+
+def holds_secret(root: object, password: str, user: str) -> bool:
+    haystack = list(strings(root))
+    return any(form in text for form in secret_forms(password, user) for text in haystack)
+
+
+def _chain(err: BaseException) -> list[BaseException]:
+    seen: list[BaseException] = []
+    pending: list[BaseException | None] = [err]
+    while pending:
+        current = pending.pop()
+        if current is None or any(current is other for other in seen):
+            continue
+        seen.append(current)
+        pending += [current.__cause__, current.__context__]
+    return seen
+
+
+def frames_under(err: BaseException, root: Path) -> list[types.FrameType]:
+    """Traceback frames of ``err`` and its cause/context chain whose file is under ``root``."""
+    return [
+        frame
+        for link in _chain(err)
+        for frame, _ in traceback.walk_tb(link.__traceback__)
+        if Path(frame.f_code.co_filename).is_relative_to(root)
+    ]
+
+
+def assert_frames_clean(
+    err: BaseException, root: Path, password: str, user: str
+) -> list[types.FrameType]:
+    """No frame of the traceback chain under ``root`` holds the secret in any local."""
+    frames = frames_under(err, root)
+    assert frames
+    for frame in frames:
+        assert not holds_secret(dict(frame.f_locals), password, user), (
+            frame.f_code.co_filename,
+            frame.f_code.co_name,
+        )
+    return frames
