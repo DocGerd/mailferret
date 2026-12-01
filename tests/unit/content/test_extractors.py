@@ -220,6 +220,26 @@ def test_encoded_html_over_both_the_part_and_char_limits_is_cut_to_the_exact_cha
     assert Note("limit_exceeded", "L-03", "2") in result.notes
 
 
+@pytest.mark.parametrize("encode", [base64.encodebytes, quopri.encodestring])
+def test_the_decoder_never_sees_more_than_the_part_limit(
+    encode: Callable[[bytes], bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mailferret.content import extractors
+
+    seen: list[int] = []
+    real = extractors.decode_transfer
+
+    def spy(data: bytes, *args: object, **kwargs: object) -> bytes | None:
+        seen.append(len(data))
+        return real(data, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(extractors, "decode_transfer", spy)
+    limits = Limits(max_part_bytes=400)
+    encoding = "base64" if encode is base64.encodebytes else "quoted-printable"
+    extract_text(html_part(encoding), encode(b"<p>" + b"a" * 2000 + b"</p>"), limits)
+    assert seen == [limits.max_part_bytes]
+
+
 def test_html_attachment_over_the_attachment_limit_is_refused() -> None:
     limits = Limits(max_attachment_bytes=16)
     result = extract_text(html_part(), b"<p>" + b"a" * 64 + b"</p>", limits)
