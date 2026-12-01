@@ -15,6 +15,8 @@ from mailferret.registration.runtime import (
     ProcessError,
     Services,
     automount_root,
+    automount_roots,
+    excluded_mount_roots,
     login_name,
     pypi_has_release,
     run_process,
@@ -95,7 +97,6 @@ def test_a_missing_conf_means_the_default(tmp_path: Path) -> None:
         "[automount]\nroot = /a\x1bb\n",
         "[boot]\nroot = /elsewhere\n",
         "garbage without a section\n",
-        "[automount\nroot = /x\n",
         "\x00\x01\x02",
     ],
     ids=[
@@ -106,7 +107,6 @@ def test_a_missing_conf_means_the_default(tmp_path: Path) -> None:
         "control",
         "other-section",
         "no-section",
-        "broken-header",
         "binary",
     ],
 )
@@ -114,9 +114,64 @@ def test_an_unusable_conf_means_the_default(tmp_path: Path, text: str) -> None:
     assert automount_root(_conf(tmp_path, text)) == Path("/mnt")
 
 
-def test_a_duplicated_key_does_not_break_parsing(tmp_path: Path) -> None:
+def test_a_duplicated_key_keeps_the_first_for_discovery_and_every_one_for_exclusion(
+    tmp_path: Path,
+) -> None:
     conf = _conf(tmp_path, "[automount]\nroot = /a\nroot = /b\n[automount]\nroot = /c\n")
-    assert automount_root(conf) == Path("/c")
+    assert automount_root(conf) == Path("/a")
+    assert excluded_mount_roots(conf) == (Path("/a"), Path("/b"), Path("/c"), Path("/mnt"))
+
+
+@pytest.mark.parametrize("line", ["root = /mnt/ # drives", "root = /mnt/\t#drives", "root=/mnt/#x"])
+def test_an_inline_comment_does_not_become_part_of_the_root(tmp_path: Path, line: str) -> None:
+    conf = _conf(tmp_path, f"[automount]\n{line}\n")
+    assert automount_root(conf) == Path("/mnt")
+    assert automount_roots(conf) == (Path("/mnt"),)
+
+
+def test_a_comment_after_a_custom_root_is_dropped(tmp_path: Path) -> None:
+    assert automount_root(_conf(tmp_path, "[automount]\nroot = /win/ # x\n")) == Path("/win")
+
+
+@pytest.mark.parametrize("header", ["[AutoMount]", "[AUTOMOUNT]", "[ automount ]"])
+def test_the_section_and_key_match_case_insensitively(tmp_path: Path, header: str) -> None:
+    assert automount_root(_conf(tmp_path, f"{header}\nROOT = /win\n")) == Path("/win")
+
+
+def test_a_malformed_line_does_not_hide_the_root(tmp_path: Path) -> None:
+    conf = _conf(tmp_path, "[automount]\nnot a pair\n=\n[\n[automount]\n\x00junk\nroot = /win\n")
+    assert automount_roots(conf) == (Path("/win"),)
+
+
+def test_a_root_in_a_later_section_that_is_not_automount_is_ignored(tmp_path: Path) -> None:
+    conf = _conf(tmp_path, "[automount]\nroot = /a\n[boot]\nroot = /b\n")
+    assert automount_roots(conf) == (Path("/a"),)
+
+
+def test_a_quoted_root_with_a_space_is_kept_whole(tmp_path: Path) -> None:
+    conf = _conf(tmp_path, '[automount]\nroot = "/c/my mounts" # x\n')
+    assert automount_root(conf) == Path("/c/my mounts")
+    assert Path("/c/my") in automount_roots(conf)
+
+
+def test_a_relative_root_is_ignored_even_among_absolute_ones(tmp_path: Path) -> None:
+    conf = _conf(tmp_path, "[automount]\nroot = rel/dir\nroot = /abs\n")
+    assert automount_roots(conf) == (Path("/abs"),)
+
+
+def test_a_root_of_slash_is_accepted_and_never_narrows_the_exclusions(tmp_path: Path) -> None:
+    conf = _conf(tmp_path, "[automount]\nroot = /\n")
+    assert Path("/mnt") in excluded_mount_roots(conf)
+    assert Path("/") in excluded_mount_roots(conf)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "[automount]\nroot = /elsewhere\n", "[automount]\nroot = rel\n", "\x00\x01"],
+)
+def test_the_exclusions_always_hold_the_default_mount(tmp_path: Path, text: str) -> None:
+    assert Path("/mnt") in excluded_mount_roots(_conf(tmp_path, text))
+    assert Path("/mnt") in excluded_mount_roots(tmp_path / "absent")
 
 
 def test_a_non_utf8_conf_means_the_default(tmp_path: Path) -> None:
