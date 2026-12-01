@@ -92,6 +92,7 @@ def make(tmp_path: Path, tls_material: TlsMaterial) -> Iterator[Make]:
         default: str | None = None,
         limits: Limits | None = None,
         extra: Mapping[str, Any] | None = None,
+        config_limits: Mapping[str, int] | None = None,
     ) -> Harness:
         config = Config.model_validate(
             {
@@ -100,6 +101,7 @@ def make(tmp_path: Path, tls_material: TlsMaterial) -> Iterator[Make]:
                     for name, server in accounts.items()
                 },
                 **({"default_account": default} if default else {}),
+                **({"limits": dict(config_limits)} if config_limits else {}),
             }
         )
         backend = MemoryBackend()

@@ -51,6 +51,9 @@ from mailferret.server.runtime import AccountRuntime, Runtime
 
 T = TypeVar("T")
 
+_DEADLINE_GRACE_SECONDS: Final = 2.0
+_DEADLINE_TEXT: Final = "the tool deadline passed"
+
 TOOL_NAMES: Final[tuple[str, ...]] = (
     "list_accounts",
     "list_folders",
@@ -223,6 +226,7 @@ def build_server(runtime: Runtime) -> MCPServer:
         check: Callable[[AccountRuntime], None] | None = None,
     ) -> CallToolResult:
         chosen: str | None = None
+        scope: asyncio.Timeout | None = None
         failure: ToolFailure
         try:
             target = runtime.resolve(account)
@@ -230,12 +234,17 @@ def build_server(runtime: Runtime) -> MCPServer:
             if check is not None:
                 check(target)
             deadline = Deadline.from_limits(target.limits)
-            found = await asyncio.to_thread(
-                target.session.call, lambda s: work(s, target, deadline)
-            )
+            scope = asyncio.timeout(target.limits.tool_deadline_seconds + _DEADLINE_GRACE_SECONDS)
+            async with scope:
+                found = await asyncio.to_thread(
+                    target.session.call, lambda s: work(s, target, deadline)
+                )
             return build_result(render(target.id, found), target.limits)
         except Exception as exc:
-            failure = failure_from(exc, chosen)
+            if scope is not None and scope.expired():
+                failure = ToolFailure("timeout", _DEADLINE_TEXT)
+            else:
+                failure = failure_from(exc, chosen)
         return error_result(failure, chosen)
 
     async def run_ref(
