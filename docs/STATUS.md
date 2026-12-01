@@ -16,7 +16,7 @@ Phase: 2 (modules, CLI, plugin, evals, README and user docs and the release work
 
 1. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 2. First release (user actions, A§9.4): register the PyPI pending trusted publisher (this repository, `release.yml`, environment `pypi`), then push the `v0.1.0` tag; the `pypi` environment needs a maintainer approval at publish.
-3. After the release: the bump PR adds the marketplace entry (A§9.4).
+3. After the release: the bump PR adds the marketplace entry (A§9.4) and switches the README install lines to `uvx mailferret setup` and `uv tool install mailferret`, dropping the "until the first release" notes (a published PyPI page is frozen).
 4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips.
 
 ## Open
