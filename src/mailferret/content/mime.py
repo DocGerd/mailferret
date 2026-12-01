@@ -25,14 +25,12 @@ from mailferret.content.headers import (
     parse_header_parameters,
 )
 from mailferret.content.truncate import truncate_chars
-from mailferret.limits import SCAN_FACTOR, Limits
+from mailferret.limits import MIME_BOUNDARY_CHARS, MIME_ENCODING_CHARS, SCAN_FACTOR, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
 _TOKEN: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}")
 _TYPE: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}/[a-z0-9!#$&^_.+-]{1,64}")
-_MAX_BOUNDARY: Final = 128
 _PADDING: Final = re.compile(rb"=+")
-_MAX_ENCODING_CHARS: Final = 32
 _HEADERS: Final = frozenset(
     {b"content-type", b"content-transfer-encoding", b"content-disposition", b"content-id"}
 )
@@ -250,7 +248,7 @@ def _leaf(
     return PartInfo(
         section=section,
         content_type=content_type,
-        encoding=encoded.strip().lower()[:_MAX_ENCODING_CHARS] if isinstance(encoded, str) else "",
+        encoding=encoded.strip().lower()[:MIME_ENCODING_CHARS] if isinstance(encoded, str) else "",
         size=_size(node[6]),
         depth=depth,
         charset=params.values.get("charset"),
@@ -397,7 +395,7 @@ def _raw_leaf(
     return PartInfo(
         section=section,
         content_type=content_type,
-        encoding=encoding.strip().lower()[:_MAX_ENCODING_CHARS],
+        encoding=encoding.strip().lower()[:MIME_ENCODING_CHARS],
         size=body[1] - body[0],
         depth=depth,
         charset=ctype.parameters.values.get("charset"),
@@ -472,7 +470,7 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                     continue
                 boundary = ctype.parameters.values.get("boundary", "").encode("utf-8", "replace")
                 kids: list[tuple[int, int]] = []
-                if 0 < len(boundary) <= _MAX_BOUNDARY:
+                if 0 < len(boundary) <= MIME_BOUNDARY_CHARS:
                     cost = stop - body_start
                     if cost > scan_left:
                         notes.add("limit_exceeded", "L-01")

@@ -23,14 +23,12 @@ from typing import Final, Literal, get_args
 from mailferret.content.mime import Note, NoteKind
 from mailferret.content.pdf_worker import RESULT_VERSION, cap_unenforced_here
 from mailferret.content.truncate import truncate_chars
-from mailferret.limits import Limits
+from mailferret.limits import PDF_MAX_NOTES, PDF_RESULT_OVERHEAD_BYTES, Limits
 from mailferret.subproc import isolated_module_argv
 from mailferret.subproc import run_bounded as subproc_run_bounded
 
 _DEFAULT_LIMITS: Final = Limits()
-_OVERHEAD: Final = 16 * 1024
 _MAX_CHAR_BYTES: Final = 6
-_MAX_NOTES: Final = 16
 _LIMIT_ID: Final = re.compile(r"L-\d{2}")
 _NOTE_KINDS: Final[frozenset[str]] = frozenset(get_args(NoteKind))
 _POSIX_ENV: Final = ("PATH",)
@@ -106,7 +104,7 @@ def _failed(kind: NoteKind, limit: str | None = None) -> PdfText:
 
 
 def _notes(raw: object) -> tuple[Note, ...] | None:
-    if not isinstance(raw, list) or len(raw) > _MAX_NOTES:
+    if not isinstance(raw, list) or len(raw) > PDF_MAX_NOTES:
         return None
     notes: list[Note] = []
     for item in raw:
@@ -169,7 +167,7 @@ def extract_pdf(
             data,
             deadline=float(limits.pdf_worker_seconds),
             memory_bytes=limits.pdf_worker_memory_bytes,
-            stdout_cap=_MAX_CHAR_BYTES * limits.max_body_chars + _OVERHEAD,
+            stdout_cap=_MAX_CHAR_BYTES * limits.max_body_chars + PDF_RESULT_OVERHEAD_BYTES,
         )
         return _noting(_interpret(result, limits), result.job_failed)
     except Exception:  # per-part fault isolation

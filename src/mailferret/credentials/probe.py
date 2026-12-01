@@ -28,7 +28,7 @@ from mailferret.credentials.errors import (
 from mailferret.credentials.process import minimal_env, run_bounded
 from mailferret.credentials.protocol import EntryKey
 from mailferret.credentials.secret import Secret, validate_new_secret
-from mailferret.limits import Limits
+from mailferret.limits import BACKEND_NAME_CHARS, Limits
 from mailferret.subproc import isolated_module_argv
 
 ProbeStatus = Literal[
@@ -133,5 +133,5 @@ def parse_description(stdout: bytes) -> tuple[str | None, bool]:
         secure = body.get("secure")
     except (ValueError, AttributeError):
         return None, False
-    name = backend if isinstance(backend, str) and len(backend) <= 200 else None
+    name = backend if isinstance(backend, str) and len(backend) <= BACKEND_NAME_CHARS else None
     return name, secure is True

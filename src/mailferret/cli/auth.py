@@ -5,7 +5,6 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Final
 
 import click
 
@@ -20,8 +19,8 @@ from mailferret.credentials import (
     validate_new_secret,
 )
 from mailferret.credentials.bindings import remove_binding, write_binding
+from mailferret.limits import AUTH_STDIN_SECONDS
 
-STDIN_SECONDS: Final = 60.0
 REFUSED = "that secret cannot be stored (empty, multi-line, NUL, not UTF-8 or too long)"
 
 
@@ -90,7 +89,7 @@ def _refusal(body: bytes | None, limit: int, truncated: bool = False) -> click.C
     return click.ClickException(f"that secret cannot be stored: {reason}; nothing stored")
 
 
-def read_stdin(limit: int, timeout: float = STDIN_SECONDS) -> Secret:
+def read_stdin(limit: int, timeout: float = AUTH_STDIN_SECONDS) -> Secret:
     stream = sys.stdin.buffer
     try:
         fd = stream.fileno()
