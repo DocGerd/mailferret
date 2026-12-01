@@ -282,8 +282,8 @@ def test_parameters_name_the_values_that_lost_characters() -> None:
 CANARY = "CANARY-HIDDEN-TEXT"
 
 
-def _alternative(boundary_at: int) -> bytes:
-    params = [f"p{i}=v" for i in range(MAX_PARAMETER_PAIRS + 1)]
+def _alternative(boundary_at: int, others: int) -> bytes:
+    params = [f"p{i}=v" for i in range(others)]
     params.insert(boundary_at, 'boundary="bb"')
     html = f"<p>Shown</p><div style='display:none'>{CANARY}</div>"
     return (
@@ -293,7 +293,7 @@ def _alternative(boundary_at: int) -> bytes:
 
 
 def test_a_boundary_past_the_parameter_cap_does_not_expose_the_body_as_text() -> None:
-    tree = walk_message(_alternative(MAX_PARAMETER_PAIRS))
+    tree = walk_message(_alternative(MAX_PARAMETER_PAIRS, MAX_PARAMETER_PAIRS))
     assert tree.usable
     assert [p.content_type for p in tree.parts] == ["application/octet-stream"]
     assert select_body(tree).part is None
@@ -301,6 +301,20 @@ def test_a_boundary_past_the_parameter_cap_does_not_expose_the_body_as_text() ->
 
 
 def test_the_same_message_with_the_boundary_in_range_still_parses() -> None:
-    tree = walk_message(_alternative(0))
+    tree = walk_message(_alternative(0, MAX_PARAMETER_PAIRS - 1))
     assert [p.content_type for p in tree.parts] == ["text/html"]
     assert not any(n.limit == "L-05" for n in tree.notes)
+
+
+def test_a_boundary_cut_short_by_the_parameter_cap_is_never_used() -> None:
+    params = [f"p{i}=v" for i in range(MAX_PARAMETER_PAIRS - 1)]
+    html = f"<p>Shown</p><div style='display:none'>{CANARY}</div>"
+    head = f"boundary*0=bb; {'; '.join(params)}; boundary*1=zz"
+    raw = (
+        f"Content-Type: multipart/alternative; {head}\r\n\r\n"
+        f"--bb\r\nContent-Type: text/html\r\n\r\n{html}\r\n--bb--\r\n"
+    ).encode()
+    tree = walk_message(raw)
+    assert [p.content_type for p in tree.parts] == ["application/octet-stream"]
+    assert select_body(tree).part is None
+    assert any(n.kind == "limit_exceeded" and n.limit == "L-05" for n in tree.notes)
