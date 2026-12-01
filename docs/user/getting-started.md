@@ -54,3 +54,4 @@ $ mailferret doctor
 ## Connect a client
 
 See [clients](clients.md).
+Claude Desktop on Windows: [plugin walkthrough](clients.md#plugin-on-windows).

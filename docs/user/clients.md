@@ -23,7 +23,7 @@ The tools then appear as `mcp__mailferret__<tool>`.
 ## Claude Code plugin
 
 The plugin lives in `plugin/` and the repository is its own marketplace (`.claude-plugin/marketplace.json`).
-It adds the `mail-reader` agent and the `doctor` skill.
+It adds the `mail-reader` agent and the `doctor` and `setup` skills.
 The plugin pins a PyPI release; the pin follows the mailferret releases.
 
 In Claude Code:
@@ -47,7 +47,37 @@ Plugin route: Customize, Plugins, Add, Add marketplace, `DocGerd/mailferret`, th
 The plugin's MCP server runs on your own computer, so it works in Desktop sessions that run locally and in Claude Code, not in sessions that run in the cloud.
 It needs `uv` and a one-time `mailferret setup` on that same machine. When Desktop runs on Windows, that means the Windows side, not WSL; if mailferret is set up in WSL, use `mailferret register claude-desktop` from WSL instead.
 
-Fallback for any Desktop setup:
+### Plugin on Windows
+
+Run steps 1 to 3 in a Windows terminal (PowerShell), not WSL.
+
+1. Install uv, then open a new terminal:
+
+   ```console
+   > powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+2. Add the account. It asks for account id, preset, host, login, backend and the password at a hidden prompt. Choose `keyring` (Windows Credential Locker). Providers with 2FA need an app password.
+
+   ```console
+   > uvx mailferret setup
+   ```
+
+3. Check:
+
+   ```console
+   > uvx mailferret doctor
+   ```
+
+   For a plugin install the `MSIX ... pass --desktop-config` WARN and `no mailferret registration was found` are expected and harmless (issue #204).
+4. Fully quit Desktop (tray icon, Quit; closing the window is not enough), start it again, and in a new conversation ask Claude to list the mail folders.
+
+If Claude reports no account, see [troubleshooting](troubleshooting.md#claude-desktop).
+The plugin's `setup` skill walks through the same steps.
+
+### Register fallback
+
+For any Desktop setup:
 
 ```console
 $ mailferret register claude-desktop
