@@ -142,6 +142,7 @@ class GuardMixin(imaplib.IMAP4):
     def discard(self) -> None:
         """Terminal: nothing is sent or read afterwards."""
         self._mf.dead = True
+        self.literal = None
 
     def verify_liveness(self, *, starttls: bool) -> None:
         """Each hook ran before LOGIN; raises ``HookBypassed`` and discards on a miss."""
@@ -201,13 +202,17 @@ class GuardMixin(imaplib.IMAP4):
             raise ReadOnlyViolation("session_discarded")
 
     def _command(self, name: str, *args: Any) -> Any:  # a clearer error only; send is the gate
-        self._alive()
         try:
-            grammar.vet_name(name, args[0] if args else None)
-        except ReadOnlyViolation:
-            self._mf.dead = True
-            raise
-        return super()._command(name, *args)  # type: ignore[misc]
+            self._alive()
+            try:
+                grammar.vet_name(name, args[0] if args else None)
+            except ReadOnlyViolation:
+                self._mf.dead = True
+                raise
+            return super()._command(name, *args)  # type: ignore[misc]
+        finally:
+            # An authenticator closure holds the secret; imaplib has moved it to a local by now.
+            self.literal = None
 
     def _new_tag(self) -> bytes:
         self._alive()
