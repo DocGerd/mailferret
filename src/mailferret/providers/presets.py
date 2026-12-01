@@ -55,6 +55,12 @@ def resolve_presets(user: Mapping[str, Preset] | None = None) -> dict[str, Prese
     return merged
 
 
+def login_problem(name: str, preset: Preset, login: str) -> str | None:
+    if preset.login_is_address and "@" not in login:
+        return f"preset {name!r} needs the full address as login"
+    return None
+
+
 def apply_preset(account: Account, presets: Mapping[str, Preset]) -> Account:
     """Fill the account's unset host, port, tls and alias header priority from its preset."""
     if account.preset is None:
@@ -62,8 +68,9 @@ def apply_preset(account: Account, presets: Mapping[str, Preset]) -> Account:
     preset = presets.get(account.preset)
     if preset is None:
         raise ProviderError(f"unknown preset {account.preset!r}")
-    if preset.login_is_address and "@" not in account.login:
-        raise ProviderError(f"preset {account.preset!r} needs the full address as login")
+    problem = login_problem(account.preset, preset, account.login)
+    if problem:
+        raise ProviderError(problem)
 
     tls = account.tls or preset.tls
     host = account.host or preset.host

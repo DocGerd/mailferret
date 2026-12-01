@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,16 +30,19 @@ from mailferret.cli.auth import (
 )
 from mailferret.cli.context import Resolved, config_option, deps_of, load_config, resolve
 from mailferret.config import Account, Config, ConfigError, write
-from mailferret.config.schema import ACCOUNT_ID_PATTERN
+from mailferret.config.schema import ACCOUNT_ID_PATTERN, ACCOUNT_ID_RULE, DEFAULT_PORTS
 from mailferret.credentials import CredentialBackend, CredentialError
 from mailferret.credentials.recipe import GPG_OPTS, is_pass_recipe
 from mailferret.credentials.wsl import is_wsl
 from mailferret.imap import ConnectError, SessionError
 from mailferret.providers import BackendFactory, ProviderError, resolve_presets
+from mailferret.providers.presets import login_problem
 from mailferret.server.errors import ToolFailure
 from mailferret.server.runtime import build_runtime
 
 MANUAL = "none"
+DEFAULT_PRESET = "generic"
+NO_COMMAND = "-"
 _GPG_FLAGS = "--pinentry-mode=error"
 
 
@@ -48,6 +52,31 @@ def _ask(label: str, value: str | None, interactive: bool, **kwargs: Any) -> Any
     if not interactive:
         raise click.ClickException(f"--stdin needs the --{label} option")
     return click.prompt(label, **kwargs)
+
+
+def _checked(
+    label: str,
+    value: str | None,
+    interactive: bool,
+    check: Callable[[str], str | None],
+    **kwargs: Any,
+) -> str:
+    """Like `_ask` for a validated field: a prompt asks again, a flag or `--stdin` fails at once."""
+    if value is not None:
+        problem = check(value)
+        if problem:
+            raise click.ClickException(problem)
+        return value
+    if not interactive:
+        raise click.ClickException(f"--stdin needs the --{label} option")
+
+    def proc(answer: str) -> str:
+        found = check(answer)
+        if found:
+            raise click.UsageError(found)
+        return answer
+
+    return str(click.prompt(label, value_proc=proc, **kwargs))
 
 
 _WORD = re.compile(r"\"[^\"]*\"|'[^']*'|[^\s\"']+")
@@ -102,10 +131,11 @@ def _command(
         raise click.ClickException("--stdin with --backend command needs --get-command")
     if set_ is None and interactive:
         set_ = click.prompt(
-            "set command (reads the secret from stdin; empty if you store it yourself)",
-            default=default_set or "",
-            show_default=bool(default_set),
+            f"set command (reads the secret from stdin; `{NO_COMMAND}` if you store it yourself)",
+            default=default_set or NO_COMMAND,
         )
+        if set_ == NO_COMMAND:
+            set_ = None
     table: dict[str, Any] = {"get": _argv(get, name="get")}
     if set_:
         table["set"] = _argv(set_, name="set")
@@ -127,7 +157,13 @@ def _account(
     except ProviderError as exc:
         raise click.ClickException(str(exc)) from None
     choice = click.Choice([*sorted(presets), MANUAL])
-    preset = _ask("preset", values["preset"], interactive, type=choice, default="generic")
+    preset = values["preset"]
+    if preset is None:
+        preset = (
+            click.prompt("preset", type=choice, default=DEFAULT_PRESET)
+            if interactive
+            else DEFAULT_PRESET
+        )
     chosen = presets.get(preset)
     host, tls = values["host"], values["tls"]
     if host is None and (chosen is None or chosen.host is None):
@@ -140,7 +176,16 @@ def _account(
             type=click.Choice(["implicit", "starttls"]),
             default="implicit",
         )
-    login = _ask("login", values["login"], interactive)
+    port = values["port"]
+    if preset == MANUAL and port is None and interactive:
+        default_port = DEFAULT_PORTS[tls]
+        port = click.prompt("port", type=click.IntRange(1, 65535), default=default_port)
+        port = None if port == default_port else port
+
+    def login_check(login: str) -> str | None:
+        return login_problem(preset, chosen, login) if chosen is not None else None
+
+    login = _checked("login", values["login"], interactive, login_check)
     kind = _ask(
         "backend",
         values["backend"],
@@ -151,7 +196,7 @@ def _account(
     fields: dict[str, Any] = {
         "preset": None if preset == MANUAL else preset,
         "host": host,
-        "port": values["port"],
+        "port": port,
         "tls": tls,
         "login": login,
         "credential_backend": kind,
@@ -194,10 +239,15 @@ def _store(
 @click.command()
 @click.option("--stdin", "use_stdin", is_flag=True, help="Read the password from stdin.")
 @click.option("--account", "account_id", help="Account id.")
-@click.option("--preset", help="Provider preset, or `none` for a manual entry.")
+@click.option(
+    "--preset",
+    help="Provider preset (default `generic`), or `none` to choose TLS mode and port.",
+)
 @click.option("--host")
-@click.option("--port", type=click.IntRange(1, 65535))
-@click.option("--tls", type=click.Choice(["implicit", "starttls"]))
+@click.option("--port", type=click.IntRange(1, 65535), help="Overrides the preset's port.")
+@click.option(
+    "--tls", type=click.Choice(["implicit", "starttls"]), help="Overrides the preset's TLS mode."
+)
 @click.option("--login")
 @click.option("--backend", type=click.Choice(["keyring", "command"]))
 @click.option("--get-command", help="With --backend command: prints the secret.")
@@ -218,11 +268,15 @@ def setup(
     check_channel(use_stdin)
     interactive = not use_stdin
     config = load_config(config_path)
-    account_id = _ask("account", account_id, interactive, default="work")
-    if not re.fullmatch(ACCOUNT_ID_PATTERN, account_id):
-        raise click.ClickException("account ids are lowercase letters, digits, `_` and `-`")
-    if account_id in config.accounts:
-        raise click.ClickException(f"account {account_id} exists; use `mailferret auth set`")
+
+    def account_check(value: str) -> str | None:
+        if not re.fullmatch(ACCOUNT_ID_PATTERN, value):
+            return f"an account id must {ACCOUNT_ID_RULE}"
+        if value in config.accounts:
+            return f"account {value} exists; use `mailferret auth set`"
+        return None
+
+    account_id = _checked("account", account_id, interactive, account_check, default="work")
     account = _account(config, account_id, values, get_command, set_command, interactive)
     new = config.model_copy(update={"accounts": {**config.accounts, account_id: account}})
     info = resolve(new, account_id)
