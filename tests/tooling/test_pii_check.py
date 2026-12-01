@@ -609,6 +609,27 @@ class Allow(RepoCase):
         self.write("README.md", f'<img src="{OK}" alt="x\r```\r{BRAND}\r```\r">\r'.encode())
         self.assertIn("README.md:1: local-pattern", self.run_scan("README.md")[1])
 
+    def test_crlf_files_patches_and_messages_are_scanned_without_the_carriage_return(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        tag = f'<img src="{OK}" alt="{BRAND}">'
+        self.write("README.md", f"{tag}\r\nx\r\n".encode())
+        git(self.repo, "add", "-A")
+        self.assertEqual(self.run_scan("--staged"), (0, ""))
+        git(self.repo, "commit", "-q", "-m", "feat: crlf\r\n\r\nbody")
+        self.assertEqual(self.run_scan("--commits", f"{base}..HEAD"), (0, ""))
+        msg = self.write("msg.txt", f"one\r\n{BRAND[:4]}\x0b{BRAND[4:]}\r\n", root=self.tmp)
+        self.assertIn("commit message #1:2: local-pattern", self.run_scan("--message-file", str(msg))[1])
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", f"feat: {BRAND[:4]}\x0b{BRAND[4:]}")
+        self.assertIn(" message:1: local-pattern", self.run_scan("--commits", f"{base}..HEAD")[1])
+
+    def test_local_patterns_file_separated_by_any_line_break(self) -> None:
+        patterns = git(self.repo, "rev-parse", "--git-path", "info/pii-patterns").strip()
+        self.write(patterns, "first-word\rsecond-word\x0bthird-word\u2028fourth-word\n", root=self.repo)
+        for word in ("first-word", "second-word", "third-word", "fourth-word"):
+            with self.subTest(word=word):
+                self.write("docs/other.md", f"see {word}\n")
+                self.assertEqual(self.run_scan("docs/other.md")[0], 1)
+
     def test_banner_tag_with_crlf_line_ending_is_excused(self) -> None:
         self.write("README.md", f'<img src="{OK}" alt="{BRAND}">\r\nx\r\n'.encode())
         self.assertEqual(self.run_scan("README.md"), (0, ""))
