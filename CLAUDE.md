@@ -56,10 +56,11 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Briefs give scope, a path allowlist, a definition of done, and ask for a concise summary.
 - Agents report in at most 5 lines (verdict, SHA/URL, blockers); details go in the PR body or thread replies.
 - One `mf-shepherd` per PR owns implementation → gate → merge (its rules: `.claude/agents/mf-shepherd.md`) and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds.
-- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR whose gate passed on its head (or with only a docs-only delta since) and green CI whose shepherd is idle gets merged by the main session with `gh pr merge <n> --rebase --match-head-commit <sha>`.
+- The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR whose gate passed and has green CI, with an idle shepherd, gets merged by the main session with `gh pr merge <n> --rebase --match-head-commit <sha>`, `<sha>` being the head the gate passed on; any later commit goes back through the gate.
 - Run at most 8 shepherds at once: each one's hooks and tests compete for the cores.
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
+- Scratch worktrees (reviewers): unique path per agent (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
 - Isolated agent worktrees are auto-removed when the agent stops with no changes; before resuming such an agent, tell it to check/recreate its worktree, or create a named task worktree up front.
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
@@ -74,11 +75,11 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 
 ## Review gate (PLAN §4)
 - Every PR gets a fresh-agent review once CI is green: `/review-module <task> <PR>` runs `mf-reviewer` always and `mf-security-reviewer` unless docs-only; the skill owns tiering, re-verification and the 2-round cap.
-- One review thread per finding. Every finding is fixed or answered before the next dependent task starts. Merge needs CI green and every required reviewer's approve on the head.
+- One review thread per finding. Every finding is fixed or answered before the next dependent task starts. Merge needs CI green and every required reviewer's approve on the head, or on an earlier SHA with only a docs-only delta since (PLAN §4.5).
 - Reviewers read via `git show origin/<branch>:<path>` or their own worktree, never by checking out in the main tree.
 - Reviews are posted as event COMMENT with the verdict (approve/request-changes) on the first body line; GitHub rejects APPROVE from the author account.
 - Threads are for defects only; hardening ideas go in a "For task owners" list in the review body and are collected on issue #14.
-- Re-verify fixes by resuming the reviewer that raised threads (SendMessage) on the delta, not a fresh one.
+- Re-verify fixes by resuming the reviewer that raised threads (SendMessage) on the delta, not a fresh one; the other reviewer's approve carries over only on a docs-only delta, else it is resumed too.
 - Merge on each reviewer's latest verdict, not GitHub's review state: a posted approve is void if that reviewer later reports a reproduced defect.
 - Fixers never merge main into a PR branch: the merge commit makes `gh pr merge --rebase` fail ("can't be rebased"). On a conflict, stop and decide (normally a fresh PR, as above); the ruleset allows rebase merges only.
 
