@@ -103,6 +103,14 @@ def register_claude_code(
         ) from None
     if result.returncode != 0:
         detail = plain(result.stderr.strip() or result.stdout.strip())[:REGISTER_ERROR_CHARS]
-        raise RegistrationError(f"claude mcp add-json failed (exit {result.returncode}): {detail}")
+        hint = ""
+        if "already exists" in detail:
+            hint = (
+                f"; to replace it run `claude mcp remove {NAME} --scope {scope}` and register again"
+            )
+        raise RegistrationError(
+            f"claude mcp add-json failed (exit {result.returncode}): {detail}{hint}"
+        )
     out.append(f"Registered {NAME!r} with Claude Code (scope {scope}).")
+    out.append("Next: restart Claude Code or run /mcp, then run `mailferret doctor`.")
     return out
