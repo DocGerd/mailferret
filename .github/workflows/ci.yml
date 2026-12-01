@@ -300,7 +300,7 @@ jobs:
       - run: timeout -k 5 60 "$CLAUDE" plugin validate --strict . </dev/null
 
   ci-gate:
-    # The one check a ruleset requires: jobs skipped on purpose still report through it.
+    # A check the main protection ruleset requires: jobs skipped on purpose still report through it.
     name: ci gate
     needs: [changes, test, test-matrix, free-threaded, checks, uv-floor, install-smoke, plugin-validate]
     if: ${{ always() }}
