@@ -100,6 +100,10 @@ def _show(span: str) -> str:
     )
 
 
+def _entry(entry: Entry) -> str:
+    return f"ok {_show(entry[1])}" if entry[0] == "ok" else " ".join(entry)
+
+
 def missing_spans(base: str, head: str) -> list[str]:
     """Runs of whitespace-separated words present in ``base`` and absent from ``head``."""
     a, b = base.split(), head.split()
@@ -121,7 +125,7 @@ def diff(base: dict[str, Entry], head: dict[str, Entry]) -> list[str]:
             lines.append(f"{key}: only at {'base' if new is None else 'HEAD'}")
         elif old[0] != "ok" or new[0] != "ok":
             if old[0] != new[0] or old[0] == "error":
-                lines.append(f"{key}: base {' '.join(old)}; HEAD {' '.join(new)}")
+                lines.append(f"{key}: base {_entry(old)}; HEAD {_entry(new)}")
         else:
             spans = missing_spans(old[1], new[1])
             if spans:
