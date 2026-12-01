@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any
 
@@ -321,3 +322,163 @@ def test_no_group_is_killed_once_the_leader_is_reaped(monkeypatch: pytest.Monkey
     proc.wait()
     bounded._kill(proc, None)
     assert calls == []
+
+
+SLEEP = "import time; time.sleep(60)"
+SETTLE = 5.0
+
+
+def _open_fds() -> set[int]:
+    return {int(name) for name in os.listdir("/dev/fd") if _fd_is_open(int(name))}
+
+
+def _assert_no_fd_leak(before: set[int]) -> None:
+    """Started readers close their duplicate once the killed child's pipes hit EOF."""
+    deadline = time.monotonic() + SETTLE
+    while time.monotonic() < deadline:
+        leaked = _open_fds() - before
+        if not leaked:
+            return
+        time.sleep(0.02)
+    pytest.fail(f"leaked fds: {sorted(leaked)}")
+
+
+class _FlakyOs:
+    """Stands in for ``os`` inside ``bounded``: the n-th ``dup`` raises."""
+
+    def __init__(self, fail_at: int, error: BaseException) -> None:
+        self.calls = 0
+        self._fail_at = fail_at
+        self._error = error
+
+    def dup(self, fd: int) -> int:
+        self.calls += 1
+        if self.calls - 1 == self._fail_at:
+            raise self._error
+        return os.dup(fd)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(os, name)
+
+
+def _flaky_threading(fail_at: int, error: BaseException) -> Any:
+    calls: list[int] = []
+
+    class Flaky(threading.Thread):
+        def start(self) -> None:
+            calls.append(1)
+            if len(calls) - 1 == fail_at:
+                raise error
+            super().start()
+
+    return types.SimpleNamespace(Event=threading.Event, Thread=Flaky)
+
+
+class _FakeJob(JobObject):
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.terminated = 0
+        self.closed = 0
+
+    def assign(self, process_handle: int) -> bool:
+        return True
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def _use_fake_job(monkeypatch: pytest.MonkeyPatch) -> _FakeJob:
+    job = _FakeJob()
+    monkeypatch.setattr(bounded, "_USE_JOB", True)
+    monkeypatch.setattr(JobObject, "create", classmethod(lambda cls, memory=None: job))
+    return job
+
+
+def _run_with_io(tmp_path: Path) -> BoundedResult:
+    return run(
+        SLEEP,
+        tmp_path,
+        stdin_data=b"data",
+        status_cap=64,
+        status_env=lambda fd: {"MF_STATUS_FD": str(fd)},
+    )
+
+
+FAULTS = [
+    (OSError("boom"), bounded.BoundedError),
+    (ValueError("boom"), bounded.BoundedError),
+    (RuntimeError("boom"), bounded.BoundedError),
+    (KeyboardInterrupt(), KeyboardInterrupt),
+    (MemoryError(), MemoryError),
+]
+# Three readers (stdout, stderr, status) and the stdin writer.
+STEPS = range(4)
+
+
+def _fault_id(fault: tuple[BaseException, type[BaseException]]) -> str:
+    return type(fault[0]).__name__
+
+
+@posix_only
+@pytest.mark.parametrize("fault", FAULTS, ids=_fault_id)
+@pytest.mark.parametrize("step", STEPS)
+@pytest.mark.parametrize("what", ["dup", "thread"])
+def test_a_failure_while_starting_the_io_leaks_nothing_and_kills_the_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: tuple[BaseException, type[BaseException]],
+    step: int,
+    what: str,
+) -> None:
+    error, expected = fault
+    spawns = _Spawns(monkeypatch)
+    job = _use_fake_job(monkeypatch)
+    if what == "dup":
+        monkeypatch.setattr(bounded, "os", _FlakyOs(step, error))
+    else:
+        monkeypatch.setattr(bounded, "threading", _flaky_threading(step, error))
+    before = _open_fds()
+    with pytest.raises(expected) as info:
+        _run_with_io(tmp_path)
+    if expected is bounded.BoundedError:
+        assert info.value.args == ()
+    else:
+        assert info.value is error
+    assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+    assert spawns.pipes_closed()
+    assert (job.terminated, job.closed) == (1, 1)
+    _assert_no_fd_leak(before)
+
+
+@posix_only
+def test_an_interrupt_while_waiting_kills_the_child_and_leaks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    job = _use_fake_job(monkeypatch)
+
+    def interrupt(proc: object) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(bounded, "_has_exited", interrupt)
+    before = _open_fds()
+    with pytest.raises(KeyboardInterrupt):
+        _run_with_io(tmp_path)
+    assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+    assert spawns.pipes_closed()
+    assert (job.terminated, job.closed) == (1, 1)
+    _assert_no_fd_leak(before)
+
+
+@posix_only
+def test_a_failing_status_env_leaks_no_pipe(tmp_path: Path) -> None:
+    def explode(fd: int) -> dict[str, str]:
+        raise KeyboardInterrupt
+
+    before = _open_fds()
+    with pytest.raises(KeyboardInterrupt):
+        run(SLEEP, tmp_path, status_cap=64, status_env=explode)
+    _assert_no_fd_leak(before)
