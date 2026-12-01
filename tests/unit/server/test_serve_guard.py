@@ -7,6 +7,7 @@ import sys
 import types
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -41,6 +42,26 @@ def untouched(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_clean_process_passes() -> None:
     assert serve_module.check_read_only_imports() is None
+
+
+def test_concurrent_import_cannot_break_the_scan() -> None:
+    added: list[str] = []
+
+    def tracer(frame: types.FrameType, event: str, arg: object) -> Any:
+        if event == "line" and frame.f_code.co_filename == serve_module.__file__:
+            name = f"_mf_concurrent_{len(added)}"
+            added.append(name)
+            sys.modules[name] = types.ModuleType(name)
+        return tracer
+
+    sys.settrace(tracer)
+    try:
+        serve_module.check_read_only_imports()
+    finally:
+        sys.settrace(None)
+        for name in added:
+            sys.modules.pop(name, None)
+    assert added
 
 
 @pytest.mark.parametrize(
