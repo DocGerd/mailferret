@@ -51,8 +51,8 @@ class CredentialBackendError(CredentialError):
 
 class CredentialSigningFailed(CredentialBackendError):
     message = (
-        "pass could not sign the commit; unlock your GPG agent (decrypt an entry once in a "
-        "terminal) or fix your git signing setup"
+        "pass could not commit to the store (for example signing failed); unlock your GPG agent "
+        "(decrypt an entry once in a terminal) or fix your git signing setup"
     )
 
 
