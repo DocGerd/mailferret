@@ -195,19 +195,21 @@ _BLANK_RANGES = (
 )
 
 
-def _invisible(char: str) -> bool:
-    code = ord(char)
-    if any(lo <= code <= hi for lo, hi in _BLANK_RANGES):
-        return True
-    category = unicodedata.category(char)
-    return category == "Cf" or (category == "Cc" and char != "\t")
+@functools.lru_cache(maxsize=None)
+def _invisible_table() -> dict[int, None]:
+    table = {code: None for lo, hi in _BLANK_RANGES for code in range(lo, hi + 1)}
+    for code in range(sys.maxunicode + 1):
+        category = unicodedata.category(chr(code))
+        if category == "Cf" or (category == "Cc" and code != 9):
+            table[code] = None
+    return table
 
 
 def strip_invisible(text: str) -> str:
     """Drop format, control (except tab) and blank code points, so none can split a token or a pattern."""
     if text.isascii():
         return _ASCII_CONTROL.sub("", text)
-    return "".join(c for c in text if not _invisible(c))
+    return text.translate(_invisible_table())
 
 
 def split_lines(text: str) -> list[str]:
@@ -450,7 +452,7 @@ def load_local_patterns() -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return []
-    patterns = (strip_invisible(p).strip().lower() for p in split_lines(text))
+    patterns = (strip_invisible(p).strip().lower() for p in text.splitlines())  # any separator ends a pattern
     return [p for p in patterns if p and not p.startswith("#")]
 
 
