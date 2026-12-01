@@ -1759,7 +1759,7 @@ def test_l02_input_cap_cuts_on_codepoint_boundary() -> None:
 def test_l03_output_cap() -> None:
     limits = Limits(max_body_chars=50)
     result = html_to_text("<p>" + "word " * 500 + "</p>", limits=limits)
-    assert len(result.text) <= 50
+    assert len(result.text) == 50
     assert result.truncated
     assert NOTE_LIMIT_BODY in result.notes
     exact = html_to_text("<p>" + "x" * 50 + "</p>", limits=limits)
