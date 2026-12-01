@@ -194,7 +194,7 @@ def test_job_object_kills_descendant_that_tries_to_break_away(tmp_path: Path) ->
 
 def test_spawn_failure_is_a_typed_error(tmp_path: Path) -> None:
     with pytest.raises(CredentialBackendError) as info:
-        run(["/nonexistent/executable-for-test"], tmp_path)
+        run([str(tmp_path / "missing" / "executable-for-test")], tmp_path)
     assert str(info.value) == "credential backend failed: the command was not found"
     assert "executable-for-test" not in repr(info.value)
 
