@@ -101,6 +101,46 @@ class MergeGuard(unittest.TestCase):
             self.denied(command)
         self.allowed(f"bash -lc 'gh pr merge 1 --rebase --match-head-commit {SHA}'")
 
+    def test_expansion_and_stdin_fed_denied(self) -> None:
+        for command in (
+            "G=gh; $G pr merge 1 --rebase",
+            "G=g; ${G}h pr merge 1 --rebase",
+            "gh $(echo pr merge) 1 --rebase",
+            "gh pr $(echo merge) 1 --rebase",
+            "echo pr merge 1 --rebase | xargs gh",
+            "G=gh; $G pr merge 12 --admin",
+            '"$GH" pr merge 12 --admin',
+            "echo `gh pr merge 1 --rebase`",
+            "N=1; gh api -X PUT repos/o/r/pulls/$N/merge",
+            'gh api -X PUT "repos/o/r/pulls/${N}/merge"',
+        ):
+            self.denied(command)
+
+    def test_pin_is_the_flags_own_value(self) -> None:
+        for command in (
+            f"gh pr merge 1 --rebase --match-head-commit {SHA} --match-head-commit ''",
+            f"gh pr merge 1 --rebase --match-head-commit={SHA} --match-head-commit=",
+            f"gh pr merge 1 --rebase --match-head-commit {SHA} --match-head-commit {SHA}",
+            f"gh pr merge 1 --rebase --body 'x --match-head-commit {SHA}'",
+            f"gh pr merge 1 --rebase -b '--match-head-commit {SHA}'",
+            f"gh pr merge 1 --rebase -b --match-head-commit {SHA}",
+            f"gh api -X PUT repos/o/r/pulls/12/merge -f 'commit_message=sha {SHA}'",
+            f"gh api -X PUT repos/o/r/pulls/12/merge -f sha={SHA} -f sha=",
+            f"gh api -X PUT repos/o/r/pulls/12/merge -f body=sha={SHA}",
+        ):
+            self.denied(command)
+
+    def test_every_merge_in_a_command_is_checked(self) -> None:
+        pinned = f"gh pr merge 12 --rebase --match-head-commit {SHA}"
+        self.denied(f"sh -c 'gh pr merge 13 --rebase; {pinned}'")
+        self.denied(f"{pinned}; gh pr merge 13 --rebase")
+        self.denied(f"gh pr merge 13 --rebase && {pinned}")
+        self.allowed(f"{pinned} && {pinned}")
+
+    def test_which_gh_passes(self) -> None:
+        self.allowed("which gh")
+        self.allowed("command -v gh")
+
     def test_heredoc(self) -> None:
         self.allowed("gh pr comment 5 --body-file - <<'EOF'\ngh pr merge 5 --rebase\nEOF")
         self.denied("bash <<'EOF'\ngh pr merge 5 --rebase\nEOF")
@@ -110,7 +150,9 @@ class MergeGuard(unittest.TestCase):
     def test_api_merge(self) -> None:
         self.denied("gh api -X PUT repos/o/r/pulls/12/merge")
         self.denied("gh api -X PUT repos/o/r/pulls/12/merge -f sha=abc")
-        self.denied("gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'")
+        self.denied(
+            "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'"
+        )
         self.allowed(f"gh api -X PUT repos/o/r/pulls/12/merge -f sha={SHA}")
         self.allowed(
             f'gh api graphql -f query=\'mutation{{mergePullRequest(input:{{pullRequestId:"x",expectedHeadOid:"{SHA}"}}){{clientMutationId}}}}\''
