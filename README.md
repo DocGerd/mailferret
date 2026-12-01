@@ -58,9 +58,9 @@ Per-platform backends, WSL with `pass`, and exporting `DBUS_SESSION_BUS_ADDRESS`
 ## Connect a client
 
 - Claude Code: `mailferret register claude-code`
-- Claude Desktop: `mailferret register claude-desktop`, or the plugin from `DocGerd/mailferret` (Customize, Plugins, Add marketplace)
+- Claude Desktop: `mailferret register claude-desktop`, or the plugin from `DocGerd/mailferret` (Customize, Plugins, Add marketplace); Windows steps: [docs/user/clients.md](https://github.com/DocGerd/mailferret/blob/main/docs/user/clients.md#plugin-on-windows)
 - Any MCP client: a stdio entry with command `mailferret` and args `["serve"]`
-- Claude Code plugin (adds the `mail-reader` agent and `doctor` skill): `/plugin marketplace add DocGerd/mailferret`, then `/plugin install mailferret@mailferret`
+- Claude Code plugin (adds the `mail-reader` agent, `doctor` and `setup` skills): `/plugin marketplace add DocGerd/mailferret`, then `/plugin install mailferret@mailferret`
 - claude.ai zip upload: unverified
 
 All of it: [docs/user/clients.md](https://github.com/DocGerd/mailferret/blob/main/docs/user/clients.md).
