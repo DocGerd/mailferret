@@ -11,6 +11,7 @@ from __future__ import annotations
 import imaplib
 import re
 import socket
+import traceback
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, NoReturn
 
@@ -210,9 +211,14 @@ class GuardMixin(imaplib.IMAP4):
                 self._mf.dead = True
                 raise
             return super()._command(name, *args)  # type: ignore[misc]
+        except BaseException as exc:
+            # The finished callee frames still hold the command's arguments.
+            traceback.clear_frames(exc.__traceback__)
+            raise
         finally:
             # An authenticator closure holds the secret; imaplib has moved it to a local by now.
             self.literal = None
+            del args
 
     def _new_tag(self) -> bytes:
         self._alive()
