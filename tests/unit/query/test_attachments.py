@@ -601,3 +601,22 @@ def test_an_unspent_deadline_lists_as_before(listing: ListRun) -> None:
     box = build(stored(mixed(leaf("application/pdf", 100))))
     got = listing(box, deadline=Deadline(90.0))
     assert len(got.items) == 1 and got.notes == ()
+
+
+def test_an_html_attachment_that_arrives_with_the_deadline_spent_is_not_converted(
+    text_of: TextRun,
+) -> None:
+    box = build(
+        stored(mixed(leaf("text/html", 20, "p.html", "7BIT")), {"2": b"<p>one</p><p>two</p>"})
+    )
+    got = text_of(box, deadline=_clock_set_by_the_part_fetch(box, 29.0))
+    assert got.text == "" and got.truncated
+    assert "L-13" in limits_of(got) and "part_failed" not in kinds(got)
+
+
+def test_an_html_attachment_with_time_left_is_converted_as_before(text_of: TextRun) -> None:
+    box = build(
+        stored(mixed(leaf("text/html", 20, "p.html", "7BIT")), {"2": b"<p>one</p><p>two</p>"})
+    )
+    got = text_of(box, deadline=_clock_set_by_the_part_fetch(box, 10.0))
+    assert got.text == "one\n\ntwo" and not got.truncated and got.notes == ()
