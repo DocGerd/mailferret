@@ -15,6 +15,7 @@ or an ancestor's colour scheme is kept.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -23,11 +24,13 @@ from lxml import etree
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
+    CHECK_INTERVAL,
     UNKNOWN,
     WHITE,
     Backdrop,
     ColorValue,
     Declarations,
+    Expired,
     Flag,
     Props,
     Scope,
@@ -46,7 +49,7 @@ from mailferret.content.css import (
 )
 from mailferret.content.invisible import clean_text, strip_invisible
 from mailferret.content.truncate import truncate_chars, truncate_text_bytes
-from mailferret.limits import Limits
+from mailferret.limits import MAX_BACKDROP_COLOURS, Limits
 
 NOTE_HIDDEN: Final = "hidden_html_removed"
 NOTE_STRUCTURE: Final = "html_script_style_head_removed"
@@ -55,6 +58,7 @@ NOTE_FORMAT: Final = "format_controls_removed"
 NOTE_PARSE_FAILED: Final = "html_parse_failed"
 NOTE_LIMIT_PART: Final = "limit_exceeded:L-02"
 NOTE_LIMIT_BODY: Final = "limit_exceeded:L-03"
+NOTE_LIMIT_DEADLINE: Final = "limit_exceeded:L-13"
 NOTE_NESTING: Final = "html_nesting_limit"
 
 _DEFAULT_LIMITS: Final = Limits()
@@ -109,7 +113,8 @@ _SVG_PRESENTATION: Final = (
     "filter",
 )
 _SVG_CONDITIONAL: Final = ("systemlanguage", "requiredfeatures", "requiredextensions")
-_USER_UNITS: Final = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:px)?")
+_SVG_VALUED: Final = (*_SVG_PRESENTATION, "width", "height", "viewbox")
+_USER_UNITS: Final = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:px)?")
 _BLOCK: Final = frozenset(
     {
         "address",
@@ -308,6 +313,7 @@ class _Flags:
     hidden: bool = False
     structure: bool = False
     nesting: bool = False
+    expired: bool = False
 
 
 @dataclass(slots=True)
@@ -377,9 +383,13 @@ def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue
             behind = set(inherited)
         else:
             return UNKNOWN
+        if len(declared.overlays) * len(behind) > MAX_BACKDROP_COLOURS:
+            return UNKNOWN
         colours.update(blend(overlay, base) for overlay in declared.overlays for base in behind)
         if declared.clear:
             colours.update(behind)  # type: ignore[arg-type]
+    if len(colours) > MAX_BACKDROP_COLOURS:
+        return UNKNOWN
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
@@ -399,9 +409,11 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     raw_style = attrs.get("style", "")
     if len(raw_style) > _MAX_STYLE_CHARS:
         return False, True, inherited
+    in_svg = tag == "svg" or inherited.svg
+    if in_svg and any(len(attrs[n]) > _MAX_STYLE_CHARS for n in _SVG_VALUED if n in attrs):
+        return False, True, inherited  # as an over-long inline style
     classes = [c.lower() for c in attrs.get("class", "").split()]
     ident = attrs.get("id")
-    in_svg = tag == "svg" or inherited.svg
     style = _attribute_style(el)
     if in_svg:
         hidden = hidden or any(name in attrs for name in _SVG_CONDITIONAL)
@@ -629,7 +641,11 @@ def _exit(el: Any, walk: _Walk) -> None:
 
 
 def _walk(
-    root: Any, sheet: Sheet, blocked: frozenset[str], budget: int
+    root: Any,
+    sheet: Sheet,
+    blocked: frozenset[str],
+    budget: int,
+    expired: Callable[[], bool] | None = None,
 ) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
@@ -643,7 +659,12 @@ def _walk(
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, _State(scope=Scope.root(blocked)))]
+    turn = 0
     while stack and not walk.writer.full:
+        turn += 1
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            walk.flags.expired = True
+            break
         kind, el, state = stack.pop()
         if kind == _ENTER:
             _enter(el, walk, stack, state)
@@ -661,10 +682,14 @@ def _custom_names(root: Any) -> tuple[frozenset[str], frozenset[str]]:
     return custom_name_sets(sheets, inline)
 
 
-def _collect_sheet(root: Any, blocked: frozenset[str]) -> Sheet:
+def _collect_sheet(
+    root: Any, blocked: frozenset[str], expired: Callable[[], bool] | None = None
+) -> Sheet:
     sheet = Sheet(Scope.root(blocked))
     for style in root.iter("style"):
-        sheet.update(parse_stylesheet(style.text or "", sheet.scope))
+        if expired is not None and expired():
+            raise Expired
+        parse_stylesheet(style.text or "", sheet.scope, expired, into=sheet)
     return sheet
 
 
@@ -693,12 +718,13 @@ def _parse(source: str) -> tuple[Any, bool]:
     return root, limited
 
 
-_BLANK_RUN: Final = re.compile(r"[ \t]+\n")
 _NEWLINES: Final = re.compile(r"\n{3,}")
 
 
 def _tidy(text: str) -> str:
-    return _NEWLINES.sub("\n\n", _BLANK_RUN.sub("\n", text)).strip()
+    """Trailing blanks off every line, runs of blank lines to one, the ends stripped."""
+    lines = "\n".join(line.rstrip(" \t") for line in text.split("\n"))
+    return _NEWLINES.sub("\n\n", lines).strip()
 
 
 def html_to_text(
@@ -707,14 +733,21 @@ def html_to_text(
     *,
     partial: bool = False,
     limits: Limits = _DEFAULT_LIMITS,
+    expired: Callable[[], bool] | None = None,
 ) -> HtmlText:
     """Convert an HTML part to bounded plain text; never raises, never touches the network.
 
     Input over ``max_part_bytes`` (L-02) is cut; output over ``max_body_chars`` (L-03) is cut on
     a codepoint boundary. ``notes`` is a fixed vocabulary that never repeats mail content.
+
+    ``expired`` is the caller's L-13 deadline, asked between steps and every ``CHECK_INTERVAL``
+    nodes. Once true during the walk the text so far is returned, truncated; before the walk (the
+    style sheets are not all read) nothing is, as text a later rule hides would show.
     """
     notes: list[str] = []
     try:
+        if expired is not None and expired():
+            raise Expired
         if isinstance(html, bytes):
             decoded = decode_text(html, charset, partial=partial, limits=limits)
             source, cut = decoded.text, decoded.truncated
@@ -729,7 +762,11 @@ def html_to_text(
             notes.append(NOTE_FORMAT)
         if "<!--" in source:
             notes.append(NOTE_COMMENTS)
-        text, flags, full = _extract(source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul)
+        text, flags, full = _extract(
+            source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul, expired
+        )
+    except Expired:
+        return HtmlText("", True, (*notes, NOTE_LIMIT_DEADLINE))
     except Exception:  # lxml and libxml2 can fail outside their documented errors
         return HtmlText("", False, (*notes, NOTE_PARSE_FAILED))
     text, late = clean_text(text)
@@ -745,16 +782,23 @@ def html_to_text(
     over = result.truncated or full
     if over:
         notes.append(NOTE_LIMIT_BODY)
-    return HtmlText(result.text, over or flags.nesting or cut, tuple(notes))
+    if flags.expired:
+        notes.append(NOTE_LIMIT_DEADLINE)
+    return HtmlText(result.text, over or flags.nesting or flags.expired or cut, tuple(notes))
 
 
-def _extract(source: str, budget: int, nul: bool = False) -> tuple[str, _Flags, bool]:
+def _extract(
+    source: str, budget: int, nul: bool = False, expired: Callable[[], bool] | None = None
+) -> tuple[str, _Flags, bool]:
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
+    if expired is not None and expired():
+        raise Expired
     in_sheets, declared = _custom_names(root)
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
-    text, flags, full = _walk(root, _collect_sheet(root, declared), in_sheets, budget)
+    sheet = _collect_sheet(root, declared, expired)
+    text, flags, full = _walk(root, sheet, in_sheets, budget, expired)
     flags.nesting = limited
     return text, flags, full

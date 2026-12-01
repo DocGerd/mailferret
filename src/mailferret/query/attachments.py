@@ -15,7 +15,7 @@ Text and names in the results are mail-derived (untrusted).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
@@ -159,9 +159,10 @@ def _text(
     limits: Limits,
     notes: Notes,
     extractors: Mapping[str, Extractor],
+    expired: Callable[[], bool] | None = None,
 ) -> tuple[str | None, bool]:
     """Extracted text cut at ``cap`` characters, and whether anything was cut."""
-    decoded = extract_text(part, data, limits, extractors=extractors)
+    decoded = extract_text(part, data, limits, extractors=extractors, expired=expired)
     notes.content(decoded.notes)
     if decoded.text is None:
         return None, False
@@ -221,5 +222,5 @@ def get_attachment_text(
                 notes.add(Note("limit_exceeded", "L-13", part=part.section))
             else:
                 bounded = merge({**limits.model_dump(), "pdf_worker_seconds": seconds})
-                text, truncated = _text(part, data, cap, bounded, notes, extractors)
+                text, truncated = _text(part, data, cap, bounded, notes, extractors, deadline.near)
     return AttachmentText(info, uid, meta, text, truncated, tuple(notes.items))

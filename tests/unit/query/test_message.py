@@ -622,3 +622,32 @@ def test_an_unspent_deadline_changes_nothing(fetch: Fetch) -> None:
     box = build(Stored(1, structure=plain(5), parts={"1": b"Hello"}))
     got = fetch(box, deadline=Deadline(90.0))
     assert got.body == "Hello" and got.notes == ()
+
+
+def _clock_set_by_the_body_fetch(box: MessageBox, at: float) -> Deadline:
+    """A 30 s deadline whose clock jumps to ``at`` when the body part is fetched."""
+    now = [0.0]
+
+    def hook(cmd: Any) -> None:
+        if "BODY.PEEK[1]" in cmd.line:
+            now[0] = at
+
+    box.hook = hook
+    return Deadline(30.0, lambda: now[0])
+
+
+_PAGE = b"<p>one</p><p>two</p>"
+
+
+def test_an_html_body_that_arrives_with_the_deadline_spent_is_not_converted(fetch: Fetch) -> None:
+    box = build(Stored(1, structure=html(len(_PAGE)), parts={"1": _PAGE}))
+    got = fetch(box, deadline=_clock_set_by_the_body_fetch(box, 29.0))
+    assert got.body == "" and got.truncated
+    assert "L-13" in _limits(got)
+    assert {n.part for n in got.notes if n.limit == "L-13"} == {"1"}
+
+
+def test_an_html_body_with_time_left_is_converted_as_before(fetch: Fetch) -> None:
+    box = build(Stored(1, structure=html(len(_PAGE)), parts={"1": _PAGE}))
+    got = fetch(box, deadline=_clock_set_by_the_body_fetch(box, 10.0))
+    assert got.body == "one\n\ntwo" and not got.truncated and got.notes == ()

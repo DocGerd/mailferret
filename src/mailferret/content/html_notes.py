@@ -14,6 +14,7 @@ from mailferret.content.html import (
     NOTE_FORMAT,
     NOTE_HIDDEN,
     NOTE_LIMIT_BODY,
+    NOTE_LIMIT_DEADLINE,
     NOTE_LIMIT_PART,
     NOTE_NESTING,
     NOTE_PARSE_FAILED,
@@ -31,5 +32,6 @@ HTML_NOTES: Final[Mapping[str, Note]] = MappingProxyType(
         NOTE_NESTING: Note("html_nesting_limit"),
         NOTE_LIMIT_PART: Note("limit_exceeded", "L-02"),
         NOTE_LIMIT_BODY: Note("limit_exceeded", "L-03"),
+        NOTE_LIMIT_DEADLINE: Note("limit_exceeded", "L-13"),
     }
 )
