@@ -10,7 +10,7 @@ Implements `docs/ARCHITECTURE.md` (cited as A§n) and `docs/SECURITY.md` (`T-nn`
 | Research (verification spikes) | sonnet / medium: `mf-researcher` writes the note, `mf-implementer` runs the executable parts |
 | Architecture / security | opus / high |
 | Module implementation + tests | sonnet / medium; **sonnet / high for MIME/charset** (C1–C4) |
-| Independent review (gate, §4) | opus / high, two fresh agents per PR (`mf-reviewer`, `mf-security-reviewer`) |
+| Independent review (gate, §4) | opus / high, fresh agents per PR (`mf-reviewer` always, `mf-security-reviewer` unless docs-only, §4) |
 | Docs | haiku or sonnet / low |
 | Claude Code setup (plugin) | opus / medium |
 
@@ -129,10 +129,10 @@ No test touches a real mailbox. Integration tests are marked and skipped when Do
 ## 4. Review gate (per PR)
 
 1. CI green on every matrix job the task touches, before any reviewer starts.
-2. Fresh opus / high agents review (`/review-module`): `mf-reviewer` (correctness, tests, design fit) always; `mf-security-reviewer` (SECURITY threats, limits, §6) unless every changed path is docs-only (`docs/**/*.md`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`; anything else runs both). Each gets the diff, the cited `T-nn`/`L-nn` and SECURITY §6, not the implementer's reasoning, and posts one review thread per finding. Each finding is fixed or explicitly answered.
+2. Fresh opus / high agents review (`/review-module`): `mf-reviewer` (correctness, tests, design fit) always; `mf-security-reviewer` (SECURITY threats, limits, §6) unless every changed path, old and new names of renames included, is docs-only (`docs/**/*.md`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, excluding the normative `docs/SECURITY.md`, `docs/REQUIREMENTS.md`, `docs/ARCHITECTURE.md`, `docs/PLAN.md`, `docs/research/library-survey.md`; anything else runs both). The tier is recomputed on every new head over the full PR file list; a required reviewer that has not yet run then runs on the full PR. Each gets the diff, the cited `T-nn`/`L-nn` and SECURITY §6, not the implementer's reasoning, and posts one review thread per finding. Each finding is fixed or explicitly answered.
 3. For every cited threat, the reviewers check that its test fails when the mitigation is removed (mutation spot check).
-4. At most 2 fix rounds, each re-verified by only the reviewer that raised threads. Afterwards minors go to a follow-up issue and blockers to a user decision.
-5. Merge only with no open findings and an approve on the latest commit from every reviewer that ran.
+4. At most 2 fix rounds. The reviewer that raised threads is resumed on the delta since its last reviewed SHA; the other reviewer's approve carries over only if that delta is docs-only, otherwise it is resumed too, on the delta only. Afterwards minors go to a follow-up issue and majors and blockers to a user decision; never merge with an open major or blocker.
+5. Merge only with no open findings and every required reviewer's approve on the head, or on an earlier SHA with only a docs-only delta since. The merge pins the SHA the reviewers approved, recorded when the gate passed.
 
 ## 5. Parallelism (worktrees)
 
