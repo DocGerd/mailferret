@@ -8,6 +8,7 @@ import sys
 import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -407,3 +408,150 @@ def test_windows_splitting_fails_closed_on_ambiguous_quotes(text: str) -> None:
 
 def test_posix_splitting_still_unquotes() -> None:
     assert setup_cli.split_command("'/a b/t' -x", posix=True) == ["/a b/t", "-x"]
+
+
+def _saved(env: Env) -> dict[str, Any]:
+    accounts: dict[str, Any] = tomllib.loads(env.config.read_text(encoding="utf-8"))["accounts"]
+    return accounts
+
+
+@pytest.fixture
+def no_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(setup_cli, "_test", lambda *args: None)
+
+
+def test_an_invalid_account_id_is_asked_again_with_the_full_rule(
+    env: Env, tty: Tty, no_test: None
+) -> None:
+    tty(True)
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    answers = f"Work\n-x\n{'a' * 33}\nwork\nnone\nimap.example.com\nimplicit\n\n{LOGIN}\nkeyring\n"
+    result = env.run("setup", input=answers)
+    assert result.exit_code == 0, result.output
+    assert result.output.count("an account id must start with a lowercase letter or digit") == 3
+    assert "at most 32 characters" in result.output
+    assert "work" in _saved(env)
+    assert PASSWORD not in result.output
+
+
+def test_an_existing_account_id_is_asked_again(env: Env, tty: Tty, no_test: None) -> None:
+    tty(True)
+    answers = f"work\nother\nnone\nimap.example.com\nimplicit\n\n{LOGIN}\nkeyring\n"
+    result = env.run("setup", input=answers)
+    assert result.exit_code == 0, result.output
+    assert "account work exists" in result.output
+    assert "other" in _saved(env)
+
+
+@pytest.mark.parametrize("flag_value", ["Work", "a" * 33, "-x"])
+def test_an_invalid_account_id_flag_fails_fast_with_the_rule(
+    env: Env, tty: Tty, flag_value: str
+) -> None:
+    tty(True)
+    result = env.run("setup", "--account", flag_value, input="work\n")
+    assert result.exit_code == 1
+    assert "at most 32 characters" in result.output
+    assert env.prompts == []
+    assert list(_saved(env)) == ["work"]
+
+
+def test_a_preset_login_rule_is_asked_again_at_the_login_prompt(
+    env: Env, tty: Tty, no_test: None
+) -> None:
+    tty(True)
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    result = env.run("setup", input=f"work\nhetzner\nplain\n{LOGIN}\nkeyring\n")
+    assert result.exit_code == 0, result.output
+    assert "preset 'hetzner' needs the full address as login" in result.output
+    assert _saved(env)["work"]["login"] == LOGIN
+    assert env.prompts == ["Password: ", "Repeat: "]
+    assert PASSWORD not in result.output
+
+
+def test_a_preset_login_rule_fails_fast_under_stdin(env: Env) -> None:
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    result = env.run(
+        "setup", "--stdin", "--account", "work", "--preset", "hetzner", "--login", "plain",
+        "--backend", "keyring", input=PASSWORD + "\n",
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert "needs the full address as login" in result.output
+    _unwritten(env)
+    assert PASSWORD not in result.output
+
+
+@pytest.mark.parametrize(("wsl", "answer"), [(True, "-"), (False, "-"), (False, "")])
+def test_the_set_command_prompt_can_be_answered_to_mean_none(
+    env: Env,
+    server: FakeImapServer,
+    tty: Tty,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wsl: bool,
+    answer: str,
+) -> None:
+    tty(True)
+    monkeypatch.setattr(setup_cli, "is_wsl", lambda: wsl)
+    env.backend.set(KEY, Secret(PASSWORD))
+    get = _tool(tmp_path, "get-tool")
+    args = [*_manual(server, backend="command"), "--get-command", get]
+    result = env.run(*args, input=f"{answer}\ny\n")
+    assert result.exit_code == 0, result.output
+    assert (
+        "set command (reads the secret from stdin; `-` if you store it yourself)" in result.output
+    )
+    assert "set" not in _saved(env)["work"]["credential_command"]
+    assert check_binding(env.data_dir, KEY)
+
+
+def test_a_set_command_given_at_the_prompt_is_kept(
+    env: Env, server: FakeImapServer, tty: Tty, tmp_path: Path
+) -> None:
+    tty(True)
+    get, set_ = _tool(tmp_path, "get-tool"), _tool(tmp_path, "set-tool")
+    args = [*_manual(server, backend="command"), "--get-command", get]
+    result = env.run(*args, input=f"{set_}\n{PASSWORD}\n{PASSWORD}\n")
+    assert result.exit_code == 0, result.output
+    assert "set" in _saved(env)["work"]["credential_command"]
+
+
+def test_stdin_defaults_the_preset_to_generic(env: Env, server: FakeImapServer) -> None:
+    args = [
+        a for a in _manual(server, "--stdin") if a not in ("--preset", "none", "--tls", "implicit")
+    ]
+    result = env.run(*args, input=PASSWORD + "\n")
+    assert result.exit_code == 0, result.output
+    assert _saved(env)["work"]["preset"] == "generic"
+
+
+def test_the_manual_preset_asks_for_the_port_and_keeps_only_a_non_default(
+    env: Env, tty: Tty, no_test: None
+) -> None:
+    tty(True)
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    base = "none\nimap.example.com\nstarttls\n"
+    first = env.run("setup", input=f"one\n{base}1143\n{LOGIN}\nkeyring\n")
+    assert first.exit_code == 0, first.output
+    second = env.run("setup", input=f"two\n{base}\n{LOGIN}\nkeyring\n")
+    assert second.exit_code == 0, second.output
+    accounts = _saved(env)
+    assert accounts["one"]["port"] == 1143
+    assert "port" not in accounts["two"]
+    assert "[143]" in second.output
+
+
+def test_a_named_preset_asks_for_neither_tls_nor_port(env: Env, tty: Tty, no_test: None) -> None:
+    tty(True)
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    result = env.run("setup", input=f"work\ngeneric\nimap.example.com\n{LOGIN}\nkeyring\n")
+    assert result.exit_code == 0, result.output
+    assert "tls" not in result.output
+    assert "port" not in result.output
+
+
+def test_the_help_says_how_to_set_tls_and_port(env: Env) -> None:
+    result = env.runner.invoke(setup_cli.setup, ["--help"])
+    text = " ".join(result.output.split())
+    assert "`none` to choose TLS mode and port" in text
+    assert "Overrides the preset's TLS mode" in text
+    assert "Overrides the preset's port" in text
