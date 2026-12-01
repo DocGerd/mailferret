@@ -60,6 +60,12 @@ def test_a_non_unix_transport_is_refused_by_the_transport_check_alone(entry: str
     assert (check.status, check.accepted) == ("refused", ())
 
 
+def test_a_tcp_entry_with_allowed_keys_is_dropped_from_a_mixed_list() -> None:
+    value = "tcp:path=/run/bus;unix:path=/run/bus;nonce-tcp:abstract=/a,guid=ab"
+    check = check_bus_address(value, exists=lambda _p: True)
+    assert (check.status, check.accepted) == ("ok", ("unix:path=/run/bus",))
+
+
 @pytest.mark.parametrize(
     "entry",
     ["unix:abstract=", "unix:abstract=%00", "unix:abstract=a%00b,guid=ab"],
