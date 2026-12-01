@@ -148,6 +148,19 @@
             ],
             "timeout": 600,
             "onFailure": "block"
+          },
+          {
+            "type": "command",
+            "command": "uv",
+            "args": [
+              "run",
+              "--no-project",
+              "--quiet",
+              "python",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/merge_guard.py"
+            ],
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       }

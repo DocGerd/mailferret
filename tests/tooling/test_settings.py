@@ -37,12 +37,20 @@ class Settings(unittest.TestCase):
             json.loads((REPO / name).read_text())
 
     def test_guard_blocks_on_failure_within_budget(self) -> None:
-        (entry,) = [h for group in SETTINGS["hooks"]["PreToolUse"] for h in group["hooks"]]
-        self.assertEqual(entry["onFailure"], "block")
+        entries = [h for group in SETTINGS["hooks"]["PreToolUse"] for h in group["hooks"]]
+        self.assertEqual(len(entries), 2)
+        for e in entries:
+            self.assertEqual(e["onFailure"], "block")
+        (entry,) = [e for e in entries if e["args"][-2].endswith("commit_guard.py")]
         m = re.search(r"DEADLINE = time.monotonic\(\) \+ (\d+)", GUARD.read_text())
         assert m is not None
         budget = int(m.group(1))
         self.assertLess(budget, entry["timeout"])
+
+    def test_merge_guard_registered_and_blocking(self) -> None:
+        entries = [h for group in SETTINGS["hooks"]["PreToolUse"] for h in group["hooks"]]
+        (entry,) = [e for e in entries if e["args"][-1].endswith("merge_guard.py")]
+        self.assertEqual(entry["onFailure"], "block")
 
     def test_git_diff_cannot_read_outside_the_repo(self) -> None:
         for command in ("git diff /dev/null /etc/hostname", "git diff --stat /dev/null /etc/hostname",
