@@ -60,6 +60,15 @@ def test_a_non_unix_transport_is_refused_by_the_transport_check_alone(entry: str
     assert (check.status, check.accepted) == ("refused", ())
 
 
+@pytest.mark.parametrize(
+    "entry",
+    ["unix:abstract=", "unix:abstract=%00", "unix:abstract=a%00b,guid=ab"],
+)
+def test_an_empty_or_nul_abstract_name_is_refused(entry: str) -> None:
+    check = check_bus_address(entry, exists=lambda _p: True)
+    assert (check.status, check.accepted) == ("refused", ())
+
+
 def test_missing_path_is_unavailable() -> None:
     check = check_bus_address("unix:path=/nonexistent/bus", exists=lambda _p: False)
     assert not check.usable
