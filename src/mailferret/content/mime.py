@@ -457,6 +457,14 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
             ctype = parse_header_parameters(headers.get(b"content-type", b""), limits)
             content_type = ctype.value if _TYPE.fullmatch(ctype.value) else default
             if content_type.startswith("multipart/"):
+                if ctype.parameters.truncated:
+                    notes.add("limit_exceeded", "L-05")
+                    parts.append(
+                        _opaque(
+                            raw, headers, section, depth, (body_start, stop), limits, alternative
+                        )
+                    )
+                    continue
                 boundary = ctype.parameters.values.get("boundary", "").encode("utf-8", "replace")
                 kids: list[tuple[int, int]] = []
                 if 0 < len(boundary) <= _MAX_BOUNDARY:
@@ -499,14 +507,6 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                                 group,
                             )
                         )
-                    continue
-                if ctype.parameters.truncated:
-                    notes.add("limit_exceeded", "L-05")
-                    parts.append(
-                        _opaque(
-                            raw, headers, section, depth, (body_start, stop), limits, alternative
-                        )
-                    )
                     continue
                 notes.add("malformed", part=section or "1")
                 content_type = "text/plain"
