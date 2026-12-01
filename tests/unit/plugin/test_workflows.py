@@ -121,12 +121,13 @@ def test_only_publish_may_mint_an_id_token_and_only_bump_and_the_release_may_wri
 
 def test_publishing_is_unreachable_from_a_dry_run() -> None:
     release_jobs = jobs(RELEASE)
+    tagged = "    if: github.event_name == 'push' && github.ref_type == 'tag'\n"
     for name in ("publish", "github-release", "smoke", "attest", "bump"):
-        assert "    if: github.event_name == 'push'" in "\n".join(release_jobs[name]) or (
-            name in ("publish", "github-release")
-            and "github.event_name == 'push' && github.ref_type == 'tag'"
-            in "\n".join(release_jobs[name])
-        ), name
+        text = "\n".join(release_jobs[name]) + "\n"
+        if name in ("publish", "github-release"):
+            assert tagged in text, name
+        else:
+            assert "    if: github.event_name == 'push'\n" in text, name
 
 
 def test_publish_uses_the_pypi_environment_and_attestations() -> None:
@@ -211,6 +212,26 @@ def test_the_github_release_attaches_the_published_files_and_is_rerun_safe() -> 
     assert view < create < upload
     assert "--verify-tag" in job and "--generate-notes" in job and "dist/*" in job[create:upload]
     assert "--clobber" not in job
+    assert 'grep -qxF -- "$(basename "$file")"' in job[view:upload]
+    assert "--json assets --jq '.assets[].name'" in job[view:upload]
+
+
+def test_the_github_release_is_verified_against_the_built_digests() -> None:
+    job = "\n".join(jobs(RELEASE)["github-release"])
+    upload = job.index("gh release upload")
+    draft = job.index('gh release view "$GITHUB_REF_NAME" --json isDraft', upload)
+    download = job.index('gh release download "$GITHUB_REF_NAME" --dir "$fetched"')
+    check = job.index('--dist "$fetched" --expect-digests "$EXPECTED_DIGESTS"')
+    assert upload < draft < download < check
+    verify = job[job.index("exactly the built files") :]
+    assert 'fetched="$(mktemp -d)"' in verify
+    assert "EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}" in verify
+    assert (
+        "GH_TOKEN: ${{ github.token }}" in verify and "GH_REPO: ${{ github.repository }}" in verify
+    )
+    assert "run: |" in verify and "python3 -I scripts/pypi_attestation.py" in verify
+    assert "${{" not in verify.split("run: |")[1]
+    assert "--clobber" not in verify
 
 
 def test_the_bump_is_rerun_safe() -> None:
