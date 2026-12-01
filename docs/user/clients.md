@@ -87,7 +87,6 @@ Add a stdio server whose command is `mailferret` with the argument `serve`:
 Unverified: [ARCHITECTURE](../ARCHITECTURE.md#10-phase-2-verification-items) item 9 lists it as open.
 The documented rule is that a zip upload accepts the plugin manifest in one top-level directory and refuses a top-level `bin/`; the plugin layout has no `bin/`.
 So: zip the `plugin/` directory so that `.claude-plugin/plugin.json` sits in one top-level directory of the archive, and upload that zip where your claude.ai plan accepts plugins.
-Cowork stays unsupported.
 
 ## Check registrations
 
