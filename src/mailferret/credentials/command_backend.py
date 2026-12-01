@@ -10,6 +10,7 @@ from pathlib import Path
 from mailferret.credentials import recipe
 from mailferret.credentials.bindings import check_binding, remove_binding, write_binding
 from mailferret.credentials.errors import (
+    Cause,
     CredentialBackendError,
     CredentialBackendUnavailable,
     CredentialLimitExceeded,
@@ -49,16 +50,16 @@ class CommandBackend:
 
     def _prepare(self, argv: Sequence[str]) -> dict[str, str]:
         if not argv or not Path(argv[0]).is_absolute():
-            raise CredentialBackendError from None
+            raise CredentialBackendError(Cause.COMMAND_NOT_ABSOLUTE) from None
         for name, value in self._env.items():
             if name not in recipe.CREDENTIAL_ENV_ALLOWLIST or _FORBIDDEN & set(value):
-                raise CredentialBackendError from None
+                raise CredentialBackendError(Cause.COMMAND_ENV_REFUSED) from None
         if not recipe.gpg_opts_allowed(self._env.get(recipe.GPG_OPTS, "")):
-            raise CredentialBackendError from None
+            raise CredentialBackendError(Cause.COMMAND_ENV_REFUSED) from None
         try:
             self._data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
-            raise CredentialBackendError from None
+            raise CredentialBackendError(Cause.DATA_DIR) from None
         environ = os.environ if self._environ is None else self._environ
         names: tuple[str, ...] = (
             "GNUPGHOME",
@@ -142,4 +143,9 @@ def _raise_for(result: BoundedResult, use_recipe: bool, *, write: bool = False) 
             raise CredentialLocked from None
         if recipe.is_not_found(result.returncode, result.stderr):
             raise CredentialNotFound from None
-    raise CredentialBackendError from None
+    code = result.returncode
+    if code is None:
+        raise CredentialBackendError(Cause.COMMAND_FAILED) from None
+    if code < 0:
+        raise CredentialBackendError(Cause.SIGNAL, exit_status=-code) from None
+    raise CredentialBackendError(Cause.EXIT_STATUS, exit_status=code) from None

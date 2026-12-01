@@ -44,6 +44,7 @@ class BackendDescription:
     status: str
     wsl: bool = False
     bus: str | None = None
+    reason: str | None = None
 
 
 @runtime_checkable
