@@ -238,7 +238,7 @@ def setup(
     try:
         write(new, config_path)
     except (OSError, ConfigError):
-        unbind(data_dir, info, command)
+        unbind(data_dir, info, command, reason="cannot write the config file")
         raise click.ClickException("cannot write the config file") from None
     clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info)
     click.echo(f"Saved account {account_id}; testing the connection (read-only).")
