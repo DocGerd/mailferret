@@ -2,5 +2,11 @@
   "name": "mailferret",
   "owner": {"name": "mailferret contributors"},
   "metadata": {"description": "The mailferret plugin: read-only IMAP mail access for Claude Code"},
-  "plugins": []
+  "plugins": [
+    {
+      "name": "mailferret",
+      "source": "./plugin",
+      "description": "Read-only IMAP mail access for Claude Code through the mailferret MCP server"
+    }
+  ]
 }

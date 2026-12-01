@@ -54,8 +54,8 @@ def test_marketplace_sources_the_plugin_dir() -> None:
     marketplace = load(REPO / ".claude-plugin" / "marketplace.json")
     assert marketplace["name"] == "mailferret"
     assert isinstance(marketplace["owner"]["name"], str)
-    for entry in marketplace["plugins"]:
-        assert entry == {**entry, "name": "mailferret", "source": "./plugin"}
+    [entry] = marketplace["plugins"]
+    assert entry == {**entry, "name": "mailferret", "source": "./plugin"}
 
 
 def test_constraints_pin_exactly_without_hashes() -> None:
