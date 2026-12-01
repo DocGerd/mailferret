@@ -297,14 +297,7 @@ jobs:
           echo "CLAUDE=$dir/package/claude" >> "$GITHUB_ENV"
           echo "HOME=$dir/home" >> "$GITHUB_ENV"
       - run: timeout -k 5 60 "$CLAUDE" plugin validate --strict plugin </dev/null
-      # Strict once the marketplace lists the plugin; until the first release it lists none (A§9.4).
-      - run: |
-          set -eu
-          if [ "$(jq '.plugins | length' .claude-plugin/marketplace.json)" -eq 0 ]; then
-            timeout -k 5 60 "$CLAUDE" plugin validate . </dev/null
-          else
-            timeout -k 5 60 "$CLAUDE" plugin validate --strict . </dev/null
-          fi
+      - run: timeout -k 5 60 "$CLAUDE" plugin validate --strict . </dev/null
 
   ci-gate:
     # The one check a ruleset requires: jobs skipped on purpose still report through it.
