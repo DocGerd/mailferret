@@ -1,7 +1,8 @@
 name: release
 
 # A§9.4. A tag vX.Y.Z on main publishes to PyPI; workflow_dispatch is a dry run that builds and
-# smoke-tests the wheel and publishes or bumps nothing.
+# smoke-tests the wheel and publishes or bumps nothing. After the publish, the tag also gets a
+# GitHub Release with the published files.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -132,6 +133,48 @@ jobs:
         with:
           packages-dir: dist/
           attestations: true
+
+  github-release:
+    # The Release carries the files PyPI got. Rerun-safe: an existing Release keeps its notes and
+    # assets, and only missing files are added. Dry runs never reach it.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: The artifact is the build's files
+        env:
+          EXPECTED_DIGESTS: ${{ needs.build.outputs.digests }}
+        run: python3 -I scripts/pypi_attestation.py --dist dist --expect-digests "$EXPECTED_DIGESTS"
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+              --generate-notes dist/*
+            exit 0
+          fi
+          have="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          for file in dist/*; do
+            if printf '%s\n' "$have" | grep -qxF -- "$(basename "$file")"; then
+              echo "$file is already attached"
+            else
+              gh release upload "$GITHUB_REF_NAME" "$file"
+            fi
+          done
 
   smoke:
     # The exact plugin launch from PyPI, the way a client spawns it (scripts/launch_smoke.py).
