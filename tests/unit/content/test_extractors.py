@@ -205,6 +205,21 @@ def test_html_attachment_over_the_part_limit_is_cut_before_decoding(
     assert Note("limit_exceeded", "L-02", "2") in result.notes
 
 
+@pytest.mark.parametrize("encode", [base64.encodebytes, quopri.encodestring])
+def test_encoded_html_over_both_the_part_and_char_limits_is_cut_to_the_exact_char_limit(
+    encode: Callable[[bytes], bytes],
+) -> None:
+    limits = Limits(max_part_bytes=400, max_body_chars=50)
+    encoding = "base64" if encode is base64.encodebytes else "quoted-printable"
+    encoded = encode(b"<p>" + b"a" * 2000 + b"</p>")
+    assert len(encoded) > limits.max_part_bytes
+    result = extract_text(html_part(encoding), encoded, limits)
+    assert result.text == "a" * 50
+    assert result.truncated
+    assert Note("limit_exceeded", "L-02", "2") in result.notes
+    assert Note("limit_exceeded", "L-03", "2") in result.notes
+
+
 def test_html_attachment_over_the_attachment_limit_is_refused() -> None:
     limits = Limits(max_attachment_bytes=16)
     result = extract_text(html_part(), b"<p>" + b"a" * 64 + b"</p>", limits)
