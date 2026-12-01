@@ -1,0 +1,12 @@
+Hi Alice,
+
+Thursday works for me. I will send a calendar invite.
+
+On Mon, Alice Example <alice@example.com> wrote:
+> Can we move the review meeting this week?
+> Wednesday no longer works for me.
+>
+> > Original agenda: budget, hiring plan, release schedule.
+
+Thanks,
+Bob
