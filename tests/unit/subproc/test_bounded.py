@@ -244,3 +244,80 @@ def test_a_failing_stdin_write_ends_silently_and_closes_its_fd(
         assert os.read(read_fd, 10) == b""
     finally:
         os.close(read_fd)
+
+
+def _sleeper() -> subprocess.Popen[bytes]:
+    return subprocess.Popen(py("import time; time.sleep(60)"), start_new_session=True)  # noqa: S603
+
+
+def _spy_killpg(monkeypatch: pytest.MonkeyPatch, *, real: bool) -> list[tuple[int, int]]:
+    calls: list[tuple[int, int]] = []
+    real_killpg = os.killpg
+
+    def spy(pgid: int, sig: int) -> None:
+        calls.append((pgid, sig))
+        if real:
+            real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", spy)
+    return calls
+
+
+@posix_only
+def test_the_group_is_killed_while_the_leader_is_unreaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_killpg(monkeypatch, real=True)
+    proc = _sleeper()
+    try:
+        bounded._kill(proc, None)
+        assert proc.wait(timeout=5) == -signal.SIGKILL
+        assert calls == [(proc.pid, signal.SIGKILL)]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@posix_only
+def test_the_group_of_an_exited_unreaped_leader_is_still_killed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _spy_killpg(monkeypatch, real=False)
+    proc = subprocess.Popen(py("pass"), start_new_session=True)  # noqa: S603
+    try:
+        deadline = time.monotonic() + 20
+        while not bounded._has_exited(proc):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        bounded._kill(proc, None)
+        assert calls == [(proc.pid, signal.SIGKILL)]
+    finally:
+        proc.wait()
+
+
+@posix_only
+@pytest.mark.skipif(not hasattr(os, "waitid"), reason="needs waitid")
+def test_no_group_is_killed_once_someone_else_reaped_the_leader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _spy_killpg(monkeypatch, real=False)
+
+    def reaped(*args: object) -> None:
+        raise ChildProcessError
+
+    monkeypatch.setattr(os, "waitid", reaped)
+    proc = _sleeper()
+    try:
+        bounded._kill(proc, None)
+        assert proc.wait(timeout=5) == -signal.SIGKILL
+        assert calls == []
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@posix_only
+def test_no_group_is_killed_once_the_leader_is_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_killpg(monkeypatch, real=False)
+    proc = subprocess.Popen(py("pass"), start_new_session=True)  # noqa: S603
+    proc.wait()
+    bounded._kill(proc, None)
+    assert calls == []

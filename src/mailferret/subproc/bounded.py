@@ -102,10 +102,25 @@ def _write_all(fd: int, data: bytes) -> None:
             os.close(fd)
 
 
+def _group_is_ours(proc: subprocess.Popen[bytes]) -> bool:
+    """Whether the leader is unreaped, so its process group id cannot have been recycled."""
+    if proc.returncode is not None:
+        return False
+    waitid: Any = getattr(os, "waitid", None)
+    if waitid is None:
+        return True
+    flags = os.WEXITED | os.WNOHANG | os.WNOWAIT  # type: ignore[attr-defined,unused-ignore]
+    try:
+        waitid(os.P_PID, proc.pid, flags)  # type: ignore[attr-defined,unused-ignore]
+    except ChildProcessError:
+        return False
+    return True
+
+
 def _kill(proc: subprocess.Popen[bytes], job: JobObject | None) -> None:
     if job is not None:
         job.terminate()
-    elif sys.platform != "win32":
+    elif sys.platform != "win32" and _group_is_ours(proc):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
     with contextlib.suppress(OSError):
