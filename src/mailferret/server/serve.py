@@ -29,7 +29,10 @@ def serve(config_path: Path | None = None) -> None:
     """Block until the client closes stdio. ``ConfigError`` and ``ServeRefused`` propagate."""
     check_read_only_imports()
     configure_logging(logging.INFO)
-    runtime = build_runtime(load(config_path))
+    config = load(config_path)
+    if not config.accounts:
+        print("no accounts configured; run `mailferret setup`", file=sys.stderr, flush=True)
+    runtime = build_runtime(config)
     try:
         build_server(runtime).run("stdio")
     finally:
