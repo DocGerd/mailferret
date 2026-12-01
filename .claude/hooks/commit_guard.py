@@ -2,8 +2,8 @@
 """PreToolUse(Bash) guard for commit-creating git commands in this project.
 
   commit_guard.py pii    block (exit 2) on credentials/personal data in what the commit records
-  commit_guard.py tests  block (exit 2) if the affected `tests/unit` fail (all of them when unsure); skipped without pyproject.toml
-                         or when only docs and root files change
+  commit_guard.py tests  block (exit 2) if the affected `tests/unit` fail (all of them when unsure); skipped without pyproject.toml,
+                         when only docs and root files change, or when the command only replays existing commits
   commit_guard.py all    both, PII first
 
 A command that could create a commit but cannot be parsed unambiguously (shell
@@ -47,6 +47,9 @@ SHORT_WITH_VALUE = {"commit": set("mFCct"), "merge": set("mFsX")}
 # Subcommands that create commits from the index, the working tree or external input.
 COMMIT_LIKE = {"commit", "merge", "cherry-pick", "revert", "am", "rebase", "stash", "commit-tree", "pull",
                "filter-branch", "citool", "gui"}
+# Create commits from new index/worktree content, so the tests run. Replaying ones (pull, merge, rebase,
+# cherry-pick, revert, stash) skip them: CI covers the result.
+NEW_CONTENT = {"commit", "am", "commit-tree", "citool", "gui", "filter-branch"}
 # Known not to create commits. Anything else (an alias, a plugin) is ambiguous.
 NON_COMMITTING = {
     "log", "show", "diff", "status", "grep", "blame", "shortlog", "rev-list", "rev-parse", "describe",
@@ -76,6 +79,7 @@ class Commit:
     worktree: bool = False  # -a/--all/pathspecs/--include/--only: unstaged changes get committed
     adds: bool = False  # git add/rm/mv in the same command
     all_worktrees: bool = False  # the target directory cannot be known: scan every worktree
+    new_content: bool = False  # the command may commit content that no existing commit holds
     opaque: bool = False  # rm/mv, merge-like commits: the committed paths are not visible beforehand
     dirs: list[Path] = field(default_factory=list)
     maybe_dirs: list[Path] = field(default_factory=list)  # earlier cd targets a subshell may have returned to
@@ -84,7 +88,7 @@ class Commit:
     message_files: list[Path] = field(default_factory=list)
 
     def merge(self, other: Commit) -> None:
-        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque"):
+        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content"):
             setattr(self, name, getattr(self, name) or getattr(other, name))
         for name in ("dirs", "maybe_dirs", "force_paths", "messages", "message_files"):
             getattr(self, name).extend(getattr(other, name))
@@ -216,6 +220,7 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
     if sub not in COMMIT_LIKE or expands(sub):
         result.ambiguous = True
         return
+    result.new_content = result.new_content or sub in NEW_CONTENT
     if sub != "commit":
         result.worktree = result.opaque = True
     if sub in ("commit", "merge"):
@@ -397,7 +402,7 @@ def changed_paths(root: Path, commit: Commit) -> list[str]:
 
 
 def run_tests(root: Path, commit: Commit) -> None:
-    if not (root / "pyproject.toml").is_file():
+    if not (root / "pyproject.toml").is_file() or not (commit.new_content or commit.ambiguous):
         return
     paths = targets(changed_paths(root, commit), root / "tests" / "unit")
     if paths is None:
