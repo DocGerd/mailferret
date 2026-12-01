@@ -3,7 +3,9 @@
 The expected-hidden cases are written out from that release's rules: an offset of -1000 or
 less in no unit, px, pt, em or rem on left, right, top, bottom, text-indent or margin-left,
 or a constant math function that evaluates that low; ``inset(100%`` clip-path; and a clipped
-box with a size of zero or less.
+box with a size of zero or less. The non-offset classes follow: display, visibility, font
+size, opacity, ``mso-hide``, transparent and background-coloured text, the ``hidden``
+attribute, never-shown elements, simple stylesheet rules and structural content.
 """
 
 from __future__ import annotations
@@ -120,3 +122,148 @@ def test_a_clipped_empty_box_the_first_release_hid_is_still_hidden(
     overflow: str, dimension: str, size: str
 ) -> None:
     assert _hidden(f"overflow:{overflow};{dimension}:{size}")
+
+
+def _gone(markup: str) -> bool:
+    result = html_to_text(f"<p>a</p>{markup}")
+    assert (CANARY not in result.text) == (NOTE_HIDDEN in result.notes), markup
+    return CANARY not in result.text
+
+
+def _styled(css: str, tag: str = "span") -> str:
+    return f'<{tag} style="{css}">{CANARY}</{tag}>'
+
+
+TAGS = ["span", "div", "p", "b", "td"]
+HIDING_DECLARATIONS = [
+    "display:none",
+    "display : none",
+    "DISPLAY:NONE",
+    "display:none !important",
+    "color:red;display:none",
+    "visibility:hidden",
+    "visibility:collapse",
+    "VISIBILITY: Hidden",
+    "mso-hide:all",
+    "color:transparent",
+    *(f"font-size:{size}" for size in ["0", "0px", "0pt", "0em", "0%", "1px", "1pt", "0.5px"]),
+    *(f"opacity:{value}" for value in ["0", "0.0", "-1", "0%", "0e0"]),
+    "color:#fff",
+    "color:#ffffff",
+    "color:white",
+    "color:rgb(255,255,255)",
+    "background:#fff;color:#fff",
+    "background-color:red;color:red",
+    "background:#000;color:#000000",
+    "background-color:rgb(1,2,3);color:rgb(1,2,3)",
+]
+SHOWING_DECLARATIONS = [
+    "display:block",
+    "display:inline",
+    "visibility:visible",
+    "mso-hide:none",
+    "color:red",
+    "font-size:12px",
+    "font-size:2px",
+    "font-size:1em",
+    "font-size:100%",
+    "opacity:1",
+    "opacity:0.5",
+    "opacity:50%",
+    "color:black",
+    "color:#000",
+    "background:#000;color:#fff",
+    "background:#fff;color:#000",
+    "background-color:red;color:yellow",
+    "background:#fff;color:#fefefe",
+]
+
+
+@pytest.mark.parametrize(("tag", "css"), list(itertools.product(TAGS, HIDING_DECLARATIONS)))
+def test_a_non_offset_hiding_declaration_the_first_release_hid_is_still_hidden(
+    tag: str, css: str
+) -> None:
+    assert _gone(_styled(css, tag))
+
+
+@pytest.mark.parametrize(("tag", "css"), list(itertools.product(TAGS, SHOWING_DECLARATIONS)))
+def test_the_near_miss_of_a_non_offset_hiding_declaration_is_shown(tag: str, css: str) -> None:
+    assert not _gone(_styled(css, tag))
+
+
+@pytest.mark.parametrize("tag", TAGS)
+def test_the_hidden_attribute_still_hides(tag: str) -> None:
+    assert _gone(f"<{tag} hidden>{CANARY}</{tag}>")
+    assert _gone(f'<{tag} hidden="">{CANARY}</{tag}>')
+    assert not _gone(f"<{tag}>{CANARY}</{tag}>")
+
+
+@pytest.mark.parametrize(
+    "tag", ["template", "iframe", "object", "embed", "applet", "canvas", "noembed"]
+)
+def test_an_element_that_is_never_shown_still_hides_its_content(tag: str) -> None:
+    assert _gone(f"<{tag}>{CANARY}</{tag}>")
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<span bgcolor="#fff" style="color:#fff">{c}</span>',
+        '<div style="background:#123456"><span style="color:#123456">{c}</span></div>',
+        '<table bgcolor="red"><tr><td style="color:red">{c}</td></tr></table>',
+        '<font color="#ffffff">{c}</font>',
+        '<font color="white">{c}</font>',
+    ],
+)
+def test_text_in_the_background_colour_still_hides(markup: str) -> None:
+    assert _gone(markup.format(c=CANARY))
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<div style="background:#000"><span style="color:#fff">{c}</span></div>',
+        '<table bgcolor="red"><tr><td style="color:yellow">{c}</td></tr></table>',
+        '<font color="red">{c}</font>',
+    ],
+)
+def test_text_that_contrasts_with_its_background_is_shown(markup: str) -> None:
+    assert not _gone(markup.format(c=CANARY))
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        ".x{display:none}",
+        ".x{visibility:hidden}",
+        ".x{opacity:0}",
+        ".x{font-size:0}",
+        ".x{color:transparent}",
+        ".x{mso-hide:all}",
+        "#y{display:none}",
+        "span{display:none}",
+    ],
+)
+def test_a_simple_stylesheet_rule_that_hides_still_hides(rule: str) -> None:
+    assert _gone(f'<style>{rule}</style><span class="x" id="y">{CANARY}</span>')
+
+
+@pytest.mark.parametrize(
+    "rule", [".x{display:block}", ".other{display:none}", "#other{display:none}", "b{display:none}"]
+)
+def test_a_stylesheet_rule_that_does_not_apply_shows(rule: str) -> None:
+    assert not _gone(f'<style>{rule}</style><span class="x" id="y">{CANARY}</span>')
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        "<script>var a = '{c}'</script>",
+        "<style>.a::after{{content:'{c}'}}</style>",
+        "<head><title>{c}</title></head>",
+        "<!-- {c} -->",
+    ],
+)
+def test_structural_content_is_still_removed(markup: str) -> None:
+    result = html_to_text(f"<p>a</p>{markup.format(c=CANARY)}")
+    assert CANARY not in result.text
