@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import logging
 from collections.abc import Callable
 from datetime import date
@@ -17,7 +18,7 @@ from pydantic import Field, ValidationError
 
 from mailferret import __version__
 from mailferret.imap import ReadOnlySession
-from mailferret.limits import CEILINGS
+from mailferret.limits import CEILINGS, DEADLINE_GRACE_SECONDS
 from mailferret.logging import RedactionFilter
 from mailferret.query import (
     Deadline,
@@ -51,7 +52,6 @@ from mailferret.server.runtime import AccountRuntime, Runtime
 
 T = TypeVar("T")
 
-_DEADLINE_GRACE_SECONDS: Final = 2.0
 _DEADLINE_TEXT: Final = "the tool deadline passed"
 
 TOOL_NAMES: Final[tuple[str, ...]] = (
@@ -231,10 +231,11 @@ def build_server(runtime: Runtime) -> MCPServer:
             if check is not None:
                 check(target)
             deadline = Deadline.from_limits(target.limits)
-            scope = asyncio.timeout(target.limits.tool_deadline_seconds + _DEADLINE_GRACE_SECONDS)
+            scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
             async with scope:
                 found = await asyncio.to_thread(
-                    target.session.call, lambda s: work(s, target, deadline)
+                    functools.partial(target.session.call, remaining=deadline.remaining),
+                    lambda s: work(s, target, deadline),
                 )
             return build_result(render(target.id, found), target.limits)
         except Exception as exc:

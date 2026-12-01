@@ -43,6 +43,10 @@ SCAN_FACTOR: Final = 4
 # The most a scan stops short of the L-13 deadline, in seconds. Not a [limits] key.
 DEADLINE_MARGIN_MAX_SECONDS: Final = 5.0
 
+# How long past L-13 the server still waits for a worker before answering `timeout`. Not a
+# [limits] key.
+DEADLINE_GRACE_SECONDS: Final = 2.0
+
 # L-34 to L-36. Not [limits] keys: they only bound the resolution of CSS var() in one HTML part
 # (T-04, L-13). Past one, a declaration reads as unresolvable and its text is hidden.
 # L-34: characters of a custom property's value, a fallback or a resolved value.

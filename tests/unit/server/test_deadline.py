@@ -4,6 +4,7 @@ and its late result is discarded."""
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import threading
 import time
 from collections.abc import Iterator
@@ -42,7 +43,7 @@ class _Worker:
 
 @pytest.fixture
 def worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Worker]:
-    monkeypatch.setattr(app, "_DEADLINE_GRACE_SECONDS", GRACE)
+    monkeypatch.setattr(app, "DEADLINE_GRACE_SECONDS", GRACE)
     stand_in = _Worker(app.list_folders)
     monkeypatch.setattr(app, "list_folders", stand_in)
     yield stand_in
@@ -147,3 +148,32 @@ def test_a_timeout_raised_inside_the_worker_is_not_the_deadline(
     monkeypatch.setattr(app, "list_folders", raises)
     result = loop.call(make({"one": fake}, config_limits=LIMITS))
     assert _text(result).startswith("[server_error]")
+
+
+def test_time_queued_for_a_worker_thread_counts_against_l13_once(
+    make: Make, fake: FakeImapServer, monkeypatch: pytest.MonkeyPatch, loop: _Loop
+) -> None:
+    monkeypatch.setattr(app, "DEADLINE_GRACE_SECONDS", GRACE)
+    FakeMailbox({1: Msg(1)}).install(fake)
+    harness = make({"one": fake}, config_limits=LIMITS)
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    loop.loop.call_soon_threadsafe(loop.loop.set_default_executor, pool)
+    hold = threading.Event()
+    started = threading.Event()
+
+    def occupy() -> None:
+        started.set()
+        hold.wait(20)
+
+    try:
+        pool.submit(occupy)
+        assert started.wait(10)
+        threading.Timer(DEADLINE + GRACE / 3, hold.set).start()
+        result = loop.call(harness)
+        assert _text(result).startswith("[timeout] the tool deadline passed")
+        hold.set()
+        pool.shutdown(wait=True)
+        assert fake.connections == 0
+        assert fake.commands == []
+    finally:
+        hold.set()
