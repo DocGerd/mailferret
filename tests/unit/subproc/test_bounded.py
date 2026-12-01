@@ -349,6 +349,7 @@ class _RecordingOs:
     def __init__(self, fail_at: int | None = None, error: BaseException | None = None) -> None:
         self.dups: list[int] = []
         self.reads: list[int] = []
+        self.writes: list[int] = []
         self.closes_of: dict[int, int] = {}
         self._calls = 0
         self._fail_at = fail_at
@@ -366,6 +367,10 @@ class _RecordingOs:
     def read(self, fd: int, size: int) -> bytes:
         self.reads.append(fd)
         return os.read(fd, size)
+
+    def write(self, fd: int, data: Any) -> int:
+        self.writes.append(fd)
+        return os.write(fd, data)
 
     def close(self, fd: int) -> None:
         if fd in self.closes_of:
@@ -537,14 +542,14 @@ class _InterruptedWait(threading.Event):
         raise KeyboardInterrupt
 
 
-def _late_second_thread(gate: threading.Event, late: list[threading.Thread]) -> Any:
-    """The second thread started has its OS thread held back and ``start`` interrupted."""
+def _late_nth_thread(gate: threading.Event, late: list[threading.Thread], nth: int) -> Any:
+    """The ``nth`` thread started has its OS thread held back and ``start`` interrupted."""
     starts: list[int] = []
 
     class Thread(threading.Thread):
         def start(self) -> None:
             starts.append(1)
-            if len(starts) == 2:
+            if len(starts) == nth:
                 self._started = _InterruptedWait()  # type: ignore[attr-defined]
                 late.append(self)
             super().start()
@@ -557,6 +562,12 @@ def _late_second_thread(gate: threading.Event, late: list[threading.Thread]) -> 
     return _threading_with(Thread)
 
 
+def _wait_dead(threads: list[threading.Thread]) -> None:
+    deadline = time.monotonic() + SETTLE
+    while any(t.is_alive() for t in threads) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 @posix_only
 def test_an_interrupt_inside_thread_start_never_lets_a_late_thread_touch_a_closed_fd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -566,7 +577,7 @@ def test_an_interrupt_inside_thread_start_never_lets_a_late_thread_touch_a_close
     gate = threading.Event()
     late: list[threading.Thread] = []
     monkeypatch.setattr(bounded, "os", recorder)
-    monkeypatch.setattr(bounded, "threading", _late_second_thread(gate, late))
+    monkeypatch.setattr(bounded, "threading", _late_nth_thread(gate, late, 2))
     before = _open_fds()
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -574,9 +585,7 @@ def test_an_interrupt_inside_thread_start_never_lets_a_late_thread_touch_a_close
         assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
         late_fd = recorder.dups[1]
         gate.set()
-        deadline = time.monotonic() + SETTLE
-        while any(t.is_alive() for t in late) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        _wait_dead(late)
         assert late_fd not in recorder.reads
         _assert_no_fd_leak(before)
         _wait_closed_once_each(recorder)
@@ -605,3 +614,30 @@ def test_an_interrupt_right_after_the_spawn_kills_the_child_and_leaks_nothing(
     assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
     assert spawns.pipes_closed()
     _assert_no_fd_leak(before)
+
+
+@posix_only
+def test_an_interrupt_inside_the_writer_start_never_lets_it_write_to_a_closed_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    recorder = _RecordingOs()
+    gate = threading.Event()
+    late: list[threading.Thread] = []
+    monkeypatch.setattr(bounded, "os", recorder)
+    # Three readers (stdout, stderr, status), then the stdin writer.
+    monkeypatch.setattr(bounded, "threading", _late_nth_thread(gate, late, 4))
+    before = _open_fds()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _run_with_io(tmp_path)
+        assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+        writer_fd = recorder.dups[3]
+        gate.set()
+        _wait_dead(late)
+        assert len(late) == 1
+        assert writer_fd not in recorder.writes
+        _assert_no_fd_leak(before)
+        _wait_closed_once_each(recorder)
+    finally:
+        gate.set()

@@ -47,18 +47,10 @@ class BoundedResult:
     job_failed: bool = False
 
 
-class _Reader:
-    """Reads its own duplicate of the pipe fd; whoever claims it first alone closes it."""
+class _Owned:
+    """A duplicate of a fd; whoever claims it first, ``discard`` or the thread, alone closes it."""
 
-    def __init__(self, fd: int, cap: int, *, truncate: bool, need_eof: bool) -> None:
-        self._cap = cap
-        self._truncate = truncate
-        self.need_eof = need_eof
-        self.data = bytearray()
-        self.eof = threading.Event()
-        self.breach = threading.Event()
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
+    def __init__(self, fd: int) -> None:
         self._claim_lock = threading.Lock()
         self._claimed = False
         self._fd = os.dup(fd)
@@ -73,9 +65,22 @@ class _Reader:
             os.close(self._fd)
 
     def discard(self) -> None:
-        """Close the duplicate unless the thread has claimed it; the thread then never reads."""
+        """Close the duplicate unless the thread has claimed it; the thread then never uses it."""
         if self._claim():
             self._close()
+
+
+class _Reader(_Owned):
+    def __init__(self, fd: int, cap: int, *, truncate: bool, need_eof: bool) -> None:
+        self._cap = cap
+        self._truncate = truncate
+        self.need_eof = need_eof
+        self.data = bytearray()
+        self.eof = threading.Event()
+        self.breach = threading.Event()
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        super().__init__(fd)
 
     def _run(self) -> None:
         if not self._claim():
@@ -113,6 +118,17 @@ def _write_all(fd: int, data: bytes) -> None:
     finally:
         with contextlib.suppress(Exception):
             os.close(fd)
+
+
+class _Writer(_Owned):
+    def __init__(self, fd: int, data: bytes) -> None:
+        self._data = data
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        super().__init__(fd)
+
+    def _run(self) -> None:
+        if self._claim():
+            _write_all(self._fd, self._data)
 
 
 def _group_is_ours(proc: subprocess.Popen[bytes]) -> bool:
@@ -218,28 +234,23 @@ def _start_io(
 ) -> list[_Reader]:
     """Start one reader per ``(fd, cap, truncate, need_eof)`` and the stdin writer; leak no fd."""
     readers: list[_Reader] = []
-    writer_fd: int | None = None
+    writer: _Writer | None = None
     try:
         for fd, cap, truncate, need_eof in caps:
             readers.append(_Reader(fd, cap, truncate=truncate, need_eof=need_eof))
         if stdin_data is not None and proc.stdin is not None:
-            writer_fd = os.dup(proc.stdin.fileno())
+            writer = _Writer(proc.stdin.fileno(), stdin_data)
             proc.stdin.close()
         for reader in readers:
             reader.thread.start()
-        if writer_fd is not None and stdin_data is not None:
-            fd, writer_fd = writer_fd, None
-            try:
-                threading.Thread(target=_write_all, args=(fd, stdin_data), daemon=True).start()
-            except BaseException:
-                writer_fd = fd
-                raise
+        if writer is not None:
+            writer.thread.start()
     except BaseException:
         for reader in readers:
             reader.stop.set()
             reader.discard()
-        if writer_fd is not None:
-            _close_fds(writer_fd)
+        if writer is not None:
+            writer.discard()
         raise
     return readers
 
