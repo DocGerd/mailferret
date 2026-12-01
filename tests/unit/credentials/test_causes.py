@@ -28,7 +28,7 @@ from mailferret.credentials.errors import (
     CredentialTimeout,
     CredentialWriteTimeout,
 )
-from mailferret.credentials.probe import ProbeOutcome, parse_reason
+from mailferret.credentials.probe import ProbeOutcome, parse_reason, run_probe
 from mailferret.limits import Limits
 from tests.unit.credentials.helpers import py
 
@@ -122,7 +122,7 @@ def test_the_status_is_a_clamped_integer(cause: Cause, status: int | None, text:
 def test_a_free_text_cause_is_refused(cls: type[CredentialError]) -> None:
     with pytest.raises(TypeError):
         cls(MARKER)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError):
         CredentialBackendError(Cause.EXIT_STATUS, exit_status=MARKER)  # type: ignore[arg-type]
 
 
@@ -328,3 +328,45 @@ def test_describe_carries_only_a_known_reason(
     )
     description = backend.describe()
     assert (description.status, description.reason) == ("unavailable", expected)
+
+
+def test_a_non_int_status_is_refused_without_echoing_it() -> None:
+    for bad in (MARKER, True, 3.0, b"3"):
+        with pytest.raises(TypeError) as info:
+            CredentialBackendError(Cause.EXIT_STATUS, exit_status=bad)  # type: ignore[arg-type]
+        assert MARKER not in attributes(info.value)
+
+
+def chain(exc: BaseException | None) -> list[BaseException]:
+    out: list[BaseException] = []
+    while exc is not None:
+        out.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    return out
+
+
+@posix_only
+def test_a_start_failure_keeps_no_context(tmp_path: Path) -> None:
+    with pytest.raises(CredentialBackendError) as info:
+        command(tmp_path, [f"/nonexistent-{MARKER}/tool"]).get(KEY)
+    assert info.value.__context__ is None
+    assert info.value.__cause__ is None
+    assert len(chain(info.value)) == 1
+
+
+@posix_only
+def test_an_uncreatable_data_dir_keeps_no_context(tmp_path: Path) -> None:
+    blocker = tmp_path / f"file-{MARKER}"
+    blocker.write_text("", encoding="utf-8")
+    backend = CommandBackend(
+        blocker / "data", py("pass"), py("pass"), limits=LIMITS, environ=dict(os.environ)
+    )
+    with pytest.raises(CredentialBackendError) as info:
+        backend.set(KEY, Secret("x"))
+    assert info.value.__context__ is None
+    with pytest.raises(CredentialBackendError) as probe_info:
+        run_probe("describe", None, data_dir=blocker / "data", limits=LIMITS, platform="darwin")
+    assert probe_info.value.__context__ is None
+    assert (
+        str(probe_info.value) == "credential backend failed: the data directory cannot be created"
+    )

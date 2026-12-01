@@ -59,6 +59,10 @@ class CommandBackend:
         try:
             self._data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
+            made = False
+        else:
+            made = True
+        if not made:
             raise CredentialBackendError(Cause.DATA_DIR) from None
         environ = os.environ if self._environ is None else self._environ
         names: tuple[str, ...] = (
