@@ -29,6 +29,8 @@ from mailferret.limits import LINE_OVERHEAD_BYTES, Limits
 
 _LITERAL_END: Final = re.compile(rb"\{(\d+)\}\Z")
 _MAX_LITERAL_DIGITS: Final = 10
+# imaplib counts parentheses outside quoted strings to tell a response that is still open.
+_QUOTED: Final = re.compile(rb'"(?:[^"\\]|\\.)*+"')
 # The phases in which ``_new_tag`` may arm a command; every other one is a command still in
 # flight, until its tagged completion has been read.
 _REARMABLE: Final = frozenset({"closed", "armed"})
@@ -56,6 +58,7 @@ class _State:
     starttls_probed: bool = False
     pending_literal: int | None = None
     expect_trailer: bool = False
+    open_parens: int = 0
     completion: str | None = None
     finished: bytes = b""  # tag whose completion was read, still owed to _command_complete
     dead: bool = False
@@ -221,6 +224,7 @@ class GuardMixin(imaplib.IMAP4):
         s.caps, s.next_caps = s.next_caps or default_caps(s.limits), None
         s.pending_literal = None
         s.expect_trailer = False
+        s.open_parens = 0
         s.completion = None
         s.finished = b""
         s.dropped = False
@@ -357,9 +361,13 @@ class GuardMixin(imaplib.IMAP4):
         if tagre is None:
             self._bypassed("tagre")
         if s.expect_trailer:
-            # Whatever follows a literal is its trailer, as imaplib reads it, even when empty.
+            # Whatever follows a literal is its trailer, as imaplib reads it.
             s.expect_trailer = False
-            self._announce(text)
+            if not text and s.open_parens > 0:
+                # imaplib skips this blank line and takes the next one as the trailer.
+                s.dead = True
+                raise self.abort("blank line after a literal inside an open response")
+            self._announce(text, first=False)
             return
         match = tagre.match(text)
         if match is not None:
@@ -374,18 +382,22 @@ class GuardMixin(imaplib.IMAP4):
         elif s.phase == "await" and text.startswith(b"+"):
             s.phase = "literal"
         elif text.startswith(b"*"):
-            self._announce(text)
+            self._announce(text, first=True)
 
-    def _announce(self, text: bytes) -> None:
+    def _announce(self, text: bytes, *, first: bool) -> None:
         """A line ending in ``{n}`` is followed by ``n`` literal bytes."""
         s = self._mf
         s.pending_literal = None
+        if first:
+            s.open_parens = 0
         announced = _LITERAL_END.search(text)
         if announced is not None:
             digits = announced.group(1)
             if len(digits) > _MAX_LITERAL_DIGITS:  # imaplib's int() would take the raw run
                 self._breach("literal_over_cap", s.caps.limit)
             s.pending_literal = int(digits)
+            unquoted = _QUOTED.sub(b"", text)
+            s.open_parens += unquoted.count(b"(") - unquoted.count(b")")
 
     def _command_complete(self, name: str, tag: bytes) -> Any:
         self._alive()

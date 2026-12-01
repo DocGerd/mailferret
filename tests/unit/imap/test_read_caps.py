@@ -446,11 +446,14 @@ def test_a_trailer_that_looks_tagged_does_not_close_the_command() -> None:
     assert tag in imap._mf.vetted
 
 
-def test_an_empty_trailer_ends_the_response_line_and_clears_the_expectation() -> None:
-    imap = make_sink(incoming=[b"* 1 FETCH (BODY[] {3}\r\n", b"abc", b"\r\n"])
+@pytest.mark.parametrize("opening", [b'* LIST () "/" {3}\r\n', b'* LIST () "(" {3}\r\n'])
+def test_an_empty_trailer_ends_a_balanced_response_and_clears_the_expectation(
+    opening: bytes,
+) -> None:
+    imap = make_sink(incoming=[opening, b"abc", b"\r\n"])
     tag = arm(imap)
     imap.incoming.append(tag + b" OK done\r\n")
-    imap.send(line(tag, b"UID FETCH 1 (BODY.PEEK[])\r\n"))
+    imap.send(line(tag, b'LIST "" *\r\n'))
     imap.readline()
     imap.read(3)
     imap.readline()
@@ -459,6 +462,20 @@ def test_an_empty_trailer_ends_the_response_line_and_clears_the_expectation() ->
     imap.readline()
     assert imap._mf.completion == "OK"
     assert imap._mf.phase == "closed"
+
+
+def test_an_empty_trailer_inside_an_open_response_discards_the_session() -> None:
+    """imaplib skips that blank line and reads the next one as the trailer: the guard cannot
+    follow without its own parser, so it stops."""
+    imap = make_sink(incoming=[b"* 1 FETCH (UID 1 BODY[] {3}\r\n", b"abc", b"\r\n"])
+    tag = arm(imap)
+    imap.send(line(tag, b"UID FETCH 1 (BODY.PEEK[])\r\n"))
+    imap.readline()
+    imap.read(3)
+    with pytest.raises(imaplib.IMAP4.abort):
+        imap.readline()
+    assert imap.discarded
+    assert imap._mf.completion is None
 
 
 def test_a_trailer_announcing_a_literal_is_read_whatever_it_starts_with() -> None:
