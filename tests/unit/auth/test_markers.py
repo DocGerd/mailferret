@@ -384,6 +384,25 @@ def test_clear_never_rewrites_a_half_written_claim(tmp_path: Path) -> None:
     assert markers.begin_attempt(key_for()).generation == 3
 
 
+def test_clear_keeps_a_claim_whose_owner_finishes_writing_meanwhile(tmp_path: Path) -> None:
+    clock = Clock()
+    data = tmp_path / "data"
+    data.mkdir()
+    path = attempt_path(data, key_for(), 1)
+    path.write_bytes(b"")
+
+    class Racing(AuthMarkers):
+        def _claim(self, key: EntryKey, generation: int, nonce: str, **kw: Any) -> Any:
+            path.write_bytes(_stamp(at=clock.now))
+            return super()._claim(key, generation, nonce, **kw)
+
+    Racing(data, clock).clear(key_for())
+    markers = AuthMarkers(data, clock)
+    assert markers.blocked(key_for()) == "indeterminate"
+    with pytest.raises(LoginPaused):
+        markers.begin_attempt(key_for())
+
+
 def test_clear_raises_when_the_top_generation_cannot_be_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -710,6 +729,38 @@ def test_an_adopted_rejection_keeps_its_generation_against_a_stale_view(
     assert attempt_path(data, key_for(), 2).exists()
 
 
+def test_an_adopted_rejection_without_hard_links_is_still_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    markers = AuthMarkers(data)
+    attempt = markers.begin_attempt(key_for())
+    monkeypatch.setattr(AuthMarkers, "_publish", lambda self, path, payload: False)
+    monkeypatch.setattr(os, "link", lambda *args: (_ for _ in ()).throw(OSError("no links")))
+    assert markers.record_rejected(key_for(), attempt) is True
+    monkeypatch.undo()
+    assert AuthMarkers(data).blocked(key_for()) == "rejected"
+
+
+def test_a_claim_gives_back_when_a_rejection_lands_after_its_name_check(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+
+    class Racing(AuthMarkers):
+        calls = 0
+
+        def _generations(self, key: EntryKey) -> tuple[list[int], bool]:
+            found = super()._generations(key)
+            self.calls += 1
+            if self.calls == 2:
+                AuthMarkers(data).record_rejected(key)
+            return found
+
+    with pytest.raises(AuthFailed):
+        Racing(data).begin_attempt(key_for())
+    assert AuthMarkers(data).blocked(key_for()) == "rejected"
+    assert json.loads(attempt_path(data, key_for(), 1).read_bytes())["ended"] is True
+
+
 def test_an_old_owner_never_ends_or_restamps_a_newer_attempt(tmp_path: Path) -> None:
     clock = Clock()
     data = tmp_path / "data"
@@ -776,5 +827,6 @@ def test_a_rejection_that_cannot_be_written_or_adopted_stays_in_memory(
     attempt = markers.begin_attempt(key_for())
     monkeypatch.setattr(AuthMarkers, "_publish", lambda *args: False)
     monkeypatch.setattr(os, "link", lambda *args: (_ for _ in ()).throw(OSError("full")))
+    monkeypatch.setattr(os, "replace", lambda *args: (_ for _ in ()).throw(OSError("full")))
     assert markers.record_rejected(key_for(), attempt) is False
     assert markers.blocked(key_for()) == "rejected"
