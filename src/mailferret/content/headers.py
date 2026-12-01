@@ -122,9 +122,13 @@ def decode_header_value(raw: bytes | str, limits: Limits = _DEFAULT_LIMITS) -> T
 
 @dataclass(frozen=True, slots=True)
 class Parameters:
+    """``stripped_names`` are the parameters whose value lost characters; ``stripped`` also covers
+    the main value of :func:`parse_header_parameters`."""
+
     values: dict[str, str]
     truncated: bool
     stripped: bool = False
+    stripped_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +209,7 @@ def decode_parameters(
     """
     groups: dict[str, dict[int, tuple[bool, str]]] = {}
     truncated = False
-    stripped = False
+    stripped: set[str] = set()
     budget = limits.max_header_bytes
     for seen, (raw_name, raw_value) in enumerate(pairs):
         if budget <= 0 or seen >= MAX_PARAMETER_PAIRS:
@@ -228,6 +232,7 @@ def decode_parameters(
 
     values: dict[str, str] = {}
     for base, segments in groups.items():
+        lost = False
         if any(encoded for encoded, _ in segments.values()):
             text, cut = _assemble(segments, limits)
         else:
@@ -235,13 +240,14 @@ def decode_parameters(
             if "=?" in text:
                 decoded = decode_header_value(text, limits)
                 text, cut = decoded.text, cut or decoded.truncated
-                stripped = stripped or decoded.stripped
+                lost = decoded.stripped
         cleaned, removed = _clean(text)
         result = truncate_chars(cleaned, limits.max_header_value_chars)
         values[base] = result.text
         truncated = truncated or cut or result.truncated
-        stripped = stripped or removed
-    return Parameters(values, truncated, stripped)
+        if lost or removed:
+            stripped.add(base)
+    return Parameters(values, truncated, bool(stripped), frozenset(stripped))
 
 
 def parse_header_parameters(raw: bytes | str, limits: Limits = _DEFAULT_LIMITS) -> HeaderParameters:
@@ -257,6 +263,7 @@ def parse_header_parameters(raw: bytes | str, limits: Limits = _DEFAULT_LIMITS) 
             parameters.values,
             parameters.truncated or cut or head.truncated,
             parameters.stripped or removed,
+            parameters.stripped_names,
         ),
     )
 
