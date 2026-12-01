@@ -391,8 +391,9 @@ def test_a_queued_call_never_runs_past_l13_in_total(server: FakeImapServer, pool
 class _Overrun:
     """A worker doing no socket I/O past `L-13`, held until ``release``."""
 
-    def __init__(self, pool: AccountSession) -> None:
+    def __init__(self, pool: AccountSession, *, fail: bool = False) -> None:
         self.pool = pool
+        self.fail = fail
         self.started = threading.Event()
         self.release = threading.Event()
         self.outcome: list[BaseException | str] = []
@@ -403,6 +404,8 @@ class _Overrun:
         self.sessions.append(s)
         self.started.set()
         assert self.release.wait(20)
+        if self.fail:
+            raise RuntimeError("not a session error")
         return "late"
 
     def _run(self) -> None:
@@ -431,6 +434,54 @@ def test_a_worker_past_l13_hands_back_nothing_and_its_session_is_dropped(
     assert pool._idle_timer is None
     pool.call(lambda s: s.noop())
     assert (server.connections, _logins(server)) == (2, 2)
+
+
+def test_a_worker_failing_past_l13_with_a_plain_error_is_a_deadline_and_drops_its_session(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server, Limits(tool_deadline_seconds=1))
+    work = _Overrun(pool, fail=True)
+    work.start_and_pass_deadline(1)
+    work.release.set()
+    work.thread.join(10)
+    assert [type(o) for o in work.outcome] == [DeadlineExceeded]
+    assert pool._session is None
+    pool.call(lambda s: s.noop())
+    assert (server.connections, _logins(server)) == (2, 2)
+
+
+def test_a_plain_error_inside_the_deadline_is_passed_on_and_the_session_is_kept(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server)
+
+    def fail(s: ReadOnlySession) -> None:
+        raise RuntimeError("not a session error")
+
+    with pytest.raises(RuntimeError):
+        pool.call(fail)
+    pool.call(lambda s: s.noop())
+    assert (server.connections, _logins(server)) == (1, 1)
+
+
+def test_a_spent_budget_fails_the_call_before_any_connection(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server)
+    with pytest.raises(DeadlineExceeded):
+        pool.call(lambda s: s.noop(), remaining=lambda: -0.1)
+    assert server.connections == 0
+
+
+def test_the_budget_given_replaces_the_default_deadline(
+    server: FakeImapServer, pool_for: Pool
+) -> None:
+    pool = pool_for(server, Limits(tool_deadline_seconds=30))
+    server.on("NOOP", [Stall()], once=True)
+    start = time.monotonic()
+    with pytest.raises(DeadlineExceeded):
+        pool.call(lambda s: s.noop(), remaining=lambda: 1.0)
+    assert time.monotonic() - start < 10
 
 
 def test_a_call_during_an_overrun_fails_fast_as_busy(

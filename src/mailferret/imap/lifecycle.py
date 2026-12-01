@@ -82,23 +82,32 @@ class AccountSession:
         self._active = False
         self._connecting: ConnectHandle | None = None
 
-    def call(self, fn: Callable[[ReadOnlySession], T]) -> T:
+    def call(
+        self, fn: Callable[[ReadOnlySession], T], *, remaining: Callable[[], float] | None = None
+    ) -> T:
         """Run ``fn`` on the live session; a drop is re-opened once, nothing else is.
 
         `L-13` runs from here, so time spent queued for the lock is not given twice. A worker
         cannot be cancelled: one that runs past its deadline keeps the lock until it ends, and
         every call meanwhile fails fast with ``AccountBusy``.
+
+        ``remaining`` is read once at the start: the seconds an earlier clock (the server's) has
+        left, so time spent waiting for a worker thread is not given twice. A budget already spent
+        fails the call before the lock or the session is touched.
         """
-        deadline = time.monotonic() + self._limits.tool_deadline_seconds
+        budget = self._limits.tool_deadline_seconds if remaining is None else remaining()
+        if budget <= 0:
+            raise DeadlineExceeded
+        deadline = time.monotonic() + budget
         self._lock_within(deadline)
         try:
             self._disarm_idle()
             self._close_if_idle(logout=False)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            left = deadline - time.monotonic()
+            if left <= 0:
                 raise DeadlineExceeded
             token = self._begin()
-            timer = threading.Timer(remaining, self.expire, [token])
+            timer = threading.Timer(left, self.expire, [token])
             timer.daemon = True
             timer.start()
             try:
