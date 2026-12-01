@@ -88,4 +88,6 @@ def run_bounded(
             status_env=status_env,
         )
     except BoundedError:
-        raise CredentialBackendError(_start_cause(argv)) from None
+        pass
+    # Raised outside the handler: the cause chain must not keep the OSError (it names argv[0]).
+    raise CredentialBackendError(_start_cause(argv)) from None

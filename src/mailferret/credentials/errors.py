@@ -35,7 +35,9 @@ def _cause_text(cause: Cause, exit_status: int | None) -> str:
     if exit_status is None:
         return Cause.COMMAND_FAILED.value
     low, high = bounds
-    return cause.value.format(status=min(max(int(exit_status), low), high))
+    if type(exit_status) is not int:
+        raise TypeError("exit_status is an int")
+    return cause.value.format(status=min(max(exit_status, low), high))
 
 
 class CredentialError(Exception):

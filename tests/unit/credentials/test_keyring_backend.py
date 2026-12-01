@@ -477,6 +477,7 @@ def test_unusable_data_dir_is_a_fixed_text_error(tmp_path: Path, bus: str) -> No
         kb.get(KEY)
     assert str(tmp_path) not in str(info.value) + repr(info.value.args)
     assert info.value.__cause__ is None
+    assert info.value.__context__ is None
     assert info.value.__suppress_context__
 
 
