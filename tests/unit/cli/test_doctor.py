@@ -410,6 +410,20 @@ def test_an_unenforced_memory_cap_is_reported(env: Env, monkeypatch: pytest.Monk
     assert "memory cap is not enforced" in run(env).output
 
 
+def test_an_unavailable_job_object_is_reported(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(doctor_module, "free_threaded_build", lambda: False)
+    monkeypatch.setattr(doctor_module, "cap_unenforced_here", lambda: False)
+    monkeypatch.setattr(doctor_module, "job_memory_cap_unavailable", lambda _bytes: True)
+    assert "memory cap cannot be applied" in run(env).output
+
+
+def test_an_available_job_object_is_not_reported(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(doctor_module, "job_memory_cap_unavailable", lambda _bytes: False)
+    assert "memory cap cannot be applied" not in run(env).output
+
+
 @posix_only
 def test_the_output_has_no_control_characters(env: Env) -> None:
     env.config.write_text("schema_version = 1\n", encoding="utf-8")
