@@ -223,8 +223,12 @@ def scan_line(
         return
     # Both forms: stripping can glue a word character onto the next token and defeat its boundary.
     raw = line.replace("\0", "")
+    stripped = strip_invisible(raw)
+    rule = PATH_RULES.get(path) if path is not None else None
+    if rule is not None and rule[1] is not None and stripped != raw:
+        path = None  # a scoped excuse needs the element as written, not as it reads once stripped
     seen: set[str] = set()
-    for variant in dict.fromkeys((raw, strip_invisible(raw))):
+    for variant in dict.fromkeys((raw, stripped)):
         for category in _scan_variant(variant, local, code, path, line_no):
             if category not in seen:
                 seen.add(category)

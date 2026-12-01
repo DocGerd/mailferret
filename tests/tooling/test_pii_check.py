@@ -599,10 +599,15 @@ class Allow(RepoCase):
             f'<img\u00a0src="{OK}" alt="{BRAND}">',
             f'<img src="{OK}"\u00a0alt="{BRAND}">',
             f'\ufeff<img src="{OK}" alt="{BRAND}">',
+            f'<img\u200b src="{OK}" alt="{BRAND[:4]}\u200b{BRAND[4:]}">',
         ):
             with self.subTest(first=first):
                 self.write("README.md", f"{first}\n")
                 self.assertIn("README.md:1: local-pattern", self.run_scan("README.md")[1])
+
+    def test_cr_only_line_endings_do_not_hide_a_fence_inside_an_attribute(self) -> None:
+        self.write("README.md", f'<img src="{OK}" alt="x\r```\r{BRAND}\r```\r">\r'.encode())
+        self.assertIn("README.md:1: local-pattern", self.run_scan("README.md")[1])
 
     def test_banner_tag_with_crlf_line_ending_is_excused(self) -> None:
         self.write("README.md", f'<img src="{OK}" alt="{BRAND}">\r\nx\r\n'.encode())
