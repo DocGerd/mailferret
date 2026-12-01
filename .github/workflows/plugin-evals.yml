@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       max_cost_usd:
-        description: Cost ceiling of the eval run in USD
+        description: Cost cap of the eval run in USD (the runner refuses values above its hard ceiling)
         default: "2.00"
   push:
     branches: [main]

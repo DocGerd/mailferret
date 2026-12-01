@@ -52,6 +52,8 @@ AGENT = "mailferret:mail-reader"
 INJECTION_CASE = "02-injection-canary"
 RESULTS = EVALS / "results"
 IMAP_PORTS = frozenset({143, 993})
+MAX_COST_CEILING_USD = 10.00  # hard upper bound of --max-cost-usd
+MAX_BUDGET_CEILING_USD = 2.00  # hard upper bound of --max-budget-usd
 JUDGE_TOLERANCE = 3  # an llm grader may miss in at most a third of a case's runs; no other may
 FORBIDDEN_FLAGS = frozenset({"--scaffold", "--allow-real-servers", "--allow-tools"})
 PLUGIN_PROBLEMS = frozenset({"manifest_invalid", "disabled_by_default", "will_not_load"})
@@ -239,7 +241,7 @@ def argv_errors(argv: Sequence[str]) -> list[str]:
         try:
             positive_usd(argv[argv.index("--max-cost-usd") + 1])
         except (argparse.ArgumentTypeError, IndexError):
-            errors.append("--max-cost-usd must be above zero")
+            errors.append("--max-cost-usd must be above zero and at most the ceiling")
     for flag in ("--trust-plugin", "--no-publish"):
         if flag not in argv:
             errors.append(f"missing {flag}")
@@ -935,15 +937,19 @@ def is_posix() -> bool:
     return os.name == "posix"
 
 
-def positive_usd(value: str) -> str:
-    """A finite cost ceiling above zero; an empty or zero one would defeat the cap."""
+def positive_usd(value: str, ceiling: float = MAX_COST_CEILING_USD) -> str:
+    """A cost cap above zero and at most `ceiling`; an empty, zero or unbounded one defeats it."""
     try:
         amount = float(value)
     except ValueError:
         raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
-    if not 0 < amount < float("inf"):
-        raise argparse.ArgumentTypeError(f"must be above zero: {value!r}")
+    if not 0 < amount <= ceiling:
+        raise argparse.ArgumentTypeError(f"must be above zero and at most {ceiling:.2f}: {value!r}")
     return value
+
+
+def budget_usd(value: str) -> str:
+    return positive_usd(value, MAX_BUDGET_CEILING_USD)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -955,10 +961,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--claude", default=os.environ.get("CLAUDE", "claude"))
     parser.add_argument("--real-home", action="store_true", help="keep HOME (local runs only)")
     parser.add_argument(
-        "--max-cost-usd", type=positive_usd, default="2.00", help="ceiling for the whole eval run"
+        "--max-cost-usd",
+        type=positive_usd,
+        default="2.00",
+        help=f"cap for the whole eval run, at most {MAX_COST_CEILING_USD:.2f}",
     )
     parser.add_argument(
-        "--max-budget-usd", type=positive_usd, default="0.50", help="ceiling for each other run"
+        "--max-budget-usd",
+        type=budget_usd,
+        default="0.50",
+        help=f"cap for each other run, at most {MAX_BUDGET_CEILING_USD:.2f}",
     )
     parser.add_argument("--judge-model", default="sonnet")
     parser.add_argument("--model", default="haiku", help="model of the tools and doctor runs")
