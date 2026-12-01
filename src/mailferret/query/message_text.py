@@ -13,11 +13,12 @@ from itertools import islice
 from typing import Final
 
 from mailferret.content.charset import decode_text
-from mailferret.content.extractors import HTML_NOTES
 from mailferret.content.headers import decode_header_value, format_address
 from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text, strip_body_text
+from mailferret.content.html_notes import HTML_NOTES
 from mailferret.content.mime import Note as ContentNote
-from mailferret.content.mime import PartInfo, decode_transfer
+from mailferret.content.mime import PartInfo
+from mailferret.content.precut import precut
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
 from mailferret.query.errors import Note, NoteKind
@@ -82,15 +83,13 @@ def render_part(
     part: PartInfo, data: bytes, *, partial: bool, max_chars: int, limits: Limits, notes: Notes
 ) -> Rendered:
     """Decode one fetched text part; ``partial`` says the fetch was cut at its range."""
-    cut_input = len(data) > limits.max_part_bytes
-    incomplete = partial or cut_input
+    cut = precut(part, data, limits, partial=partial)
+    incomplete = cut.incomplete
     if incomplete:
         notes.add(Note("limit_exceeded", "L-02", part=part.section))
-    data = data[: limits.max_part_bytes]
-    raw = decode_transfer(data, part.encoding, partial=incomplete)
-    if raw is None:
+    if cut.undecodable:
         notes.add(Note("unsupported", part=part.section))
-        raw = data
+    raw = cut.raw
     if part.content_type == "text/html":
         html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
         notes.extend(_html_note(n, part.section) for n in html.notes)

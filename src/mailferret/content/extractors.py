@@ -14,17 +14,8 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import Final
 
-from mailferret.content.html import (
-    NOTE_COMMENTS,
-    NOTE_FORMAT,
-    NOTE_HIDDEN,
-    NOTE_LIMIT_BODY,
-    NOTE_LIMIT_PART,
-    NOTE_NESTING,
-    NOTE_PARSE_FAILED,
-    NOTE_STRUCTURE,
-    html_to_text,
-)
+from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text
+from mailferret.content.html_notes import HTML_NOTES
 from mailferret.content.invisible import clean_text
 from mailferret.content.mime import (
     DecodedPart,
@@ -35,23 +26,11 @@ from mailferret.content.mime import (
     decode_transfer,
 )
 from mailferret.content.pdf_host import extract_pdf
+from mailferret.content.precut import precut
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import Limits
 
 _DEFAULT_LIMITS: Final = Limits()
-
-HTML_NOTES: Final[Mapping[str, Note]] = MappingProxyType(
-    {
-        NOTE_HIDDEN: Note("hidden_content_removed"),
-        NOTE_STRUCTURE: Note("html_structure_removed"),
-        NOTE_COMMENTS: Note("html_comments_removed"),
-        NOTE_FORMAT: Note("format_stripped"),
-        NOTE_PARSE_FAILED: Note("part_failed"),
-        NOTE_NESTING: Note("html_nesting_limit"),
-        NOTE_LIMIT_PART: Note("limit_exceeded", "L-02"),
-        NOTE_LIMIT_BODY: Note("limit_exceeded", "L-03"),
-    }
-)
 
 Extractor = Callable[[PartInfo, bytes, Limits], DecodedPart]
 
@@ -92,14 +71,13 @@ def extract_html(part: PartInfo, data: bytes, limits: Limits) -> DecodedPart:
         if note not in notes:
             notes.append(note)
 
-    incomplete = len(data) > limits.max_part_bytes
+    cut = precut(part, data, limits)
+    incomplete = cut.incomplete
     if incomplete:
         add("limit_exceeded", "L-02")
-    data = data[: limits.max_part_bytes]
-    raw = decode_transfer(data, part.encoding, partial=incomplete)
-    if raw is None:
+    if cut.undecodable:
         add("unsupported")
-        raw = data
+    raw = cut.raw
     html = html_to_text(raw, part.charset, partial=incomplete, limits=limits)
     for name in html.notes:
         known = HTML_NOTES.get(name, Note("unsupported"))
