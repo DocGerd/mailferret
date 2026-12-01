@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
@@ -9,6 +10,7 @@ from mailferret.limits import Limits
 
 _DEFAULT_LIMITS: Final = Limits()
 MIN_PREFILTER_CHARS: Final = 3
+UNPRINTABLE_CATEGORIES: Final = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,14 +29,18 @@ def compile_pattern(raw: str, limits: Limits = _DEFAULT_LIMITS) -> Pattern:
     """Validate and lower-case a pattern; ``*`` and ``?`` are the only metacharacters.
 
     Raises ``PatternTooLongError`` over L-23, checked again after lower-casing, which can
-    lengthen the text. Raises a plain ``ValueError`` for an empty or control-bearing pattern.
+    lengthen the text. Raises a plain ``ValueError`` for an empty pattern, one with leading or
+    trailing whitespace, or one with control, format or line/paragraph-separator characters:
+    those can never match a plain address, so they are refused, not silently matched to nothing.
     """
     if not raw:
         raise ValueError("alias pattern is empty")
     if len(raw) > limits.max_query_chars:
         raise PatternTooLongError("alias pattern is too long")
-    if any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 for c in raw):
-        raise ValueError("alias pattern contains control characters")
+    if raw[0].isspace() or raw[-1].isspace():
+        raise ValueError("alias pattern has leading or trailing whitespace")
+    if any(unicodedata.category(c) in UNPRINTABLE_CATEGORIES for c in raw):
+        raise ValueError("alias pattern contains control or invisible characters")
     text = raw.lower()
     if len(text) > limits.max_query_chars:
         raise PatternTooLongError("alias pattern is too long")

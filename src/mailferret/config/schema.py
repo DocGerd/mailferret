@@ -7,7 +7,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -45,9 +45,12 @@ DEFAULT_PORTS: Mapping[str, int] = MappingProxyType({"implicit": 993, "starttls"
 _SECRET_KEY = re.compile(r"pass(word|wd|phrase)|token|secret|api[_-]?key", re.IGNORECASE)
 
 
+_UNPRINTABLE: Final = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
 def _no_control_chars(value: str | None) -> str | None:
-    if value is not None and any(unicodedata.category(char) == "Cc" for char in value):
-        raise ValueError("must not contain control characters")
+    if value is not None and any(unicodedata.category(char) in _UNPRINTABLE for char in value):
+        raise ValueError("must not contain control or invisible characters")
     return value
 
 

@@ -8,6 +8,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final, Protocol, Self
 
+from mailferret.aliases.match import UNPRINTABLE_CATEGORIES
+
 DEFAULT_HEADER_PRIORITY: Final = ("Delivered-To", "X-Original-To", "To", "Cc")
 # RFC 5322 ftext minus the IMAP atom-specials ( ) { % * " \ ]: names are spliced into FETCH.
 _FIELD_NAME: Final = re.compile(r"[!#$&'+-9;-\[^-z|-~]{1,64}")
@@ -16,8 +18,7 @@ _SEPARATOR: Final = re.compile(r"[!-?A-~]{1,8}")
 
 def _plain_domain(domain: str) -> bool:
     return bool(domain) and not any(
-        c == "@" or c.isspace() or unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"}
-        for c in domain
+        c == "@" or c.isspace() or unicodedata.category(c) in UNPRINTABLE_CATEGORIES for c in domain
     )
 
 

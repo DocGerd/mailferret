@@ -285,6 +285,33 @@ def test_pattern_bounds_and_controls() -> None:
         assert not isinstance(error.value, PatternTooLongError)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        " a@example.com",
+        "a@example.com ",
+        "\ta@example.com",
+        "a@example.com\u00a0",
+        "a\u200bb@example.com",
+        "a\u2028b",
+        "a\u2029b",
+        "a\u202eb",
+        "\u3000a",
+    ],
+)
+def test_pattern_with_whitespace_or_invisible_characters_rejected(bad: str) -> None:
+    with pytest.raises(ValueError, match="alias pattern") as error:
+        compile_pattern(bad)
+    assert not isinstance(error.value, PatternTooLongError)
+
+
+@pytest.mark.parametrize(
+    "good", ["a b@example.com", "jürgen@example.com", "*@例え.example.com", "a?@example.com"]
+)
+def test_benign_patterns_still_accepted(good: str) -> None:
+    assert compile_pattern(good).text == good.lower()
+
+
 def test_lowercasing_cannot_exceed_l23() -> None:
     dotted = chr(0x130)
     assert len(dotted.lower()) == 2
