@@ -15,9 +15,11 @@ from pathlib import Path
 
 import click
 import pytest
+from click.testing import CliRunner
 
 from mailferret.auth import AuthMarkers
 from mailferret.auth.markers import attempt_path
+from mailferret.cli import main
 from mailferret.credentials import CredentialBackendError, EntryKey
 from mailferret.credentials.bindings import check_binding
 from tests.unit.cli.conftest import CONFIG, HOST, LOGIN, PASSWORD, Env, auth_cli
@@ -570,3 +572,104 @@ def test_a_binding_that_cannot_be_removed_after_a_failed_bind_is_reported(
     assert result.exit_code != 0
     assert "could not be removed" in result.output
     assert "secret rule" in result.output
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        (b"", "it is empty"),
+        (b"\n", "it is empty"),
+        (b"a\nb\n", "it spans more than one line"),
+        (b"pw\r\r\n", "it spans more than one line"),
+        (b"a\x00b", "it contains a NUL byte"),
+        (b"\xff\xfe", "it is not valid UTF-8"),
+        (b"x" * 4096, "it is too long"),
+        (b"x" * 5000, "it is too long"),
+        (b"x" * 4096 + b"\xc3", "it is too long"),
+    ],
+)
+def test_a_refused_stdin_secret_names_its_one_reason_and_never_the_secret(
+    env: Env, tty: Tty, raw: bytes, reason: str
+) -> None:
+    tty(False)
+    result = env.run("auth", "set", "work", "--stdin", input=raw)
+    assert result.exit_code != 0
+    assert f"that secret cannot be stored: {reason}; nothing stored" in result.output
+    assert env.backend._store == {}
+    for leaked in (raw.decode("utf-8", "replace"), repr(raw)):
+        if len(leaked) > 3:
+            assert leaked not in result.output
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("", "it is empty"),
+        ("hunter-a\nhunter-b", "it spans more than one line"),
+        ("hun\x00ter", "it contains a NUL byte"),
+        ("hunter" + "x" * 4096, "it is too long"),
+    ],
+)
+def test_a_refused_prompt_secret_names_its_one_reason_and_never_the_secret(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch, answer: str, reason: str
+) -> None:
+    tty(True)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": answer)
+    result = env.run("auth", "set", "work")
+    assert result.exit_code != 0
+    assert f"that secret cannot be stored: {reason}; nothing stored" in result.output
+    assert answer == "" or "hunter" not in result.output
+
+
+def test_a_prompt_secret_without_a_utf8_form_is_named_as_such(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(True)
+    answer = "hunter" + chr(0xDCFF)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": answer)
+    result = env.run("auth", "set", "work")
+    assert result.exit_code != 0
+    assert "that secret cannot be stored: it is not valid UTF-8; nothing stored" in result.output
+    assert "hunter" not in result.output
+
+
+def test_an_unknown_account_is_reported_before_the_channel_is_checked(env: Env, tty: Tty) -> None:
+    tty(False)
+    result = env.run("auth", "set", "nope")
+    assert result.exit_code != 0
+    assert "no such account" in result.output
+    assert "not a terminal" not in result.output
+
+
+def test_an_unknown_account_is_reported_before_the_agent_refusal(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    result = env.run("auth", "set", "nope", "--stdin", input=PASSWORD + "\n")
+    assert result.exit_code != 0
+    assert "no such account" in result.output
+    assert "agent sessions" not in result.output
+
+
+def test_the_agent_refusal_names_the_variables_but_not_their_values(
+    env: Env, tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tty(False)
+    sentinel = "sentinel-value-7f3a"
+    monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", sentinel)
+    result = env.run("auth", "set", "work", "--stdin", input=PASSWORD + "\n")
+    assert result.exit_code != 0
+    assert "agent sessions" in result.output
+    assert "CLAUDECODE" in result.output
+    assert "CLAUDE_CODE_CHILD_SESSION" in result.output
+    assert "mailferret auth set work" in result.output
+    assert sentinel not in result.output
+
+
+def test_no_listed_summary_in_the_auth_help_is_truncated() -> None:
+    result = CliRunner().invoke(main, ["auth", "--help"])
+    assert result.exit_code == 0
+    listed = result.output.partition("Commands:")[2]
+    assert listed and "..." not in listed
+    assert "Allow one more login for ACCOUNT." in result.output

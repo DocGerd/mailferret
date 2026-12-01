@@ -62,6 +62,34 @@ def _read_fd(fd: int, limit: int, timeout: float) -> bytes:
     return bytes(buffer)
 
 
+def _is_utf8(body: bytes) -> bool:
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _refusal(body: bytes | None, limit: int, truncated: bool = False) -> click.ClickException:
+    """Name the one rule a refused secret broke; ``body`` is ``None`` when it has no UTF-8 form."""
+    reason = None
+    if truncated:
+        reason = "it is too long"
+    elif body is None or not _is_utf8(body):
+        reason = "it is not valid UTF-8"
+    elif len(body) + 1 > limit:
+        reason = "it is too long"
+    elif not body:
+        reason = "it is empty"
+    elif b"\0" in body:
+        reason = "it contains a NUL byte"
+    elif b"\r" in body or b"\n" in body:
+        reason = "it spans more than one line"
+    if reason is None:
+        return click.ClickException(REFUSED)
+    return click.ClickException(f"that secret cannot be stored: {reason}; nothing stored")
+
+
 def read_stdin(limit: int, timeout: float = STDIN_SECONDS) -> Secret:
     stream = sys.stdin.buffer
     try:
@@ -75,7 +103,9 @@ def read_stdin(limit: int, timeout: float = STDIN_SECONDS) -> Secret:
             raise CredentialRejected from None
         return validate_new_secret(accept_output(raw), limit)
     except CredentialRejected:
-        raise click.ClickException(REFUSED) from None
+        ending = b"\r\n" if raw.endswith(b"\r\n") else b"\n"
+        body = raw.removesuffix(ending)
+        raise _refusal(body, limit, len(raw) > limit) from None
 
 
 def prompt_secret(limit: int) -> Secret:
@@ -85,15 +115,21 @@ def prompt_secret(limit: int) -> Secret:
     try:
         return validate_new_secret(first, limit)
     except CredentialRejected:
-        raise click.ClickException(REFUSED) from None
+        try:
+            body: bytes | None = first.encode("utf-8")
+        except UnicodeEncodeError:
+            body = None
+        raise _refusal(body, limit) from None
 
 
-def check_channel(use_stdin: bool) -> None:
+def check_channel(use_stdin: bool, account: str = "<account>") -> None:
     if use_stdin:
         if _under_agent():
             raise click.ClickException(
-                "--stdin is refused inside Claude Code; run `mailferret auth set` in your own "
-                "terminal and type the password at the prompt"
+                "--stdin is refused in agent sessions (Claude Code or other agents; "
+                "CLAUDECODE or CLAUDE_CODE_CHILD_SESSION is set); "
+                f"run `mailferret auth set {account}` in your own terminal and type the "
+                "password at the prompt"
             )
         if _is_tty():
             raise click.ClickException(
@@ -201,9 +237,9 @@ def auth() -> None:
 @click.pass_context
 def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: Path | None) -> None:
     """Store the password for ACCOUNT and clear its login markers."""
-    check_channel(use_stdin)
     config = load_config(config_path)
     info = resolve(config, account)
+    check_channel(use_stdin, account)
     deps = deps_of(ctx)
     limits = config.limits.resolve()
     data_dir = deps.directory()
@@ -238,7 +274,10 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
 @config_option
 @click.pass_context
 def retry(ctx: click.Context, account: str, config_path: Path | None) -> None:
-    """Allow one more login for ACCOUNT after changing its secret outside mailferret."""
+    """Allow one more login for ACCOUNT.
+
+    Use it after changing the secret outside mailferret.
+    """
     config = load_config(config_path)
     info = resolve(config, account)
     terminal_gate(f"Allow one more login attempt for {account}?")
