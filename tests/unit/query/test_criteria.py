@@ -11,6 +11,7 @@ from mailferret.aliases import AliasRules
 from mailferret.limits import Limits
 from mailferret.query import QueryError, SearchFilters, SearchRequest, build_criteria, search
 from tests.support.imap_fake import FakeImapServer
+from tests.support.imap_verbs import assert_read_only
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import FakeMailbox, Msg
 
@@ -49,10 +50,7 @@ def test_a_hostile_text_is_one_well_formed_command_with_the_text_as_a_literal(
     assert [line.split(">", 1)[1] for line in literals] == [expected, expected]
     framing = [line for line in server.wire if line.startswith("A") and "SORT" in line]
     assert all(line.count("(") == 1 for line in framing)
-    assert not [c for c in server.commands if c.verb not in _READ_VERBS]
-
-
-_READ_VERBS = {"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID", "LOGOUT"}
+    assert_read_only(server.commands)
 
 
 @pytest.mark.parametrize(
