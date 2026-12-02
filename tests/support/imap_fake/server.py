@@ -98,8 +98,6 @@ class _Conn:
         try:
             self.sock.do_handshake()
         except AttributeError:
-            if not self._closed:
-                raise
             raise OSError("connection closed during handshake") from None
         self.tls = True
 
@@ -145,9 +143,7 @@ class FakeImapServer:
         advertise_starttls: bool = True,
     ) -> None:
         caps = capabilities if capabilities is not None else ["IMAP4rev1"]
-        if literal_plus:
-            caps = [*caps, "LITERAL+"] if "LITERAL+" not in caps else caps
-        else:
+        if not literal_plus:
             caps = [c for c in caps if c != "LITERAL+"]
         self.capabilities = caps
         self.advertise_starttls = advertise_starttls
@@ -265,7 +261,7 @@ class FakeImapServer:
                 self._upgrade(conn)
             conn.sock.sendall(self.greeting)
             self._loop(conn)
-        except (OSError, ssl.SSLError, AttributeError) as exc:
+        except (OSError, ssl.SSLError) as exc:
             self._event(f"error:{type(exc).__name__}")
         finally:
             conn.close()
