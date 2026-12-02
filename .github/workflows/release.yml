@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.10" # equals pyproject `required-version`; a test keeps them equal
+          version: "0.13.12" # equals pyproject `required-version`; a test keeps them equal
       - if: github.ref_type == 'tag'
         run: python3 -I scripts/release_check.py --tag "$GITHUB_REF_NAME"
       - run: python3 -I scripts/plugin_versions.py check
@@ -269,7 +269,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.10" # equals pyproject `required-version`; a test keeps them equal
+          version: "0.13.12" # equals pyproject `required-version`; a test keeps them equal
       - name: Retarget the plugin to the release
         run: |
           set -eu
