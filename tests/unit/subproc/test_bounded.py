@@ -671,6 +671,7 @@ def _record_order(monkeypatch: pytest.MonkeyPatch, *, resumed: bool = True) -> l
     return events
 
 
+@posix_only
 def test_the_child_is_resumed_only_after_it_is_in_the_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,6 +681,7 @@ def test_the_child_is_resumed_only_after_it_is_in_the_job(
     assert result.stdout.strip() == b"ok"
 
 
+@posix_only
 def test_a_failed_resume_kills_the_child_and_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -693,6 +695,7 @@ def test_a_failed_resume_kills_the_child_and_raises(
     assert spawns.pipes_closed()
 
 
+@posix_only
 def test_a_required_job_that_cannot_hold_the_child_never_resumes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -705,6 +708,7 @@ def test_a_required_job_that_cannot_hold_the_child_never_resumes_it(
     assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
 
 
+@posix_only
 def test_an_optional_job_failure_still_resumes_the_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -713,6 +717,27 @@ def test_an_optional_job_failure_still_resumes_the_child(
     result = run("print('ok')", tmp_path, memory_bytes=1 << 30, job_required=False)
     assert events == ["resume"]
     assert (result.status, result.job_failed) == ("exited", True)
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="job objects exist on Windows")
+
+
+@windows_only
+def test_a_real_job_holds_and_resumes_the_child(tmp_path: Path) -> None:
+    result = run("print('ok')", tmp_path, memory_bytes=1 << 30)
+    assert (result.status, result.job_failed) == ("exited", False)
+    assert result.stdout.strip() == b"ok"
+
+
+@windows_only
+def test_a_real_failed_assign_with_a_required_job_raises_and_kills_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    monkeypatch.setattr(JobObject, "assign", lambda self, handle: False)
+    with pytest.raises(BoundedError):
+        run(SLEEP, tmp_path, memory_bytes=1 << 30)
+    assert spawns.procs[0].wait(timeout=5) is not None
 
 
 @pytest.mark.parametrize("use_job", [True, False])
