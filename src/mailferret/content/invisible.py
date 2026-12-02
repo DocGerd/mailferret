@@ -38,8 +38,38 @@ def _selector_run(match: re.Match[str]) -> str:
         return ""
     before = text[start - 1]
     keycap = before in _KEYCAP_BASES and text[match.end() : match.end() + 1] == _KEYCAP
-    symbol = unicodedata.category(before).startswith("S") or before in _EMOJI_BASES
+    symbol = not before.isascii() and (
+        unicodedata.category(before).startswith("S") or before in _EMOJI_BASES
+    )
     return _VS16 if keycap or symbol else ""
+
+
+_UNRENDERED: Final = frozenset({"Cc", "Cf", "Cn", "Cs", "Co", "Mn", "Me"})
+_DEFAULT_IGNORABLE: Final = (
+    range(0x180B, 0x1810),
+    range(0x2060, 0x2070),
+    range(0xFE00, 0xFE10),
+    range(0xFFF0, 0xFFF9),
+    range(0xE0000, 0xE1000),
+)
+
+
+def _unrendered(char: str) -> bool:
+    code = ord(char)
+    return (
+        unicodedata.category(char) in _UNRENDERED
+        or code in _BLANKS
+        or any(code in r for r in _DEFAULT_IGNORABLE)
+    )
+
+
+def is_ignorable(char: str) -> bool:
+    """Whether ``char`` shows nothing, or only marks, once normalized (NFKC): the superset used to
+    judge whether text still reads as a delimiter. Fails closed: unassigned, private-use and
+    surrogate code points count."""
+    return _unrendered(char) or (
+        not char.isascii() and all(map(_unrendered, unicodedata.normalize("NFKC", char)))
+    )
 
 
 def strip_invisible(text: str) -> tuple[str, bool]:
