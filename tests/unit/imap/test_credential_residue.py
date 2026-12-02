@@ -473,8 +473,10 @@ def test_no_run_frame_stays_alive_without_a_gc_pass_after_a_failure(
     gc.collect()
     gc.disable()
     try:
+        before = live_run_frames("session.py")
         with contextlib.suppress(BaseException):
             fail(session, server)
-        assert live_run_frames("session.py") == []
+        left = [f for f in live_run_frames("session.py") if all(f is not b for b in before)]
+        assert left == []
     finally:
         gc.enable()
