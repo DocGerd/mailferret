@@ -90,8 +90,8 @@ EXTERNAL_OWNERS: Final[dict[str, frozenset[str]]] = {
     "httpx": frozenset(),
     "aiohttp": frozenset(),
     "keyring": frozenset({"credentials"}),
-    "secretstorage": frozenset({"credentials"}),
-    "jeepney": frozenset({"credentials"}),
+    "secretstorage": frozenset(),
+    "jeepney": frozenset(),
     "subprocess": frozenset({"subproc", "registration"}),
     "ctypes": frozenset({"subproc"}),
     "mcp": frozenset({"server"}),
@@ -128,6 +128,8 @@ SUBPROC_IMPORTERS_IN_PURE: Final = frozenset({"content/pdf_host.py"})
 
 # The only module that loads a module by name; the keyring probe runs in a subprocess.
 DYNAMIC_IMPORT_FILES: Final = frozenset({"credentials/keyring_probe.py"})
+# Owners that load their module by name (DYNAMIC_IMPORT_FILES), so no static import shows them.
+DYNAMICALLY_OWNED: Final = frozenset({("keyring", "credentials")})
 CLIENT_CONFIG_NAMES: Final = ("claude_desktop_config.json", ".claude.json")
 
 
@@ -331,6 +333,23 @@ def _owner_violations(imports: list[Import]) -> list[str]:
 def test_external_modules_are_imported_only_by_their_owners() -> None:
     bad = _owner_violations(_all_imports())
     assert not bad, _fail("module outside its owner (A§1)", bad)
+
+
+def test_every_external_owner_entry_is_used() -> None:
+    used = {
+        (prefix, imp.node)
+        for imp in _all_imports()
+        if (module := _external(imp)) is not None
+        for prefix in EXTERNAL_OWNERS
+        if _matches(module, prefix)
+    }
+    stale = [
+        f"{prefix}: {node}"
+        for prefix, owners in EXTERNAL_OWNERS.items()
+        for node in sorted(owners)
+        if (prefix, node) not in used and (prefix, node) not in DYNAMICALLY_OWNED
+    ]
+    assert not stale, _fail("owner entry without an import", stale)
 
 
 @pytest.mark.parametrize(
