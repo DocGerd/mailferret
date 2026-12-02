@@ -12,6 +12,7 @@ from typing import Literal
 
 from mailferret.limits import DOCTOR_LINE_CHARS as LINE_CAP
 from mailferret.limits import DOCTOR_VALUE_CHARS as VALUE_CAP
+from mailferret.limits import MAX_LINK_HOPS
 from mailferret.registration.runtime import plain
 
 
@@ -85,9 +86,6 @@ def permission_problems(path: Path, *, owner: int | None = None) -> list[str]:
     return problems
 
 
-_MAX_LINK_HOPS = 16
-
-
 @dataclass(frozen=True)
 class LinkWalk:
     homes: frozenset[Path]
@@ -120,7 +118,7 @@ def resolve_links(path: Path) -> LinkWalk:
             target = PurePath(os.readlink(candidate))
         except OSError:
             return LinkWalk(frozenset(homes), candidate, False)
-        if hops > _MAX_LINK_HOPS:
+        if hops > MAX_LINK_HOPS:
             return LinkWalk(frozenset(homes), candidate, False)
         homes.add(resolved)
         if target.is_absolute():

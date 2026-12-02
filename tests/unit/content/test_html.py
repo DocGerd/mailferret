@@ -2571,7 +2571,7 @@ def test_unclosed_comment_in_a_stylesheet_ends_the_sheet_like_a_browser() -> Non
 
 def test_oversized_inline_style_fails_closed_with_a_note() -> None:
     harmless = "color:red;" * 1000
-    assert len(harmless) > html_module._MAX_STYLE_CHARS
+    assert len(harmless) > html_module.HTML_STYLE_CHARS
     result = html_to_text(f'<p>a</p><span style="{harmless}">{CANARY}</span>')
     assert result.text == "a"
     assert NOTE_HIDDEN in result.notes

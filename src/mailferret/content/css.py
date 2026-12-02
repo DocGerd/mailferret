@@ -67,7 +67,10 @@ from dataclasses import dataclass
 from typing import Final
 
 from mailferret.limits import (
+    CHECK_INTERVAL,
+    COLOUR_TEXT_CHARS,
     MAX_BACKDROP_COLOURS,
+    MAX_MATH_DEPTH,
     MAX_VAR_CUSTOM_PROPERTIES,
     MAX_VAR_SCAN_CHARS,
     MAX_VAR_VALUE_CHARS,
@@ -95,9 +98,6 @@ class Backdrop:
 class Expired(Exception):
     """The caller's deadline passed while a long loop ran (L-13)."""
 
-
-# Loop turns between two looks at the caller's deadline.
-CHECK_INTERVAL: Final = 256
 
 ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
@@ -880,7 +880,9 @@ def legacy_color(value: str) -> ColorValue:
     if len(value) == 4 and value[0] == "#" and all(c in hexa for c in value[1:].lower()):
         r, g, b = (int(c, 16) * 17 for c in value[1:].lower())
         return r, g, b
-    text = "".join("00" if ord(c) > 0xFFFF else c for c in value[:128])[:128]
+    text = "".join("00" if ord(c) > 0xFFFF else c for c in value[:COLOUR_TEXT_CHARS])[
+        :COLOUR_TEXT_CHARS
+    ]
     text = text.removeprefix("#")
     text = "".join(c if c in hexa or c in hexa.upper() else "0" for c in text)
     while not text or len(text) % 3:
@@ -926,7 +928,6 @@ _CONSTANTS: Final = {
     "pi": math.pi,
     "e": math.e,
 }
-_MAX_MATH_DEPTH: Final = 24
 _DEEP: Final = float("-inf")  # fails closed: below every hiding threshold
 _Token = tuple[str, str, str]  # kind (num, fn, op, word), text, unit
 _Val = tuple[float | None, bool]  # a value or upper bound (None: unknown), and whether exact
@@ -1038,7 +1039,7 @@ class _MathParser:
         return value
 
     def _operand(self, depth: int) -> _Val:
-        if depth > _MAX_MATH_DEPTH:
+        if depth > MAX_MATH_DEPTH:
             raise _FailClosed
         kind, text, unit = self._next()
         if kind == "num":

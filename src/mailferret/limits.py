@@ -102,6 +102,51 @@ DOCTOR_VALUE_CHARS: Final = 120
 # L-60: characters of one `doctor` finding line before it is cut. Not a [limits] key.
 DOCTOR_LINE_CHARS: Final = 600
 
+# L-61 to L-82. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
+# L-61: loop turns between two looks at the caller's L-13 deadline in the CSS and HTML walks.
+CHECK_INTERVAL: Final = 256
+# L-62: nesting depth of a CSS math expression; past it the value fails closed.
+MAX_MATH_DEPTH: Final = 24
+# L-63: characters of a colour value read; the rest is dropped.
+COLOUR_TEXT_CHARS: Final = 128
+# L-64: characters of a link URL kept; a longer one is dropped.
+HTML_URL_CHARS: Final = 1024
+# L-65: characters of an image's alt text kept.
+HTML_ALT_CHARS: Final = 200
+# L-66: characters of an inline style (or SVG presentation value) read; a longer one hides its text.
+HTML_STYLE_CHARS: Final = 8192
+# L-67: multiple of the body cap that HTML extraction may emit before it stops (blank runs shrink
+# later, so a worst case keeps one character in this many).
+HTML_BUDGET_FACTOR: Final = 3
+# L-68: parameters of one header value kept; the rest are dropped.
+MAX_PARAMETER_PAIRS: Final = 64
+# L-69: digits of an RFC 2231 parameter continuation index.
+PARAM_INDEX_DIGITS: Final = 6
+# L-70, L-71, L-72: page-tree bounds given to the PDF reader: nodes as a multiple of the page
+# ceiling, entries per node, and nesting depth.
+PAGE_TREE_FACTOR: Final = 20
+PAGE_ENTRY_FACTOR: Final = 16
+PAGE_TREE_DEPTH: Final = 32
+# L-73: attempts to claim an auth marker generation.
+CLAIM_ROUNDS: Final = 16
+# L-74: highest generation number read from or written to an auth marker.
+MAX_GENERATION: Final = 10**12
+# L-75: symlink hops `doctor` follows when resolving a path.
+MAX_LINK_HOPS: Final = 16
+# L-76: seconds between looks at the deadline while waiting for the per-account lock.
+BUSY_SLICE_SECONDS: Final = 0.25
+# L-77: message ids per search when walking a thread.
+IDS_PER_SEARCH: Final = 3
+# L-78, L-79: bytes one UID and one `* SEARCH` line's framing are charged when sizing a window.
+UID_BYTES: Final = 11
+LINE_FRAMING_BYTES: Final = 16
+# L-80: numbered backup names tried before `register` gives up.
+BACKUP_ATTEMPTS: Final = 1000
+# L-81: codepoints a text cut is backed off to keep a combining sequence whole.
+MAX_BACKOFF: Final = 32
+# L-82: characters a search term needs to serve as an alias prefilter.
+MIN_PREFILTER_CHARS: Final = 3
+
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
 FLOORS: Final[Mapping[str, int]] = MappingProxyType({"auth_pause_seconds": 300})

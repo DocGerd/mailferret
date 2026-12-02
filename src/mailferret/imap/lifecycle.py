@@ -31,12 +31,11 @@ from mailferret.imap.errors import (
 )
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.session import ReadOnlySession
-from mailferret.limits import Limits
+from mailferret.limits import BUSY_SLICE_SECONDS, Limits
 from mailferret.logging import event, get_logger
 
 T = TypeVar("T")
 _LOG: Final = get_logger("imap")
-_BUSY_SLICE_SECONDS: Final = 0.25
 
 
 class IdleTimer(Protocol):
@@ -128,9 +127,9 @@ class AccountSession:
             if self._overran():
                 raise AccountBusy
             remaining = deadline - time.monotonic()
-            if self._call.acquire(timeout=max(0.0, min(_BUSY_SLICE_SECONDS, remaining))):
+            if self._call.acquire(timeout=max(0.0, min(BUSY_SLICE_SECONDS, remaining))):
                 return
-            if remaining <= _BUSY_SLICE_SECONDS:
+            if remaining <= BUSY_SLICE_SECONDS:
                 raise DeadlineExceeded
 
     def _overran(self) -> bool:
