@@ -53,14 +53,14 @@ def _terminal(command: str) -> str:
 
 NO_ACCOUNTS: Final = not_configured(
     f"No account is configured. In a terminal on the machine where the client runs, run "
-    f"{_terminal('setup')}, then {_terminal('auth set <account>')}."
+    f"{_terminal('setup')}, then `mailferret auth set <account>`."
 )
 BAD_CONFIG: Final = not_configured(
     f"The config is invalid; in a terminal run {_terminal('doctor')}."
 )
 _TLS_VERIFY: Final = (
     "the server certificate was not accepted; for a private CA set `ca_file` on the account "
-    "(verification cannot be turned off); run `uvx mailferret doctor` in a terminal"
+    f"(verification cannot be turned off); in a terminal run {_terminal('doctor')}"
 )
 
 
@@ -73,7 +73,7 @@ def auth_failed(core: str) -> str:
 def no_secret(account: str) -> str:
     return not_configured(
         f"Account {account} has no stored secret. In a terminal run "
-        f"{_terminal(f'auth set {account}')}."
+        f"`mailferret auth set {account}`."
     )
 
 
