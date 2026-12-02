@@ -309,6 +309,7 @@ def analyse(command: str, cwd: Path) -> Commit:
         "\\\n" in command  # bash deletes the continuation; text holds a space
         or HEREDOC.search(command)  # a quoted "<<EOF" can hide segments from the parse
         or re.search(r"\$\(|\$\{|`|<\(|>\(", command.replace("\\\n", ""))
+        or re.search(r"[{*?\[]", re.sub(r"@\{[^}]*\}", "", command))  # brace/glob expansion can create options
     ):
         result.foreign = True
     if result.replay and result.prefixed:
