@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import codecs
+import contextlib
 import zlib
 from email import message_from_bytes
 
@@ -11,7 +13,16 @@ from mailferret.content import charset
 from mailferret.content.charset import decode_text, resolve_charset
 from mailferret.limits import Limits
 from tests.fixtures import corpus
-from tests.strategies import accepted_codecs, arbitrary_bytes, charset_labels, mime_bytes
+from tests.strategies import (
+    NON_TEXT_CODECS,
+    NON_TEXT_LABELS,
+    UNLISTED_TEXT_LABELS,
+    accepted_codecs,
+    arbitrary_bytes,
+    charset_labels,
+    hostile_labels,
+    mime_bytes,
+)
 
 UMLAUTS = "Grüße aus München"
 CJK = "日本語のテキスト"
@@ -221,9 +232,9 @@ CODEC_SAMPLES = [
 ]
 
 
-def test_sweep_covers_the_codec_with_the_known_internal_error() -> None:
-    assert "iso2022_jp_2" in {c.replace("-", "_") for c in ACCEPTED}
-    assert len(ACCEPTED) > 50
+def test_sweep_reaches_every_allowed_codec_and_nothing_else() -> None:
+    assert set(ACCEPTED) == set(charset.ALLOWED_CODECS)
+    assert "iso2022_jp_2" in ACCEPTED
 
 
 @pytest.mark.parametrize("codec", ACCEPTED)
@@ -254,3 +265,104 @@ def test_a_label_past_its_cap_is_unusable(monkeypatch: pytest.MonkeyPatch) -> No
     assert resolve_charset("utf-8") == "utf-8"
     monkeypatch.setattr(charset, "CHARSET_LABEL_CHARS", 4)
     assert resolve_charset("utf-8") is None
+
+
+FALLBACK_CODECS = {"utf-8", "cp1252", "iso8859-1"}
+PAYLOAD = zlib.compress(b"hidden") + b"+ADw-script+AD4- abc \xe9"
+
+
+def _canonical(label: str) -> str | None:
+    try:
+        return codecs.lookup(label).name
+    except LookupError:
+        return None
+
+
+@pytest.mark.parametrize("label", NON_TEXT_LABELS)
+def test_every_non_text_codec_and_alias_is_unusable(label: str) -> None:
+    assert resolve_charset(label) is None
+    assert resolve_charset(label.upper()) is None
+    assert resolve_charset(f' "{label}" ') is None
+    result = decode_text(PAYLOAD, label)
+    assert result.charset in FALLBACK_CODECS
+    assert "hidden" not in result.text
+    assert "<script>" not in result.text
+
+
+@pytest.mark.parametrize("label", UNLISTED_TEXT_LABELS)
+def test_a_text_codec_off_the_allowlist_falls_back(label: str) -> None:
+    assert resolve_charset(label) is None
+    result = decode_text("Grüße".encode("latin-1"), label)
+    assert result.charset in FALLBACK_CODECS
+    assert result.text == "Grüße"
+    assert result.fallback
+
+
+def test_the_non_text_set_names_what_the_labels_resolve_to() -> None:
+    resolved = {name for label in NON_TEXT_LABELS if (name := _canonical(label))}
+    assert resolved <= NON_TEXT_CODECS
+    assert not charset.ALLOWED_CODECS & NON_TEXT_CODECS
+
+
+@pytest.mark.parametrize("codec", sorted(charset.ALLOWED_CODECS))
+def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str) -> None:
+    info = codecs.lookup(codec)
+    assert info.name == codec
+    assert getattr(info, "_is_text_encoding", False)
+    sample = "Mail, 123 <b>x</b> & more."
+    assert sample.encode(codec).decode(codec) == sample
+    assert resolve_charset(codec) == codec
+    with contextlib.suppress(UnicodeDecodeError):  # BOM-less UTF-16/32 refuse even with replace
+        codecs.getincrementaldecoder(codec)("replace").decode(bytes(range(256)), final=True)
+
+
+@pytest.mark.parametrize(
+    ("label", "codec"),
+    [
+        ("US-ASCII", "ascii"),
+        ("ANSI_X3.4-1968", "ascii"),
+        ("ISO_8859-1:1987", "iso8859-1"),
+        ("ISO-8859-2", "iso8859-2"),
+        ("windows-1251", "cp1251"),
+        ("KOI8-R", "koi8-r"),
+        ("GB2312", "gb2312"),
+        ("GBK", "gbk"),
+        ("GB18030", "gb18030"),
+        ("Big5", "big5"),
+        ("Big5-HKSCS", "big5hkscs"),
+        ("EUC-JP", "euc_jp"),
+        ("Shift_JIS", "shift_jis"),
+        ("Windows-31J", "cp932"),
+        ("ISO-2022-JP", "iso2022_jp"),
+        ("ISO-2022-JP-2", "iso2022_jp_2"),
+        ("EUC-KR", "euc_kr"),
+        ("ms949", "cp949"),
+        ("ISO-2022-KR", "iso2022_kr"),
+        ("TIS-620", "tis-620"),
+        ("windows-874", "cp874"),
+        ("macintosh", "mac-roman"),
+        ("IBM437", "cp437"),
+        ("IBM850", "cp850"),
+        ("IBM852", "cp852"),
+        ("IBM866", "cp866"),
+        ("UTF-16", "utf-16"),
+        ("UTF-16LE", "utf-16-le"),
+        ("UTF-32BE", "utf-32-be"),
+    ],
+)
+def test_iana_names_resolve_to_their_allowed_codec(label: str, codec: str) -> None:
+    assert resolve_charset(label) == codec
+
+
+@FUZZ
+@given(hostile_labels, st.binary(max_size=64) | st.just(PAYLOAD), st.booleans())
+def test_no_hostile_label_picks_an_unlisted_codec_or_raises(
+    label: str | bytes, data: bytes, partial: bool
+) -> None:
+    name = resolve_charset(label)
+    assert name is None or name in charset.ALLOWED_CODECS
+    assert name not in NON_TEXT_CODECS
+    result = decode_text(data, label, partial=partial)
+    assert result.charset in charset.ALLOWED_CODECS
+    assert result.charset not in NON_TEXT_CODECS
+    result.text.encode("utf-8")
