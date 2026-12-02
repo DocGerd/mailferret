@@ -134,6 +134,26 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
       - run: uv run pytest -q -n auto --dist loadgroup
 
+  coverage:
+    name: coverage
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
+      - run: uv run pytest -q -n auto --dist loadgroup --cov=mailferret --cov-report=term --cov-report=json:$RUNNER_TEMP/cov.json
+      - name: summary
+        run: |
+          python3 -c "import json,sys; print('Statement coverage: %.1f%%' % json.load(open(sys.argv[1]))['totals']['percent_covered'])" "$RUNNER_TEMP/cov.json" >> "$GITHUB_STEP_SUMMARY"
+
   checks:
     # The cheap ubuntu checks on one runner; each step reports even after an earlier one failed.
     runs-on: ubuntu-latest
@@ -307,7 +327,7 @@ jobs:
   ci-gate:
     # A check the main protection ruleset requires: jobs skipped on purpose still report through it.
     name: ci gate
-    needs: [changes, test, test-matrix, free-threaded, checks, uv-floor, install-smoke, plugin-validate]
+    needs: [changes, test, test-matrix, free-threaded, coverage, checks, uv-floor, install-smoke, plugin-validate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -332,10 +352,10 @@ jobs:
             *) full=test-matrix other=test ;;
           esac
           if [ "$code" = true ]; then
-            for job in "$full" free-threaded uv-floor install-smoke; do expect "$job" success; done
+            for job in "$full" free-threaded coverage uv-floor install-smoke; do expect "$job" success; done
             expect "$other" skipped
           else
             [ "$code" = false ] || { echo "::error::changes gave no verdict"; fail=1; }
-            for job in test test-matrix free-threaded uv-floor install-smoke; do expect "$job" skipped; done
+            for job in test test-matrix free-threaded coverage uv-floor install-smoke; do expect "$job" skipped; done
           fi
           exit "$fail"
