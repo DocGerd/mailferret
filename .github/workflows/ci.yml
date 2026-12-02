@@ -83,6 +83,11 @@ jobs:
           enable-cache: true
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
+      - if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: brew install pass
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy --strict src
