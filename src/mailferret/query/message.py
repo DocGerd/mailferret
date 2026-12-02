@@ -225,6 +225,9 @@ def _from_structure(
     if data is None and uid in got.failed and part.size is not None and part.size <= end:
         # A server that answers a range in a form imapclient cannot read: the part is small
         # enough to ask for whole, and the literal cap still holds on read.
+        if deadline.near():
+            notes.add(Note("limit_exceeded", "L-13", part=part.section))
+            return body
         got = fetch_batched(
             session, [uid], [f"BODY.PEEK[{part.section}]"], LiteralItem.PART, limits
         )

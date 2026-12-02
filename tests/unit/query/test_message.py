@@ -636,6 +636,22 @@ def _clock_set_by_the_body_fetch(box: MessageBox, at: float) -> Deadline:
     return Deadline(30.0, lambda: now[0])
 
 
+def test_a_deadline_spent_by_the_range_fetch_skips_the_whole_part_retry(fetch: Fetch) -> None:
+    box = build(Stored(1, structure=plain(5), parts={"1": b"Hello"}, tight=True))
+    now = [0.0]
+
+    def hook(cmd: Any) -> None:
+        if "BODY.PEEK[1]<0." in cmd.line:
+            now[0] = 29.0
+
+    box.hook = hook
+    got = fetch(box, deadline=Deadline(30.0, lambda: now[0]))
+    assert got.body is None
+    assert "L-13" in _limits(got) and "unreadable" not in _kinds(got)
+    assert {n.part for n in got.notes if n.limit == "L-13"} == {"1"}
+    assert not any(line.endswith("[1])") for line in box.fetch_lines)
+
+
 _PAGE = b"<p>one</p><p>two</p>"
 
 
