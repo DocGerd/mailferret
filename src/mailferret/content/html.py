@@ -986,34 +986,120 @@ def _parse(source: str) -> tuple[Any, bool]:
 
 _NEWLINES: Final = re.compile(r"\n{3,}")
 _PAGE_END: Final = re.compile(r"</(?=body|html)", re.IGNORECASE | re.ASCII)
+_TAG_NAME: Final = re.compile(r"[A-Za-z][^\t\n\f\r />]*")
+_TAG_STEP: Final = re.compile(
+    r"[\t\n\f\r /]*(?:(>)|[^\t\n\f\r />][^\t\n\f\r />=]*"
+    r"(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:\"[^\"]*\"?|'[^']*'?|[^\t\n\f\r >]*))?)?"
+)
+_TEXT_ELEMENTS: Final = {
+    name: re.compile(rf"</{name}(?=[\t\n\f\r />])", re.IGNORECASE)
+    for name in (
+        "script",
+        "style",
+        "textarea",
+        "title",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+    )
+}
+_NOT_SHOWN: Final = ("script", "style")
 
 
-def _unend(source: str) -> str:
+def _rename(text: str) -> str:
+    return _PAGE_END.sub("</x-", text)
+
+
+def _tag_end(source: str, position: int) -> int:
+    """The index after the ``>`` of the tag whose name ends at ``position``, read in the HTML5
+    states (quoted values may hold ``>``); the end of ``source`` if it has none."""
+    while True:
+        step = _TAG_STEP.match(source, position)
+        if step is None or step.end() == position:
+            return len(source)
+        position = step.end()
+        if step.group(1):
+            return position
+
+
+def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     """Rename every ``</body`` and ``</html`` end tag, so libxml2 ignores it.
 
     libxml2 honours them wherever they stand: it closes every open element and moves what follows
     out of them, where a browser ignores them for the open elements and keeps a hidden one
     hidden. Ending the page at its end changes nothing, and the renamed tags cannot join with
-    their neighbours into an end tag again.
+    their neighbours into an end tag again. What a browser reads as the value of an attribute or
+    as the text of a ``textarea`` or ``xmp`` is not a tag and is left as it is; comments,
+    declarations and anything this does not read as a plain tag are renamed throughout.
     """
-    return _PAGE_END.sub("</x-", source)
+    if _PAGE_END.search(source) is None:
+        return source
+    parts: list[str] = []
+    position = 0
+    size = len(source)
+    turn = 0
+    while position < size:
+        turn += 1
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        start = source.find("<", position)
+        if start < 0:
+            parts.append(_rename(source[position:]))
+            break
+        parts.append(_rename(source[position:start]))
+        kind = source[start + 1 : start + 2]
+        ending = kind == "/"
+        name = _TAG_NAME.match(source, start + 1 + ending) if kind not in ("!", "?") else None
+        if name is None:
+            if kind == "!" and source.startswith("<!--", start):
+                stop = source.find("-->", start + 4)
+                end = size if stop < 0 else stop + 3
+            elif kind in ("!", "?", "/"):
+                stop = source.find(">", start)
+                end = size if stop < 0 else stop + 1
+            else:
+                end = start + 1  # a "<" that is character data
+            parts.append(_rename(source[start:end]))
+            position = end
+            continue
+        position = _tag_end(source, name.end())
+        tag = source[start:position]
+        parts.append(_rename(tag) if ending or "<" in name.group() else tag)
+        lower = name.group().lower()
+        if not ending and lower in _TEXT_ELEMENTS:
+            found = _TEXT_ELEMENTS[lower].search(source, position)
+            stop = size if found is None else found.start()
+            content = source[position:stop]
+            parts.append(_rename(content) if lower in _NOT_SHOWN else content)
+            position = stop
+    return "".join(parts)
 
 
 def _drop_after_body(root: Any) -> bool:
     """Remove what libxml2 put after ``<body>``, where a browser may keep it inside a hidden
     element; True if something was there. Nothing is once ``_unend`` has run, so this is the
-    net for an end tag form a libxml2 reads that it does not."""
+    net for an end tag form a libxml2 reads that it does not. Style sheets and metas stay: they
+    show nothing and hide or restyle what comes before them."""
     body = next(root.iter("body"), None)
     if body is None:
         return False
     found = bool((body.tail or "").strip())
     body.tail = None
+    kept = []
     node = body.getnext()
     while node is not None:
         following = node.getnext()
         found = found or isinstance(node.tag, str)
+        if isinstance(node.tag, str):
+            kept += [el for el in node.iter("style", "meta", "link")]
         node.getparent().remove(node)
         node = following
+    for el in kept:
+        el.tail = None
+        for child in list(el):
+            el.remove(child)
+        root.append(el)
     return found
 
 
@@ -1055,7 +1141,9 @@ def html_to_text(
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
         original = source
         source, removed = clean_text(source)
-        source, original = _unend(source), _unend(original)
+        unended = _unend(source, expired)
+        original = unended if original == source else _unend(original, expired)
+        source = unended
         if removed:
             notes.append(NOTE_FORMAT)
         if "<!--" in source:

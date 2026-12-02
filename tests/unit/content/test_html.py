@@ -4032,37 +4032,128 @@ def test_text_a_page_end_tag_hides_with_nothing_to_drop_is_not_noted() -> None:
     assert NOTE_HIDDEN not in html_to_text("<body>a</body></html>").notes
 
 
-PAGE_PARTS = st.sampled_from(
+_PARTS = ["<", "/", "</", "</b", "</body", "</html", "ody", "tml", ">", " ", "x", "<p>", "<div>"]
+PAGE_PARTS = st.sampled_from([*_PARTS, "<body>"])
+QUOTING_PARTS = st.sampled_from(
     [
-        "<",
-        "/",
-        "</",
-        "</b",
-        "</body",
-        "</html",
-        "ody",
-        "tml",
-        ">",
-        " ",
-        "x",
-        "<p>",
-        "<div>",
+        *_PARTS,
         "<body>",
+        '"',
+        "'",
+        "=",
+        "<a ",
+        "<img alt=",
+        "<xmp>",
+        "</xmp>",
+        "<textarea>",
+        "</textarea>",
+        "<title>",
+        "<script>",
+        "</script>",
+        "<!--",
+        "-->",
+        "<!",
+        "<?",
     ]
 )
 
 
+END_PARTS = st.sampled_from(["</body", "</html", "</BODY", "/", ">", " ", "x", "ody", "</p>"])
+
+
 @FUZZ
-@given(st.lists(PAGE_PARTS, max_size=40))
-def test_no_page_end_tag_survives_the_renaming(parts: list[str]) -> None:
+@given(st.lists(END_PARTS, max_size=40))
+def test_no_page_end_tag_survives_the_renaming_outside_quotes_and_start_tags(
+    parts: list[str],
+) -> None:
     assert not re.search(r"</(?:body|html)", html_module._unend("".join(parts)), re.IGNORECASE)
 
 
 @FUZZ
-@given(st.lists(PAGE_PARTS, max_size=40))
+@given(st.lists(QUOTING_PARTS, max_size=40))
 def test_nothing_is_left_after_the_body_once_the_page_end_tags_are_renamed(
     parts: list[str],
 ) -> None:
     root, _ = html_module._parse(html_module._unend("".join(parts)))
     if root is not None:
         assert html_module._drop_after_body(root) is False
+
+
+KEPT = [
+    '<img alt="a</body>b" src="https://example.com/i.png">',
+    "<img alt='a</html>b' src=\"https://example.com/i.png\">",
+    '<a href="https://example.com/q?x=</html>">link</a>',
+    "<a href=https://example.com/</body>>link</a>",
+    "<xmp>c</body>d</xmp>",
+    "<textarea>c</html>d</textarea>",
+    "<title>c</body>d</title>",
+    '<p title="x>y</body>z">t</p>',
+]
+
+
+@pytest.mark.parametrize("html", KEPT)
+def test_page_end_tags_in_a_value_or_a_text_element_are_not_renamed(html: str) -> None:
+    assert html_module._unend(html + "</body></html>") == html + "</x-body></x-html>"
+
+
+def test_the_text_and_links_of_a_mail_quoting_a_page_end_tag_are_unchanged() -> None:
+    text = _text(
+        '<p><img alt="a</body>b" src="https://example.com/i.png">'
+        '<a href="https://example.com/q?x=</html>">link</a></p>'
+        "<textarea>c</body>d</textarea></body></html>"
+    )
+    assert "[image: a</body>b]" in text
+    assert "https://example.com/q?x=</html>" in text
+    assert "c</body>d" in text
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<div style="display:none">x<img alt="</body>">{e}SECRET',
+        '<div style="display:none"><a title="</body>">x</a>{e}SECRET',
+        '<div style="display:none">x<!-- </body> -->{e}SECRET',
+        '<div style="display:none">x<script>"</body>"</script>{e}SECRET',
+        '<div style="display:none">x<a<b </body>>{e}SECRET',
+        '<div style="display:none">x</body foo=">">{e}SECRET',
+    ],
+)
+@pytest.mark.parametrize("end", ["</body>", "</html>"])
+def test_what_is_read_as_a_value_or_a_comment_does_not_hide_the_real_page_end(
+    html: str, end: str
+) -> None:
+    assert "SECRET" not in _text(html.format(e=end))
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p class="h">SECRET</p></body><style>.h{display:none}</style>',
+        '<p class="h">SECRET</p></body><p>x<style>.h{display:none}</style></p>',
+    ],
+)
+def test_a_style_sheet_after_the_body_still_applies_where_the_net_catches_it(
+    html: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "_unend", lambda source, expired=None: source)
+    assert "SECRET" not in _text(html)
+
+
+@pytest.mark.parametrize("end", ["</body>", "</body></html>", "</html>"])
+def test_a_style_sheet_after_the_page_end_keeps_its_rules_when_the_end_tag_is_renamed(
+    end: str,
+) -> None:
+    assert "SECRET" not in _text(f'<p class="h">SECRET</p>{end}<style>.h{{display:none}}</style>')
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["</body ", "<a b='", '<a b="</body>"', "<xmp>", "<!-- ", "<", "</", "<textarea>", "<a b c d "],
+)
+def test_renaming_the_page_end_tags_is_linear(unit: str) -> None:
+    assert_scales_linearly(lambda n: html_module._unend("</body>" + unit * n), 4000, 16000)
+
+
+def test_renaming_the_page_end_tags_gives_up_at_the_deadline() -> None:
+    with pytest.raises(html_module.Expired):
+        html_module._unend("<a>" * 50000 + "</body>", lambda: True)
