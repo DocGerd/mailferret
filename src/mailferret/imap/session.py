@@ -170,7 +170,11 @@ class ReadOnlySession:
         return self._run(None, lambda c: c.select_folder(folder, readonly=True))
 
     def close_folder(self) -> None:
-        self._run(None, lambda c: c.close_folder())
+        """UNSELECT (RFC 3691) when advertised, else CLOSE; both are safe after EXAMINE."""
+        if self.capabilities.unselect:
+            self._run(None, lambda c: c.unselect_folder())
+        else:
+            self._run(None, lambda c: c.close_folder())
 
     def search(self, criteria: list[Any], charset: str | None = None) -> Any:
         """``criteria`` is always a list, never a raw string (T-09)."""

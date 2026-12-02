@@ -340,3 +340,30 @@ def test_a_tagged_no_after_login_keeps_the_session(server: FakeImapServer, opene
     assert "Needle" not in str(err.value) + repr(err.value.args)
     assert session.usable
     session.noop()
+
+
+def _close_wire(server: FakeImapServer, opener: Opener) -> list[str]:
+    _script(server)
+    session = opener(server)
+    session.login("user@example.com", "secret")
+    session.refresh_capabilities()
+    session.examine("INBOX")
+    server.commands.clear()
+    session.close_folder()
+    return _verbs(server)
+
+
+def test_close_folder_uses_unselect_when_advertised(server: FakeImapServer, opener: Opener) -> None:
+    server.capabilities = [*server.capabilities, "UNSELECT"]
+    verbs = _close_wire(server, opener)
+    assert "UNSELECT" in verbs
+    assert "CLOSE" not in verbs
+    assert all(verb_allowed(v, None) for v in verbs)
+
+
+def test_close_folder_falls_back_to_close_without_unselect(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    verbs = _close_wire(server, opener)
+    assert "CLOSE" in verbs
+    assert "UNSELECT" not in verbs
