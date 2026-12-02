@@ -13,7 +13,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 
 ## Product scope
 - Output is for agents only: formatting just good enough to understand, never insecure. Security is the only merge bar for content work; display polish is a future-feature issue.
-- macOS is out of focus for now (maintainer decision, R§7 unchanged): its CI legs run on cron/dispatch only; file macOS-only test failures as deferred issues instead of fixing them.
+- macOS is out of focus for now (maintainer decision, R§7 unchanged): its `ci.yml` legs run on cron/dispatch only (`release.yml` still runs macOS); file macOS-only test failures as deferred issues instead of fixing them.
 
 ## Architecture (A§1–2)
 - One package `src/mailferret`: the `mailferret` CLI and `mailferret serve` (async MCP SDK v2; sync `imapclient` in worker threads, one lock per account).
