@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import re
 import unicodedata
 from typing import Final
@@ -64,11 +63,10 @@ def _unrendered(char: str) -> bool:
     )
 
 
-@functools.lru_cache(maxsize=1 << 16)
 def is_ignorable(char: str) -> bool:
     """Whether ``char`` shows nothing, or only marks, once decomposed (NFKD): the superset used to
     judge whether text still reads as a delimiter. Fails closed: unassigned, private-use and
-    surrogate code points count. Cached: a gap of repeated characters costs one lookup each."""
+    surrogate code points count."""
     return _unrendered(char) or (
         not char.isascii() and all(map(_unrendered, unicodedata.normalize("NFKD", char)))
     )

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from itertools import islice
 from typing import Final, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
@@ -38,7 +39,6 @@ NONCE_BITS: Final = 96
 _NONCE: Final = re.compile(r"[0-9a-f]{24}")
 _LESS_THAN_CLASS: Final = "[<\u226e\ufe64\uff1c]"
 _LESS_THAN: Final = re.compile(_LESS_THAN_CLASS)
-_RUN_LENGTH: Final = 3
 _REPLACEMENT: Final = "\u2039"
 _MULTILINE: Final = frozenset({"body", "attachment_text"})
 _CONTROLS: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -84,46 +84,41 @@ def new_nonce() -> str:
     return secrets.token_hex(NONCE_BITS // 8)
 
 
-# Characters that are never ignorable: printable ASCII, NBSP and the Latin letters and modifiers up
-# to U+02FF (no soft hyphen). The coarse gap class is everything else, so it is a superset of
-# ``is_ignorable`` without enumerating the code space; ``_neutralise`` confirms each match exactly.
-_VISIBLE: Final = " -~\u00a0-\u00ac\u00ae-\u02ff"
-_CHAIN: Final = re.compile(
-    f"{_LESS_THAN_CLASS}(?:[^{_VISIBLE}\u226e\ufe64\uff1c]*+{_LESS_THAN_CLASS}){{2,}}"
-)
+class _Classes(dict[int, str]):
+    """``str.translate`` table that classifies each code point once, on first sight: ``<`` for a
+    form of ``<``, NUL for an ignorable character (``is_ignorable``), ``a`` for anything else.
+    Every value is one character, so a translated text keeps the indexes of the original. It holds
+    at most one entry per code point, and each costs one Python call, so after that a text of any
+    diversity is translated at C speed."""
+
+    def __missing__(self, code: int) -> str:
+        char = chr(code)
+        kind = "<" if char in _LESS_THAN_CHARS else "\x00" if is_ignorable(char) else "a"
+        self[code] = kind
+        return kind
 
 
-def _gap_ignorable(gap: str) -> bool:
-    return all(map(is_ignorable, set(gap)))
-
-
-def _neutralise(match: re.Match[str]) -> str:
-    """The coarse chain with the ``<`` of every exact chain of three or more replaced."""
-    text = match.group()
-    if _gap_ignorable(_LESS_THAN.sub("", text)):
-        return _LESS_THAN.sub(_REPLACEMENT, text)
-    chars = list(text)
-    chain: list[int] = []
-    for found in _LESS_THAN.finditer(text):
-        start = found.start()
-        if chain and not _gap_ignorable(text[chain[-1] + 1 : start]):
-            _mark(chars, chain)
-            chain = []
-        chain.append(start)
-    _mark(chars, chain)
-    return "".join(chars)
-
-
-def _mark(chars: list[str], chain: list[int]) -> None:
-    if len(chain) >= _RUN_LENGTH:
-        for index in chain:
-            chars[index] = _REPLACEMENT
+_LESS_THAN_CHARS: Final = frozenset("<\u226e\ufe64\uff1c")
+_CLASSES: Final = _Classes()
+_CHAIN: Final = re.compile("<(?:\x00*+<){2,}")
+_REPLACE: Final = dict.fromkeys(map(ord, _LESS_THAN_CHARS), _REPLACEMENT)
+_MIN_RUN: Final = 3
 
 
 def escape(text: str) -> str:
     """Turn every ``<`` of a run of three or more into U+2039, judged on the normalized view, so
     no run of three ``<`` remains on it; the text is otherwise unchanged."""
-    return _CHAIN.sub(_neutralise, text)
+    if sum(1 for _ in islice(_LESS_THAN.finditer(text), _MIN_RUN)) < _MIN_RUN:
+        return text
+    classes = text.translate(_CLASSES)
+    out: list[str] = []
+    last = 0
+    for run in _CHAIN.finditer(classes):
+        out.append(text[last : run.start()])
+        out.append(text[run.start() : run.end()].translate(_REPLACE))
+        last = run.end()
+    out.append(text[last:])
+    return "".join(out)
 
 
 def check_nonce(nonce: str) -> str:
