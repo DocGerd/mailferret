@@ -3,11 +3,13 @@
 ``time.thread_time`` counts only the measuring thread's CPU time, so a loaded machine does not
 stretch it the way it stretches wall-clock time. Linearity is checked against a baseline measured
 in the same run: a quadratic algorithm takes about ``factor`` times longer than a linear one for
-the same growth, on any runner.
+the same growth, on any runner. Absolute budgets (``cpu_budget``) are multiplied by the
+``MAILFERRET_CPU_BUDGET_SCALE`` environment variable (at least 1) for runs under a tracer.
 """
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -15,9 +17,18 @@ from contextlib import contextmanager
 _FLOOR = 0.05  # seconds: below this the baseline is mostly noise
 
 
+def _budget_scale() -> float:
+    raw = os.environ.get("MAILFERRET_CPU_BUDGET_SCALE", "1")
+    scale = float(raw)
+    if not scale >= 1:
+        raise ValueError(f"MAILFERRET_CPU_BUDGET_SCALE must be a number >= 1, got {raw!r}")
+    return scale
+
+
 @contextmanager
 def cpu_budget(limit: float, label: object = "") -> Iterator[None]:
     """Fail if the body uses more than ``limit`` seconds of this thread's CPU time."""
+    limit *= _budget_scale()
     started = time.thread_time()
     yield
     used = time.thread_time() - started

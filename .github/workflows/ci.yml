@@ -149,7 +149,9 @@ jobs:
           python-version: "3.13"
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
-      - run: uv run pytest -q -n auto --dist loadgroup --cov=mailferret --cov-fail-under=92 --cov-report=term --cov-report=json:$RUNNER_TEMP/cov.json
+      - env:
+          MAILFERRET_CPU_BUDGET_SCALE: "3" # the tracer slows absolute CPU budgets
+        run: uv run pytest -q -n auto --dist loadgroup --cov=mailferret --cov-fail-under=92 --cov-report=term --cov-report=json:$RUNNER_TEMP/cov.json
       - name: summary
         if: ${{ !cancelled() }}
         run: |
