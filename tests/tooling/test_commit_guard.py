@@ -478,7 +478,7 @@ class Analysis(unittest.TestCase):
                             "git commit -m \"$(cat <<'EOF'\nx\n\"",
                             "git commit -m \"$(cat <<'EOF'\nx)\nEOF\ngit commit -qam y\n)\"",
                             "git commit -m \"$(echo hi; cat <<'EOF'\nx\nEOF\n)\"",
-                            "echo $(true) \"$(cat <<'EOF'\nx\nEOF\n)\"; git commit -m x"), ambiguous=True)
+                            "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" \"$(date)\" $x"), ambiguous=True)
 
     def test_unquoted_heredoc_message_analyses_its_substitutions(self) -> None:
         self.assertCommits(("echo \"$(cat <<EOF\n$(git commit -qam x)\nEOF\n)\"",
@@ -491,8 +491,8 @@ class Analysis(unittest.TestCase):
         self.assertEqual(result.messages, ["git commit -m 'unbalanced"])
         self.assertFalse(self.analyse("echo 'unbalanced").detected)
 
-    def test_ansi_c_quoting_fails_closed_when_git_is_mentioned(self) -> None:
-        self.assertCommits(("git log --format=$'%h'", "g$'it' commit -qam x", "git $'commit' -qam x"), ambiguous=True)
+    def test_ansi_c_quoting_in_the_command_position_fails_closed(self) -> None:
+        self.assertCommits(("g$'it' commit -qam x", "git $'commit' -qam x"), ambiguous=True)
         self.assertQuiet(("echo $'a\\tb'",))
 
     def test_git_options_that_run_programs_before_a_read_only_subcommand(self) -> None:
@@ -572,6 +572,113 @@ class Analysis(unittest.TestCase):
         self.assertTrue(self.analyse(nested).detected)
         self.assertTrue(self.analyse("echo " + '"$(' * 50 + "git commit -qam x" + ')"' * 50).detected)
 
+    def test_word_heuristic_sees_the_text_behind_substitutions(self) -> None:
+        self.assertCommits(('sudo "$(which git)" commit -qam x', "xargs `which git` commit -qam x",
+                            'sudo git "$(echo commit)" -qam x', 'env "$(which git)" commit -qam x'))
+        self.assertQuiet(('echo "$(git rev-parse HEAD)"', 'sudo "$(which ls)" -l', 'echo "$(which git)"'))
+
+    def test_expanding_head_in_a_nested_command_inherits_the_git_mention(self) -> None:
+        self.assertCommits(('x=git; true > "$($x commit -qam y)"', 'x=git; true "$($x commit -qam y)"',
+                            "x=git; bash -c '$x commit -qam y'", "x=git; true `$x commit -qam y`"))
+        self.assertQuiet(('x=ls; true "$($x -l)"',))
+
+    def test_ansi_c_quoting_in_a_command_word_fails_closed(self) -> None:
+        self.assertCommits(("$'\\x67it' $'\\x63ommit' -qam x", "g$'it' commit -qam x", "x=1 $'git' commit -qam x",
+                            "ls; $'\\147it' commit -qam x", "git log $'a\\'b'", "git log $'a\\'b'; true"))
+
+    def test_ansi_c_quoting_as_an_argument_is_read_normally(self) -> None:
+        self.assertQuiet(("git log --format=$'%H\\t%s' -1", "git grep -n $'\\t' -- f", "echo $'a\\tb'",
+                          "git log --format=$'%h' --grep=$'x y'"))
+
+    def test_unquoted_heredoc_terminator_joined_across_a_backslash_newline(self) -> None:
+        self.assertCommits(("cat <<EOF\nhello\nEO\\\nF\ngit commit -qam x\nEOF",
+                            "cat <<EOF\nhello \\\nEOF\ngit commit -qam x\nEOF"))
+        self.assertQuiet(("cat <<'EOF' > f\nEO\\\nF\nEOF", "cat <<EOF > f\ntwo \\\\\nlines\nEOF"))
+
+    def test_terminator_that_only_starts_with_the_delimiter_is_not_trusted(self) -> None:
+        self.assertCommits(('echo "$(cat <<\'EOF\'\nx\nEOF)"; git commit -qam y; echo "$(cat <<\'EOF\'\nEOF\n)"',
+                            'true "$(cat <<\'X\'\nX)"; git commit -qam x; true "$(cat <<\'X\'\nX\n)"',
+                            "cat <<X\nX)\nX\ngit commit -qam x\nX", "cat <<-X\n\tX)\nX\ngit commit -qam x\nX"))
+
+    def test_quotes_are_ordinary_in_an_unquoted_heredoc_body(self) -> None:
+        self.assertCommits(("cat <<EOF\nit's $(git commit -qam x) it's\nEOF",
+                            "cat <<EOF\nit's `git commit -qam x` it's\nEOF",
+                            'cat <<EOF\n"$(git commit -qam x)" it\'s\nEOF', "cat <<EOF\nit's $(echo \"it's\"; git commit -qam x)\nEOF"))
+        self.assertQuiet(("cat > f <<EOF\nit's $HOME\nEOF\ngit status"))
+
+    def test_literal_heredoc_that_is_not_a_message_stays_a_command_text(self) -> None:
+        self.assertCommits(('"$(cat <<\'X\'\ngit\nX\n)" commit -qam x', 'bash -c "$(cat <<\'X\'\ngit commit -qam x\nX\n)"',
+                            'eval "$(cat <<\'X\'\ngit commit -qam x\nX\n)"', 'source <(cat <<\'X\'\ngit commit -qam x\nX\n)',
+                            'sh -c "$(cat <<\'X\'\ngit commit -qam x\nX\n)"', 'curl -d "$(cat <<\'X\'\ngit commit -qam x\nX\n)"'))
+        self.assertQuiet(('gh pr create --title t --body "$(cat <<\'EOF\'\nit\'s a git commit text\nEOF\n)"',
+                          'echo "$(cat <<\'EOF\'\ngit commit -qam x\nEOF\n)"'))
+        self.assertFalse(self.analyse("git commit --message=\"$(cat <<'X'\nm\nX\n)\"").ambiguous)
+        self.assertFalse(self.analyse("git commit -am \"$(cat <<'X'\nm\nX\n)\"").ambiguous)
+        self.assertTrue(self.analyse("git commit -F \"$(cat <<'X'\nm\nX\n)\"").ambiguous)
+
+    def test_heredoc_body_is_data_only_when_nothing_could_run_it(self) -> None:
+        self.assertCommits(("cat <<'EOF' | awk '{system($0)}'\ngit commit -qam x\nEOF",
+                            "cat <<'EOF' | python3\nimport os; os.system('git commit -qam x')\nEOF",
+                            "cat <<'X' > s.sh; chmod +x s.sh; ./s.sh\ngit commit -qam x\nX",
+                            "cat <<'X' > s.sh\ngit commit -qam x\nX\nuv run python s.sh"))
+        self.assertQuiet(("cat <<'X' > f\ngit commit -qam x\nX\nls\ngit status", "cd d && cat > f <<'X'\ngit commit\nX"))
+
+    def test_inline_git_environment_acts_like_config_options(self) -> None:
+        self.assertCommits(("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=x git status",
+                            "GIT_CONFIG_PARAMETERS=\"'core.pager=x'\" git log", "GIT_PAGER=x git log",
+                            "GIT_EXTERNAL_DIFF=x git diff", "GIT_SSH_COMMAND=x git fetch", "GIT_EDITOR=x git status",
+                            "env GIT_PAGER=x git log", "GIT_PAGER+=x git log"), ambiguous=True)
+        self.assertQuiet(("GIT_TERMINAL_PROMPT=0 git fetch", "GIT_PAGER=cat git log", "FOO=1 git status",
+                          "GIT_AUTHOR_NAME=a git log"), ambiguous=False)
+
+    def test_exported_env_append_form_redirects(self) -> None:
+        self.assertCommits(("export GIT_INDEX_FILE+=.x; git commit -qam x", "declare -x GIT_DIR+=/x; git commit -qam x",
+                            "GIT_INDEX_FILE+=.x git commit -qam x"), ambiguous=True, all_worktrees=True)
+        self.assertCommits(("GIT_NAMESPACE=x git commit -qam x", "GIT_OBJECT_DIRECTORY=/x git commit -qam x",
+                            "GIT_CONFIG_COUNT=1 git commit -qam x"), all_worktrees=True)
+
+    def test_heredoc_after_unrelated_earlier_text_is_still_cut(self) -> None:
+        self.assertQuiet(('cd "$(git rev-parse --show-toplevel)" && cat > f <<\'EOF\'\nit\'s rebased\nEOF',
+                          'gh issue create --title "$(git log -1 --format=%s)" --body "$(cat <<\'EOF\'\nit\'s a fix\nEOF\n)"',
+                          "(cd x && ls); cat <<'EOF'\nrebase stuff with git\nEOF",
+                          "f() { true; }; cat > f <<'EOF'\nrun git commit later\nEOF",
+                          "echo $(true)\ncat <<'EOF'\nit's git commit\nEOF",
+                          "x=$(date) cat <<'EOF'\nit's git commit\nEOF"))
+        self.assertCommits(("(true) && cat <<EOF\nEOF\ngit commit -qam x\nEOF", "# it's\ncat <<EOF\nEOF\ngit commit -qam x\nEOF",
+                            "echo $(true)\ncat <<EOF\nEOF\ngit commit -qam x\nEOF",
+                            "case x in a) cat <<EOF\nEOF\ngit commit -qam x\nEOF",
+                            "echo 'unclosed\ncat <<EOF\nEOF\ngit commit -qam x\nEOF'; git commit -qam y"))
+
+    def test_case_inside_a_substitution_is_a_documented_over_block(self) -> None:
+        self.assertCommits(('echo "$(git ls-files | while read f; do case $f in *) echo $f;; esac; done)"',),
+                           ambiguous=True)
+
+    def test_bash_agrees_with_the_guard_on_commits_it_makes(self) -> None:
+        vectors = ('true > "$(git commit -qam x)"', "x=git; true \"$($x commit -qam y)\"",
+                   "sh <<< 'git commit -qam x'", "cat <<EOF\nEOF\ngit commit -qam x\nEOF",
+                   "cat <<EOF\nhello\nEO\\\nF\ngit commit -qam x\nEOF", 'echo "$(cat <<\'EOF\'\nx\nEOF)"; git commit -qam y',
+                   "cat <<'EOF' | sh\ngit commit -qam x\nEOF", 'bash -c "$(cat <<\'X\'\ngit commit -qam x\nX\n)"',
+                   '"$(cat <<\'X\'\ngit\nX\n)" commit -qam x', "cat <<EOF\nit's $(git commit -qam x) it's\nEOF",
+                   "$'\\x67it' $'\\x63ommit' -qam x", "x=git; echo \"$($x commit -qam y)\"",
+                   "export GIT_INDEX_FILE+=.x; git commit -qam x")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {**ENV, "HOME": tmp}
+            for args in (["init", "-q", "-b", "main"], ["config", "commit.gpgsign", "false"]):
+                subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+            (repo / "f").write_text("0\n")
+            subprocess.run(["git", "add", "f"], cwd=repo, env=env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, env=env, check=True, capture_output=True)
+            for vector in vectors:
+                with self.subTest(vector=vector):
+                    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout
+                    with (repo / "f").open("a") as handle:
+                        handle.write("x\n")
+                    subprocess.run(["bash", "-c", vector], cwd=repo, env=env, capture_output=True, text=True, timeout=30)
+                    after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout
+                    self.assertTrue(self.analyse(vector).detected)
+                    self.assertNotEqual(head, after, "the vector no longer commits under this bash")
+
 
 BENIGN = (
     "git ls-files | xargs wc -l", "git diff | awk '{print $1}'", "ls -l | awk '{print $5}'",
@@ -583,11 +690,15 @@ BENIGN = (
     "git log -1 --format=%h $(git rev-parse HEAD)", 'x="$(grep -c "foo bar" f)"; git status',
     "git status # comment", "git add . && git status", "git log | cat <<< 'hello'", "git pull -q --ff-only",
     "git commit -m \"fix (scope): x\" <<'EOF'\nbody\nEOF", 'echo "$(git rev-parse HEAD)"',
-    "git rebase main", "git stash",
+    "git rebase main", "git stash", "git log --format=$'%H\\t%s' -1", "git grep -n $'\\t' -- f",
+    "cd \"$(git rev-parse --show-toplevel)\" && cat > f <<'EOF'\nit's rebased\nEOF",
+    "gh issue create --title \"$(git log -1 --format=%s)\" --body \"$(cat <<'EOF'\nit's a fix\nEOF\n)\"",
+    "(cd x && ls); cat <<'EOF'\nrebase stuff with git\nEOF", "f() { true; }; cat > f <<'EOF'\nrun git commit later\nEOF",
+    "cat > f <<EOF\nit's $HOME\nEOF\ngit status", "GIT_TERMINAL_PROMPT=0 git fetch", "GIT_PAGER=cat git log",
 )
 # Commands whose detection grows on purpose: each runs a program or cannot be read with confidence.
 NEWLY_DETECTED = {
-    "git log --format=$'%h\\t%s'", "git --git-dir=x status", "python3 - <<'PY'\nprint(\"git commit\")\nPY",
+    "git --git-dir=x status", "python3 - <<'PY'\nprint(\"git commit\")\nPY",
 }
 NO_LONGER_DETECTED = {
     "git cherry main", "git symbolic-ref HEAD", "git merge-tree a b c", "git notes show HEAD",
