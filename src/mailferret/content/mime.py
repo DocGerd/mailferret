@@ -18,14 +18,19 @@ from typing import Final, Literal
 
 from mailferret.content.charset import decode_text
 from mailferret.content.headers import (
-    MAX_PARAMETER_PAIRS,
     Parameters,
     decode_header_value,
     decode_parameters,
     parse_header_parameters,
 )
 from mailferret.content.truncate import truncate_chars
-from mailferret.limits import MIME_BOUNDARY_CHARS, MIME_ENCODING_CHARS, SCAN_FACTOR, Limits
+from mailferret.limits import (
+    MAX_PARAMETER_PAIRS,
+    MIME_BOUNDARY_CHARS,
+    MIME_ENCODING_CHARS,
+    SCAN_FACTOR,
+    Limits,
+)
 
 _DEFAULT_LIMITS: Final = Limits()
 _TOKEN: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}")

@@ -6,10 +6,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
-from mailferret.limits import Limits
+from mailferret.limits import MIN_PREFILTER_CHARS, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
-MIN_PREFILTER_CHARS: Final = 3
 UNPRINTABLE_CATEGORIES: Final = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 

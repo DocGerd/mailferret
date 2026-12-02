@@ -59,7 +59,14 @@ from mailferret.content.css import (
 )
 from mailferret.content.invisible import clean_text, strip_invisible
 from mailferret.content.truncate import truncate_chars, truncate_text_bytes
-from mailferret.limits import MAX_BACKDROP_COLOURS, Limits
+from mailferret.limits import (
+    HTML_ALT_CHARS,
+    HTML_BUDGET_FACTOR,
+    HTML_STYLE_CHARS,
+    HTML_URL_CHARS,
+    MAX_BACKDROP_COLOURS,
+    Limits,
+)
 
 NOTE_HIDDEN: Final = "hidden_html_removed"
 NOTE_STRUCTURE: Final = "html_script_style_head_removed"
@@ -72,11 +79,7 @@ NOTE_LIMIT_DEADLINE: Final = "limit_exceeded:L-13"
 NOTE_NESTING: Final = "html_nesting_limit"
 
 _DEFAULT_LIMITS: Final = Limits()
-_MAX_URL_CHARS: Final = 1024
-_MAX_ALT_CHARS: Final = 200
-_BUDGET_FACTOR: Final = 3  # blank runs shrink in _tidy; a worst case keeps one char in three
 _LINK_SCHEMES: Final = ("http://", "https://", "mailto:")
-_MAX_STYLE_CHARS: Final = 8192  # a longer inline style is treated as hidden (padding attack)
 
 # Skipped with their subtree and noted as script/style/head removal.
 _STRUCTURAL: Final = frozenset({"head", "script", "style", "title", "meta", "link", "base"})
@@ -262,7 +265,7 @@ class _Writer:
 
 def _safe_url(href: str) -> str | None:
     cleaned, _ = strip_invisible("".join(href.split()))
-    if len(cleaned) > _MAX_URL_CHARS or not cleaned.lower().startswith(_LINK_SCHEMES):
+    if len(cleaned) > HTML_URL_CHARS or not cleaned.lower().startswith(_LINK_SCHEMES):
         return None
     return cleaned
 
@@ -473,10 +476,10 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         or (tag == "input" and attrs.get("type", "").lower() == "hidden")
     )
     raw_style = attrs.get("style", "")
-    if len(raw_style) > _MAX_STYLE_CHARS:
+    if len(raw_style) > HTML_STYLE_CHARS:
         return False, True, inherited
     in_svg = tag == "svg" or inherited.svg
-    if in_svg and any(len(attrs[n]) > _MAX_STYLE_CHARS for n in _SVG_VALUED if n in attrs):
+    if in_svg and any(len(attrs[n]) > HTML_STYLE_CHARS for n in _SVG_VALUED if n in attrs):
         return False, True, inherited  # as an over-long inline style
     classes = [c.lower() for c in attrs.get("class", "").split()]
     ident = attrs.get("id")
@@ -713,7 +716,7 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         url = None if soft else _safe_url(el.get("href", ""))
         walk.links.append((url, writer.length, len(writer.parts)))
     elif tag == "img":
-        alt = _WHITESPACE.sub(" ", el.get("alt", "")).strip()[:_MAX_ALT_CHARS]
+        alt = _WHITESPACE.sub(" ", el.get("alt", "")).strip()[:HTML_ALT_CHARS]
         if alt:
             walk.text(f" [image: {alt}] ", soft)
     walk.text(el.text or "", soft)
@@ -739,7 +742,7 @@ def _exit(el: Any, walk: _Walk) -> None:
         url, start, index = walk.links.pop()
         if url is None:
             return
-        label = "".join(writer.parts[index:]) if writer.length - start <= _MAX_URL_CHARS else ""
+        label = "".join(writer.parts[index:]) if writer.length - start <= HTML_URL_CHARS else ""
         if label.strip() in (url, url.split(":", 1)[1].lstrip("/")):
             return
         writer.text(f" ({url})" if label.strip() else f" {url}")
@@ -885,7 +888,7 @@ def html_to_text(
         if "<!--" in source:
             notes.append(NOTE_COMMENTS)
         text, flags, full = _extract(
-            source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul, expired
+            source, HTML_BUDGET_FACTOR * limits.max_body_chars + 3, nul, expired
         )
     except Expired:
         return HtmlText("", True, (*notes, NOTE_LIMIT_DEADLINE))

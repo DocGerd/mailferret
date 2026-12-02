@@ -29,7 +29,7 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from mailferret.imap import CommandRejected, LiteralItem, ReadOnlySession, ServerError
-from mailferret.limits import Limits
+from mailferret.limits import IDS_PER_SEARCH, Limits
 from mailferret.query.criteria import any_header
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
@@ -54,7 +54,6 @@ ITEMS: Final = ["FLAGS", "INTERNALDATE", "RFC822.SIZE", header_item(THREAD_HEADE
 _TOKEN: Final = re.compile(r"<[^<>]*>")
 _SHAPE: Final = re.compile(r"<[A-Za-z0-9!#$%&'*+/=?^_`|~.@:\[\]-]+>")
 _ARRIVAL: Final = Order("arrival", True)
-_IDS_PER_SEARCH: Final = 3
 
 Block = dict[str, list[bytes]]
 
@@ -476,7 +475,7 @@ def _discover(
         if room <= 0:
             notes.add(Note("limit_exceeded", "L-37"))
             return _Found(tried, len(found), True)
-        chunk = list(queue)[: min(_IDS_PER_SEARCH, room)]
+        chunk = list(queue)[: min(IDS_PER_SEARCH, room)]
         for token in chunk:
             del queue[token]
         whole = _search(session, info, chunk, found, limits, deadline, notes)

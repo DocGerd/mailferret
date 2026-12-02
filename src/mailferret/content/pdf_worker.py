@@ -19,14 +19,11 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from mailferret.content.truncate import truncate_chars
-from mailferret.limits import CEILINGS
+from mailferret.limits import CEILINGS, PAGE_ENTRY_FACTOR, PAGE_TREE_DEPTH, PAGE_TREE_FACTOR
 
 if TYPE_CHECKING:
     from pypdf import Configuration
 
-PAGE_TREE_FACTOR: Final = 20
-PAGE_ENTRY_FACTOR: Final = 16
-PAGE_TREE_DEPTH: Final = 32
 RESULT_VERSION: Final = 1
 _OPTIONS: Final = ("pages", "chars", "stream-bytes", "memory", "input-bytes")
 

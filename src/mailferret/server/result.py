@@ -13,14 +13,13 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel
 
 from mailferret.imap import DeadlineExceeded
-from mailferret.limits import Limits
+from mailferret.limits import MAX_BACKOFF, Limits
 from mailferret.query import Deadline
 from mailferret.server.envelope import Untrusted, check_nonce, escape, new_nonce, render_block
 from mailferret.server.models import ResultNote, ToolResult
 
 _DEFAULT_LIMITS: Final = Limits()
 _JOINER: Final = "\u200d"
-_MAX_BACKOFF: Final = 32
 _TRIM_ORDER: Final = ("body", "attachment_text")
 _KEPT_KINDS: Final = frozenset({"folder_name"})
 _JSON_RAW: Final = re.compile(r"[\x7f-\x9f\u2028\u2029]")
@@ -258,7 +257,7 @@ def _cut(text: str, count: int) -> str:
     """The first ``count`` codepoints, backed off so no joiner or mark sequence is split."""
     if count >= len(text):
         return text
-    for _ in range(_MAX_BACKOFF):
+    for _ in range(MAX_BACKOFF):
         if count <= 0:
             break
         if not (unicodedata.category(text[count]).startswith("M") or text[count] == _JOINER) and (

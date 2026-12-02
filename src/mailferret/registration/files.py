@@ -13,8 +13,9 @@ from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from mailferret.limits import BACKUP_ATTEMPTS
+
 _PRIVATE_MODE = 0o600
-_BACKUP_ATTEMPTS = 1000
 
 
 class RegistrationError(Exception):
@@ -64,7 +65,7 @@ def entry_state(config: dict[str, Any], name: str, entry: dict[str, Any]) -> Ent
 
 
 def _create_backup(path: Path, stamp: str) -> tuple[Path, int]:
-    for attempt in range(_BACKUP_ATTEMPTS):
+    for attempt in range(BACKUP_ATTEMPTS):
         suffix = f".{attempt}" if attempt else ""
         target = path.with_name(f"{path.name}.{stamp}{suffix}.bak")
         try:

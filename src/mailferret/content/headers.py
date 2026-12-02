@@ -16,15 +16,13 @@ from urllib.parse import unquote_to_bytes
 from mailferret.content.charset import decode_text
 from mailferret.content.invisible import strip_format
 from mailferret.content.truncate import Truncated, truncate_chars, truncate_utf8_bytes
-from mailferret.limits import Limits
+from mailferret.limits import MAX_PARAMETER_PAIRS, PARAM_INDEX_DIGITS, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
-_MAX_INDEX_DIGITS: Final = 6
-MAX_PARAMETER_PAIRS: Final = 64
 _CONTROLS: Final = dict.fromkeys([*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029], " ")
 _ENCODED_WORD: Final = re.compile(r"=\?([^?\s*]+)(?:\*[^?\s]*)?\?([bBqQ])\?([^?\s]*)\?=")
 _FOLD: Final = re.compile(r"\r?\n(?=[ \t])")
-_PARAM_NAME: Final = re.compile(rf"([^*\s]+?)(?:\*([0-9]{{1,{_MAX_INDEX_DIGITS}}}))?(\*)?")
+_PARAM_NAME: Final = re.compile(rf"([^*\s]+?)(?:\*([0-9]{{1,{PARAM_INDEX_DIGITS}}}))?(\*)?")
 _ADDRESS_UNSAFE: Final = re.compile(r"[\s<>\"@,;()\x00-\x1f\x7f-\x9f]")
 _NAME_SPECIALS: Final = frozenset('()<>[]:;@\\,."')
 _WHITESPACE: Final = " \t\r\n"

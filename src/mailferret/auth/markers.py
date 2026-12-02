@@ -41,12 +41,10 @@ from typing import Final, Literal
 
 from mailferret.auth.errors import AttemptNotRecorded, AuthFailed, LoginPaused
 from mailferret.credentials import EntryKey
-from mailferret.limits import FLOORS, MARKER_MAX_BYTES
+from mailferret.limits import CLAIM_ROUNDS, FLOORS, MARKER_MAX_BYTES, MAX_GENERATION
 
 MarkerKind = Literal["rejected", "indeterminate"]
 _MAX_STAMP: Final = 32_503_680_000.0  # the year 3000
-_MAX_GENERATION: Final = 10**12
-_CLAIM_ROUNDS: Final = 16
 
 Held = Literal["free", "held", "untrusted"]
 Claim = Literal["won", "exists", "failed"]
@@ -105,7 +103,7 @@ class AuthMarkers:
         ``AttemptNotRecorded`` (the claim cannot be written): in each case no login is sent.
         """
         nonce = secrets.token_hex(8)
-        for _ in range(_CLAIM_ROUNDS):
+        for _ in range(CLAIM_ROUNDS):
             generation, state = self._top(key)
             if self._rejection_in_force(key) or state == "untrusted":
                 raise AuthFailed("blocked", key.account_id)
@@ -202,7 +200,7 @@ class AuthMarkers:
         if isinstance(body, dict) and self._body_state(body) == "free":
             return
         nonce = secrets.token_hex(8)
-        if top + 1 >= _MAX_GENERATION:
+        if top + 1 >= MAX_GENERATION:
             raise OSError(f"cannot release generation {top}")
         outcome = self._claim(key, top + 1, nonce)
         if outcome == "failed":
@@ -245,7 +243,7 @@ class AuthMarkers:
                 and middle.isascii()
                 and middle.isdigit()
                 and middle == str(int(middle))
-                and int(middle) < _MAX_GENERATION
+                and int(middle) < MAX_GENERATION
             ):
                 found.append(int(middle))
             else:

@@ -394,7 +394,7 @@ def test_backup_names_exhausted_is_a_registration_error(
 ) -> None:
     cfg = tmp_path / "c.json"
     cfg.write_text("{}")
-    monkeypatch.setattr(files, "_BACKUP_ATTEMPTS", 2)
+    monkeypatch.setattr(files, "BACKUP_ATTEMPTS", 2)
     stamp = datetime(2030, 1, 1, tzinfo=UTC)
     backup_file(cfg, now=stamp)
     backup_file(cfg, now=stamp)
