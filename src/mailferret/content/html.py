@@ -27,6 +27,7 @@ from mailferret.content.css import (
     CHECK_INTERVAL,
     CURRENT,
     INHERITED,
+    LINK_DEFAULT,
     UNKNOWN,
     WHITE,
     Backdrop,
@@ -268,24 +269,27 @@ _ENTER, _EXIT, _TAIL = 0, 1, 2
 
 
 _BLACK: Final = (0, 0, 0)
-_LINK_TEXT: Final = (0, 0, 238)  # the colours a browser paints a link in without a rule
+_LINK_TEXT: Final = LINK_DEFAULT  # the colours a browser paints a link in without a rule
 _VISITED_TEXT: Final = (85, 26, 139)
 
 
-def _camouflaged(color: ColorValue, background: ColorValue, dark: bool = False) -> bool:
+def _camouflaged(
+    color: ColorValue, background: ColorValue, dark: bool = False, canvas_dark: bool = False
+) -> bool:
     """Text colour equal to the background, an unset text colour being black and an unset
     background white.
 
-    Under dark an unset colour is ``UNKNOWN`` over a declared backdrop (over none it is the canvas
-    that dark paints to match), and a system colour is ``UNKNOWN`` over any. Fails closed: a colour
+    Under dark an unset colour (and a link's default) is ``UNKNOWN`` over a declared backdrop, and
+    over none unless the document's own canvas is dark (``canvas_dark``); a system colour is
+    ``UNKNOWN`` over any. Fails closed: a colour
     declared but not evaluated, a backdrop that is ``currentcolor``, an image without a fallback or
     otherwise not evaluated, and translucent text over anything but a plain colour. Over several
     colours (gradient stops, a fallback) the text must differ from all.
     """
     if isinstance(color, frozenset):
-        return any(_camouflaged(c, background, dark) for c in color)
-    if dark and color is None:
-        return background is not None
+        return any(_camouflaged(c, background, dark, canvas_dark) for c in color)
+    if dark and (color is None or color == LINK_DEFAULT):
+        return background is not None or not canvas_dark
     if dark and is_system_text(color):
         return True
     color = light_text(color)
@@ -314,6 +318,10 @@ class _State:
     scope: Scope | None = None  # the custom properties in effect
     text_fill: ColorValue = None  # -webkit-text-fill-color
     dark: bool = False  # a colour scheme that admits dark is declared here or above
+    canvas_dark: bool = False  # the document's canvas is dark: a <meta>, a sheet or the root
+
+    def _camouflaged(self, color: ColorValue) -> bool:
+        return _camouflaged(color, self.background, self.dark, self.canvas_dark)
 
     @property
     def soft_hidden(self) -> bool:
@@ -321,12 +329,9 @@ class _State:
             self.tiny
             or self.invisible
             or (self.svg and not self.svg_text)
-            or _camouflaged(self.color, self.background, self.dark)
-            or (self.fill is not None and _camouflaged(self.fill, self.background, self.dark))
-            or (
-                self.text_fill is not None
-                and _camouflaged(self.text_fill, self.background, self.dark)
-            )
+            or self._camouflaged(self.color)
+            or (self.fill is not None and self._camouflaged(self.fill))
+            or (self.text_fill is not None and self._camouflaged(self.text_fill))
         )
 
 
@@ -415,17 +420,12 @@ def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
-def _link_color(
-    inherited: ColorValue, body_links: tuple[ColorValue, ...], dark: bool
-) -> ColorValue:
+def _link_color(inherited: ColorValue, body_links: tuple[ColorValue, ...]) -> ColorValue:
     """The text colour of a link with none of its own: whichever of the body's link colours and
-    the browser's defaults its state paints, or the inherited colour. Dark paints the defaults in
-    colours of its own, read as an unset colour."""
+    the browser's defaults its state paints, or the inherited colour."""
     members = inherited if isinstance(inherited, frozenset) else {inherited}
     candidates: set[Any] = set(members)
     candidates.update(c for c in (*body_links, _LINK_TEXT, _VISITED_TEXT) if c)
-    if dark:
-        candidates.add(None)
     return frozenset(candidates)
 
 
@@ -478,12 +478,13 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     dark = inherited.dark or style.dark
+    canvas_dark = inherited.canvas_dark or (tag == "html" and style.dark)
     background = _resolve_backdrop(style.background, inherited.background)
     if dark and style.scheme_bg:
         background = UNKNOWN
     color = inherited.color if style.color in (None, INHERITED) else style.color
     if tag == "a" and "href" in attrs and style.color is None:
-        color = _link_color(color, walk.link_colors, dark)
+        color = _link_color(color, walk.link_colors)
     fill = inherited.fill if style.fill in (None, INHERITED) else style.fill
     text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
@@ -493,7 +494,19 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     return (
         False,
         hidden,
-        _State(background, color, fill, tiny, invisible, svg, svg_text, scope, text_fill, dark),
+        _State(
+            background,
+            color,
+            fill,
+            tiny,
+            invisible,
+            svg,
+            svg_text,
+            scope,
+            text_fill,
+            dark,
+            canvas_dark,
+        ),
     )
 
 
@@ -715,7 +728,7 @@ def _walk(
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
     dark = sheet.dark or any(_meta_admits_dark(meta) for meta in root.iter("meta"))
-    first = _State(scope=Scope.root(blocked), dark=dark)
+    first = _State(scope=Scope.root(blocked), dark=dark, canvas_dark=dark)
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0
     while stack and not walk.writer.full:
