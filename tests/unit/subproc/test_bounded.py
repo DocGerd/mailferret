@@ -643,3 +643,100 @@ def test_an_interrupt_inside_the_writer_start_never_lets_it_write_to_a_closed_fd
         _wait_closed_once_each(recorder)
     finally:
         gate.set()
+
+
+# --- the child is held until it is in its job object ------------------------------------------
+
+
+class _Order(_FakeJob):
+    events: list[str]
+
+    def assign(self, process_handle: int) -> bool:
+        self.events.append("assign")
+        return super().assign(process_handle)
+
+
+def _record_order(monkeypatch: pytest.MonkeyPatch, *, resumed: bool = True) -> list[str]:
+    events: list[str] = []
+    job = _Order()
+    job.events = events
+    monkeypatch.setattr(bounded, "_USE_JOB", True)
+    monkeypatch.setattr(JobObject, "create", classmethod(lambda cls, memory=None: job))
+
+    def resume(handle: int) -> bool:
+        events.append("resume")
+        return resumed
+
+    monkeypatch.setattr(bounded, "resume_process", resume)
+    return events
+
+
+def test_the_child_is_resumed_only_after_it_is_in_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _record_order(monkeypatch)
+    result = run("print('ok')", tmp_path, memory_bytes=1 << 30)
+    assert events == ["assign", "resume"]
+    assert result.stdout.strip() == b"ok"
+
+
+def test_a_failed_resume_kills_the_child_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    events = _record_order(monkeypatch, resumed=False)
+    with pytest.raises(BoundedError) as info:
+        run("import time; time.sleep(60)", tmp_path, memory_bytes=1 << 30)
+    assert info.value.args == ()
+    assert events == ["assign", "resume"]
+    assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+    assert spawns.pipes_closed()
+
+
+def test_a_required_job_that_cannot_hold_the_child_never_resumes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _Spawns(monkeypatch)
+    events = _record_order(monkeypatch)
+    monkeypatch.setattr(JobObject, "create", classmethod(lambda cls, memory=None: None))
+    with pytest.raises(BoundedError):
+        run("import time; time.sleep(60)", tmp_path, memory_bytes=1 << 30)
+    assert events == []
+    assert spawns.procs[0].wait(timeout=5) == -signal.SIGKILL
+
+
+def test_an_optional_job_failure_still_resumes_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _record_order(monkeypatch)
+    monkeypatch.setattr(JobObject, "create", classmethod(lambda cls, memory=None: None))
+    result = run("print('ok')", tmp_path, memory_bytes=1 << 30, job_required=False)
+    assert events == ["resume"]
+    assert (result.status, result.job_failed) == ("exited", True)
+
+
+@pytest.mark.parametrize("use_job", [True, False])
+def test_windows_creates_the_child_suspended_exactly_when_a_job_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_job: bool
+) -> None:
+    flags: list[int] = []
+
+    def popen(*args: Any, **kwargs: Any) -> None:
+        flags.append(kwargs["creationflags"])
+        raise OSError
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(bounded, "_USE_JOB", use_job)
+    with pytest.raises(BoundedError):
+        bounded._spawn(["x"], {}, tmp_path, stdin_pipe=False)
+    assert bool(flags[0] & 0x4) is use_job
+
+
+def test_resume_is_inert_off_windows() -> None:
+    from mailferret.subproc.jobobject import resume_process
+
+    if sys.platform != "win32":
+        assert resume_process(0) is True
