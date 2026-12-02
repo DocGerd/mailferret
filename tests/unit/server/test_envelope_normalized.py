@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mailferret.server.envelope import Untrusted, escape, render_block
+from mailferret.content.invisible import is_ignorable
+from mailferret.server.envelope import _VISIBLE, Untrusted, escape, render_block
 from tests.strategies.envelope import (
     FULLWIDTH_LESS,
     INVISIBLES,
@@ -59,7 +59,7 @@ def _wrapped(text: str) -> tuple[str, str]:
         f"<{HALFWIDTH_VOICED}<<{CLOSER}",
     ],
 )
-def test_a_forged_delimiter_is_neutralised_on_the_normalizednormalized_view(text: str) -> None:
+def test_a_forged_delimiter_is_neutralised_on_the_normalized_view(text: str) -> None:
     out = escape(text)
     assert "<<<" not in normalized_view(out)
     assert out.count(OPEN) >= 3
@@ -141,18 +141,53 @@ def test_escape_is_idempotent_and_leaves_no_run(text: str) -> None:
     assert escape(out) == out
 
 
-def _dense(unit: str) -> Callable[[int], str]:
-    return lambda size: ("<" + unit * 99) * (size // 100)
+GAPS = [
+    chr(0xFF9E),
+    chr(0xFE0F),
+    chr(0x0301),
+    chr(0x10FFFD),
+    chr(0x1FFFF),
+    chr(0xE0FFF),
+]
+PLAIN_SIZE = 8_000_000
 
 
-@pytest.mark.parametrize("gap", [chr(0xFF9E), chr(0xFE0F), chr(0x0301)])
+def _dense(gap: str, size: int) -> str:
+    return ("<" + gap * 99) * (size // 100)
+
+
+@pytest.mark.parametrize("gap", GAPS, ids=lambda c: f"U+{ord(c):04X}")
 def test_escaping_a_gap_dense_text_is_linear(gap: str) -> None:
-    make = _dense(gap)
-    escape(make(200))
-    assert_scales_linearly(lambda size: escape(make(size)), 20_000, 200_000)
+    texts = {size: _dense(gap, size) for size in (2_000_000, PLAIN_SIZE)}
+    assert_scales_linearly(lambda size: escape(texts[size]), 2_000_000, PLAIN_SIZE)
 
 
-@pytest.mark.parametrize("gap", [chr(0xFF9E), chr(0xFE0F), chr(0x0301)])
-def test_a_gap_dense_text_costs_about_as_much_as_a_plain_one(gap: str) -> None:
-    dense, plain = _dense(gap)(200_000), _dense("a")(200_000)
-    assert_costs_at_most(lambda: escape(dense), lambda: escape(plain), factor=10)
+@pytest.mark.parametrize("gap", GAPS, ids=lambda c: f"U+{ord(c):04X}")
+def test_a_gap_dense_text_costs_about_as_much_as_one_of_plain_runs(gap: str) -> None:
+    dense = _dense(gap, PLAIN_SIZE)
+    runs = ("<<<" + "a" * 97) * (PLAIN_SIZE // 100)
+    assert_costs_at_most(lambda: escape(dense), lambda: escape(runs), factor=10)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"<{ZWSP}<{chr(0x44F)}<", f"<{ZWSP}<{chr(0x44F)}<"),
+        (f"<{ZWSP}<{ZWSP}<{chr(0x44F)}<", f"{OPEN}{ZWSP}{OPEN}{ZWSP}{OPEN}{chr(0x44F)}<"),
+        (f"<{chr(0x1F600)}<{chr(0x1F600)}<", f"<{chr(0x1F600)}<{chr(0x1F600)}<"),
+        (f"<{chr(0x10FFFD)}<{chr(0x1F600)}<", f"<{chr(0x10FFFD)}<{chr(0x1F600)}<"),
+        (f"<{chr(0x10FFFD)}<{chr(0x10FFFD)}<", f"{OPEN}{chr(0x10FFFD)}{OPEN}{chr(0x10FFFD)}{OPEN}"),
+        (f"<{chr(0x44F)}<{chr(0x44F)}<{chr(0x44F)}<", f"<{chr(0x44F)}<{chr(0x44F)}<{chr(0x44F)}<"),
+    ],
+)
+def test_a_visible_character_in_a_gap_breaks_the_chain(text: str, expected: str) -> None:
+    assert escape(text) == expected
+
+
+def test_the_coarse_visible_class_holds_no_ignorable_character() -> None:
+    visible = re.compile(f"[{_VISIBLE}]")
+    hits = [c for c in map(chr, range(0x10000)) if visible.fullmatch(c)]
+    assert hits
+    assert not [c for c in hits if is_ignorable(c)]
+    assert is_ignorable(SHY)
+    assert is_ignorable(chr(0x7F))
