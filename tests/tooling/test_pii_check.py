@@ -394,10 +394,16 @@ class Digests(unittest.TestCase):
             f'<img src="{url}" alt="x">',
             f"<img alt='x' src = '{url}' width=\"100%\" />  ",
             f'<img\tsrc="{url}">',
-            f'<img data-src="x" src="{url}" srcsetx="y" data-srcset="z">',
+            f'<img src="{url}" alt="x" width="100%" height=9>',
         ):
             self.assertTrue(scope.search(ok), ok)
         for bad in (
+            f'<img data-src="x" src="{url}">',
+            f'<img src="{url}" srcsetx="y">',
+            f'<img src="{url}" data-srcset="z">',
+            f'<img src="{url}" onerror="x">',
+            f'<img src="{url}" class="x">',
+            f'<img src="{url}" style="x" alt="y">',
             f'<!-- {url} --> <img src="other.svg">',
             f'<img data-src="{url}">',
             f'<img alt="x src=\'{url}\'">',
@@ -618,12 +624,29 @@ class Allow(RepoCase):
             f'<img\u200b src="{OK}" alt="{BRAND}">',
             f'<img\u00a0src="{OK}" alt="{BRAND}">',
             f'<img src="{OK}"\u00a0alt="{BRAND}">',
-            f'\ufeff<img src="{OK}" alt="{BRAND}">',
+            f'\ufeff\ufeff<img src="{OK}" alt="{BRAND}">',
+            f'<img src="{OK}" alt="{BRAND}" alt="x">',
+            f'<img src="{OK}" ALT="x" alt="{BRAND}">',
+            f'<img src="{OK}" alt="{BRAND}" onload="x">',
             f'<img\u200b src="{OK}" alt="{BRAND[:4]}\u200b{BRAND[4:]}">',
         ):
             with self.subTest(first=first):
                 self.write("README.md", f"{first}\n")
                 self.assertIn("README.md:1: local-pattern", self.run_scan("README.md")[1])
+
+    def test_a_leading_byte_order_mark_keeps_the_banner_excuse_on_line_one_only(self) -> None:
+        tag = f'<img src="{OK}" alt="{BRAND}">'
+        self.write("README.md", f"\ufeff{tag}\n".encode())
+        self.assertEqual(self.run_scan("README.md"), (0, ""))
+        self.write("README.md", f"x\n\ufeff{tag}\n".encode())
+        self.assertIn("README.md:2: local-pattern", self.run_scan("README.md")[1])
+
+    def test_unicode_space_separators_do_not_split_a_multi_word_local_pattern(self) -> None:
+        for space in ("\u00a0", "\u2003", "\u3000", "\u202f", " "):
+            with self.subTest(space=space):
+                found = list(pii.scan_line(f"x foo{space}bar y", ["foo bar"]))
+                self.assertIn("local-pattern", found)
+        self.assertNotIn("local-pattern", list(pii.scan_line("x foobar y", ["foo bar"])))
 
     def test_cr_only_line_endings_do_not_hide_a_fence_inside_an_attribute(self) -> None:
         self.write("README.md", f'<img src="{OK}" alt="x\r```\r{BRAND}\r```\r">\r'.encode())

@@ -112,9 +112,11 @@ TOKEN_KINDS: dict[str, tuple[re.Pattern[str], frozenset[str]]] = {
 # restriction keeps it out of a multi-line comment or fence, which a line-by-line scan cannot see.
 _BANNER_SRC = "https://raw.githubusercontent.com/DocGerd/mailferret/main/docs/brand/banner.svg"
 _WS = r"[ \t\f]"
-_IMG_ATTR = rf"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:{_WS}*={_WS}*(?:"[^"]*"|'[^']*'|[^ \t\f"'<>=`]+))?"""
-# Any attribute but a second `src` or a `srcset`, which could point the banner somewhere else.
-_OTHER_ATTR = rf"(?!(?i:srcset|src)(?![A-Za-z0-9_.:-])){_IMG_ATTR}"
+_ATTR_VALUE = rf"""(?:{_WS}*={_WS}*(?:"[^"]*"|'[^']*'|[^ \t\f"'<>=`]+))?"""
+_ATTR_NAME = r"[A-Za-z_:][A-Za-z0-9_.:-]*"
+# Besides `src` only these attributes are recognised; any other fails closed. `_attrs_unique` bars repeats.
+_OTHER_ATTR = rf"(?i:alt|width|height){_ATTR_VALUE}"
+_ATTR_TOKEN = re.compile(rf"{_WS}+({_ATTR_NAME}){_ATTR_VALUE}")
 PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]] = {
     "docs/brand/banner.svg": (frozenset({"brand"}), None, None),
     "docs/brand/social-card.svg": (frozenset({"brand"}), None, None),
@@ -131,6 +133,11 @@ PATH_RULES: dict[str, tuple[frozenset[str], re.Pattern[str] | None, int | None]]
 }
 
 
+def _attrs_unique(tag: str) -> bool:
+    names = [m[1].lower() for m in _ATTR_TOKEN.finditer(tag.removeprefix("<img"))]
+    return len(names) == len(set(names))
+
+
 def digest(candidate: str) -> str:
     return hashlib.sha256(" ".join(candidate.lower().split()).encode()).hexdigest()
 
@@ -143,7 +150,7 @@ def excused_spans(path: str | None, line: str, line_no: int | None = None) -> li
     kinds, scope, only_line = rule
     if only_line is not None and line_no != only_line:
         return []
-    scopes = [(0, len(line))] if scope is None else [m.span() for m in scope.finditer(line)]
+    scopes = [(0, len(line))] if scope is None else [m.span() for m in scope.finditer(line) if _attrs_unique(m.group())]
     spans = []
     for kind in kinds:
         pattern, digests = TOKEN_KINDS[kind]
@@ -158,11 +165,18 @@ def _spaced(pattern: str) -> re.Pattern[str]:
     return re.compile(r"\s+".join(re.escape(part) for part in pattern.split()))
 
 
+@functools.lru_cache(maxsize=None)
+def _space_table() -> dict[int, str]:
+    return {c: " " for c in range(sys.maxunicode + 1) if c != 0x20 and unicodedata.category(chr(c)) == "Zs"}
+
+
 def _local_hit(lowered: str, local: list[str], spans: list[tuple[int, int]]) -> bool:
     """A pattern is a hit unless every occurrence lies wholly inside an excused span.
 
     With spans, whitespace runs match as `\\s+`, as they do when a token is recognised.
     """
+    lowered = lowered.translate(_space_table())
+    local = [p.translate(_space_table()) for p in local]
     if not spans:
         return any(p in lowered for p in local)
     for pattern in local:
@@ -229,6 +243,8 @@ def scan_line(
         return
     # Both forms: stripping can glue a word character onto the next token and defeat its boundary.
     raw = line.replace("\0", "")
+    if line_no == 1:
+        raw = raw.removeprefix("\ufeff")  # the file's own byte-order mark, not content
     stripped = strip_invisible(raw)
     rule = PATH_RULES.get(path) if path is not None else None
     if rule is not None and rule[1] is not None and stripped != raw:
