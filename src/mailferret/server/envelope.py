@@ -2,10 +2,10 @@
 
 Escaping is the guarantee: no run of three ``<`` survives in rendered content (every ``<`` of such
 a run becomes U+2039, so a forged closer shows as three U+2039 before ``END_UNTRUSTED``), so content
-cannot open or close a block whatever nonce it guesses. A run is judged on the normalized view: the
-compatibility forms of ``<`` (U+FE64, U+FF1C) count, and invisible or unrendered characters
-between them (``is_ignorable``) do not break it. The returned text is not folded; only the ``<``
-of such a run are replaced. The nonce only pairs the delimiter lines.
+cannot open or close a block whatever nonce it guesses. A run is judged on the normalized view:
+the forms of ``<`` that decompose to it (U+FE64, U+FF1C, U+226E) count, and invisible or unrendered
+characters between them (``is_ignorable``) do not break it. The returned text is not folded; only
+the ``<`` of such a run are replaced. The nonce only pairs the delimiter lines.
 
 Control characters never reach either channel: ``Untrusted`` replaces C0, C1, DEL, U+2028 and
 U+2029 with U+FFFD. Multi-line kinds keep TAB and LF (CRLF and lone CR become LF).
@@ -13,13 +13,14 @@ U+2029 with U+FFFD. Multi-line kinds keep TAB and LF (CRLF and lone CR become LF
 
 from __future__ import annotations
 
+import functools
 import re
 import secrets
 from typing import Final, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from mailferret.content.invisible import is_ignorable
+from mailferret.content.invisible import ignorable_class
 from mailferret.server.models import ResultNote
 
 UntrustedKind = Literal[
@@ -36,8 +37,8 @@ UNTRUSTED_KINDS: Final[frozenset[str]] = frozenset(get_args(UntrustedKind))
 
 NONCE_BITS: Final = 96
 _NONCE: Final = re.compile(r"[0-9a-f]{24}")
-_LESS_THAN: Final = re.compile("[<\ufe64\uff1c]")
-_RUN_LENGTH: Final = 3
+_LESS_THAN_CLASS: Final = "[<\u226e\ufe64\uff1c]"
+_LESS_THAN: Final = re.compile(_LESS_THAN_CLASS)
 _REPLACEMENT: Final = "\u2039"
 _MULTILINE: Final = frozenset({"body", "attachment_text"})
 _CONTROLS: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -83,36 +84,23 @@ def new_nonce() -> str:
     return secrets.token_hex(NONCE_BITS // 8)
 
 
-def _run_members(text: str) -> list[int]:
-    """Indexes of every ``<`` (or compatibility form) in a chain of three or more that only
-    ignorable characters separate."""
-    members: list[int] = []
-    chain: list[int] = []
-    for match in _LESS_THAN.finditer(text):
-        start = match.start()
-        if chain and not all(map(is_ignorable, text[chain[-1] + 1 : start])):
-            if len(chain) >= _RUN_LENGTH:
-                members.extend(chain)
-            chain = []
-        chain.append(start)
-    if len(chain) >= _RUN_LENGTH:
-        members.extend(chain)
-    return members
+_ASCII_IGNORABLE: Final = r"[\x00-\x1f\x7f]"
+
+
+@functools.cache
+def _chain(ascii_only: bool) -> re.Pattern[str]:
+    """Three or more ``<`` that only ignorable characters separate; atomic gaps keep it linear."""
+    ignorable = _ASCII_IGNORABLE if ascii_only else f"[{ignorable_class()}]"
+    return re.compile(f"{_LESS_THAN_CLASS}(?:{ignorable}*+{_LESS_THAN_CLASS}){{2,}}")
 
 
 def escape(text: str) -> str:
     """Turn every ``<`` of a run of three or more into U+2039, judged on the normalized view, so
     no run of three ``<`` remains on it; the text is otherwise unchanged."""
-    members = _run_members(text)
-    if not members:
-        return text
-    chars = list(text)
-    for index in members:
-        chars[index] = _REPLACEMENT
-    out = "".join(chars)
-    if _run_members(out):
-        raise RuntimeError("escaping left a delimiter run")
-    return out
+    return _chain(text.isascii()).sub(
+        lambda m: _LESS_THAN.sub(_REPLACEMENT, m.group()),
+        text,
+    )
 
 
 def check_nonce(nonce: str) -> str:

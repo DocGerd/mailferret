@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from typing import Final
@@ -44,6 +45,7 @@ def _selector_run(match: re.Match[str]) -> str:
     return _VS16 if keycap or symbol else ""
 
 
+_LAST_CODE_POINT: Final = 0x10FFFF
 _UNRENDERED: Final = frozenset({"Cc", "Cf", "Cn", "Cs", "Co", "Mn", "Me"})
 _DEFAULT_IGNORABLE: Final = (
     range(0x180B, 0x1810),
@@ -64,12 +66,28 @@ def _unrendered(char: str) -> bool:
 
 
 def is_ignorable(char: str) -> bool:
-    """Whether ``char`` shows nothing, or only marks, once normalized (NFKC): the superset used to
+    """Whether ``char`` shows nothing, or only marks, once decomposed (NFKD): the superset used to
     judge whether text still reads as a delimiter. Fails closed: unassigned, private-use and
     surrogate code points count."""
     return _unrendered(char) or (
-        not char.isascii() and all(map(_unrendered, unicodedata.normalize("NFKC", char)))
+        not char.isascii() and all(map(_unrendered, unicodedata.normalize("NFKD", char)))
     )
+
+
+@functools.cache
+def ignorable_class() -> str:
+    """The body of a regex character class (no brackets) matching exactly ``is_ignorable``; built
+    once, on first use, so matching a gap is a C-speed scan."""
+    ranges: list[str] = []
+    start = -1
+    for code in range(_LAST_CODE_POINT + 2):
+        hit = code <= _LAST_CODE_POINT and is_ignorable(chr(code))
+        if hit and start < 0:
+            start = code
+        elif not hit and start >= 0:
+            ranges.append(rf"\U{start:08x}-\U{code - 1:08x}")
+            start = -1
+    return "".join(ranges)
 
 
 def strip_invisible(text: str) -> tuple[str, bool]:
