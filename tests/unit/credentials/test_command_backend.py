@@ -425,11 +425,11 @@ def _forms(login: str) -> list[str]:
 
 @pytest.fixture
 def clean_redaction() -> Iterator[None]:
-    from mailferret.logging import clear_secrets
+    from mailferret.logging import _clear_secrets
 
-    clear_secrets()
+    _clear_secrets()
     yield
-    clear_secrets()
+    _clear_secrets()
 
 
 @pytest.mark.usefixtures("clean_redaction")
