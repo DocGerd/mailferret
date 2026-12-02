@@ -268,7 +268,14 @@ class Selection(Guard):
                         "GIT_EDITOR=x bash -c 'git revert abc'", "env GIT_EDITOR=x sh -c 'git revert abc'",
                         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pull.rebase GIT_CONFIG_VALUE_0=i bash -c 'git pull'",
                         "GIT_EDITOR=x; bash -c 'git revert abc'", 'cd "$D" && git pull', 'cd "${X}" && git pull',
-                        "git pull ${X}", 'git revert "${REV}"', "git pull $\\\n(true)"):
+                        "git pull ${X}", 'git revert "${REV}"',
+                        "git pull \"<<EOF\"\n$(git config pull.rebase i)\nEOF\ngit pull",
+                        "git pull \"<<EOF\"\n`git config pull.rebase i`\nEOF\ngit pull",
+                        "git revert \"<<EOF\n$(git commit -qam x)\nEOF\n\"",
+                        "git pull \"<<EOF\n\"; git commit -qam x; git pull \"\nEOF\n\"",
+                        "git pull \"<<EOF\n\"; git config pull.rebase i; git pull; echo \"\nEOF\n\"",
+                        "git rebase -q\\\ni HEAD~2", "git pull --rebase\\\n=interactive",
+                        "git rebase -q\\\nx make main", "git pull $\\\n(true)"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
