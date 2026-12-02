@@ -5,7 +5,7 @@ accounts[0].usable: true
 accounts[0].host: "imap.example.com"
 accounts[0].port: 993
 accounts[0].tls: "implicit"
-accounts[0].default: true
+accounts[0].default: false
 accounts[0].aliases_enabled: false
 accounts[1].id: "work"
 accounts[1].usable: true
