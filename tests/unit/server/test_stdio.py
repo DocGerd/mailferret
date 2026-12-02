@@ -15,7 +15,9 @@ from mcp import Client, StdioServerParameters
 from tests.unit.server.test_tools import READ_TOOLS
 
 TIMEOUT_SECONDS = 30
-NO_ACCOUNTS_LINE = "no accounts configured; run `mailferret setup`"
+NO_ACCOUNTS_LINE = (
+    "no accounts configured; run `uvx mailferret setup` (`mailferret setup` if installed as a tool)"
+)
 
 
 def _empty_config(tmp_path: Path) -> Path:
