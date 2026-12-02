@@ -576,23 +576,37 @@ def _fail_closed(result: Commit, cwd: Path) -> None:
 
 EXPANSION = re.compile(r"\$(?:\x00\d+\x00|\w+|[@*#?$!-])")
 GLOB = re.compile(r"[*?\[{$`\\~]")
-GIT_NAMES = ("git", "git.exe")
+LAUNCHERS = SHELLS | WRAPPERS | {"xargs", "sudo", "doas", "setsid", "ionice", "taskset", "flock", "chroot", "find",
+                                 "parallel", "watch", "script", "su", "nsenter", "systemd-run"}
 TEXT_TOKEN = re.compile(r"\$\(|\$\{|\$\w+|[^\s'\"`;|&()<>,\[\]{}]+")
-# `git <sub>` whose arguments are paths or refs, never programs to run.
-PATH_ONLY_SUBS = {"add", "rm", "mv", "status", "diff", "log", "show", "checkout", "restore", "reset", "ls-files"}
-INERT_HEADS = {"cd", "pushd", "popd", "ls", "rm", "pwd", "sleep", "test", "[", "touch", "mkdir", "true", "false", ":"}
-PLAIN_FILE = re.compile(r"[A-Za-z0-9_./+=,@%-]+")
+# Programs a heredoc-written file cannot reach: they neither run files nor load them implicitly.
+INERT_RUN = {"cd", "pushd", "popd", "test", "[", "true", "false", ":", "echo", "printf", "pwd", "ls", "rm", "mkdir",
+             "touch"}
+RO_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "ls-remote"}
+GH_READ = {"pr": {"view", "list", "diff", "checks", "status", "create", "comment", "review"},
+           "issue": {"view", "list", "status", "create", "comment"}}
+INTERPRETERS = {"python", "python3"}
+TARGET = re.compile(r"/?[\w+=,@%-][\w.+=,@%-]*(?:/[\w+=,@%-][\w.+=,@%-]*)*")
+LOADER_NAMES = {"makefile", "gnumakefile", "conftest.py", "sitecustomize.py", "usercustomize.py", "setup.py",
+                "setup.cfg", "pyproject.toml", "tox.ini", "pytest.ini", "package.json", "justfile", "rakefile",
+                "noxfile.py", "tasks.py", "config", "attributes", "exclude", "gemfile", "dockerfile",
+                "cargo.toml", "build.rs", "build.gradle", "pom.xml", "cmakelists.txt", "meson.build", "__init__.py",
+                "__main__.py", "package-lock.json", "yarn.lock", "composer.json", "go.mod"}
+LOADER_SUFFIXES = (".mk", ".pth", ".cmake", ".gradle", ".rake", ".sh.in")
 
 
-def _head_could_be_git(head: str) -> bool:
-    """Whether a command word with an expansion in it could name git: the text after its last expansion must fit."""
-    if re.search(r"\$[{'(`]|`", head):
+def _head_could_be_git(head: str, others_expand: bool) -> bool:
+    """Whether a command word with an expansion in it could name git or launch it (as main: unless plainly neither)."""
+    if others_expand or re.search(r"\$[{'(`]|`", head):
         return True
     pieces = EXPANSION.split(head)
-    if len(pieces) == 1:
-        return True
     tail = pieces[-1]
-    return not tail or any(name.endswith(tail) or tail.endswith(name) for name in GIT_NAMES)
+    if len(pieces) == 1 or GLOB.search(tail):
+        return True
+    if "/" not in tail:
+        return re.fullmatch(r"[\w.-]*", tail) is not None
+    base = tail.rsplit("/", 1)[1]
+    return not base or base.startswith("git") or base in LAUNCHERS or Path(base).stem in LAUNCHERS
 
 
 def _text_could_commit(text: str) -> bool:
@@ -620,53 +634,49 @@ def _text_could_commit(text: str) -> bool:
     return False
 
 
-def _written_files(tokens: list[str], redirects: list[tuple[str, str]], piped: bool) -> list[str]:
-    """Targets of a `cat > f` or `tee f` reading a heredoc whose output goes nowhere else; empty for any other shape."""
-    if not tokens or not redirects:
-        return []
-    name = Path(tokens[0]).name
-    files: list[str] = []
-    if name == "cat" and len(tokens) == 1:
-        for op, operand in redirects:
-            if op == "<<<":
-                continue
-            if op not in (">", ">>", ">|"):
-                return []
-            files.append(operand)
-    elif name == "tee" and not piped and all(op == "<<<" for op, _ in redirects):
-        if any(t.startswith("-") and t not in ("-a", "-i", "-p", "--append") for t in tokens[1:]):
-            return []
-        files = [t for t in tokens[1:] if not t.startswith("-")]
-    return files
-
-
-def _inert_git(tokens: list[str]) -> bool:
-    """`git [-C dir] <read-only sub> <paths>`: a file name among its words is read, not run."""
-    if not tokens or Path(tokens[0]).name != "git":
+def _plain_target(path: str) -> bool:
+    """A normalised relative or absolute path of plain components that nothing picks up implicitly."""
+    if not TARGET.fullmatch(path) or os.path.normpath(path) != path:
         return False
-    i = 1
-    while i < len(tokens) and tokens[i] in ("-C", "--no-pager", "-P"):
-        i += 2 if tokens[i] == "-C" else 1
-    return i < len(tokens) and tokens[i] in PATH_ONLY_SUBS and not any(t.startswith("-") for t in tokens[i + 1 :])
+    parts = path.split("/")
+    if path.startswith("/") and parts[1] in ("dev", "proc", "sys"):
+        return False
+    name = parts[-1].lower()
+    return "hooks" not in parts[:-1] and name not in LOADER_NAMES and not name.endswith(LOADER_SUFFIXES)
 
 
-def _file_may_run(files: list[str], skip: int, segs: list[Seg], subs: list[str], bodies: list[tuple[str, bool]],
-                  own: int) -> bool:
-    """A file a heredoc writes may run when its name shows up elsewhere or a program takes a pattern."""
-    names = {n for f in files for n in (Path(f).name, Path(f).stem) if n}
-    texts = [*subs, *(body for i, (body, _) in enumerate(bodies) if i != own)]
-    for index, (raw, redirects) in enumerate(segs):
-        if index == skip or (raw and raw[0].startswith("#")):
-            continue
-        words = [*raw, *(target for _, target in redirects)]
-        tokens = _strip_wrappers(list(raw), Commit())
-        head = Path(tokens[0]).name if tokens else ""
-        if head in INERT_HEADS or _inert_git(tokens):
-            continue
-        texts.extend(words)
-        if head not in DATA_SINKS and any(GLOB.search(w) for w in words):
-            return True
-    return any(name in text for name in names for text in texts)
+def _writer_files(raw: list[str], redirects: list[tuple[str, str]]) -> list[str]:
+    """Files a plain `cat > f` / `tee [-a] f` writes from a heredoc; empty for any other shape."""
+    if not raw or not any(op == "<<<" for op, _ in redirects):
+        return []
+    others = [(op, operand) for op, operand in redirects if op != "<<<"]
+    if raw == ["cat"] and all(op in (">", ">>") for op, _ in others):
+        files = [operand for _, operand in others]
+    elif raw[0] == "tee" and not others and all(t == "-a" or not t.startswith("-") for t in raw[1:]):
+        files = [t for t in raw[1:] if t != "-a"]
+    else:
+        return []
+    return files if files and all(_plain_target(f) for f in files) else []
+
+
+def _inert_segment(raw: list[str], redirects: list[tuple[str, str]]) -> bool:
+    if not raw or raw[0] not in INERT_RUN | {"git", "gh"}:
+        return False
+    if raw[0] == "git":
+        i = 1
+        while i < len(raw) and raw[i] in ("-C", "--no-pager", "-P"):
+            i += 2 if raw[i] == "-C" else 1
+        return (i < len(raw) and raw[i] in RO_GIT and not any(
+            t.startswith(("--output", "-O", "--ext-diff", "--open-files")) for t in raw[i + 1 :]))
+    if raw[0] == "gh":
+        return len(raw) > 1 and (raw[1] == "api" or (len(raw) > 2 and raw[2] in GH_READ.get(raw[1], ())))
+    return True
+
+
+def _interpreter_run(raw: list[str], written: set[str]) -> bool:
+    """`python F` or `uv run python F` with F a file this command wrote: nothing else is loaded from the arguments."""
+    words = raw[2:] if raw[:2] == ["uv", "run"] else raw
+    return len(words) == 2 and words[0] in INTERPRETERS and words[1] in written
 
 
 def _here_string(operand: str, bodies: list[tuple[str, bool]], tokens: list[str], exec_stdin: bool, cur: Path,
@@ -713,6 +723,8 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
         _fail_closed(result, cwd)
         return result
     text, bodies = strip_heredocs(command)
+    comments = [  # whole-line comments bash and the lexer certainly read alike
+        line.split() for line in text.split("\n") if line.lstrip().startswith("#") and not re.search(r"['\"`$\\]", line)]
     text = text.replace("\\\n", " ")  # line continuations
     mentions_git = git_hint or re.search(r"\bgit\b", command) is not None
     if OBFUSCATED_HEAD.search(command) or (mentions_git and ANSI_ESCAPED_QUOTE.search(command)):
@@ -738,12 +750,23 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
         result.foreign = result.foreign or redirected
         cur, visited = cwd, [cwd]
         unplain = False
-        heads = [[] if raw and raw[0].startswith("#") else _strip_wrappers(list(raw), Commit()) for raw, _ in segs]
+        def comment(raw: list[str]) -> bool:
+            return bool(raw) and raw[0].startswith("#") and any(words[: len(raw)] == raw for words in comments)
+
+        heads = [[] if comment(raw) else _strip_wrappers(list(raw), Commit()) for raw, _ in segs]
         exec_stdin = any(
             h and not (len(h) == 1 and i + 1 < len(segs) and segs[i + 1][0][:1] == ["{"])  # `f() {`
             and (expands(h[0]) or Path(h[0]).name not in DATA_SINKS | HARMLESS_HEADS)
             for i, h in enumerate(heads))
         line_runs = exec_stdin or redirected or "|" in extracted
+        writers = {i: _writer_files(raw, redirects) for i, (raw, redirects) in enumerate(segs)}
+        written = {f for files in writers.values() for f in files}
+        interpreter = any(_interpreter_run(raw, written) for raw, _ in segs)
+        quiet_files = (
+            exec_stdin and not subshell and not subs and "|" not in extracted and not re.search(r"[<>]\(", extracted)
+            and all(writers[i] or comment(raw) or _interpreter_run(raw, written)
+                    or (_inert_segment(raw, redirects) and not (interpreter and redirects))
+                    for i, (raw, redirects) in enumerate(segs)))
         for seg_index, (raw, redirects) in enumerate(segs):
             for tok in [*raw, *(target for _, target in redirects)]:
                 for index in PLACEHOLDER.findall(tok):
@@ -756,12 +779,9 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
             for op, target in redirects:
                 if op == "<<<":
                     sentinel = re.fullmatch(r"\0h(\d+)\0", target)
-                    files = _written_files(tokens, redirects, "|" in extracted) if sentinel else []
-                    named = bool(files) and all(
-                        PLAIN_FILE.fullmatch(f) and not f.startswith(("/dev/", "/proc/", "-")) for f in files)
-                    runs = exec_stdin and (not named or _file_may_run(
-                        files, seg_index, segs, subs, bodies, int(sentinel.group(1)) if sentinel else -1))
-                    _here_string(restore(target), bodies, tokens, runs, cur, depth, result, mentions_git, bool(files))
+                    data = bool(sentinel) and quiet_files and bool(writers[seg_index])
+                    _here_string(restore(target), bodies, tokens, exec_stdin and (interpreter or not data), cur, depth,
+                                 result, mentions_git, data)
             checked = list(raw)
             body = _shell_body(tokens)
             if body is not None:
@@ -790,7 +810,7 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
                 result.foreign = True
                 seg = restore(" ".join(tokens), literals=Path(head).name not in DATA_SINKS)
                 words = set(re.findall(r"[\w-]+", seg))
-                if (expands(head) and mentions_git and _head_could_be_git(head)) or (re.search(r"\bgit\b", seg) and words & COMMIT_LIKE):
+                if (expands(head) and mentions_git and _head_could_be_git(head, any(expands(t) for t in tokens[1:]))) or (re.search(r"\bgit\b", seg) and words & COMMIT_LIKE):
                     # xargs/sudo/env -C git commit, $G commit: directory and message are unknown.
                     result.detected = result.ambiguous = result.all_worktrees = True
                     result.dirs.append(cur)
