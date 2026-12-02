@@ -40,13 +40,19 @@ declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, the 
 listed, garbage, a variable that does not resolve) is ``UNKNOWN`` and fails closed; it is never
 read as undeclared.
 
+System colours (``canvastext``, ``windowtext``, ``window``, ``linktext`` and the rest that are
+evaluated) read differently per colour scheme. In a text property one is a marker; in a
+background the flag ``scheme_bg`` is set. The caller resolves them with the scheme of the
+element that paints them: their light value, ``UNKNOWN`` where the scheme admits dark
+(``admits_dark``: a ``<meta>``, a rule the sheet does not model, or ``color-scheme`` on the
+element or an ancestor). The system colours not listed are ``UNKNOWN`` in every scheme.
+
 CSS-wide keywords are declared values too. For ``color``: ``inherit``, ``unset`` and
 ``currentcolor`` take the parent's colour (and override an earlier declaration), ``initial`` is
-CanvasText (black, but ``UNKNOWN`` where a ``color-scheme`` admits dark, on the element, an
-ancestor or a ``<meta>``; an undeclared root colour and the other system colours are always read
-as light), ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but ``revert-layer``
-leave the parent's showing. In a ``background`` a keyword is valid only as the whole value, so
-beside anything else it is ``UNKNOWN``; one that comes out of a ``var()`` fallback fails closed.
+CanvasText, ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but
+``revert-layer`` leave the parent's showing. In a ``background`` a keyword is valid only as the
+whole value, so beside anything else it is ``UNKNOWN``; one that comes out of a ``var()``
+fallback fails closed.
 """
 
 from __future__ import annotations
@@ -96,8 +102,10 @@ ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 INHERITED: Final = "inherited"
-# CanvasText: black in a light colour scheme, white in a dark one, so the caller resolves it.
-CANVAS_TEXT: Final = "canvas-text"
+# A system colour reads differently per colour scheme, so a text value holds it as a marker that
+# the caller resolves against the scheme of the element it paints (``light_text`` or unknown).
+SYSTEM_PREFIX: Final = "system:"
+CANVAS_TEXT: Final = SYSTEM_PREFIX + "canvastext"
 _BLACK_TEXT: Final = (0, 0, 0)
 
 _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
@@ -170,6 +178,35 @@ _SYSTEM_COLORS: Final = {
     "visitedtext": (85, 26, 139),
     **dict.fromkeys(("activetext", "-webkit-activelink"), (255, 0, 0)),
 }
+_SYSTEM_MARKERS: Final = {SYSTEM_PREFIX + name: rgb for name, rgb in _SYSTEM_COLORS.items()}
+
+
+def is_system_text(color: ColorValue) -> bool:
+    return isinstance(color, str) and color in _SYSTEM_MARKERS
+
+
+def light_text(color: ColorValue) -> ColorValue:
+    """A system-colour marker as its light-scheme colour; any other value as it is."""
+    return _SYSTEM_MARKERS[color] if isinstance(color, str) and color in _SYSTEM_MARKERS else color
+
+
+def _names_system_color(value: str) -> bool:
+    """Whether a background value names a system colour anywhere, in a gradient stop included."""
+    return any(
+        match.group() in _SYSTEM_COLORS for match in _IDENT_RUN.finditer(_URL_BODY.sub(" ", value))
+    )
+
+
+_LIGHT_SCHEMES: Final = frozenset({"light", "normal", "only"})
+
+
+def admits_dark(value: str) -> bool:
+    """Whether a ``color-scheme`` or ``<meta>`` value may select dark: anything but the
+    ``light``, ``normal`` and ``only`` words, so a ``var()`` or an odd spelling counts."""
+    words = value.split()
+    return bool(words) and not set(words) <= _LIGHT_SCHEMES
+
+
 # An 8-bit alpha within this many steps of opaque counts as opaque.
 _CAMOUFLAGE: Final = 3
 # Absolute lengths in px. Every other unit (em, %, ex, ch, rem, vw, ...) is relative to something
@@ -251,6 +288,7 @@ class Props:
     fill: ColorValue = None  # the SVG ``fill``
     text_fill: ColorValue = None  # -webkit-text-fill-color, which paints text over ``color``
     dark: bool = False  # a ``color-scheme`` that admits dark
+    scheme_bg: bool = False  # ``background`` names a system colour, which dark reads differently
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -262,6 +300,7 @@ class Props:
             self.fill if later.fill is None else later.fill,
             self.text_fill if later.text_fill is None else later.text_fill,
             self.dark or later.dark,
+            self.scheme_bg if later.background is None else later.scheme_bg,
         )
 
 
@@ -318,6 +357,12 @@ class Style:
     @property
     def dark(self) -> bool:
         return self.normal.dark or self.important.dark
+
+    @property
+    def scheme_bg(self) -> bool:
+        return (
+            self.normal.scheme_bg if self.important.background is None else self.important.scheme_bg
+        )
 
     @property
     def background(self) -> ColorValue:
@@ -636,8 +681,9 @@ def _declared_text(value: str, *, initial: ColorValue, current: ColorValue) -> C
     """The colour a ``color``, ``-webkit-text-fill-color`` or ``fill`` value declares.
 
     ``inherit`` and ``unset`` (these properties inherit) are ``INHERITED``, ``initial`` is
-    ``initial`` and ``currentcolor`` is ``current``. ``revert`` and ``revert-layer`` come from a
-    sheet this module cannot see, so they and any value not evaluated are ``UNKNOWN``.
+    ``initial`` and ``currentcolor`` is ``current``; a system colour is its marker.
+    ``revert`` and ``revert-layer`` come from a sheet this module cannot see, so they and any
+    value not evaluated are ``UNKNOWN``.
     """
     if not value:
         return None
@@ -647,6 +693,8 @@ def _declared_text(value: str, *, initial: ColorValue, current: ColorValue) -> C
         return initial
     if value in _RESET_KEYWORDS:
         return UNKNOWN
+    if value in _SYSTEM_COLORS:
+        return SYSTEM_PREFIX + value
     found = _color(value)
     if found is None:
         return UNKNOWN
@@ -1600,7 +1648,7 @@ def _props(declarations: Declarations) -> Props:
     color: ColorValue = None
     fill: ColorValue = None
     text_fill: ColorValue = None
-    dark = False
+    dark = layer_named = images_named = False
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -1612,17 +1660,20 @@ def _props(declarations: Declarations) -> Props:
             tiny = override(tiny, size)
         elif name == "color":
             declared = _declared_text(value, initial=CANVAS_TEXT, current=INHERITED)
-            if value == "canvastext":
-                declared = CANVAS_TEXT
             color = color if declared is None else declared
         elif name in ("background", "background-color", "background-image"):
             found, found_images = _background(name, value)
+            named = _names_system_color(value)
             if name == "background":
                 layer, images = found, found_images
+                layer_named = images_named = named
             elif name == "background-color":
                 layer = found or layer
+                layer_named = named if found else layer_named
             else:
                 layer, images = found or layer, found_images
+                layer_named = named if found else layer_named
+                images_named = named
             image = image or bool(found_images)
         elif name == "fill":
             declared = _declared_text(value, initial=_BLACK_TEXT, current=CURRENT)
@@ -1631,13 +1682,14 @@ def _props(declarations: Declarations) -> Props:
             declared = _declared_text(value, initial=CURRENT, current=CURRENT)
             text_fill = text_fill if declared is None else declared
         elif name == "color-scheme":
-            dark = dark or "dark" in value or "var(" in value
+            dark = dark or admits_dark(value)
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
         ):
             clip_text = True  # the text is painted with the background
     background = UNKNOWN if clip_text else _flatten(layer, images)
-    return Props(tiny, invisible, color, background, image, fill, text_fill, dark)
+    scheme_bg = (layer_named or images_named) and background is not None
+    return Props(tiny, invisible, color, background, image, fill, text_fill, dark, scheme_bg)
 
 
 # --- variables ---------------------------------------------------------------------------------
@@ -1919,7 +1971,9 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
 # --- stylesheets -----------------------------------------------------------------------------
 
 
-_SPECIFICITY: Final = {"t": 1, "c": 10, "tc": 11, "i": 100, "ti": 101}  # by selector kind
+_SPECIFICITY: Final = {"t": 1, "c": 10, "r": 10, "tc": 11, "i": 100, "ti": 101}  # by selector kind
+_ROOT: Final = ":root"
+_COLOR_SCHEME: Final = re.compile(r"color-scheme\s*:([^;{}]*)")
 _Key = tuple[str, str]
 # Per selector, the last effect on each inherited property and level: (rule position, value).
 _Entries = dict[tuple[bool, str], tuple[int, Props]]
@@ -1935,7 +1989,9 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
     if props.color is not None:
         singles.append(("color", Props(color=props.color)))
     if props.background is not None:
-        singles.append(("background", Props(background=props.background)))
+        singles.append(
+            ("background", Props(background=props.background, scheme_bg=props.scheme_bg))
+        )
     if props.image:
         singles.append(("image", Props(image=True)))
     if props.fill is not None:
@@ -1957,8 +2013,9 @@ def _merged(own: _Entries, later: _Entries, shift: int) -> _Entries:
 
 
 class Sheet:
-    """Top-level rules whose selector is exactly ``tag``, ``.class``, ``#id``, ``tag.class`` or
-    ``tag#id``; every other selector is ignored, never reduced to a part of itself.
+    """Top-level rules whose selector is exactly ``tag``, ``.class``, ``#id``, ``tag.class``,
+    ``tag#id`` or ``:root``; every other selector is ignored, never reduced to a part of itself.
+    A ``color-scheme`` that admits dark in a rule not modelled (``dark``) may apply anywhere.
 
     Matching rules are applied in cascade order: specificity, then position in the sheets (all
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
@@ -1970,6 +2027,7 @@ class Sheet:
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
+        self.dark = False  # a rule this sheet does not model may declare dark anywhere
 
     def add(self, key: _Key, style: Style, position: int) -> None:
         self.add_all((key,), style, position)
@@ -1995,10 +2053,13 @@ class Sheet:
         for key, entries in other._entries.items():
             self._entries[key] = _merged(self._entries.get(key, {}), entries, self.count)
         self.count += other.count
+        self.dark = self.dark or other.dark
 
     @staticmethod
     def _keys(tag: str, classes: list[str], ident: str | None) -> list[_Key]:
         keys = [("t", tag)]
+        if tag == "html":
+            keys.append(("r", _ROOT))
         keys += [("c", c) for c in classes]
         keys += [("tc", f"{tag}.{c}") for c in classes]
         if ident:
@@ -2026,7 +2087,12 @@ class Sheet:
 
 def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     prelude = prelude.strip()
-    if not prelude or prelude.startswith("@") or "{" in body:
+    if not prelude:
+        return
+    if prelude.startswith("@") or "{" in body:
+        sheet.dark = sheet.dark or any(
+            admits_dark(found.group(1)) for found in _COLOR_SCHEME.finditer(normalize(body))
+        )
         return
     declarations, _ = parse_declarations(body)
     style = evaluate(declarations, sheet.scope)
@@ -2036,8 +2102,13 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     sheet.count += 1
     keys: list[_Key] = []
     for raw in prelude.split(","):
-        match = _SIMPLE_SELECTOR.fullmatch(normalize(raw))
+        selector = normalize(raw)
+        if selector == _ROOT:
+            keys.append(("r", _ROOT))
+            continue
+        match = _SIMPLE_SELECTOR.fullmatch(selector)
         if match is None or not match.group():
+            sheet.dark = sheet.dark or style.dark
             continue
         tag, kind, name = match.groups()
         if kind is None:
@@ -2101,6 +2172,7 @@ __all__ = [
     "CHECK_INTERVAL",
     "CURRENT",
     "INHERITED",
+    "SYSTEM_PREFIX",
     "UNKNOWN",
     "WHITE",
     "Backdrop",
@@ -2113,13 +2185,16 @@ __all__ = [
     "Scope",
     "Sheet",
     "Style",
+    "admits_dark",
     "blend",
     "compose",
     "custom_properties",
     "empty_size",
     "evaluate",
     "first_color",
+    "is_system_text",
     "legacy_color",
+    "light_text",
     "normalize",
     "normalize_declaration",
     "over",
