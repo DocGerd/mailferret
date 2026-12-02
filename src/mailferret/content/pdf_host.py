@@ -31,8 +31,8 @@ _DEFAULT_LIMITS: Final = Limits()
 _MAX_CHAR_BYTES: Final = 6
 _LIMIT_ID: Final = re.compile(r"L-\d{2}")
 _NOTE_KINDS: Final[frozenset[str]] = frozenset(get_args(NoteKind))
-_POSIX_ENV: Final = ("PATH",)
-_WINDOWS_ENV: Final = ("SYSTEMROOT", "PATH", "TEMP", "TMP")
+_POSIX_ENV: Final[tuple[str, ...]] = ()
+_WINDOWS_ENV: Final = ("SYSTEMROOT", "TEMP", "TMP")
 
 WORKER_MODULE: Final = "mailferret.content.pdf_worker"
 

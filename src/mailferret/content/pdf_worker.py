@@ -16,7 +16,7 @@ import sys
 import sysconfig
 import typing
 from collections.abc import Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import (
@@ -65,10 +65,15 @@ def apply_memory_limit(memory_bytes: int) -> bool:
     return not free_threaded_build()
 
 
-def _hints() -> Mapping[str, Any]:
-    from pypdf import Configuration
+# Fields that are neither an integer bound nor a program path, by name and exact type.
+_BENIGN: Final[Mapping[str, Any]] = {
+    "page_merge_box": Literal["cropbox", "trimbox"],
+    "disable_legacy_handling": bool,
+}
 
-    return typing.get_type_hints(Configuration)
+
+class UnclassifiedConfigurationError(Exception):
+    """A ``Configuration`` field this worker does not know how to bound; the worker fails closed."""
 
 
 def _is_program(hint: Any) -> bool:
@@ -76,21 +81,34 @@ def _is_program(hint: Any) -> bool:
     return str in args and type(None) in args
 
 
+def _classify(configuration: Any) -> Iterator[tuple[str, str]]:
+    """Each field with its kind (``int``, ``program`` or ``benign``); any other one raises."""
+    hints = typing.get_type_hints(type(configuration))
+    for field in dataclasses.fields(configuration):
+        hint = hints[field.name]
+        if hint is int:
+            yield field.name, "int"
+        elif _is_program(hint):
+            yield field.name, "program"
+        elif field.name in _BENIGN and hint == _BENIGN[field.name]:
+            yield field.name, "benign"
+        else:
+            raise UnclassifiedConfigurationError(field.name)
+
+
 def hardened_overrides(configuration: Configuration, *, stream_bytes: int) -> dict[str, Any]:
     """The ``Configuration`` fields to change, found at runtime so a new field is covered.
 
     The page-tree bounds derive from the L-09 ceiling, not the user's lowered value, so a lowered
-    ``max_pdf_pages`` still reads an ordinary document's first pages.
+    ``max_pdf_pages`` still reads an ordinary document's first pages. A field of an unknown kind
+    raises :class:`UnclassifiedConfigurationError`.
     """
-    hints = _hints()
     out: dict[str, Any] = {}
-    for field in dataclasses.fields(configuration):
-        hint = hints[field.name]
-        value = getattr(configuration, field.name)
-        if hint is int and value > stream_bytes:
-            out[field.name] = stream_bytes
-        elif _is_program(hint):
-            out[field.name] = None
+    for name, kind in _classify(configuration):
+        if kind == "int" and getattr(configuration, name) > stream_bytes:
+            out[name] = stream_bytes
+        elif kind == "program":
+            out[name] = None
     tree = PAGE_TREE_FACTOR * CEILINGS["max_pdf_pages"]
     out["page_tree_maximum_entries"] = min(configuration.page_tree_maximum_entries, tree)
     out["page_tree_maximum_page_entries"] = min(
@@ -101,14 +119,15 @@ def hardened_overrides(configuration: Configuration, *, stream_bytes: int) -> di
 
 
 def hardening_gaps(configuration: Configuration, *, stream_bytes: int) -> list[str]:
-    """Names of fields still above ``stream_bytes`` (integers) or naming a program."""
-    hints = _hints()
+    """Names of fields still above ``stream_bytes`` (integers) or naming a program.
+
+    A field of an unknown kind raises :class:`UnclassifiedConfigurationError`.
+    """
     gaps: list[str] = []
-    for field in dataclasses.fields(configuration):
-        hint = hints[field.name]
-        value = getattr(configuration, field.name)
-        if (hint is int and value > stream_bytes) or (_is_program(hint) and value is not None):
-            gaps.append(field.name)
+    for name, kind in _classify(configuration):
+        value = getattr(configuration, name)
+        if (kind == "int" and value > stream_bytes) or (kind == "program" and value is not None):
+            gaps.append(name)
     return gaps
 
 
@@ -188,9 +207,9 @@ def _pages(reader: Any, limits: WorkerLimits, out: _Result) -> Iterator[str]:
 def _collect(data: bytes, limits: WorkerLimits, out: _Result) -> None:
     from pypdf import PdfReader, get_configuration
 
-    reader = PdfReader(io.BytesIO(data))
     if hardening_gaps(get_configuration(), stream_bytes=limits.stream_bytes):
         raise RuntimeError("configuration not applied")
+    reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted and not reader.decrypt(""):
         out.failed("unsupported")
         return
@@ -216,8 +235,8 @@ def extract(data: bytes, limits: WorkerLimits, *, memory_capped: bool = True) ->
     out = _Result()
     if not memory_capped:
         out.note("memory_cap_unavailable")
-    overrides = hardened_overrides(Configuration(), stream_bytes=limits.stream_bytes)
     try:
+        overrides = hardened_overrides(Configuration(), stream_bytes=limits.stream_bytes)
         with apply_configuration(**overrides):
             _collect(data, limits, out)
     except (MemoryError, LimitReachedError):

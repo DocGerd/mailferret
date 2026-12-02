@@ -13,6 +13,7 @@ import threading
 import time
 import typing
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -24,6 +25,7 @@ from mailferret.content.extractors import DEFAULT_EXTRACTORS, extract_text
 from mailferret.content.mime import PartInfo
 from mailferret.content.pdf_host import extract_pdf, parse_result, run_bounded, worker_argv
 from mailferret.content.pdf_worker import (
+    UnclassifiedConfigurationError,
     WorkerLimits,
     extract,
     free_threaded_build,
@@ -90,6 +92,70 @@ def test_every_program_field_is_overridden_to_none() -> None:
         overrides = hardened_overrides(configured, stream_bytes=STREAM)
         with apply_configuration(configured, **overrides):
             assert getattr(get_configuration(), name) is None, name
+
+
+def test_every_installed_configuration_field_is_classified() -> None:
+    kinds_by_name = dict(pdf_worker._classify(Configuration()))
+    assert set(kinds_by_name) == {f.name for f in dataclasses.fields(Configuration)}
+    assert kinds_by_name["page_merge_box"] == kinds_by_name["disable_legacy_handling"] == "benign"
+    assert kinds_by_name["jbig2dec_binary"] == "program"
+    assert set(kinds_by_name.values()) <= {"int", "program", "benign"}
+
+
+def configuration_with(**types: object) -> object:
+    """A ``Configuration`` look-alike where the named fields are added or retyped."""
+    real = Configuration()
+    hints = {**typing.get_type_hints(Configuration), **types}
+    values = {name: getattr(real, name, None) for name in hints}
+    fake = dataclasses.make_dataclass("Fake", list(hints.items()), kw_only=True)
+    return fake(**values)
+
+
+@pytest.mark.parametrize("hint", [float, int | None, list[int], bytes], ids=str)
+def test_a_field_of_an_unhandled_type_fails_closed(hint: object) -> None:
+    fake: Any = configuration_with(brand_new=hint)
+    with pytest.raises(UnclassifiedConfigurationError, match="brand_new"):
+        hardened_overrides(fake, stream_bytes=STREAM)
+    with pytest.raises(UnclassifiedConfigurationError, match="brand_new"):
+        hardening_gaps(fake, stream_bytes=STREAM)
+
+
+def test_a_benign_name_with_another_type_is_not_benign() -> None:
+    other: Any = configuration_with(page_merge_box=float)
+    with pytest.raises(UnclassifiedConfigurationError, match="page_merge_box"):
+        hardening_gaps(other, stream_bytes=STREAM)
+
+
+def test_the_worker_reports_a_failure_note_for_an_unclassified_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypdf
+
+    monkeypatch.setattr(
+        pypdf, "Configuration", lambda: configuration_with(brand_new=float), raising=True
+    )
+    body = json.loads(extract(generators.plain_pdf(), worker_limits()))
+    assert body["text"] == ""
+    assert body["notes"] == [["part_failed", None]]
+
+
+def test_the_hardening_check_runs_before_the_reader_is_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pypdf
+
+    built: list[int] = []
+
+    class Spy(PdfReader):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            built.append(1)
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pypdf, "PdfReader", Spy)
+    monkeypatch.setattr(pdf_worker, "hardening_gaps", lambda *a, **k: ["x"])
+    body = json.loads(extract(generators.plain_pdf(), worker_limits()))
+    assert built == []
+    assert body["notes"] == [["part_failed", None]]
 
 
 def test_page_tree_fields_derive_from_the_l09_ceiling_and_a_fixed_depth() -> None:
@@ -361,11 +427,18 @@ def fake_jbig2dec(directory: Path) -> Path:
     return log
 
 
+def pass_path_to_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo the empty host environment so the override, not a missing ``PATH``, is under test."""
+    monkeypatch.setattr(pdf_host, "_POSIX_ENV", ("PATH",))
+    monkeypatch.setattr(pdf_host, "_WINDOWS_ENV", (*pdf_host._WINDOWS_ENV, "PATH"))
+
+
 def test_jbig2_stream_spawns_no_process_and_yields_a_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = fake_jbig2dec(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    pass_path_to_worker(monkeypatch)
     result = extract_pdf(generators.jbig2_content_pdf())
     assert not log.exists(), "jbig2dec was run"
     assert result.text is None or result.text == ""
@@ -378,6 +451,7 @@ def test_the_fake_jbig2dec_is_run_when_the_override_is_absent(
     """Control: without the ``None`` override pypdf finds and runs the program on ``PATH``."""
     log = fake_jbig2dec(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    pass_path_to_worker(monkeypatch)
     pdf = tmp_path / "in.pdf"
     pdf.write_bytes(generators.jbig2_content_pdf())
     script = tmp_path / "control.py"
@@ -499,6 +573,33 @@ def test_worker_environment_is_minimal(monkeypatch: pytest.MonkeyPatch) -> None:
         stdout_cap=1024,
     )
     assert result.stdout.strip() == b"absent"
+
+
+def test_the_worker_gets_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", os.environ.get("PATH", "/usr/bin"))
+    result = run_bounded(
+        python("import json, os; print(json.dumps(sorted(os.environ)))"),
+        b"",
+        deadline=20,
+        memory_bytes=LIMITS.pdf_worker_memory_bytes,
+        stdout_cap=1024,
+    )
+    names = json.loads(result.stdout)
+    assert "PATH" not in names
+    if sys.platform != "win32":
+        assert set(names) <= {"LC_CTYPE"}  # set by the interpreter's own locale coercion
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_the_environment_allowlist_has_no_path(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    for name in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(sys, "platform", platform)
+    env = pdf_host._env()
+    assert "PATH" not in env and "HOME" not in env
+    assert set(env) == ({"SYSTEMROOT", "TEMP", "TMP"} if platform == "win32" else set())
 
 
 def test_argv_carries_the_limits_and_isolated_mode() -> None:
