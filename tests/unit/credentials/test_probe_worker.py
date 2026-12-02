@@ -247,3 +247,120 @@ def test_an_unloadable_selector_module_is_unavailable() -> None:
         return load(name)
 
     assert call(["describe"], missing)[0] == proto.UNAVAILABLE
+
+
+class _Bus:
+    def __init__(self, log: list[str]) -> None:
+        self._log = log
+
+    def close(self) -> None:
+        self._log.append("close")
+
+
+class _Collection:
+    def __init__(self, locked: bool | Exception) -> None:
+        self._locked = locked
+
+    def is_locked(self) -> bool:
+        if isinstance(self._locked, Exception):
+            raise self._locked
+        return self._locked
+
+
+def _secret_service(
+    locked: bool | Exception = False,
+    *,
+    module: str = "keyring.backends.SecretService",
+    preferred: str | None = None,
+    missing: bool = False,
+    no_module: bool = False,
+) -> tuple[Callable[[str], types.ModuleType], list[str]]:
+    log: list[str] = []
+    backend = type("Keyring", (), {"priority": 1, "__module__": module})
+    if preferred is not None:
+        backend.preferred_collection = preferred  # type: ignore[attr-defined]
+    load, kr = _fake()
+    kr.bk.get_all_keyring = lambda: [backend()]  # type: ignore[attr-defined]
+    ss = types.ModuleType("secretstorage")
+
+    def dbus_init() -> _Bus:
+        log.append("dbus_init")
+        return _Bus(log)
+
+    def by_alias(bus: _Bus, alias: str) -> _Collection:
+        log.append(f"alias:{alias}")
+        if missing:
+            raise LookupError
+        return _Collection(locked)
+
+    def collection(bus: _Bus, path: str) -> _Collection:
+        log.append(f"collection:{path}")
+        return _Collection(locked)
+
+    def forbidden(*args: Any) -> None:
+        raise AssertionError("creates a collection")
+
+    ss.dbus_init = dbus_init  # type: ignore[attr-defined]
+    ss.get_collection_by_alias = by_alias  # type: ignore[attr-defined]
+    ss.Collection = collection  # type: ignore[attr-defined]
+    ss.get_default_collection = forbidden  # type: ignore[attr-defined]
+    ss.create_collection = forbidden  # type: ignore[attr-defined]
+
+    def with_secretstorage(name: str) -> types.ModuleType:
+        if name == "secretstorage":
+            if no_module:
+                raise ImportError(name)
+            return ss
+        return load(name)
+
+    return with_secretstorage, log
+
+
+def test_a_locked_secret_service_collection_is_reported_locked_with_the_usual_body() -> None:
+    load, log = _secret_service(locked=True)
+    code, out = call(["describe"], load)
+    assert code == proto.LOCKED
+    body = json.loads(out)
+    assert body["backend"] == "keyring.backends.SecretService.Keyring"
+    assert body["secure"] is True
+    assert log == ["dbus_init", "alias:default", "close"]
+
+
+def test_an_unlocked_secret_service_collection_is_ok() -> None:
+    load, log = _secret_service(locked=False)
+    assert call(["describe"], load)[0] == proto.OK
+    assert log[-1] == "close"
+
+
+def test_the_preferred_collection_is_the_one_checked() -> None:
+    load, log = _secret_service(locked=True, preferred="/org/freedesktop/secrets/collection/x")
+    assert call(["describe"], load)[0] == proto.LOCKED
+    assert log == ["dbus_init", "collection:/org/freedesktop/secrets/collection/x", "close"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"missing": True},
+        {"locked": RuntimeError()},
+        {"no_module": True},
+    ],
+    ids=["missing_collection", "raises", "module_missing"],
+)
+def test_an_unknown_lock_state_is_reported_as_before(options: dict[str, Any]) -> None:
+    load, _ = _secret_service(**options)
+    code, out = call(["describe"], load)
+    assert code == proto.OK
+    assert json.loads(out)["secure"] is True
+
+
+def test_a_backend_other_than_secret_service_never_touches_secretstorage() -> None:
+    load, log = _secret_service(locked=True, module="keyring.backends.macOS")
+    assert call(["describe"], load)[0] == proto.OK
+    assert log == []
+
+
+def test_an_unusable_secret_service_backend_is_not_asked_for_its_lock_state() -> None:
+    load, log = _secret_service(locked=True, module="keyring.backends.fail")
+    assert call(["describe"], load)[0] == proto.UNAVAILABLE
+    assert log == []

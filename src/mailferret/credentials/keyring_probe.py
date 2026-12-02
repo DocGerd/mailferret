@@ -10,6 +10,7 @@ detection (``keyringrc.cfg`` and its ``keyring-path``) never runs.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import sys
@@ -28,12 +29,42 @@ Loader = Callable[[str], ModuleType]
 _UNAVAILABLE_ERRORS = (FileNotFoundError, ConnectionError, TimeoutError, ImportError)
 
 
-def _describe(backend: object, out: BinaryIO) -> int:
+_DBUS_KEYRING_MODULE = "keyring.backends.SecretService"
+
+
+def _collection_locked(backend: object, load: Loader) -> bool:
+    """Whether the Secret Service collection the backend would use is locked.
+
+    Read-only and without prompting: it never creates a collection. Anything unexpected means
+    the state is unknown, which is reported as not locked.
+    """
+    if type(backend).__module__ != _DBUS_KEYRING_MODULE:
+        return False
+    try:
+        secretstorage = load("secretstorage")
+        bus = secretstorage.dbus_init()
+        try:
+            preferred = getattr(backend, "preferred_collection", None)
+            if preferred is not None:
+                collection = secretstorage.Collection(bus, preferred)
+            else:
+                collection = secretstorage.get_collection_by_alias(bus, "default")
+            return bool(collection.is_locked())
+        finally:
+            with contextlib.suppress(Exception):
+                bus.close()
+    except Exception:
+        return False
+
+
+def _describe(backend: object, out: BinaryIO, load: Loader) -> int:
     verdict = classify(backend)
     body = {"backend": qualified_name(backend), "secure": verdict.usable, "reason": verdict.reason}
     out.write(json.dumps(body).encode("ascii", "replace"))
     out.flush()
-    return proto.OK if verdict.usable else proto.UNAVAILABLE
+    if not verdict.usable:
+        return proto.UNAVAILABLE
+    return proto.LOCKED if _collection_locked(backend, load) else proto.OK
 
 
 def _select_backend(keyring: ModuleType, load: Loader) -> object:
@@ -70,7 +101,7 @@ def run(
     try:
         backend = _select_backend(keyring, load)
         if op == "describe":
-            return _describe(backend, stdout)
+            return _describe(backend, stdout, load)
         if not classify(backend).usable:
             return proto.UNAVAILABLE
         service, username = argv[1], argv[2]
