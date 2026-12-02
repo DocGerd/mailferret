@@ -26,7 +26,7 @@ from mailferret.auth import (
 )
 from mailferret.auth.markers import Attempt, Held
 from mailferret.credentials import EntryKey
-from mailferret.limits import FLOORS
+from mailferret.limits import FLOORS, MAX_GENERATION
 from tests.unit.auth.conftest import key_for
 
 PAUSE_SECONDS = FLOORS["auth_pause_seconds"]
@@ -370,6 +370,17 @@ def test_clear_releases_a_malformed_attempt_and_keeps_its_number(tmp_path: Path)
     markers.clear(key_for())
     assert markers.blocked(key_for()) is None
     assert markers.begin_attempt(key_for()).generation == 3
+
+
+def test_clear_cannot_release_a_top_whose_successor_would_reach_the_generation_bound(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    top = MAX_GENERATION - 1
+    attempt_path(data, key_for(), top).write_bytes(b"{not json")
+    with pytest.raises(OSError, match="cannot release"):
+        AuthMarkers(data).clear(key_for())
 
 
 def test_clear_never_rewrites_a_half_written_claim(tmp_path: Path) -> None:
