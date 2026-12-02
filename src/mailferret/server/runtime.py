@@ -134,13 +134,14 @@ class RuntimeHolder:
         self._current = runtime
         self._reload = reload
         self._lock = threading.Lock()
+        self._builds_lock = threading.Lock()
         self._builds: ThreadPoolExecutor | None = None
         self._builds_closed = False
 
     def build_pool(self) -> ThreadPoolExecutor:
         """The executor for result builds, apart from the default one the IMAP workers use: one
         thread per account, so an overrun build costs a slot, never an IMAP worker."""
-        with self._lock:
+        with self._builds_lock:
             if self._builds is None:
                 if self._builds_closed:
                     raise RuntimeError("the build pool is shut down")
@@ -152,7 +153,7 @@ class RuntimeHolder:
 
     def shutdown_builds(self) -> None:
         """Drop queued builds without waiting for a running one."""
-        with self._lock:
+        with self._builds_lock:
             self._builds_closed = True
             pool, self._builds = self._builds, None
         if pool is not None:

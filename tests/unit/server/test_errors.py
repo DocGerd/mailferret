@@ -262,3 +262,29 @@ def test_the_sdk_root_log_handler_is_redacted_and_stays_quiet_below_warning(
     assert root.handlers
     assert all(any(isinstance(f, RedactionFilter) for f in h.filters) for h in root.handlers)
     assert root.level >= logging.WARNING
+
+
+def test_every_not_configured_text_names_both_launch_forms() -> None:
+    from mailferret.server.errors import BAD_CONFIG, NO_ACCOUNTS, broken_account, no_secret
+
+    texts = {
+        "setup": NO_ACCOUNTS,
+        "doctor": BAD_CONFIG,
+        "auth set one": no_secret("one"),
+    }
+    for command, text in texts.items():
+        assert f"`uvx mailferret {command}`" in text
+        assert f"`mailferret {command}` if installed as a tool" in text
+    broken = broken_account("one")
+    assert "`uvx mailferret doctor`" in broken and "`mailferret doctor`" in broken
+    for text in (NO_ACCOUNTS, BAD_CONFIG, broken, no_secret("one")):
+        assert text.endswith("Never paste a password into the chat.")
+
+
+def test_a_failed_certificate_check_gets_its_own_fixed_text() -> None:
+    failure = failure_from(ConnectError("tls_verify_failed"))
+    assert failure.code == "server_error"
+    assert failure.text.startswith("the server certificate was not accepted")
+    assert "`ca_file`" in failure.text and "`uvx mailferret doctor`" in failure.text
+    other = failure_from(ConnectError("tls_failed"))
+    assert "certificate was not accepted" not in other.text

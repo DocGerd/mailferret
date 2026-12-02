@@ -46,12 +46,22 @@ def not_configured(core: str) -> str:
     return f"{core} {_NEVER_PASTE}"
 
 
+def _terminal(command: str) -> str:
+    """``command`` in both launch forms: through ``uvx`` or installed as a tool."""
+    return f"`uvx mailferret {command}` (`mailferret {command}` if installed as a tool)"
+
+
 NO_ACCOUNTS: Final = not_configured(
-    "No account is configured. In a terminal on the machine where the client runs, run "
-    "`uvx mailferret setup` (`mailferret setup` if installed as a tool), then "
-    "`mailferret auth set <account>`."
+    f"No account is configured. In a terminal on the machine where the client runs, run "
+    f"{_terminal('setup')}, then {_terminal('auth set <account>')}."
 )
-BAD_CONFIG: Final = not_configured("The config is invalid; run `mailferret doctor` in a terminal.")
+BAD_CONFIG: Final = not_configured(
+    f"The config is invalid; in a terminal run {_terminal('doctor')}."
+)
+_TLS_VERIFY: Final = (
+    "the server certificate was not accepted; for a private CA set `ca_file` on the account "
+    "(verification cannot be turned off); run `uvx mailferret doctor` in a terminal"
+)
 
 
 def auth_failed(core: str) -> str:
@@ -62,14 +72,14 @@ def auth_failed(core: str) -> str:
 
 def no_secret(account: str) -> str:
     return not_configured(
-        f"Account {account} has no stored secret. "
-        f"In a terminal run `mailferret auth set {account}`."
+        f"Account {account} has no stored secret. In a terminal run "
+        f"{_terminal(f'auth set {account}')}."
     )
 
 
 def broken_account(account: str) -> str:
     return not_configured(
-        f"Account {account} is misconfigured. In a terminal run `mailferret doctor`."
+        f"Account {account} is misconfigured. In a terminal run {_terminal('doctor')}."
     )
 
 
@@ -102,6 +112,8 @@ def failure_from(exc: BaseException, account: str | None = None) -> ToolFailure:
         if exc.code != "auth_failed":
             return ToolFailure("server_error", str(exc))
         return ToolFailure("auth_failed", auth_failed(str(exc)))
+    if isinstance(exc, ConnectError) and exc.code == "tls_verify_failed":
+        return ToolFailure("server_error", _TLS_VERIFY)
     if isinstance(exc, ConnectError | SessionError):
         return ToolFailure(_session_code(exc.code), str(exc))
     if isinstance(exc, ResponseTooLargeError):
