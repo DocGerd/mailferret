@@ -1758,6 +1758,10 @@ def test_an_emoji_presentation_selector_after_a_symbol_is_kept(text: str) -> Non
         ("e\u0301\ufe0f", "e\u0301"),
         ("a\ufe0f\ufe0e", "a"),
         ("\u2764\ufe0f\ufe0f", "\u2764"),
+        ("<\ufe0f", "<"),
+        ("a <\ufe0f<\ufe0f<\ufe0f b", "a <<< b"),
+        ("+\ufe0f$\ufe0f=\ufe0f", "+$="),
+        ("#\ufe0fx", "#x"),
     ],
 )
 def test_a_selector_that_does_not_follow_a_symbol_is_stripped(text: str, expected: str) -> None:
