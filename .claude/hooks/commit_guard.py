@@ -133,7 +133,7 @@ def segments(text: str) -> tuple[list[list[str]], bool, bool] | None:
 REFLOG = re.compile(r"@\{[\w.:+-]*\}")
 PLAIN_TOKEN = re.compile(r"[A-Za-z0-9_./:@%+=,~-]*")
 PLAIN_TEXT = re.compile(r"[A-Za-z0-9_./:@%+=,~ \t\n&;-]*")
-SHELL_BODY = re.compile(r"""(-c\s+)(?:'[^']*'|"[^"$`\\]*")""")
+SHELL_BODY = re.compile(r"""(-c\s+)(?:'[^'\\]*'|"[^"$`\\]*")""")
 
 
 def _plain_token(token: str) -> bool:
@@ -145,6 +145,14 @@ def _plain_text(command: str) -> bool:
     """The command holds nothing the shell could rewrite beyond separators and a quoted `-c` body."""
     text = SHELL_BODY.sub(r"\1X", REFLOG.sub("", command))
     return PLAIN_TEXT.fullmatch(text) is not None
+
+
+def _shell_body(tokens: list[str]) -> str | None:
+    """The script of `sh -c <script>`; None when another option follows `-c` (the script is then unknown)."""
+    if not tokens or tokens[0] not in SHELLS or "-c" not in tokens[1:-1]:
+        return None
+    body = tokens[tokens.index("-c") + 1]
+    return None if body.startswith(("-", "+")) else body
 
 
 def _strip_wrappers(tokens: list[str], result: Commit) -> list[str]:
@@ -284,8 +292,10 @@ def analyse(command: str, cwd: Path) -> Commit:
         for raw in segs:
             tokens = _strip_wrappers(list(raw), result)
             checked = list(raw)
-            if tokens and tokens[0] in SHELLS and "-c" in tokens[1:-1]:
-                checked.remove(tokens[tokens.index("-c") + 1])  # the body is analysed on its own
+            body = _shell_body(tokens)
+            if body is not None:
+                checked.remove(body)  # analysed on its own, but it must itself be plain text
+                unplain = unplain or not _plain_text(body)
             unplain = unplain or not all(_plain_token(t) for t in checked)
             if not tokens:
                 continue
@@ -298,8 +308,8 @@ def analyse(command: str, cwd: Path) -> Commit:
                     cur = cur / os.path.expanduser(args[0]) if args else Path.home()
                     visited.append(cur)
                 continue
-            if head in SHELLS and "-c" in tokens[1:-1]:
-                result.merge(analyse(tokens[tokens.index("-c") + 1], cur))
+            if body is not None:
+                result.merge(analyse(body, cur))
                 continue
             if expands(head) or Path(head).name not in ("git", "git.exe"):
                 result.foreign = True
