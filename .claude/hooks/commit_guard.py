@@ -263,9 +263,12 @@ def analyse(command: str, cwd: Path) -> Commit:
         segs, subshell, redirected = parsed
         result.foreign = result.foreign or redirected
         cur, visited = cwd, [cwd]
+        expanded = False
         for raw in segs:
             tokens = _strip_wrappers(list(raw), result)
+            expanded = expanded or any(expands(t) for t in raw)
             if not tokens:
+                result.foreign = True
                 continue
             head = tokens[0]
             if head in ("cd", "pushd", "popd"):
@@ -292,6 +295,8 @@ def analyse(command: str, cwd: Path) -> Commit:
             _git_segment(tokens, cur, result)
         if subshell and len(visited) > 1:
             result.maybe_dirs.extend(visited)
+        if result.replay and expanded:
+            result.foreign = True
     if result.detected:
         result.messages.extend(bodies)
         if "\0stdin" in result.messages:
@@ -300,7 +305,9 @@ def analyse(command: str, cwd: Path) -> Commit:
                 result.messages.append(command)  # piped message: the command text is all we can see
     if result.ambiguous:
         result.worktree = result.adds = True
-    if result.replay and re.search(r"\$\(|`|<\(|>\(", command):
+    if result.replay and re.search(r"\$\(|\$\{|`|<\(|>\(", text):
+        result.foreign = True
+    if result.replay and result.prefixed:
         result.foreign = True
     if result.replay and result.foreign:
         result.new_content = True
