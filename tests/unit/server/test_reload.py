@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp import Client
 
 from mailferret.config import Account, Config, ConfigError
@@ -14,7 +16,7 @@ from mailferret.credentials import EntryKey, Secret
 from mailferret.credentials.memory import MemoryBackend
 from mailferret.limits import Limits
 from mailferret.server.app import build_server
-from mailferret.server.errors import BAD_CONFIG, NO_ACCOUNTS
+from mailferret.server.errors import BAD_CONFIG, NO_ACCOUNTS, failure_from
 from mailferret.server.runtime import Runtime, RuntimeHolder, build_runtime
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.server.conftest import HOST, LOGIN, account_config
@@ -85,7 +87,10 @@ def test_a_runtime_with_accounts_is_never_swapped(
     first.close()
 
 
-def test_a_removed_or_invalid_config_keeps_the_zero_account_runtime(tmp_path: Path) -> None:
+def test_a_removed_or_invalid_config_keeps_the_zero_account_runtime(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, capfd: Any
+) -> None:
+    caplog.set_level(logging.DEBUG)
     empty = _runtime(tmp_path, {})
 
     def invalid() -> Runtime | None:
@@ -96,6 +101,8 @@ def test_a_removed_or_invalid_config_keeps_the_zero_account_runtime(tmp_path: Pa
     is_error, text = _call(mcp)
     assert is_error and text == f"[not_configured] {BAD_CONFIG}"
     assert "/secret" not in text
+    seen = capfd.readouterr().err + caplog.text
+    assert "/secret" not in seen and "cannot read config" not in seen
     assert holder.current is empty
     holder = RuntimeHolder(empty, lambda: None)
     assert _call(build_server(holder)) == (True, f"[not_configured] {NO_ACCOUNTS}")
@@ -128,32 +135,63 @@ def test_concurrent_refreshes_build_one_runtime(
     gained.close()
 
 
-def test_serve_reload_keeps_the_limits_from_start(tmp_path: Path, monkeypatch: Any) -> None:
+def _serve_reload(
+    tmp_path: Path, monkeypatch: Any, reloaded: str
+) -> tuple[Runtime, Runtime | None, Exception | None]:
     from mailferret.server import serve as serve_module
 
     config = tmp_path / "config.toml"
-    config.write_text("schema_version = 1\n[limits]\nmax_page_size = 7\n", encoding="utf-8")
-    captured: dict[str, Any] = {}
+    config.write_text("schema_version = 1\n", encoding="utf-8")
+    out: dict[str, Any] = {}
 
     class _Mcp:
         def run(self, transport: str) -> None:
-            holder = captured["holder"]
-            config.write_text(
-                "schema_version = 1\n[limits]\nmax_page_size = 9\n[accounts.work]\n"
-                'host = "imap.example.com"\ntls = "implicit"\nlogin = "user@example.com"\n',
-                encoding="utf-8",
-            )
-            captured["after"] = holder.refresh()
+            holder = out["holder"]
+            config.write_text(reloaded, encoding="utf-8")
+            try:
+                out["after"] = holder.refresh()
+            except Exception as exc:
+                out["error"] = exc
 
     def build(holder: RuntimeHolder) -> _Mcp:
-        captured["holder"] = holder
-        captured["start"] = holder.current
+        out["holder"] = holder
+        out["start"] = holder.current
         return _Mcp()
 
     monkeypatch.setattr(serve_module, "configure_logging", lambda level: None)
     monkeypatch.setattr(serve_module, "build_server", build)
     serve_module.serve(config)
-    assert captured["after"] is not captured["start"]
-    assert captured["after"].ids() == ["work"]
-    assert captured["after"].limits == captured["start"].limits
-    assert captured["after"].limits.max_page_size == 7
+    return out["start"], out.get("after"), out.get("error")
+
+
+_ACCOUNT = (
+    '[accounts.work]\nhost = "imap.example.com"\ntls = "implicit"\nlogin = "user@example.com"\n'
+)
+
+
+def test_serve_reload_uses_the_limits_of_the_reloaded_file(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    text = "schema_version = 1\n[limits]\nmax_page_size = 5\nauth_pause_seconds = 7200\n" + _ACCOUNT
+    start, after, error = _serve_reload(tmp_path, monkeypatch, text)
+    assert error is None and after is not None and after is not start
+    assert after.ids() == ["work"]
+    assert after.limits.max_page_size == 5
+    assert after.limits.auth_pause_seconds == 7200
+
+
+def test_serve_reload_of_a_file_enabling_write_or_holding_a_secret_stays_at_zero(
+    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture, capfd: Any
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    for extra in (
+        "[write]\nenabled = true\n",
+        '[accounts.work]\npassword = "hunter2"\n',  # pii-check: ignore
+    ):
+        text = "schema_version = 1\n" + extra + (_ACCOUNT if "password" not in extra else "")
+        _start, after, error = _serve_reload(tmp_path, monkeypatch, text)
+        assert isinstance(error, ConfigError)
+        assert after is None
+        assert failure_from(error).text == BAD_CONFIG
+    seen = capfd.readouterr().err + caplog.text
+    assert "hunter2" not in seen and str(tmp_path) not in seen

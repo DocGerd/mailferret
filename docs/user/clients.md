@@ -70,7 +70,7 @@ Run steps 1 to 3 in a Windows terminal (PowerShell), not WSL.
    ```
 
    For a plugin install the `MSIX ... pass --desktop-config` WARN and `no mailferret registration was found` are expected and harmless (issue #204).
-4. Ask Claude to list the mail folders. A running server with no account re-reads the config on the next tool call, so no restart is needed after the first `setup`.
+4. Ask Claude to list the mail folders. If Desktop was already running before uv was installed, no server was running to reload: fully quit it from the tray icon (closing the window is not enough) and start it once. Otherwise the running server picks up the first account on the next call.
 
 If Claude reports no account, see [troubleshooting](troubleshooting.md#claude-desktop).
 The plugin's `setup` skill walks through the same steps.
