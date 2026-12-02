@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import islice
 from typing import Final, Literal
@@ -50,6 +50,8 @@ _BASE64_JUNK: Final = bytes(
 _HEX: Final = b"0123456789abcdefABCDEF"
 _IDENTITY_ENCODINGS: Final = frozenset({"7bit", "8bit", "binary", ""})
 _BODY_TYPES: Final = ("text/plain", "text/html")
+_MESSAGE: Final = "message/rfc822"
+_EXPIRY_EVERY: Final = 16
 
 NoteKind = Literal[
     "limit_exceeded",
@@ -93,10 +95,12 @@ class PartInfo:
     alternative: str | None = None
     stripped: bool = False
     """Characters were removed from ``filename`` or ``content_id``."""
+    nested: bool = False
+    """Inside an encapsulated ``message/rfc822``: always an attachment, never the body."""
 
     @property
     def is_attachment(self) -> bool:
-        if self.disposition == "attachment" or self.filename:
+        if self.nested or self.disposition == "attachment" or self.filename:
             return True
         return self.content_type not in _BODY_TYPES
 
@@ -257,6 +261,7 @@ def _leaf(
     limits: Limits,
     alternative: str | None = None,
     notes: _Notes | None = None,
+    nested: bool = False,
 ) -> PartInfo:
     if len(node) < 7:
         raise ValueError("short body part")
@@ -264,7 +269,7 @@ def _leaf(
     subtype = _token(node[1], "octet-stream")
     content_type = f"{maintype}/{subtype}"
     params = _param_values(node[2], limits)
-    index = 9 if maintype == "text" else 11 if content_type == "message/rfc822" else 8
+    index = 9 if maintype == "text" else 11 if content_type == _MESSAGE else 8
     dispo = node[index] if len(node) > index else None
     disposition, disp_params = _disposition(dispo, limits)
     if notes is not None and (
@@ -286,6 +291,7 @@ def _leaf(
         content_id=content_id,
         alternative=alternative,
         stripped=name_stripped or id_stripped,
+        nested=nested,
     )
 
 
@@ -293,17 +299,22 @@ def parse_bodystructure(structure: object, limits: Limits = _DEFAULT_LIMITS) -> 
     """Flatten an imapclient ``BODYSTRUCTURE`` value (or any tuple/list of that shape).
 
     The walk stops at ``max_mime_depth`` (L-06) and ``max_mime_parts`` (L-07) with a note and a
-    still-usable tree. A node that cannot be read is dropped with a ``part_failed`` note.
+    still-usable tree. A node that cannot be read is dropped with a ``part_failed`` note. A
+    ``message/rfc822`` part is listed and, under an identity transfer encoding, its body is walked
+    too, numbered as in RFC 3501 (``N.1``, ``N.2``, ...); its parts are ``nested``.
     """
     notes = _Notes()
     parts: list[PartInfo] = []
     if not isinstance(structure, tuple | list) or not structure:
         return MimeTree((), (Note("malformed"),), False)
-    stack: list[tuple[object, int, str, str | None]] = [(structure, 1, "", None)]
+    # node, depth, section, alternative group, nested, is the body of a message at ``section``
+    stack: list[tuple[object, int, str, str | None, bool, bool]] = [
+        (structure, 1, "", None, False, True)
+    ]
     visited = 0
     failed = False
     while stack:
-        node, depth, section, alternative = stack.pop()
+        node, depth, section, alternative, nested, root = stack.pop()
         if visited >= limits.max_mime_parts:
             notes.add("limit_exceeded", "L-07")
             break
@@ -311,6 +322,7 @@ def parse_bodystructure(structure: object, limits: Limits = _DEFAULT_LIMITS) -> 
         if depth > limits.max_mime_depth:
             notes.add("limit_exceeded", "L-06")
             continue
+        leaf_section = _join(section, 1) if root else section
         try:
             if not isinstance(node, tuple | list) or not node:
                 raise ValueError("not a body part")
@@ -321,11 +333,20 @@ def parse_bodystructure(structure: object, limits: Limits = _DEFAULT_LIMITS) -> 
                     failed = True
                 group = alternative or ((section or "0") if subtype == "alternative" else None)
                 for index in reversed(range(len(kids))):
-                    stack.append((kids[index], depth + 1, _join(section, index + 1), group))
+                    stack.append(
+                        (kids[index], depth + 1, _join(section, index + 1), group, nested, False)
+                    )
             else:
-                parts.append(_leaf(node, section or "1", depth, limits, alternative, notes))
+                part = _leaf(node, leaf_section, depth, limits, alternative, notes, nested)
+                parts.append(part)
+                if part.content_type == _MESSAGE and part.encoding in _IDENTITY_ENCODINGS:
+                    body = node[8] if len(node) > 8 else None
+                    if isinstance(body, tuple | list) and body:
+                        stack.append((body, depth + 1, leaf_section, None, True, True))
+                    else:
+                        notes.add("malformed", part=leaf_section)
         except Exception:  # per-part fault isolation: hostile shapes raise anything
-            notes.add("part_failed", part=section or "1")
+            notes.add("part_failed", part=leaf_section)
             failed = True
     usable = bool(parts) or not failed
     return MimeTree(tuple(parts), tuple(notes.items), usable)
@@ -378,16 +399,24 @@ def _read_headers(
 
 
 def _split_multipart(
-    raw: bytes, body_start: int, end: int, boundary: bytes, limit: int
-) -> tuple[list[tuple[int, int]], bool]:
-    """Child spans (at most ``limit`` + 1) and whether the closing delimiter was seen.
+    raw: bytes,
+    body_start: int,
+    end: int,
+    boundary: bytes,
+    limit: int,
+    expired: Callable[[], bool] | None = None,
+) -> tuple[list[tuple[int, int]], bool, bool]:
+    """Child spans (at most ``limit`` + 1), whether the closing delimiter was seen, and whether
+    ``expired`` stopped the scan (the spans are then incomplete).
 
     The line-anchored delimiter match runs in the ``re`` engine, not in a Python loop.
     """
     pattern = re.compile(rb"^--" + re.escape(boundary) + rb"(--)?[ \t]*(?:\r?\n|\Z)", re.MULTILINE)
     spans: list[tuple[int, int]] = []
     child: int | None = None
-    for match in pattern.finditer(raw, body_start, end):
+    for count, match in enumerate(pattern.finditer(raw, body_start, end), 1):
+        if expired is not None and count % _EXPIRY_EVERY == 0 and expired():
+            return spans, False, True
         if child is not None:
             stop = match.start()
             if stop > child and raw[stop - 1] == 10:
@@ -396,13 +425,13 @@ def _split_multipart(
                     stop -= 1
             spans.append((child, stop))
         if match.group(1) is not None:
-            return spans, True
+            return spans, True, False
         child = match.end()
         if len(spans) > limit:
-            return spans, False
+            return spans, False, False
     if child is not None:
         spans.append((child, end))
-    return spans, False
+    return spans, False, False
 
 
 def _raw_leaf(
@@ -414,6 +443,7 @@ def _raw_leaf(
     body: tuple[int, int],
     limits: Limits,
     alternative: str | None = None,
+    nested: bool = False,
 ) -> PartInfo:
     ctype = parse_header_parameters(headers.get(b"content-type", b""), limits)
     dispo = parse_header_parameters(headers.get(b"content-disposition", b""), limits)
@@ -433,6 +463,7 @@ def _raw_leaf(
         span=body,
         alternative=alternative,
         stripped=name_stripped or id_stripped,
+        nested=nested,
     )
 
 
@@ -444,18 +475,27 @@ def _opaque(
     body: tuple[int, int],
     limits: Limits,
     alternative: str | None,
+    nested: bool,
 ) -> PartInfo:
     """A part whose structure cannot be trusted: listed, never read as text."""
     return _raw_leaf(
-        raw, headers, "application/octet-stream", section or "1", depth, body, limits, alternative
+        raw, headers, "application/octet-stream", section, depth, body, limits, alternative, nested
     )
 
 
-def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
+def walk_message(
+    raw: bytes,
+    limits: Limits = _DEFAULT_LIMITS,
+    *,
+    expired: Callable[[], bool] | None = None,
+) -> MimeTree:
     """Walk a full RFC 822 message (the ``BODY.PEEK[]`` fallback) without copying regions.
 
     Only the first ``max_message_bytes`` (L-01) are read. A part is a leaf unless it is a
-    multipart with a usable boundary; ``message/rfc822`` parts are leaves and are not descended.
+    multipart with a usable boundary. A ``message/rfc822`` part is listed and, under an identity
+    transfer encoding, its body is walked like a message, with the sections and ``nested`` flags
+    :func:`parse_bodystructure` gives. Once ``expired`` (the caller's L-13 deadline) says so, the
+    walk stops with a note; the tree is then usable only if it has parts.
     """
     notes = _Notes()
     end = len(raw)
@@ -464,12 +504,19 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
         notes.add("limit_exceeded", "L-01")
     parts: list[PartInfo] = []
     failed = False
-    stack: list[tuple[int, int, int, str, str, str | None]] = [(0, end, 1, "", "text/plain", None)]
+    stopped = False
+    # start, stop, depth, section, default type, alternative group, nested, is a message body
+    stack: list[tuple[int, int, int, str, str, str | None, bool, bool]] = [
+        (0, end, 1, "", "text/plain", None, False, True)
+    ]
     scan_left = SCAN_FACTOR * limits.max_message_bytes
     visited = 0
 
     while stack:
-        start, stop, depth, section, default, alternative = stack.pop()
+        start, stop, depth, section, default, alternative, nested, root = stack.pop()
+        if expired is not None and expired():
+            stopped = True
+            break
         if visited >= limits.max_mime_parts:
             notes.add("limit_exceeded", "L-07")
             break
@@ -477,12 +524,14 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
         if depth > limits.max_mime_depth:
             notes.add("limit_exceeded", "L-06")
             continue
+        leaf_section = _join(section, 1) if root else section
         try:
             header_end, body_start = _header_block(raw, start, stop)
             headers = _read_headers(raw, start, header_end, limits, notes)
+            body = (body_start, stop)
             if header_end - start > limits.max_header_bytes:
                 parts.append(
-                    _opaque(raw, headers, section, depth, (body_start, stop), limits, alternative)
+                    _opaque(raw, headers, leaf_section, depth, body, limits, alternative, nested)
                 )
                 continue
             ctype = parse_header_parameters(headers.get(b"content-type", b""), limits)
@@ -492,7 +541,7 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                     notes.add("limit_exceeded", "L-05")
                     parts.append(
                         _opaque(
-                            raw, headers, section, depth, (body_start, stop), limits, alternative
+                            raw, headers, leaf_section, depth, body, limits, alternative, nested
                         )
                     )
                     continue
@@ -504,25 +553,21 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                         notes.add("limit_exceeded", "L-01")
                         parts.append(
                             _opaque(
-                                raw,
-                                headers,
-                                section,
-                                depth,
-                                (body_start, stop),
-                                limits,
-                                alternative,
+                                raw, headers, leaf_section, depth, body, limits, alternative, nested
                             )
                         )
                         continue
                     scan_left -= cost
                     room = limits.max_mime_parts - visited + 1
-                    kids, closed = _split_multipart(raw, body_start, stop, boundary, room)
+                    kids, closed, stopped = _split_multipart(
+                        raw, body_start, stop, boundary, room, expired
+                    )
+                    if stopped:
+                        break
                     if kids and not closed and len(kids) <= room:
                         notes.add("malformed", part=section or "1")
                 if kids:
-                    child_default = (
-                        "message/rfc822" if content_type == "multipart/digest" else "text/plain"
-                    )
+                    child_default = _MESSAGE if content_type == "multipart/digest" else "text/plain"
                     group = alternative or (
                         (section or "0") if content_type == "multipart/alternative" else None
                     )
@@ -536,27 +581,31 @@ def walk_message(raw: bytes, limits: Limits = _DEFAULT_LIMITS) -> MimeTree:
                                 _join(section, index + 1),
                                 child_default,
                                 group,
+                                nested,
+                                False,
                             )
                         )
                     continue
                 notes.add("malformed", part=section or "1")
                 content_type = "text/plain"
-            parts.append(
-                _raw_leaf(
-                    raw,
-                    headers,
-                    content_type,
-                    section or "1",
-                    depth,
-                    (body_start, stop),
-                    limits,
-                    alternative,
-                )
+            part = _raw_leaf(
+                raw, headers, content_type, leaf_section, depth, body, limits, alternative, nested
             )
+            parts.append(part)
+            if content_type == _MESSAGE and part.encoding in _IDENTITY_ENCODINGS:
+                if body_start < stop:
+                    stack.append(
+                        (body_start, stop, depth + 1, leaf_section, "text/plain", None, True, True)
+                    )
+                else:
+                    notes.add("malformed", part=leaf_section)
         except Exception:  # per-part fault isolation
-            notes.add("part_failed", part=section or "1")
+            notes.add("part_failed", part=leaf_section)
             failed = True
-    return MimeTree(tuple(parts), tuple(notes.items), bool(parts) or not failed)
+    if stopped:
+        notes.add("limit_exceeded", "L-13")
+    usable = bool(parts) or not (failed or stopped)
+    return MimeTree(tuple(parts), tuple(notes.items), usable)
 
 
 # --- selection ------------------------------------------------------------------------------
@@ -710,7 +759,8 @@ def decode_part(
 
 
 def part_bytes(raw: bytes, part: PartInfo, limits: Limits = _DEFAULT_LIMITS) -> bytes:
-    """The encoded body of a part from :func:`walk_message`, cut to ``max_part_bytes`` (L-02)."""
+    """The encoded body of a part from :func:`walk_message`, at most ``max_part_bytes`` + 1 bytes
+    (L-02): a result longer than ``max_part_bytes`` says the part was cut."""
     if part.span is None:
         raise ValueError("part has no span")
     start, stop = part.span

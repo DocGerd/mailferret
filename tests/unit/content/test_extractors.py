@@ -342,3 +342,27 @@ def corpus_hostile_html() -> bytes:
         f'<p>a</p><div style="display:none">{CANARY}</div>'
         f'<span style="font-size:0">{CANARY}</span>{chr(0x200B)}<!-- {CANARY} -->'
     ).encode()
+
+
+def test_parts_inside_a_forwarded_message_go_through_the_same_extractors() -> None:
+    pdf = base64.encodebytes(generators.unicode_text_pdf("forwarded figures"))
+    inner = (
+        b"Subject: inner\r\n"
+        b'Content-Type: multipart/mixed; boundary="c"\r\n\r\n'
+        b"--c\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nforwarded\xe2\x80\x8b note\r\n"
+        b'--c\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename="f.pdf"'
+        b"\r\nContent-Transfer-Encoding: base64\r\n\r\n" + pdf + b"\r\n--c--\r\n"
+    )
+    raw = (
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n"
+        b"--b\r\nContent-Type: message/rfc822\r\n\r\n" + inner + b"\r\n--b--\r\n"
+    )
+    nested = {p.content_type: p for p in walk_message(raw).parts if p.nested}
+    text = extract_text(nested["text/plain"], part_bytes(raw, nested["text/plain"]))
+    assert nested["text/plain"].section == "2.1"
+    assert text.text == "forwarded note"
+    assert Note("format_stripped", None, "2.1") in text.notes
+    found = extract_text(nested["application/pdf"], part_bytes(raw, nested["application/pdf"]))
+    assert nested["application/pdf"].section == "2.2"
+    assert found.text is not None and "forwarded figures" in found.text

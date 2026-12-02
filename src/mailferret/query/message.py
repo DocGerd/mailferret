@@ -266,7 +266,7 @@ def _from_whole(
     if raw is None:
         notes.add(Note("unreadable"))
         return body
-    tree = walk_message(raw, limits)
+    tree = walk_message(raw, limits, expired=deadline.near)
     if not tree.usable:
         notes.content(tree.notes)
         return body
