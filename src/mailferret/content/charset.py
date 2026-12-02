@@ -127,10 +127,11 @@ def decode_text(
             continue
         text, held_back = attempt
         # A held-back tail after pure ASCII is no sign of UTF-8: a Latin label reads it as a
-        # byte; with no label it stays dropped, but flagged.
+        # byte; with no label it stays dropped, but flagged; a UTF-8 label vouches for it.
         unproven = held_back and text.isascii()
         if unproven and declared in _LATIN_FAMILY:
             continue
+        unproven = unproven and declared is None
         same_family = codec in _LATIN_FAMILY and declared in _LATIN_FAMILY
         fallback = (
             bool(charset) and codec != declared and not same_family and not data.isascii()
