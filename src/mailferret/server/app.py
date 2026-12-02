@@ -248,7 +248,9 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                     functools.partial(target.session.call, remaining=deadline.remaining),
                     lambda s: work(s, target, deadline),
                 )
-            return build_result(render(target.id, found), target.limits)
+            return await asyncio.to_thread(
+                lambda: build_result(render(target.id, found), target.limits)
+            )
         except Exception as exc:
             if scope is not None and scope.expired():
                 failure = ToolFailure("timeout", _DEADLINE_TEXT)
@@ -289,7 +291,7 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                 )
                 for i in runtime.ids()
             ]
-            return build_result(AccountList(accounts=infos), runtime.limits)
+            return await asyncio.to_thread(build_result, AccountList(accounts=infos), runtime.limits)
         except Exception as exc:
             failure = failure_from(exc)
         return error_result(failure)
