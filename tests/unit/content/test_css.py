@@ -10,6 +10,7 @@ from mailferret.content.css import (
     CANVAS_TEXT,
     CURRENT,
     INHERITED,
+    SYSTEM_PREFIX,
     UNKNOWN,
     WHITE,
     Backdrop,
@@ -18,6 +19,7 @@ from mailferret.content.css import (
     Props,
     Scope,
     Style,
+    admits_dark,
     compose,
     custom_name_sets,
     custom_properties,
@@ -743,13 +745,13 @@ def _backdrop(value: str, name: str = "background") -> ColorValue:
         ("rgb(0% 0% 0%)", (0, 0, 0)),
         ("rgb(none 0 0)", (0, 0, 0)),
         ("hsl(none none none)", (0, 0, 0)),
-        ("windowtext", (0, 0, 0)),
+        ("windowtext", SYSTEM_PREFIX + "windowtext"),
         ("canvastext", CANVAS_TEXT),
-        ("buttontext", (0, 0, 0)),
-        ("window", (255, 255, 255)),
-        ("canvas", (255, 255, 255)),
-        ("linktext", (0, 0, 238)),
-        ("-webkit-link", (0, 0, 238)),
+        ("buttontext", SYSTEM_PREFIX + "buttontext"),
+        ("window", SYSTEM_PREFIX + "window"),
+        ("canvas", SYSTEM_PREFIX + "canvas"),
+        ("linktext", SYSTEM_PREFIX + "linktext"),
+        ("-webkit-link", SYSTEM_PREFIX + "-webkit-link"),
         ("navy", (0, 0, 128)),
         ("rebeccapurple", (102, 51, 153)),
         ("transparent", "transparent"),
@@ -1936,3 +1938,82 @@ def test_an_image_without_a_known_colour_is_compared_as_white() -> None:
     assert Style().background is None
     assert Style(normal=Props(background=(0, 0, 0), image=True)).background == (0, 0, 0)
     assert Style(important=Props(background=(0, 0, 0), image=True)).background == (0, 0, 0)
+
+
+@pytest.mark.parametrize("prop", ["color", "fill", "-webkit-text-fill-color"])
+@pytest.mark.parametrize("name", ["windowtext", "canvastext", "buttontext", "linktext", "canvas"])
+def test_a_system_colour_is_a_marker_in_every_text_property(prop: str, name: str) -> None:
+    style = evaluate(parse_declarations(f"{prop}:{name}")[0])
+    value = {"color": style.color, "fill": style.fill}.get(prop, style.text_fill)
+    assert value == SYSTEM_PREFIX + name
+
+
+def test_an_unlisted_system_colour_is_unknown_in_every_scheme() -> None:
+    for name in ("buttonface", "graytext", "highlight", "accentcolor"):
+        assert _text_color(name) == UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("declaration", "named"),
+    [
+        ("background:canvas", True),
+        ("background-color:windowtext", True),
+        ("background:linear-gradient(to right,#fff,field)", True),
+        ("background-image:linear-gradient(canvas,#fff)", True),
+        ("background:url(canvas.png)", False),
+        ("background:#fff", False),
+        ("background:canvas;background:#fff", False),
+        ("background-color:canvas;background-color:#fff", False),
+        ("background:#fff;background-color:canvas", True),
+    ],
+)
+def test_a_background_naming_a_system_colour_is_flagged(declaration: str, named: bool) -> None:
+    style = evaluate(parse_declarations(declaration)[0])
+    assert style.scheme_bg is named
+    assert style.background is not None
+
+
+def test_the_system_colour_flag_follows_its_background_through_the_cascade() -> None:
+    named = evaluate(parse_declarations("background:canvas")[0])
+    plain = evaluate(parse_declarations("background:#fff")[0])
+    assert named.merge(plain).scheme_bg is False
+    assert plain.merge(named).scheme_bg is True
+    assert named.merge(evaluate(parse_declarations("color:#000")[0])).scheme_bg is True
+    sheet = parse_stylesheet(".k{background:window}")
+    assert sheet.style_for("div", ["k"], None).scheme_bg is True
+
+
+@pytest.mark.parametrize(
+    ("value", "dark"),
+    [
+        ("dark", True),
+        ("light dark", True),
+        ("only dark", True),
+        ("light, dark", True),
+        ("var(--x)", True),
+        ("fail-closed()", True),
+        ("light", False),
+        ("normal", False),
+        ("only light", False),
+        ("", False),
+    ],
+)
+def test_a_colour_scheme_admits_dark_unless_it_is_only_light_or_normal(
+    value: str, dark: bool
+) -> None:
+    assert admits_dark(value) is dark
+
+
+def test_a_root_rule_carries_its_colour_scheme_to_the_html_element_only() -> None:
+    sheet = parse_stylesheet(":root{color-scheme:dark}")
+    assert sheet.style_for("html", [], None).dark
+    assert not sheet.style_for("body", [], None).dark
+    assert not sheet.dark
+
+
+def test_a_colour_scheme_in_a_rule_the_sheet_does_not_model_applies_to_the_document() -> None:
+    for css in ("html:root{color-scheme:dark}", "*{color-scheme:dark}", "a>b{color-scheme:dark}"):
+        assert parse_stylesheet(css).dark, css
+    assert parse_stylesheet("@media print{body{color-scheme:light dark}}").dark
+    assert not parse_stylesheet("@media print{body{color-scheme:light}}").dark
+    assert not parse_stylesheet("div{color-scheme:dark}").dark

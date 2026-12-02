@@ -7,9 +7,9 @@ dialogs, inline and simple stylesheet rules) is skipped during one iterative wal
 format or invisible character is stripped from the text, including those produced by entity
 decoding.
 
-Residual risk: only inline styles and single-class, single-id or single-tag stylesheet rules
-are evaluated. Content hidden by a descendant selector, ``@media`` rule, external stylesheet
-or an ancestor's colour scheme is kept.
+Residual risk: only inline styles and single-class, single-id, single-tag or ``:root``
+stylesheet rules are evaluated. Content hidden by a descendant selector, ``@media`` rule or
+external stylesheet is kept; a dark ``color-scheme`` in such a rule makes the document dark.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from lxml import etree
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
-    CANVAS_TEXT,
     CHECK_INTERVAL,
+    CURRENT,
     INHERITED,
     UNKNOWN,
     WHITE,
@@ -38,12 +38,15 @@ from mailferret.content.css import (
     Scope,
     Sheet,
     Style,
+    admits_dark,
     blend,
     custom_name_sets,
     custom_properties,
     empty_size,
     evaluate,
+    is_system_text,
     legacy_color,
+    light_text,
     normalize,
     parse_declarations,
     parse_stylesheet,
@@ -269,26 +272,30 @@ _LINK_TEXT: Final = (0, 0, 238)  # the colours a browser paints a link in withou
 _VISITED_TEXT: Final = (85, 26, 139)
 
 
-def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
+def _camouflaged(color: ColorValue, background: ColorValue, dark: bool = False) -> bool:
     """Text colour equal to the background, an unset text colour being black and an unset
     background white.
 
-    Fails closed: a colour declared but not evaluated, a backdrop that is ``currentcolor``, an
-    image without a fallback or otherwise not evaluated, and translucent text over anything but
-    a plain colour. Over several colours (gradient stops, a fallback) the text must differ from all.
+    Under dark an unset colour is ``UNKNOWN`` over a declared backdrop (over none it is the canvas
+    that dark paints to match), and a system colour is ``UNKNOWN`` over any. Fails closed: a colour
+    declared but not evaluated, a backdrop that is ``currentcolor``, an image without a fallback or
+    otherwise not evaluated, and translucent text over anything but a plain colour. Over several
+    colours (gradient stops, a fallback) the text must differ from all.
     """
     if isinstance(color, frozenset):
-        return any(_camouflaged(c, background) for c in color)
-    if isinstance(background, (str, Backdrop)) or color in (
-        "transparent",
-        UNKNOWN,
-        INHERITED,
-        CANVAS_TEXT,
-    ):
+        return any(_camouflaged(c, background, dark) for c in color)
+    if dark and color is None:
+        return background is not None
+    if dark and is_system_text(color):
+        return True
+    color = light_text(color)
+    if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN, INHERITED):
         return True
     text = _BLACK if color is None else color
-    if not isinstance(text, tuple):
+    if text == CURRENT:
         return False
+    if not isinstance(text, tuple):
+        return True
     bases = background if isinstance(background, frozenset) else {background or WHITE}
     return any((blend(text, base) if len(text) == 4 else text) == base for base in bases)
 
@@ -314,9 +321,12 @@ class _State:
             self.tiny
             or self.invisible
             or (self.svg and not self.svg_text)
-            or _camouflaged(self.color, self.background)
-            or (self.fill is not None and _camouflaged(self.fill, self.background))
-            or (self.text_fill is not None and _camouflaged(self.text_fill, self.background))
+            or _camouflaged(self.color, self.background, self.dark)
+            or (self.fill is not None and _camouflaged(self.fill, self.background, self.dark))
+            or (
+                self.text_fill is not None
+                and _camouflaged(self.text_fill, self.background, self.dark)
+            )
         )
 
 
@@ -405,12 +415,17 @@ def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
-def _link_color(inherited: ColorValue, body_links: tuple[ColorValue, ...]) -> ColorValue:
+def _link_color(
+    inherited: ColorValue, body_links: tuple[ColorValue, ...], dark: bool
+) -> ColorValue:
     """The text colour of a link with none of its own: whichever of the body's link colours and
-    the browser's defaults its state paints, or the inherited colour."""
+    the browser's defaults its state paints, or the inherited colour. Dark paints the defaults in
+    colours of its own, read as an unset colour."""
     members = inherited if isinstance(inherited, frozenset) else {inherited}
-    candidates: set[Any] = {_BLACK if c is None else c for c in members}
+    candidates: set[Any] = set(members)
     candidates.update(c for c in (*body_links, _LINK_TEXT, _VISITED_TEXT) if c)
+    if dark:
+        candidates.add(None)
     return frozenset(candidates)
 
 
@@ -462,13 +477,13 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     if declarations:
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
-    background = _resolve_backdrop(style.background, inherited.background)
     dark = inherited.dark or style.dark
+    background = _resolve_backdrop(style.background, inherited.background)
+    if dark and style.scheme_bg:
+        background = UNKNOWN
     color = inherited.color if style.color in (None, INHERITED) else style.color
-    if color == CANVAS_TEXT:
-        color = UNKNOWN if dark else _BLACK
     if tag == "a" and "href" in attrs and style.color is None:
-        color = _link_color(color, walk.link_colors)
+        color = _link_color(color, walk.link_colors, dark)
     fill = inherited.fill if style.fill in (None, INHERITED) else style.fill
     text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
@@ -676,9 +691,8 @@ def _exit(el: Any, walk: _Walk) -> None:
 def _meta_admits_dark(meta: Any) -> bool:
     """A ``<meta name=color-scheme>`` (or the older ``supported-color-schemes``) naming dark."""
     name = (meta.get("name") or "").strip().lower()
-    return (
-        name in ("color-scheme", "supported-color-schemes")
-        and "dark" in (meta.get("content") or "").lower()
+    return name in ("color-scheme", "supported-color-schemes") and admits_dark(
+        (meta.get("content") or "").lower()
     )
 
 
@@ -700,7 +714,7 @@ def _walk(
         else ()
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
-    dark = any(_meta_admits_dark(meta) for meta in root.iter("meta"))
+    dark = sheet.dark or any(_meta_admits_dark(meta) for meta in root.iter("meta"))
     first = _State(scope=Scope.root(blocked), dark=dark)
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0

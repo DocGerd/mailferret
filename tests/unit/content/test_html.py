@@ -2779,7 +2779,263 @@ def test_a_css_wide_keyword_that_resolves_to_a_contrasting_colour_is_kept(visibl
 
 
 def test_a_leaked_inheritance_marker_fails_closed() -> None:
-    for marker in (INHERITED, CANVAS_TEXT):
-        assert html_module._camouflaged(marker, None)
-        assert html_module._State(fill=marker).soft_hidden
-        assert html_module._State(text_fill=marker).soft_hidden
+    assert html_module._camouflaged(INHERITED, None)
+    assert html_module._State(fill=INHERITED).soft_hidden
+    assert html_module._State(text_fill=INHERITED).soft_hidden
+    assert html_module._camouflaged("leaked", None)
+
+
+def test_a_system_colour_marker_resolves_with_the_scheme_of_the_element_that_reads_it() -> None:
+    white = (255, 255, 255)
+    assert not html_module._camouflaged(CANVAS_TEXT, white)
+    assert html_module._camouflaged(CANVAS_TEXT, white, dark=True)
+    assert html_module._camouflaged(None, white, dark=True)
+    assert not html_module._camouflaged(None, white)
+    assert html_module._camouflaged(CANVAS_TEXT, None, dark=True)
+    assert not html_module._camouflaged(None, None, dark=True)  # the canvas dark paints to match
+    for slot in ("color", "fill", "text_fill"):
+        kwargs: dict[str, Any] = {"background": white, "color": (0, 0, 0), slot: CANVAS_TEXT}
+        assert not html_module._State(**kwargs).soft_hidden
+        assert html_module._State(**kwargs, dark=True).soft_hidden
+
+
+SYSTEM_COLOURS = [
+    "windowtext",
+    "canvastext",
+    "buttontext",
+    "fieldtext",
+    "infotext",
+    "menutext",
+    "captiontext",
+    "marktext",
+    "window",
+    "canvas",
+    "field",
+    "linktext",
+    "-webkit-link",
+    "visitedtext",
+    "activetext",
+    "-webkit-activelink",
+]
+LIGHT_WHITE = ("window", "canvas", "field")
+DARK_SCHEME, ON_WHITE = "color-scheme:dark;", "background:#fff;"
+SCHEME_LINK = '<a href="https://example.com/">{c}</a>'
+
+
+def _shown(html: str) -> bool:
+    return CANARY in _text(html.replace("{c}", CANARY))
+
+
+def test_every_evaluated_system_colour_is_read_per_scheme() -> None:
+    from mailferret.content.css import _SYSTEM_COLORS
+
+    assert sorted(SYSTEM_COLOURS) == sorted(_SYSTEM_COLORS)
+
+
+@pytest.mark.parametrize("name", SYSTEM_COLOURS)
+def test_a_system_text_colour_is_unknown_under_dark(name: str) -> None:
+    hidden = _nest(DARK_SCHEME + ON_WHITE, f"color:{name}")
+    assert not _shown(hidden)
+    assert not _shown(_nest(DARK_SCHEME + ON_WHITE + "color:#000", f"color:{name}"))
+    assert not _shown(_nest(ON_WHITE, f"color-scheme:dark;color:{name}"))
+    assert not _shown(
+        '<meta name="color-scheme" content="dark">' + _nest(ON_WHITE, f"color:{name}")
+    )
+    assert _shown(_nest(DARK_SCHEME + ON_WHITE, "color:#000"))  # a readable colour of its own
+
+
+@pytest.mark.parametrize("name", SYSTEM_COLOURS)
+def test_a_system_text_colour_keeps_its_light_value_without_dark(name: str) -> None:
+    for scheme in ("", "color-scheme:light;", "color-scheme:normal;", "color-scheme:only light;"):
+        assert _shown(_nest(scheme + ON_WHITE, f"color:{name}")) is (name not in LIGHT_WHITE)
+
+
+@pytest.mark.parametrize("name", SYSTEM_COLOURS)
+def test_a_system_text_fill_is_unknown_under_dark(name: str) -> None:
+    parent = ON_WHITE + "color:#000;"
+    assert not _shown(_nest(DARK_SCHEME + parent, f"-webkit-text-fill-color:{name}"))
+    assert _shown(_nest(parent, f"-webkit-text-fill-color:{name}")) is (name not in LIGHT_WHITE)
+    assert _shown(_nest(DARK_SCHEME + parent, "-webkit-text-fill-color:#000"))
+
+
+@pytest.mark.parametrize("name", SYSTEM_COLOURS)
+def test_a_system_svg_fill_is_unknown_under_dark(name: str) -> None:
+    def svg(scheme: str, fill: str) -> str:
+        style = f"{scheme}{ON_WHITE}color:#000"
+        return f'<svg style="{style}"><text style="fill:{fill}">{{c}}</text></svg>'
+
+    assert not _shown(svg(DARK_SCHEME, name))
+    assert _shown(svg("", name)) is (name not in LIGHT_WHITE)
+    assert _shown(svg(DARK_SCHEME, "#000"))
+
+
+BACKGROUND_FORMS = [
+    "background:{n}",
+    "background-color:{n}",
+    "background:{n} url(x.png)",
+    "background:url(x.png) {n}",
+    "background:linear-gradient({n},{n})",
+    "background:linear-gradient(to right,#fff,{n})",
+    "background-image:linear-gradient({n},#fff)",
+    "background:radial-gradient({n},{n}),#fff",
+]
+
+
+@pytest.mark.parametrize("form", BACKGROUND_FORMS)
+@pytest.mark.parametrize("name", ["canvas", "window", "field", "windowtext", "linktext"])
+def test_a_system_background_is_unknown_under_dark(form: str, name: str) -> None:
+    declared = form.format(n=name)
+    assert not _shown(_nest(DARK_SCHEME, f"color:#000;{declared}"))
+    assert not _shown(f'<span style="{DARK_SCHEME}color:#000;{declared}">{{c}}</span>')
+    assert not _shown(
+        f'<style>.k{{{declared}}}</style><div style="{DARK_SCHEME}color:#000">'
+        '<span class="k">{c}</span></div>'
+    )
+    assert not _shown(_nest(DARK_SCHEME + declared, "color:#000"))  # the child sits on it
+
+
+@pytest.mark.parametrize("form", BACKGROUND_FORMS)
+def test_a_system_background_keeps_its_light_value_without_dark(form: str) -> None:
+    for scheme in ("", "color-scheme:light;"):
+        assert _shown(_nest(scheme, "color:#000;" + form.format(n="canvas")))
+        assert _shown(_nest(scheme + form.format(n="field"), "color:#000"))
+    assert not _shown(_nest("", "color:#fff;" + form.format(n="canvas")))
+
+
+def test_a_later_background_clears_the_system_colour_flag() -> None:
+    assert _shown(_nest(DARK_SCHEME, "color:#000;background:canvas;background:#fff"))
+    assert _shown(_nest(DARK_SCHEME, "color:#000;background-color:canvas;background-color:#fff"))
+    assert _shown(_nest(DARK_SCHEME + "background:canvas", "color:#000;background:#fff"))
+
+
+UNDECLARED_ON_WHITE = '<div style="background:#fff">{c}</div>'
+META = '<meta name="color-scheme" content="{}">'
+ROOT_DARK = {
+    "meta_dark": META.format("dark") + UNDECLARED_ON_WHITE,
+    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
+    "meta_only_dark": META.format("only dark") + UNDECLARED_ON_WHITE,
+    "meta_comma": META.format("light, dark") + UNDECLARED_ON_WHITE,
+    "meta_supported": '<meta name="supported-color-schemes" content="light dark">'
+    + UNDECLARED_ON_WHITE,
+    "html_style": '<html style="color-scheme:dark"><body>' + UNDECLARED_ON_WHITE,
+    "body_style": '<body style="color-scheme:dark">' + UNDECLARED_ON_WHITE,
+    "body_background": '<body style="color-scheme:dark;background:#fff">{c}</body>',
+    "root_rule": "<style>:root{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
+    + UNDECLARED_ON_WHITE,
+    "root_rule_escaped": "<style>:ROOT{color\\-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "html_rule": "<style>html{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "body_rule": "<style>body{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "root_rule_important": "<style>:root{color-scheme:dark!important}</style>"
+    + UNDECLARED_ON_WHITE,
+    "root_beats_html_by_specificity": "<style>:root{color-scheme:dark}html{color-scheme:light}"
+    "</style>" + UNDECLARED_ON_WHITE,
+    "scheme_from_a_variable": '<div style="color-scheme:var(--x)">'
+    + UNDECLARED_ON_WHITE
+    + "</div>",
+    "unmodelled_class": "<style>.a .dark{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "unmodelled_universal": "<style>*{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "unmodelled_html_root": "<style>html:root{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "unmodelled_in_a_list": "<style>div,body>p{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
+    "media_query": "<style>@media (prefers-color-scheme:dark){:root{color-scheme:dark}}</style>"
+    + UNDECLARED_ON_WHITE,
+    "supports_block": "<style>@supports (color:red){body.x{color-scheme:dark}}</style>"
+    + UNDECLARED_ON_WHITE,
+}
+
+
+@pytest.mark.parametrize("name", sorted(ROOT_DARK))
+def test_an_undeclared_text_colour_is_unknown_where_dark_is_declared_at_the_root(
+    name: str,
+) -> None:
+    assert not _shown(ROOT_DARK[name])
+
+
+ROOT_LIGHT = {
+    "nothing": UNDECLARED_ON_WHITE,
+    "light": '<div style="color-scheme:light;background:#fff">{c}</div>',
+    "normal": '<div style="color-scheme:normal;background:#fff">{c}</div>',
+    "only_light": '<div style="color-scheme:only light;background:#fff">{c}</div>',
+    "meta_light": META.format("light") + UNDECLARED_ON_WHITE,
+    "meta_normal": META.format("normal") + UNDECLARED_ON_WHITE,
+    "meta_unrelated": '<meta name="viewport" content="dark">' + UNDECLARED_ON_WHITE,
+    "root_rule_light": "<style>:root{color-scheme:light}</style>" + UNDECLARED_ON_WHITE,
+    "media_without_scheme": "<style>@media (prefers-color-scheme:dark){body{color:#fff}}</style>"
+    + UNDECLARED_ON_WHITE,
+    "explicit_colour_meta": META.format("dark")
+    + '<div style="color:#000;background:#fff">{c}</div>',
+    "explicit_colour_root_rule": "<style>:root{color-scheme:dark}</style>"
+    '<div style="color:#000;background:#fff">{c}</div>',
+    "explicit_colour_inherited": META.format("dark")
+    + '<div style="color:#000;background:#fff"><p>{c}</p></div>',
+    "explicit_colour_sheet": "<style>:root{color-scheme:dark}p{color:#000}</style>"
+    '<div style="background:#fff"><p>{c}</p></div>',
+    "no_background": META.format("light dark") + "<p>{c}</p>",
+    "no_background_root_rule": "<style>:root{color-scheme:dark}</style><p>{c}</p>",
+    "readable_on_dark": META.format("dark") + '<div style="color:#fff;background:#000">{c}</div>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(ROOT_LIGHT))
+def test_an_undeclared_text_colour_stays_black_without_dark_or_with_its_own_colour(
+    name: str,
+) -> None:
+    assert _shown(ROOT_LIGHT[name])
+
+
+SCHEME_PER_ELEMENT = {
+    "initial_then_dark_child": '<div style="color:initial"><span style="color-scheme:dark;'
+    'background:#fff">{c}</span></div>',
+    "canvastext_then_dark_child": '<div style="color:canvastext"><span style="color-scheme:dark;'
+    'background:#fff">{c}</span></div>',
+    "windowtext_then_dark_child": '<div style="color:windowtext"><span style="color-scheme:dark;'
+    'background:#fff">{c}</span></div>',
+    "linktext_then_dark_child": '<div style="color:linktext"><span style="color-scheme:dark;'
+    'background:#fff">{c}</span></div>',
+    "text_fill_then_dark_child": '<div style="-webkit-text-fill-color:windowtext">'
+    '<span style="color-scheme:dark;background:#fff">{c}</span></div>',
+    "svg_fill_then_dark_child": '<svg style="fill:windowtext"><text style="color-scheme:dark;'
+    'background:#fff;color:#000">{c}</text></svg>',
+    "initial_then_dark_grandchild": '<div style="color:initial"><div style="color-scheme:dark">'
+    '<span style="background:#fff">{c}</span></div></div>',
+    "dark_then_initial_below": '<div style="color-scheme:dark"><div style="color:initial">'
+    '<span style="background:#fff">{c}</span></div></div>',
+    "undeclared_then_dark_child": '<div><span style="color-scheme:dark;background:#fff">{c}'
+    "</span></div>",
+    "initial_over_no_background": '<div style="color-scheme:dark"><span style="color:initial">'
+    "{c}</span></div>",
+    "undeclared_dark_link": '<div style="color-scheme:dark;background:#fff">'
+    + SCHEME_LINK
+    + "</div>",
+    "visited_text_link": '<div style="color-scheme:dark;background:#fff">'
+    '<a href="https://example.com/" style="color:visitedtext">{c}</a></div>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(SCHEME_PER_ELEMENT))
+def test_a_system_colour_stays_unresolved_until_the_element_that_paints_it(name: str) -> None:
+    assert not _shown(SCHEME_PER_ELEMENT[name])
+
+
+SCHEME_PER_ELEMENT_VISIBLE = [
+    '<div style="color:initial"><span style="background:#fff">{c}</span></div>',
+    '<div style="color:initial"><span style="color-scheme:light;background:#fff">{c}</span></div>',
+    '<div style="color:windowtext"><span style="background:#fff">{c}</span></div>',
+    '<div style="color:initial"><span style="color-scheme:dark;background:#fff;color:#000">{c}'
+    "</span></div>",
+    '<div style="color:initial"><span style="color-scheme:dark;background:#fff;'
+    '-webkit-text-fill-color:#000;color:#000">{c}</span></div>',
+    '<div style="-webkit-text-fill-color:windowtext"><span style="background:#fff">{c}</span>'
+    "</div>",
+    '<svg style="fill:windowtext"><text style="background:#fff;color:#000">{c}</text></svg>',
+    '<div><span style="background:#fff">{c}</span></div>',
+    '<div style="background:#fff">' + SCHEME_LINK + "</div>",
+    '<div style="color-scheme:dark">' + SCHEME_LINK + "</div>",
+    '<div style="color-scheme:dark"><span style="color:#000">{c}</span></div>',
+    META.format("light dark") + '<p><a href="https://example.com/">{c}</a></p>',
+]
+
+
+@pytest.mark.parametrize("html", SCHEME_PER_ELEMENT_VISIBLE)
+def test_a_system_colour_that_stays_readable_is_kept(html: str) -> None:
+    assert _shown(html)
