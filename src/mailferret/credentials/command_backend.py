@@ -70,7 +70,8 @@ class CommandBackend:
                 raise CredentialBackendError(Cause.COMMAND_ENV_REFUSED) from None
         if not recipe.gpg_opts_allowed(self._env.get(recipe.GPG_OPTS, "")):
             raise CredentialBackendError(Cause.COMMAND_ENV_REFUSED) from None
-        process_cwd(self._data_dir, create=self._create)
+        if self._create:
+            process_cwd(self._data_dir, create=True)
         environ = os.environ if self._environ is None else self._environ
         names: tuple[str, ...] = (
             "GNUPGHOME",
@@ -129,7 +130,7 @@ class CommandBackend:
         if self._set_argv is None:
             raise CredentialBackendUnavailable from None
         if not self._create:
-            raise CredentialBackendUnavailable from None
+            raise CredentialBackendError(Cause.READ_ONLY) from None
         accepted = validate_new_secret(secret, self._limits.credential_command_output_bytes)
         register_secret(accepted.reveal(), key.login)
         env = self._prepare(self._set_argv)
@@ -139,6 +140,8 @@ class CommandBackend:
         write_binding(self._data_dir, key)
 
     def delete(self, key: EntryKey) -> None:
+        if not self._create:
+            raise CredentialBackendError(Cause.READ_ONLY) from None
         remove_binding(self._data_dir, key)
 
     def describe(self) -> BackendDescription:

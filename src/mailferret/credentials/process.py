@@ -93,11 +93,21 @@ def run_bounded(
     raise CredentialBackendError(_start_cause(argv)) from None
 
 
+def _fixed_root() -> Path:
+    """A system location independent of the process cwd and current drive."""
+    if sys.platform == "win32":
+        root = os.environ.get("SYSTEMROOT", "")
+        if Path(root).is_absolute() and os.path.isdir(root):
+            return Path(root)
+        raise CredentialBackendError(Cause.DATA_DIR) from None
+    return Path("/")
+
+
 def process_cwd(data_dir: Path, *, create: bool) -> Path:
-    """The cwd of a credential process; with ``create`` off nothing is made and an absent
-    ``data_dir`` gives the filesystem root, which no user or mail input can influence."""
+    """The cwd of a credential process. With ``create`` off nothing is made: an existing
+    ``data_dir`` is used, else a fixed system directory no user or mail input can influence."""
     if not create:
-        return data_dir if data_dir.is_dir() else Path(os.path.abspath(os.sep))
+        return data_dir if os.path.isdir(data_dir) else _fixed_root()
     try:
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError:
