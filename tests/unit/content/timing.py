@@ -15,13 +15,13 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
-import pytest
-
 _FLOOR = 0.05  # seconds: below this the baseline is mostly noise
 
 
 def _skip_if_traced() -> None:
     if os.environ.get("MAILFERRET_SKIP_TIMING_ASSERTIONS") == "1":
+        import pytest  # the tooling job runs without pytest
+
         pytest.skip("absolute CPU timing is not meaningful under a tracer")
 
 
