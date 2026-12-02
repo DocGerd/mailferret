@@ -13,14 +13,13 @@ U+2029 with U+FFFD. Multi-line kinds keep TAB and LF (CRLF and lone CR become LF
 
 from __future__ import annotations
 
-import functools
 import re
 import secrets
 from typing import Final, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from mailferret.content.invisible import ignorable_class
+from mailferret.content.invisible import is_ignorable
 from mailferret.server.models import ResultNote
 
 UntrustedKind = Literal[
@@ -39,6 +38,7 @@ NONCE_BITS: Final = 96
 _NONCE: Final = re.compile(r"[0-9a-f]{24}")
 _LESS_THAN_CLASS: Final = "[<\u226e\ufe64\uff1c]"
 _LESS_THAN: Final = re.compile(_LESS_THAN_CLASS)
+_RUN_LENGTH: Final = 3
 _REPLACEMENT: Final = "\u2039"
 _MULTILINE: Final = frozenset({"body", "attachment_text"})
 _CONTROLS: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -84,23 +84,46 @@ def new_nonce() -> str:
     return secrets.token_hex(NONCE_BITS // 8)
 
 
-_ASCII_IGNORABLE: Final = r"[\x00-\x1f\x7f]"
+# Characters that are never ignorable: printable ASCII, NBSP and the Latin letters and modifiers up
+# to U+02FF (no soft hyphen). The coarse gap class is everything else, so it is a superset of
+# ``is_ignorable`` without enumerating the code space; ``_neutralise`` confirms each match exactly.
+_VISIBLE: Final = " -~\u00a0-\u00ac\u00ae-\u02ff"
+_CHAIN: Final = re.compile(
+    f"{_LESS_THAN_CLASS}(?:[^{_VISIBLE}\u226e\ufe64\uff1c]*+{_LESS_THAN_CLASS}){{2,}}"
+)
 
 
-@functools.cache
-def _chain(ascii_only: bool) -> re.Pattern[str]:
-    """Three or more ``<`` that only ignorable characters separate; atomic gaps keep it linear."""
-    ignorable = _ASCII_IGNORABLE if ascii_only else f"[{ignorable_class()}]"
-    return re.compile(f"{_LESS_THAN_CLASS}(?:{ignorable}*+{_LESS_THAN_CLASS}){{2,}}")
+def _gap_ignorable(gap: str) -> bool:
+    return all(map(is_ignorable, set(gap)))
+
+
+def _neutralise(match: re.Match[str]) -> str:
+    """The coarse chain with the ``<`` of every exact chain of three or more replaced."""
+    text = match.group()
+    if _gap_ignorable(_LESS_THAN.sub("", text)):
+        return _LESS_THAN.sub(_REPLACEMENT, text)
+    chars = list(text)
+    chain: list[int] = []
+    for found in _LESS_THAN.finditer(text):
+        start = found.start()
+        if chain and not _gap_ignorable(text[chain[-1] + 1 : start]):
+            _mark(chars, chain)
+            chain = []
+        chain.append(start)
+    _mark(chars, chain)
+    return "".join(chars)
+
+
+def _mark(chars: list[str], chain: list[int]) -> None:
+    if len(chain) >= _RUN_LENGTH:
+        for index in chain:
+            chars[index] = _REPLACEMENT
 
 
 def escape(text: str) -> str:
     """Turn every ``<`` of a run of three or more into U+2039, judged on the normalized view, so
     no run of three ``<`` remains on it; the text is otherwise unchanged."""
-    return _chain(text.isascii()).sub(
-        lambda m: _LESS_THAN.sub(_REPLACEMENT, m.group()),
-        text,
-    )
+    return _CHAIN.sub(_neutralise, text)
 
 
 def check_nonce(nonce: str) -> str:
