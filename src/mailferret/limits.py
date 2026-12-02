@@ -97,6 +97,10 @@ MIME_ENCODING_CHARS: Final = 32
 PDF_RESULT_OVERHEAD_BYTES: Final = 16 * KIB
 # L-58: notes accepted from the PDF worker. Not a [limits] key.
 PDF_MAX_NOTES: Final = 16
+# L-59: characters of a file-derived value `doctor` echoes before cutting it. Not a [limits] key.
+DOCTOR_VALUE_CHARS: Final = 120
+# L-60: characters of one `doctor` finding line before it is cut. Not a [limits] key.
+DOCTOR_LINE_CHARS: Final = 600
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
