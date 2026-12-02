@@ -3332,3 +3332,65 @@ def test_an_image_from_a_style_sheet_rule_leaves_the_dark_canvas_open(declared: 
     assert _shown(html)
     opaque = f"<style>.k{{background:#fff {declared.split(':', 1)[1]}}}</style>"
     assert _shown(META.format("dark") + opaque + '<div class="k" style="color:#000">{c}</div>')
+
+
+ROOT_LIGHT_LOSES = {
+    "light_then_dark": '<html style="color-scheme:light;color-scheme:dark"><body>'
+    '<p style="color:#000">{c}</p>',
+    "dark_important_then_light": '<html style="color-scheme:dark !important;color-scheme:light">'
+    '<body><p style="color:#000">{c}</p>',
+    "sheet_light_inline_dark": '<html style="color-scheme:dark"><head><style>'
+    'html{color-scheme:light}</style></head><body><p style="color:#000">{c}</p>',
+    "sheet_dark_inline_light": '<html style="color-scheme:light"><head><style>'
+    'html{color-scheme:dark}</style></head><body><p style="color:#000">{c}</p>',
+    "unmodelled_important_dark": '<html style="color-scheme:light"><head><style>@media screen{'
+    "html{color-scheme:dark!important}}</style></head>"
+    '<body><p style="color:#000">{c}</p>',
+    "unmodelled_selector_dark": '<html style="color-scheme:light"><head><style>*{color-scheme:dark}'
+    '</style></head><body><p style="color:#000">{c}</p>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(ROOT_LIGHT_LOSES))
+def test_a_root_with_any_dark_only_declaration_may_have_a_dark_canvas(name: str) -> None:
+    assert not _shown(ROOT_LIGHT_LOSES[name])
+
+
+@pytest.mark.parametrize("reset", ["normal", "inherit", "initial", "unset", "revert"])
+def test_a_root_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: str) -> None:
+    html = (
+        f'<html style="color-scheme:{reset}"><head>{META.format("dark")}</head>'
+        '<body><p style="color:#000">{c}</p>'
+    )
+    assert not _shown(html)
+    assert _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert _shown(html.replace('content="dark"', 'content="light"'))
+    assert _shown(html.replace("<head>", "<head><!--").replace("</head>", "--></head>"))
+
+
+def test_a_root_that_declares_light_beats_a_dark_only_meta() -> None:
+    html = (
+        f'<html style="color-scheme:light"><head>{META.format("dark")}</head>'
+        '<body><p style="color:#000">{c}</p>'
+    )
+    assert _shown(html)
+
+
+SHEET_LIGHT_DARK = "<style>.x{color-scheme:light dark}</style>"
+THE_SHEET_ADMITS_DARK = [
+    SHEET_LIGHT_DARK + '<div class="x" style="color:initial;background:#fff">{c}</div>',
+    SHEET_LIGHT_DARK.replace(".x", "*") + '<div style="color:initial;background:#fff">{c}</div>',
+    "<style>@media print{.q{color-scheme:light dark}}</style>"
+    '<div style="color:initial;background:#fff">{c}</div>',
+    '<html style="color-scheme:light dark"><body>'
+    '<div style="color:initial;background:#fff">{c}</div>',
+    META.format("light dark") + '<div style="color:initial;background:#fff">{c}</div>',
+]
+
+
+@pytest.mark.parametrize("html", THE_SHEET_ADMITS_DARK)
+def test_canvastext_is_unknown_wherever_the_scheme_admits_dark_whatever_its_source(
+    html: str,
+) -> None:
+    assert not _shown(html)
+    assert _shown(html.replace("color:initial;", "color:#000;"))

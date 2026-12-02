@@ -510,9 +510,12 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     dark = inherited.dark or style.dark
     dark_only = inherited.dark_only or style.dark_only
     if el.getparent() is None and style.scheme_set:  # the root's own scheme beats the <meta>
-        root_dark = style.dark_only and not style.scheme_light
-        canvas_dark = root_dark and not walk.sheet.scheme
-        may_be_dark = root_dark or walk.sheet.dark
+        canvas_dark = style.dark_only and not style.scheme_light and not walk.sheet.scheme
+        may_be_dark = (
+            style.dark_only
+            or walk.sheet.dark_only
+            or (inherited.canvas_may_be_dark and style.scheme_reset)
+        )
     else:
         canvas_dark = inherited.canvas_dark and not style.scheme_set
         may_be_dark = inherited.canvas_may_be_dark
@@ -772,10 +775,10 @@ def _walk(
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
     first = _State(
         scope=Scope.root(blocked),
-        dark=sheet.dark or any(admits_dark(scheme) for scheme in schemes),
-        dark_only=sheet.dark or meta_dark_only,
+        dark=sheet.admits_dark or any(admits_dark(scheme) for scheme in schemes),
+        dark_only=sheet.dark_only or meta_dark_only,
         canvas_dark=meta_dark_only and not sheet.scheme,
-        canvas_may_be_dark=meta_dark_only or sheet.dark,
+        canvas_may_be_dark=meta_dark_only or sheet.dark_only,
     )
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0

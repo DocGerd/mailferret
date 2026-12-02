@@ -2015,16 +2015,17 @@ def test_a_root_rule_carries_its_colour_scheme_to_the_html_element_only() -> Non
     sheet = parse_stylesheet(":root{color-scheme:dark}")
     assert sheet.style_for("html", [], None).dark
     assert not sheet.style_for("body", [], None).dark
-    assert not sheet.dark
+    assert not sheet.dark_only
 
 
 def test_a_colour_scheme_in_a_rule_the_sheet_does_not_model_applies_to_the_document() -> None:
     for css in ("html:root{color-scheme:dark}", "*{color-scheme:dark}", "a>b{color-scheme:dark}"):
-        assert parse_stylesheet(css).dark, css
+        assert parse_stylesheet(css).dark_only, css
     assert parse_stylesheet("@media print{body{color-scheme:light dark}}").scheme
-    assert not parse_stylesheet("@media print{body{color-scheme:light dark}}").dark
-    assert not parse_stylesheet("@media print{body{color-scheme:light}}").dark
-    assert not parse_stylesheet("div{color-scheme:dark}").dark
+    assert parse_stylesheet("@media print{body{color-scheme:light dark}}").admits_dark
+    assert not parse_stylesheet("@media print{body{color-scheme:light dark}}").dark_only
+    assert not parse_stylesheet("@media print{body{color-scheme:light}}").admits_dark
+    assert not parse_stylesheet("div{color-scheme:dark}").admits_dark
 
 
 @pytest.mark.parametrize(
@@ -2052,7 +2053,7 @@ def test_a_declared_colour_scheme_is_tracked_apart_from_dark(
 def test_a_colour_scheme_in_an_unmodelled_rule_is_noted_whatever_it_says() -> None:
     for css in ("html:not(.q){color-scheme:light}", "@media print{html{color-scheme:light}}"):
         sheet = parse_stylesheet(css)
-        assert sheet.scheme and not sheet.dark, css
+        assert sheet.scheme and not sheet.dark_only, css
     assert not parse_stylesheet("html{color-scheme:light}").scheme
     assert parse_stylesheet("html{color-scheme:light}").style_for("html", [], None).scheme_set
 
@@ -2098,8 +2099,9 @@ def test_a_colour_scheme_admits_only_dark_when_it_names_dark_and_no_light(
 def test_a_dark_only_scheme_is_tracked_apart_from_a_light_dark_one() -> None:
     style = evaluate(parse_declarations("color-scheme:light dark")[0])
     assert style.dark and not style.dark_only and style.scheme_light
-    assert not parse_stylesheet("*{color-scheme:light dark}").dark
-    assert parse_stylesheet("*{color-scheme:only dark}").dark
+    assert not parse_stylesheet("*{color-scheme:light dark}").dark_only
+    assert parse_stylesheet("*{color-scheme:light dark}").admits_dark
+    assert parse_stylesheet("*{color-scheme:only dark}").dark_only
 
 
 def test_a_legacy_background_image_is_bare_until_a_colour_is_declared() -> None:
@@ -2108,3 +2110,10 @@ def test_a_legacy_background_image_is_bare_until_a_colour_is_declared() -> None:
     image = Style(normal=Props(image=True))
     assert image.bare_image
     assert not Style(normal=Props(image=True, background=(255, 255, 255))).bare_image
+
+
+@pytest.mark.parametrize("value", ["normal", "inherit", "initial", "unset", "revert"])
+def test_a_scheme_reset_is_tracked(value: str) -> None:
+    assert evaluate(parse_declarations(f"color-scheme:{value}")[0]).scheme_reset
+    assert not evaluate(parse_declarations("color-scheme:light")[0]).scheme_reset
+    assert not evaluate(parse_declarations("color-scheme:dark")[0]).scheme_reset
