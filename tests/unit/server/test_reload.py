@@ -180,18 +180,36 @@ def test_serve_reload_uses_the_limits_of_the_reloaded_file(
     assert after.limits.auth_pause_seconds == 7200
 
 
+_ENABLED = "this feature cannot be enabled in this version"
+_SECRET = "secret-named keys are not allowed in the config"  # pii-check: ignore
+
+
+@pytest.mark.parametrize(
+    ("extra", "account_extra", "reason"),
+    [
+        ("", "[accounts.work.write]\nenabled = true\n", _ENABLED),
+        ("[smtp]\nenabled = true\n", "", _ENABLED),
+        ("", 'password = "hunter2"\n', _SECRET),  # pii-check: ignore
+    ],
+    ids=["account-write", "smtp", "secret"],
+)
 def test_serve_reload_of_a_file_enabling_write_or_holding_a_secret_stays_at_zero(
-    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture, capfd: Any
+    tmp_path: Path,
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+    capfd: Any,
+    extra: str,
+    account_extra: str,
+    reason: str,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    for extra in (
-        "[write]\nenabled = true\n",
-        '[accounts.work]\npassword = "hunter2"\n',  # pii-check: ignore
-    ):
-        text = "schema_version = 1\n" + extra + (_ACCOUNT if "password" not in extra else "")
-        _start, after, error = _serve_reload(tmp_path, monkeypatch, text)
-        assert isinstance(error, ConfigError)
-        assert after is None
-        assert failure_from(error).text == BAD_CONFIG
+    body, _, section = account_extra.partition("[")
+    account = _ACCOUNT + body + (f"[{section}" if section else "")
+    text = "schema_version = 1\n" + extra + account
+    _start, after, error = _serve_reload(tmp_path, monkeypatch, text)
+    assert isinstance(error, ConfigError)
+    assert after is None
+    assert reason in str(error)
+    assert failure_from(error).text == BAD_CONFIG
     seen = capfd.readouterr().err + caplog.text
     assert "hunter2" not in seen and str(tmp_path) not in seen
