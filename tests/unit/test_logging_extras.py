@@ -57,6 +57,18 @@ def test_safe_extra_key_survives(capture):
     assert records[0].__dict__["acct.name-1"] == "ok"
 
 
+def test_str_subclass_extra_key_is_dropped(capture):
+    class K(str):
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            return "EVIL"
+
+    logger, records = capture
+    logger.info("hi", extra={K("ok"): "v"})
+    assert not any(type(k) is K for k in records[0].__dict__)
+
+
 def test_colliding_key_is_refused_by_stdlib(capture):
     logger, _ = capture
     with pytest.raises(KeyError):
@@ -169,3 +181,22 @@ def test_filter_installed_before_lxml_on_cli_import():
         [sys.executable, "-I", "-c", _PROBE], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "True"
+
+
+def _stderr(message: str, category: str = "RuntimeWarning") -> str:
+    code = (
+        "import warnings, mailferret.cli\n"
+        f"warnings.warn_explicit({message!r}, {category}, 'm.py', 1, module='m')\n"
+    )
+    return subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    ).stderr
+
+
+def test_installed_filter_silences_exact_gil_warning():
+    assert _stderr(_GIL_MSG) == ""
+
+
+def test_installed_filter_leaves_other_warnings():
+    assert "RuntimeWarning" in _stderr("something else")
+    assert "UserWarning" in _stderr(_GIL_MSG, "UserWarning")
