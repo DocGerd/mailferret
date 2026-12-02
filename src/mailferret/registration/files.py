@@ -95,7 +95,7 @@ def backup_file(path: Path, *, now: datetime | None = None) -> Path:
 
 def _fsync_dir(directory: Path) -> None:
     """Make a completed create/rename durable; best-effort, never hides the write."""
-    if os.name != "posix":
+    if sys.platform == "win32":
         return
     try:
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
