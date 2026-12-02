@@ -203,13 +203,12 @@ def test_serve_reload_of_a_file_enabling_write_or_holding_a_secret_stays_at_zero
     reason: str,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    body, _, section = account_extra.partition("[")
-    account = _ACCOUNT + body + (f"[{section}" if section else "")
-    text = "schema_version = 1\n" + extra + account
+    text = "schema_version = 1\n" + extra + _ACCOUNT + account_extra
     _start, after, error = _serve_reload(tmp_path, monkeypatch, text)
     assert isinstance(error, ConfigError)
     assert after is None
     assert reason in str(error)
+    assert "hunter2" not in str(error)
     assert failure_from(error).text == BAD_CONFIG
     seen = capfd.readouterr().err + caplog.text
     assert "hunter2" not in seen and str(tmp_path) not in seen

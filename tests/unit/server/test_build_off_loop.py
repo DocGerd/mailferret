@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from typing import Any
 
 import pytest
@@ -14,50 +13,43 @@ from mailferret.server import app
 from tests.support.imap_fake import FakeImapServer
 from tests.unit.server.conftest import Make
 
-SLOW = 0.5
+TOOLS = ["list_accounts", "list_folders"]
 
 
-def _slow_build(seen: list[str], real: Any) -> Any:
-    def build(*args: Any, **kwargs: Any) -> Any:
-        seen.append(threading.current_thread().name)
-        time.sleep(SLOW)
-        return real(*args, **kwargs)
-
-    return build
+async def _call(make: Make, fake: FakeImapServer, name: str) -> Any:
+    async with Client(make({"one": fake}).mcp) as client:
+        return await client.call_tool(name, {})
 
 
-async def _call_with_ticks(make: Make, fake: FakeImapServer, name: str) -> tuple[Any, int]:
-    harness = make({"one": fake})
-    ticks = 0
-
-    async def tick() -> None:
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.01)
-            ticks += 1
-
-    ticker = asyncio.create_task(tick())
-    try:
-        async with Client(harness.mcp) as client:
-            result = await client.call_tool(name, {})
-    finally:
-        ticker.cancel()
-    return result, ticks
-
-
-@pytest.mark.parametrize("tool", ["list_accounts", "list_folders"])
-def test_the_build_runs_off_the_loop_and_the_loop_stays_responsive(
+@pytest.mark.parametrize("tool", TOOLS)
+def test_the_build_runs_off_the_loop_while_the_loop_serves_other_work(
     make: Make, fake: FakeImapServer, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
-    seen: list[str] = []
-    monkeypatch.setattr(app, "build_result", _slow_build(seen, app.build_result))
-    result, ticks = asyncio.run(_call_with_ticks(make, fake, tool))
+    real = app.build_result
+    loop_thread: list[int] = []
+    build_thread: list[int] = []
+    loop_ran = threading.Event()
+    waited: list[bool] = []
+
+    def build(*args: Any, **kwargs: Any) -> Any:
+        build_thread.append(threading.get_ident())
+        # Blocks until the loop runs a callback: a build on the loop thread never sees it set.
+        waited.append(loop_ran.wait(timeout=2))
+        return real(*args, **kwargs)
+
+    async def main() -> Any:
+        loop_thread.append(threading.get_ident())
+        asyncio.get_running_loop().call_later(0.05, loop_ran.set)
+        return await _call(make, fake, tool)
+
+    monkeypatch.setattr(app, "build_result", build)
+    result = asyncio.run(main())
     assert not result.is_error
-    assert seen and threading.main_thread().name not in seen
-    assert ticks >= SLOW / 0.01 / 4
+    assert build_thread and build_thread != loop_thread * len(build_thread)
+    assert waited == [True] * len(waited)
 
 
-@pytest.mark.parametrize("tool", ["list_accounts", "list_folders"])
+@pytest.mark.parametrize("tool", TOOLS)
 def test_an_error_in_the_build_still_yields_an_error_result(
     make: Make, fake: FakeImapServer, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
@@ -65,6 +57,7 @@ def test_an_error_in_the_build_still_yields_an_error_result(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(app, "build_result", boom)
-    result, _ticks = asyncio.run(_call_with_ticks(make, fake, tool))
-    assert result.is_error
-    assert str(result.content[0].text).startswith("[server_error]")  # type: ignore[union-attr]
+    result = asyncio.run(_call(make, fake, tool))
+    text = str(result.content[0].text)
+    assert result.is_error and text.startswith("[server_error]")
+    assert "boom" not in text
