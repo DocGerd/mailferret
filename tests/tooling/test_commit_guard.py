@@ -230,7 +230,8 @@ class Selection(Guard):
 
     def test_replay_only_commands_skip_the_tests(self) -> None:
         for command in ("git pull -q --ff-only", "git rebase main", "git stash", "git stash pop", "git merge feature",
-                        "git cherry-pick abc", "git revert abc", "git pull --rebase -q", "git merge --abort"):
+                        "git cherry-pick abc", "git revert abc", "git pull --rebase -q", "git merge --abort",
+                        f"git -C {self.repo} pull"):
             with self.subTest(command=command):
                 self.assertIsNone(self.argv(command))
 
@@ -241,10 +242,28 @@ class Selection(Guard):
                         "git revert --continue", "git rebase --exec 'x' main", "git rebase --exec=make main",
                         "git rebase -x make main", "git rebase -i HEAD~2", "git rebase --edit-todo",
                         "GIT_SEQUENCE_EDITOR=true git rebase -i HEAD~2", "git pull --rebase=interactive",
-                        "git revert -e abc", "git merge --frobnicate x"):
+                        "git revert -e abc", "git merge --frobnicate x",
+                        "git -c pull.rebase=interactive pull", "git -c sequence.editor=x rebase main",
+                        "git -c core.editor=x merge feature", "GIT_EDITOR=x git revert abc",
+                        "GIT_SEQUENCE_EDITOR=x git -c pull.rebase=i pull", "git --config-env=pull.rebase=V pull",
+                        "git --exec-path=/x pull",
+                        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pull.rebase GIT_CONFIG_VALUE_0=interactive git pull",
+                        "env FOO=1 git pull"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
     def test_pii_scan_still_runs_for_pull(self) -> None:
         self.stage_hit(self.repo)
         self.assertEqual(self.guard("git pull -q --ff-only"), 2)
+
+    def test_pull_follows_the_rebase_config(self) -> None:
+        self.assertIsNone(self.argv("git pull"))
+        for value in ("true", "false"):
+            git(self.repo, "config", "pull.rebase", value)
+            self.assertIsNone(self.argv("git pull"), value)
+        for key, value in (("pull.rebase", "interactive"), ("pull.rebase", "merges"),
+                           ("branch.main.rebase", "i")):
+            with self.subTest(key=key, value=value):
+                git(self.repo, "config", "pull.rebase", "true")
+                git(self.repo, "config", key, value)
+                self.assertEqual(self.argv("git pull"), self.CMD + FULL[0])
