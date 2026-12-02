@@ -7,6 +7,7 @@ import pytest
 from mailferret.content import css as css_module
 from mailferret.content.css import (
     ALL_NAMES,
+    CANVAS_TEXT,
     CURRENT,
     INHERITED,
     UNKNOWN,
@@ -743,7 +744,7 @@ def _backdrop(value: str, name: str = "background") -> ColorValue:
         ("rgb(none 0 0)", (0, 0, 0)),
         ("hsl(none none none)", (0, 0, 0)),
         ("windowtext", (0, 0, 0)),
-        ("canvastext", (0, 0, 0)),
+        ("canvastext", CANVAS_TEXT),
         ("buttontext", (0, 0, 0)),
         ("window", (255, 255, 255)),
         ("canvas", (255, 255, 255)),
@@ -825,7 +826,7 @@ def test_an_unevaluated_color_is_unknown_never_undeclared(value: str) -> None:
     [
         ("inherit", INHERITED, "transparent"),
         ("unset", INHERITED, "transparent"),
-        ("initial", (0, 0, 0), "transparent"),
+        ("initial", CANVAS_TEXT, "transparent"),
         ("revert", UNKNOWN, "transparent"),
         ("revert-layer", UNKNOWN, UNKNOWN),
     ],
@@ -880,7 +881,7 @@ def test_a_keyword_that_comes_from_a_fallback_is_not_a_css_wide_keyword() -> Non
     for name in ("color", "background", "background-color", "-webkit-text-fill-color"):
         for word in ("initial", "inherit", "unset"):
             found = evaluate(parse_declarations(f"{name}:var(--x, {word})")[0], Scope.root())
-            assert UNKNOWN in (found.color, found.background, found.fill), (name, word)
+            assert UNKNOWN in (found.color, found.background, found.text_fill), (name, word)
 
 
 @pytest.mark.parametrize(
@@ -1487,7 +1488,8 @@ def test_background_image_and_clip_fail_closed() -> None:
 )
 def test_text_fill_colour_is_modelled_or_unknown(value: str, expected: ColorValue) -> None:
     style = evaluate(parse_declarations(f"-webkit-text-fill-color:{value}")[0])
-    assert style.fill == expected
+    assert style.text_fill == expected
+    assert style.fill is None
     assert style.color is None
 
 
@@ -1910,6 +1912,22 @@ def test_fill_opacity_and_filter(css: str, hides: bool) -> None:
 )
 def test_the_svg_fill_colours_the_text(value: str, expected: ColorValue) -> None:
     assert evaluate(parse_declarations(f"fill:{value}")[0]).fill == expected
+
+
+@pytest.mark.parametrize(
+    ("css", "dark"),
+    [
+        ("color-scheme:dark", True),
+        ("color-scheme:light dark", True),
+        ("color-scheme:only dark", True),
+        ("color-scheme:var(--s)", True),
+        ("color-scheme:light", False),
+        ("color-scheme:normal", False),
+        ("color-scheme:only light", False),
+    ],
+)
+def test_a_colour_scheme_admitting_dark_is_recorded(css: str, dark: bool) -> None:
+    assert evaluate(parse_declarations(css)[0]).dark is dark
 
 
 def test_an_image_without_a_known_colour_is_compared_as_white() -> None:
