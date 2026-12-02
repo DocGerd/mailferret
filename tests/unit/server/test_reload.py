@@ -181,7 +181,7 @@ def test_serve_reload_uses_the_limits_of_the_reloaded_file(
 
 
 _ENABLED = "this feature cannot be enabled in this version"
-_SECRET = "secret-named keys are not allowed in the config"  # pii-check: ignore
+_SECRET_KEY_REFUSED = "secret-named keys are not allowed in the config"  # noqa: S105
 
 
 @pytest.mark.parametrize(
@@ -189,7 +189,7 @@ _SECRET = "secret-named keys are not allowed in the config"  # pii-check: ignore
     [
         ("", "[accounts.work.write]\nenabled = true\n", _ENABLED),
         ("[smtp]\nenabled = true\n", "", _ENABLED),
-        ("", 'password = "hunter2"\n', _SECRET),  # pii-check: ignore
+        ("", 'password = "hunter2"\n', _SECRET_KEY_REFUSED),  # pii-check: ignore
     ],
     ids=["account-write", "smtp", "secret"],
 )
