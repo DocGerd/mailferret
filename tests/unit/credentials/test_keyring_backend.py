@@ -29,6 +29,7 @@ from mailferret.credentials import (
 from mailferret.credentials import probe as probe_module
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.credentials.probe import parse_description, probe_env, run_probe
+from mailferret.credentials.process import process_cwd
 from mailferret.imap import TlsMode, connect
 from mailferret.imap.lifecycle import AccountSession
 from mailferret.limits import CEILINGS, Limits
@@ -49,7 +50,6 @@ def bus(tmp_path: Path) -> Iterator[str]:
 
 
 def env_for(tmp_path: Path, bus: str, **extra: str) -> dict[str, str]:
-    import os
 
     env = {
         "PATH": os.environ.get("PATH", ""),
@@ -605,7 +605,7 @@ def test_a_read_only_backend_never_creates_the_data_dir_and_runs_from_the_root(
         argv=py(code),
         create_data_dir=False,
     )
-    assert ro_cwd.stdout.decode() == os.path.abspath(os.sep)
+    assert ro_cwd.stdout.decode() == str(process_cwd(tmp_path / "data", create=False))
     assert not (tmp_path / "data").exists()
 
 

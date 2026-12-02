@@ -34,6 +34,7 @@ from mailferret.credentials import (
 from mailferret.credentials import command_backend as cb
 from mailferret.credentials.bindings import binding_path, check_binding, write_binding
 from mailferret.credentials.errors import CredentialSigningFailed, CredentialWriteTimeout
+from mailferret.credentials.process import process_cwd
 from mailferret.limits import CEILINGS, Limits
 from tests.unit.credentials.helpers import pid_dead, py, read_pid
 
@@ -915,7 +916,9 @@ def test_a_read_only_backend_leaves_the_data_dir_absent_and_never_writes(tmp_pat
 def test_a_read_only_backend_uses_the_data_dir_when_present_else_the_root(tmp_path: Path) -> None:
     get = py("import os, sys; sys.stdout.write(os.getcwd())")
     ro = backend(tmp_path, get).read_only()
-    assert ro._run(get, {}, None).stdout.decode() == os.path.abspath(os.sep)
+    assert ro._run(get, {}, None).stdout.decode() == str(
+        process_cwd(tmp_path / "data", create=False)
+    )
     assert not (tmp_path / "data").exists()
     bind(tmp_path)
     assert ro._run(get, {}, None).stdout.decode() == str((tmp_path / "data").resolve())
