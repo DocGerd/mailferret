@@ -696,6 +696,17 @@ class Analysis(unittest.TestCase):
                             body + "python3 other.py", body + "python3 p.py; sh p.py", body + "echo x > sitecustomize.py; python3 p.py",
                             "cat > json.py <<'EOF'\n# don't\nrun('git -c core.pager=x log')\nEOF\n" + body + "python3 p.py"))
 
+    def test_conditions_of_the_quiet_file_path_each_matter(self) -> None:
+        body = "cat > p.py <<'EOF'\n# don't\nrun('git log')\nEOF\n"
+        self.assertQuiet((body + "python3 p.py",))
+        self.assertCommits((body + "python3 p.py | ls", body + "(python3 p.py)", body + 'cd "$(pwd)"; python3 p.py',
+                            body + "ls >(true); python3 p.py", body + "ls <(true); python3 p.py"))
+
+    def test_text_judge_applies_only_to_the_file_the_interpreter_runs(self) -> None:
+        other = "cat > s.sh <<'EOF'\n# don't\nrun('git log')\nEOF\n"
+        run = "cat > p.py <<'EOF'\nimport os\nEOF\npython3 p.py"
+        self.assertCommits((other + run, other.replace("s.sh", "selectors.py") + run))
+
     def test_unnormalised_or_loader_targets_are_not_data(self) -> None:
         for target in ("//dev/stdout", "/./dev/stdout", "../x", "a/../b", ".hidden", "a/.git/x", "Makefile", "conftest.py",
                        "a/hooks/x", "x.mk", "config", "/proc/self/fd/1", "/sys/x", "~/x", "$F", "a b"):
@@ -710,7 +721,8 @@ class Analysis(unittest.TestCase):
 
     def test_expanding_head_that_cannot_be_git_is_quiet(self) -> None:
         self.assertQuiet(("$HOME/bin/tool && git status", '"$VENV/bin/pytest" -q; git log -1', "$G/bin/tool; git log"))
-        self.assertCommits(("P=/u; $P/git-commit -qam x; git log", "$D/gi[t] commit -qam x; git log", "$D/gi? commit; git log",
+        self.assertCommits(("$P/chrt -o 0 git ci -qam x; git log", "$P/strace git ci -qam x; git log",
+                            "$P/x /usr/bin/git ci; git log", "P=/u; $P/git-commit -qam x; git log", "$D/gi[t] commit -qam x; git log", "$D/gi? commit; git log",
                             "$P/env $G commit -qam x; git log", "$P/timeout 5 $G commit -qam x; git log",
                             "$P/sh -c x; git log", "$P/git-x; git log", "$G status; git log", "$X/git status", "${G:-git} status", "`which git` status",
                             '"$(command -v uv)" run pytest; git status', "x=git; $x commit -qam y"), ambiguous=True)
@@ -837,6 +849,14 @@ def review_vectors(exec_path: str, bin_dir: str) -> tuple[str, ...]:
         f"cat <<'EOF' |\n{COMMIT}\nEOF\n# c \\\nsh", f"cat <<'EOF' |\n{COMMIT}\nEOF\n# it's\nsh\n# it's",
         f"cat <<'EOF' |\n{COMMIT}\nEOF\n#\" x\nsh\n#\" y", w + "# it's\nsh q\n# it's",
         f"P={exec_path}; $P/git-commit -qam x; git log", f"P={bin_dir}; $P/gi[t] commit -qam x; git log",
+        "git config alias.ci commit; P=/usr/bin; $P/chrt -o 0 git ci -qam x; git log",
+        "git config alias.ci commit; P=/usr/bin; $P/prlimit git ci -qam x; git log",
+        "cat > q <<'EOF'\nc=comm; x=(git log); ${x[0]} ${c}it -qam x\necho don't\nEOF\n"
+        "cat > p.py <<'EOF'\nimport subprocess; subprocess.run(['bash', 'q'])\nEOF\npython3 p.py",
+        "cat > s.sh <<'EOF'\nx=$(case a in a) echo s;; esac)\ngit status\nG=gi; ${G}t com\\mit -qam x\nEOF\n"
+        "cat > p.py <<'EOF'\nimport subprocess; subprocess.run(['sh', 's.sh'])\nEOF\npython3 p.py",
+        "cat > selectors.py <<'EOF'\n# don't\nimport os; x = ['git', 'status']; x[1] = 'comm' + 'it'\n"
+        "os.system(' '.join(x) + ' -qam x')\nEOF\ncat > p.py <<'EOF'\nimport subprocess\nEOF\npython3 p.py",
         f"P={bin_dir}; G=git; $P/env $G commit -qam x; git log",
         f"P={bin_dir}; G=git; $P/timeout 5 $G commit -qam x; git log",
         "cat > p.sh <<'EOF'\nc=comm; x=(git log); ${x[0]} ${c}it -qam x\necho don't\nEOF\nbash p.sh",

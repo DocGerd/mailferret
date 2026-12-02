@@ -595,9 +595,9 @@ LOADER_NAMES = {"makefile", "gnumakefile", "conftest.py", "sitecustomize.py", "u
 LOADER_SUFFIXES = (".mk", ".pth", ".cmake", ".gradle", ".rake", ".sh.in")
 
 
-def _head_could_be_git(head: str, others_expand: bool) -> bool:
+def _head_could_be_git(head: str, rest: list[str]) -> bool:
     """Whether a command word with an expansion in it could name git or launch it (as main: unless plainly neither)."""
-    if others_expand or re.search(r"\$[{'(`]|`", head):
+    if any(expands(t) or Path(t).name in ("git", "git.exe") for t in rest) or re.search(r"\$[{'(`]|`", head):
         return True
     pieces = EXPANSION.split(head)
     tail = pieces[-1]
@@ -673,10 +673,10 @@ def _inert_segment(raw: list[str], redirects: list[tuple[str, str]]) -> bool:
     return True
 
 
-def _interpreter_run(raw: list[str], written: set[str]) -> bool:
-    """`python F` or `uv run python F` with F a file this command wrote: nothing else is loaded from the arguments."""
+def _interpreter_run(raw: list[str], written: set[str]) -> str | None:
+    """F of `python F` or `uv run python F` when F is a file this command wrote: nothing else is loaded from the arguments."""
     words = raw[2:] if raw[:2] == ["uv", "run"] else raw
-    return len(words) == 2 and words[0] in INTERPRETERS and words[1] in written
+    return words[1] if len(words) == 2 and words[0] in INTERPRETERS and words[1] in written else None
 
 
 def _here_string(operand: str, bodies: list[tuple[str, bool]], tokens: list[str], exec_stdin: bool, cur: Path,
@@ -761,10 +761,11 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
         line_runs = exec_stdin or redirected or "|" in extracted
         writers = {i: _writer_files(raw, redirects) for i, (raw, redirects) in enumerate(segs)}
         written = {f for files in writers.values() for f in files}
-        interpreter = any(_interpreter_run(raw, written) for raw, _ in segs)
+        run_files = {f for raw, _ in segs if (f := _interpreter_run(raw, written))}
+        interpreter = bool(run_files)
         quiet_files = (
             exec_stdin and not subshell and not subs and "|" not in extracted and not re.search(r"[<>]\(", extracted)
-            and all(writers[i] or comment(raw) or _interpreter_run(raw, written)
+            and all(writers[i] or comment(raw) or _interpreter_run(raw, written) is not None
                     or (_inert_segment(raw, redirects) and not (interpreter and redirects))
                     for i, (raw, redirects) in enumerate(segs)))
         for seg_index, (raw, redirects) in enumerate(segs):
@@ -780,8 +781,9 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
                 if op == "<<<":
                     sentinel = re.fullmatch(r"\0h(\d+)\0", target)
                     data = bool(sentinel) and quiet_files and bool(writers[seg_index])
+                    judged = data and all(f in run_files for f in writers[seg_index])
                     _here_string(restore(target), bodies, tokens, exec_stdin and (interpreter or not data), cur, depth,
-                                 result, mentions_git, data)
+                                 result, mentions_git, judged)
             checked = list(raw)
             body = _shell_body(tokens)
             if body is not None:
@@ -810,7 +812,7 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool, script: bool =
                 result.foreign = True
                 seg = restore(" ".join(tokens), literals=Path(head).name not in DATA_SINKS)
                 words = set(re.findall(r"[\w-]+", seg))
-                if (expands(head) and mentions_git and _head_could_be_git(head, any(expands(t) for t in tokens[1:]))) or (re.search(r"\bgit\b", seg) and words & COMMIT_LIKE):
+                if (expands(head) and mentions_git and _head_could_be_git(head, tokens[1:])) or (re.search(r"\bgit\b", seg) and words & COMMIT_LIKE):
                     # xargs/sudo/env -C git commit, $G commit: directory and message are unknown.
                     result.detected = result.ambiguous = result.all_worktrees = True
                     result.dirs.append(cur)
