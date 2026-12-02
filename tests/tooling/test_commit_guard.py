@@ -679,6 +679,53 @@ class Analysis(unittest.TestCase):
                     self.assertTrue(self.analyse(vector).detected)
                     self.assertNotEqual(head, after, "the vector no longer commits under this bash")
 
+    ROUND_TWO = (
+        "echo a#'\ncat <<EOF\n'; git commit -qam x; echo '\nEOF\n'",
+        "echo a#'\ncat <<'X'\n'; git commit -qam x; echo '\nX\n'",
+        "echo a#\"\ncat <<EOF\n\"; git commit -qam x; echo \"\nEOF\n\"",
+        "echo $#'\ncat <<EOF\n'; git commit -qam x; echo '\nEOF\n'",
+        "echo ${#x}'\ncat <<EOF\n'; git commit -qam x; echo '\nEOF\n'",
+        "echo \"$(cat <<'X'\ngit commit -qam x\nX\n)\" | bash",
+        "printf '%s\\n' \"$(cat <<'X'\ngit commit -qam x\nX\n)\" > s.sh; chmod +x s.sh; ./s.sh",
+    )
+
+    def test_hash_inside_a_word_is_no_comment_before_a_heredoc(self) -> None:
+        self.assertCommits(self.ROUND_TWO[:5])
+
+    def test_literal_heredoc_is_a_script_when_the_line_could_run_it(self) -> None:
+        self.assertCommits(self.ROUND_TWO[5:7])
+        self.assertQuiet(('echo "$(cat <<\'X\'\nit\'s git commit text\nX\n)"',
+                          'gh pr create --body "$(cat <<\'X\'\ngit commit -qam x\nX\n)"'))
+
+    def test_literal_heredoc_message_needs_a_git_commit_head(self) -> None:
+        self.assertTrue(self.analyse("bash -c true git -m \"$(cat <<'X'\ngit commit -qam x\nX\n)\"").detected)
+        self.assertFalse(self.analyse("git -C d commit -a -m \"$(cat <<'X'\nm\nX\n)\"").ambiguous)
+        self.assertFalse(self.analyse("GIT_AUTHOR_NAME=a git commit -m \"$(cat <<'X'\nm\nX\n)\"").ambiguous)
+        self.assertTrue(self.analyse("echo git commit -m \"$(cat <<'X'\nm\nX\n)\"").foreign)
+
+    def test_pager_cat_config_is_benign(self) -> None:
+        self.assertQuiet(("git -c core.pager=cat log",), ambiguous=False)
+        self.assertCommits(("git -c core.pager=less log", "git -c core.pager=cat -c core.editor=x log"), ambiguous=True)
+
+    def test_bash_agrees_on_the_second_round_vectors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {**ENV, "HOME": tmp}
+            for args in (["init", "-q", "-b", "main"], ["config", "commit.gpgsign", "false"]):
+                subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+            (repo / "f").write_text("0\n")
+            subprocess.run(["git", "add", "f"], cwd=repo, env=env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, env=env, check=True, capture_output=True)
+            for vector in self.ROUND_TWO:
+                with self.subTest(vector=vector):
+                    before = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout
+                    with (repo / "f").open("a") as handle:
+                        handle.write("x\n")
+                    subprocess.run(["bash", "-c", vector], cwd=repo, env=env, capture_output=True, text=True, timeout=30)
+                    after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout
+                    self.assertTrue(self.analyse(vector).detected)
+                    self.assertNotEqual(before, after, "the vector no longer commits under this bash")
+
 
 BENIGN = (
     "git ls-files | xargs wc -l", "git diff | awk '{print $1}'", "ls -l | awk '{print $5}'",
