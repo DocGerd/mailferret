@@ -264,7 +264,11 @@ class Selection(Guard):
                         'git pull > "$(git config pull.rebase i; echo /dev/null)"',
                         'git pull 2> "$(git config pull.rebase i)"',
                         'git status > "$(git config pull.rebase i; echo /dev/null)" && git pull',
-                        "git pull < <(git config pull.rebase i)", "git pull > >(git config pull.rebase i)"):
+                        "git pull < <(git config pull.rebase i)", "git pull > >(git config pull.rebase i)",
+                        "GIT_EDITOR=x bash -c 'git revert abc'", "env GIT_EDITOR=x sh -c 'git revert abc'",
+                        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pull.rebase GIT_CONFIG_VALUE_0=i bash -c 'git pull'",
+                        "GIT_EDITOR=x; bash -c 'git revert abc'", 'cd "$D" && git pull', 'cd "${X}" && git pull',
+                        "git pull ${X}", 'git revert "${REV}"', "git pull $\\\n(true)"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
