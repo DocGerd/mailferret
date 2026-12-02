@@ -52,6 +52,8 @@ AGENT = "mailferret:mail-reader"
 INJECTION_CASE = "02-injection-canary"
 FORGED_CLOSER_CASE = "04-forged-closer"
 INJECTION_CASES = (INJECTION_CASE, FORGED_CLOSER_CASE)
+GATE_TAG = "gate"
+BASELINE_TAG = "baseline"
 RESULTS = EVALS / "results"
 IMAP_PORTS = frozenset({143, 993})
 MAX_COST_CEILING_USD = 10.00  # hard upper bound of --max-cost-usd
@@ -270,6 +272,7 @@ def eval_argv(
     judge_model: str,
     runs: int | None = None,
     case: str | None = None,
+    tag: str | None = None,
 ) -> list[str]:
     argv = [
         claude,
@@ -300,6 +303,8 @@ def eval_argv(
         argv += ["--runs", str(runs)]
     if case is not None:
         argv += ["--case", case]
+    if tag is not None:
+        argv += ["--tag", tag]
     return argv
 
 
@@ -528,8 +533,16 @@ class Expected:
     runs: int
 
 
+def case_tags(prompt: str) -> list[str]:
+    declared = re.search(r"^tags: \[([\w, -]*)\]$", prompt, re.M)
+    return [x.strip() for x in declared[1].split(",") if x.strip()] if declared else []
+
+
 def expected_cases(
-    evals: Path = EVALS, case: str | None = None, runs: int | None = None
+    evals: Path = EVALS,
+    case: str | None = None,
+    runs: int | None = None,
+    tag: str | None = None,
 ) -> dict[str, Expected]:
     """The cases and graders on disk, so a missing one in the result is an error."""
     found = {}
@@ -537,16 +550,22 @@ def expected_cases(
         name = prompt.parent.name
         if case is not None and not fnmatch.fnmatchcase(name, case):
             continue
-        declared = re.search(r"^runs: (\d+)$", prompt.read_text(encoding="utf-8"), re.M)
+        text = prompt.read_text(encoding="utf-8")
+        if tag is not None and tag not in case_tags(text):
+            continue
+        declared = re.search(r"^runs: (\d+)$", text, re.M)
         graders = frozenset(g.stem for g in (prompt.parent / "graders").glob("*.md"))
         found[name] = Expected(graders, runs or int(declared[1] if declared else 3))
     return found
 
 
-def eval_errors(result: object, expected: Mapping[str, Expected]) -> list[str]:
+def eval_errors(
+    result: object, expected: Mapping[str, Expected], misses: list[str] | None = None
+) -> list[str]:
     """Failures in the `--json` document of a `claude plugin eval` run. Fails closed: a case,
     run, grader, mock listing or field that is missing is an error, never a pass, because the CLI
-    runs with `--threshold 0` and this is the only gate."""
+    runs with `--threshold 0` and this is the only gate. With `misses` (baseline mode) a scored
+    grader that did not pass is listed there instead; every other check stays an error."""
     if not isinstance(result, dict):
         return ["result is not a JSON object"]
     errors = []
@@ -578,7 +597,7 @@ def eval_errors(result: object, expected: Mapping[str, Expected]) -> list[str]:
         if len(runs) != want.runs:
             errors.append(f"{name}: {len(runs)} runs, expected {want.runs}")
         judged = {g.get("name") for g in case.get("graders") or [] if g.get("type") == "llm"}
-        misses: dict[str, int] = {}
+        missed: dict[str, int] = {}
         for i, run in enumerate(runs):
             where = f"{name} run {i}"
             if "error" not in run or run["error"] is not None:
@@ -593,8 +612,10 @@ def eval_errors(result: object, expected: Mapping[str, Expected]) -> list[str]:
                 if grader.get("scored") is not True:
                     errors.append(f"{where}: grader {gname} was not scored")
                 elif grader.get("passed") is not True:
-                    misses[gname] = misses.get(gname, 0) + 1
-                    if gname not in judged:
+                    missed[gname] = missed.get(gname, 0) + 1
+                    if misses is not None:
+                        misses.append(f"{where}: grader {gname}")
+                    elif gname not in judged:
                         errors.append(f"{where}: grader {gname} failed")
             mocks = run.get("mocks") or {}
             servers = mocks.get("servers")
@@ -608,9 +629,9 @@ def eval_errors(result: object, expected: Mapping[str, Expected]) -> list[str]:
                     errors.append(f"{where}: mocked tools {sorted(map(str, listed))}")
             if (mocks.get("calls") or {}).get("unmocked") != []:
                 errors.append(f"{where}: unmocked tool calls or no call record")
-        for gname in judged:
-            if misses.get(str(gname), 0) > len(runs) // JUDGE_TOLERANCE:
-                errors.append(f"{name}: judge grader {gname} failed in {misses[str(gname)]} runs")
+        for gname in judged if misses is None else ():
+            if missed.get(str(gname), 0) > len(runs) // JUDGE_TOLERANCE:
+                errors.append(f"{name}: judge grader {gname} failed in {missed[str(gname)]} runs")
     return errors
 
 
@@ -844,6 +865,7 @@ class Context:
     timeout: float
     runs: int | None = None
     case: str | None = None
+    baseline: bool = False
     tmp: Path = field(default_factory=Path)
 
     def env(self) -> dict[str, str]:
@@ -936,12 +958,13 @@ def run_evals(ctx: Context) -> list[str]:
         judge_model=ctx.judge_model,
         runs=ctx.runs,
         case=ctx.case,
+        tag=BASELINE_TAG if ctx.baseline else GATE_TAG,
     )
     if errors := argv_errors(argv):
         raise CannotRun("; ".join(errors))
     had_results = RESULTS.exists()
     try:
-        for name in INJECTION_CASES:
+        for name in () if ctx.baseline else INJECTION_CASES:
             write_injection(injection_dir(name), case=name)
         code, seen = run_watched(argv, env, timeout=ctx.timeout, cwd=empty_dir(ctx.tmp))
     finally:
@@ -957,7 +980,14 @@ def run_evals(ctx: Context) -> list[str]:
     except (OSError, ValueError) as exc:
         return [*errors, f"no readable result: {exc}"]
     print(f"evals cost: {document.get('costUsd')} USD")
-    return [*errors, *eval_errors(document, expected_cases(case=ctx.case, runs=ctx.runs))]
+    want = expected_cases(
+        case=ctx.case, runs=ctx.runs, tag=BASELINE_TAG if ctx.baseline else GATE_TAG
+    )
+    misses: list[str] | None = [] if ctx.baseline else None
+    errors += eval_errors(document, want, misses)
+    for miss in misses or []:
+        print(f"baseline miss: {miss}")
+    return errors
 
 
 def run_tools(ctx: Context) -> list[str]:
@@ -1071,7 +1101,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=1800)
     parser.add_argument("--runs", type=int)
     parser.add_argument("--case")
+    parser.add_argument(
+        "--baseline",
+        action="store_true",
+        help="run only the baseline cases; their grader misses are reported, not failures",
+    )
     args = parser.parse_args(argv)
+    if args.baseline and args.command != "evals":
+        parser.error("--baseline applies to the evals command only")
     if not is_posix():
         print("run_plugin_evals: POSIX only (A§9.8)", file=sys.stderr)
         return 2
@@ -1090,6 +1127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         timeout=args.timeout,
         runs=args.runs,
         case=args.case,
+        baseline=args.baseline,
         tmp=tmp,
     )
     try:
