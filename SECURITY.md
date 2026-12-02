@@ -8,7 +8,7 @@ Report privately through GitHub: **Security** tab → **Report a vulnerability**
 
 Include the affected version or commit, the steps to reproduce, and the impact. Never include real credentials or real mail content; use `user@example.com` and synthetic messages.
 
-This is a volunteer project, so no fixed response times are promised. Fixes are published with an advisory that credits the reporter unless they ask otherwise.
+An initial response to a report is given within 14 days through GitHub private vulnerability reporting; the fix timeline is agreed case by case. Fixes are published with an advisory that credits the reporter unless they ask otherwise.
 
 ## Scope
 
