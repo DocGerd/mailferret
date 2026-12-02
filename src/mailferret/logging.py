@@ -5,8 +5,10 @@ import logging
 import re
 import sys
 import threading
+import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from enum import IntEnum
 from typing import Any
 
 REDACTED = "***"
@@ -76,7 +78,12 @@ _PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
 
 
 def _plain(value: Any) -> Any:
-    """Keep exact scalars; anything else may render server text (T-21): keep its class name."""
+    """Keep exact scalars; anything else may render server text (T-21): keep its class name.
+
+    An ``IntEnum`` member is its plain int value, taken by a path no override can change.
+    """
+    if isinstance(value, IntEnum):
+        return int.__add__(value, 0)
     return value if type(value) in _PLAIN_TYPES else type(value).__qualname__
 
 
@@ -104,7 +111,9 @@ def _scrub_extras(record: logging.LogRecord) -> None:
     for key, value in list(record.__dict__.items()):
         if key in _STANDARD_ATTRS:
             continue
-        if pending:
+        if not isinstance(key, str) or not _SAFE_VALUE.fullmatch(key) or _COMMAND_LINE.search(key):
+            del record.__dict__[key]
+        elif pending:
             record.__dict__[key] = REDACTED
         elif isinstance(value, str):
             plain = str.__str__(value)
@@ -164,6 +173,13 @@ def _install_extra_scrubber() -> None:
 
 _install_record_factory()
 _install_extra_scrubber()
+
+_LXML_GIL_WARNING = (
+    r"The global interpreter lock \(GIL\) has been enabled to load module 'lxml\.etree', "
+    r"which has not declared that it can run safely without the GIL"
+)
+# Runs at import of this module, which every entry point loads before lxml is first imported.
+warnings.filterwarnings("ignore", message=_LXML_GIL_WARNING, category=RuntimeWarning)
 
 
 def event(
