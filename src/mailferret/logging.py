@@ -67,8 +67,9 @@ def register_secret(secret: str, login: str) -> None:
     """Add the secret's raw, IMAP-quoted, SASL PLAIN base64 and repr/ascii/bytes/JSON forms."""
     if not secret:
         return
+    forms = _forms(secret, login)
     with _lock:
-        _secret_forms.update(_forms(secret, login))
+        _secret_forms.update(forms)
 
 
 def _clear_secrets() -> None:
@@ -159,7 +160,10 @@ def _number_is_redacted(value: Any) -> bool:
     render = _NUMBER_REPRS.get(type(value))
     if render is None:
         return True
-    text = render(value)
+    try:
+        text = render(value)
+    except Exception:  # int-to-str digit limit
+        return True
     return redact(text) != text
 
 
@@ -170,21 +174,28 @@ def _scrub_extras(record: logging.LogRecord) -> None:
     for key, value in list(record.__dict__.items()):
         if key in _STANDARD_ATTRS:
             continue
-        if (
-            type(key) is not str
-            or not _SAFE_VALUE.fullmatch(key)
-            or _COMMAND_LINE.search(key)
-            or redact(key) != key
-        ):
-            del record.__dict__[key]
-        elif pending:
+        try:
+            _scrub_extra(record, key, value, pending)
+        except Exception:
             record.__dict__[key] = REDACTED
-        elif isinstance(value, str):
-            plain = str.__str__(value)
-            ok = _SAFE_VALUE.fullmatch(plain) and not _COMMAND_LINE.search(plain)
-            record.__dict__[key] = redact(plain) if ok else REDACTED
-        elif type(value) not in _PLAIN_TYPES or _number_is_redacted(value):
-            record.__dict__[key] = REDACTED
+
+
+def _scrub_extra(record: logging.LogRecord, key: Any, value: Any, pending: bool) -> None:
+    if (
+        type(key) is not str
+        or not _SAFE_VALUE.fullmatch(key)
+        or _COMMAND_LINE.search(key)
+        or redact(key) != key
+    ):
+        del record.__dict__[key]
+    elif pending:
+        record.__dict__[key] = REDACTED
+    elif isinstance(value, str):
+        plain = str.__str__(value)
+        ok = _SAFE_VALUE.fullmatch(plain) and not _COMMAND_LINE.search(plain)
+        record.__dict__[key] = redact(plain) if ok else REDACTED
+    elif type(value) not in _PLAIN_TYPES or _number_is_redacted(value):
+        record.__dict__[key] = REDACTED
 
 
 class RedactionFilter(logging.Filter):
