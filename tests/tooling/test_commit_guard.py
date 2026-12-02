@@ -14,6 +14,8 @@ import unittest
 import sys
 from pathlib import Path
 
+from tests.unit.content.timing import assert_scales_linearly
+
 from .support import EMAIL, ENV, GUARD, HOME, RepoCase, git, run
 from .test_githooks import FULL, SELECTION
 
@@ -648,6 +650,41 @@ class Analysis(unittest.TestCase):
                             "case x in a) cat <<EOF\nEOF\ngit commit -qam x\nEOF",
                             "echo 'unclosed\ncat <<EOF\nEOF\ngit commit -qam x\nEOF'; git commit -qam y"))
 
+    def test_over_detected_shapes_are_quiet(self) -> None:
+        self.assertQuiet(OVER_DETECTED)
+
+    def test_whole_line_comment_is_no_command_head(self) -> None:
+        self.assertQuiet(("# note\ncat > f <<'EOF'\nit's done\nEOF\ngit status", "# note\ncat <<'EOF'\nit's\nEOF"))
+        self.assertCommits(("# note\ngit commit -qam x", "# it's\ncat <<EOF\nEOF\ngit commit -qam x\nEOF",
+                            "# note\nsh <<'EOF'\ngit commit -qam x\nEOF", "# note\ncat <<'EOF' | sh\ngit commit -qam x\nEOF"))
+
+    def test_heredoc_file_that_a_later_command_may_run_is_a_script(self) -> None:
+        for run in ("sh f", "bash f", "chmod +x f; ./f", ". f", "source f", "env sh f", "exec sh f", "cd / && sh f",
+                    "cat f | sh", "xargs -a f sh -c", "bash -c 'sh f'", "source <(cat f)", "bash -s < f", "mv f g; sh g",
+                    "ln -s f g; sh g", "sh $PWD/f", 'sh ./"$(echo f)"', "sh [f]", "sh ?", "for x in *; do sh $x; done",
+                    "python3 f", "uv run python f", "bash <<'E2'\n. f\nE2"):
+            with self.subTest(run=run):
+                self.assertCommits((f"cat > f <<'EOF'\ngit commit -qam x\nEOF\n{run}",
+                                    f"tee f <<'EOF'\ngit commit -qam x\nEOF\n{run}"))
+        self.assertCommits(("cat > $F <<'EOF'\ngit commit -qam x\nEOF\nsh $F",
+                            "cat > d/f <<'EOF'\ngit commit -qam x\nEOF\ncd d && sh f",
+                            "cat > f.sh <<'EOF'\ngit commit -qam x\nEOF\nfor x in *.sh; do sh $x; done",
+                            "tee f <<'EOF' | sh\ngit commit -qam x\nEOF",
+                            "cat > /dev/stdout <<'EOF' | sh\ngit commit -qam x\nEOF"))
+
+    def test_unparsable_script_file_is_judged_by_its_git_words(self) -> None:
+        run = "\nEOF\npython3 p.py"
+        self.assertCommits(tuple(f"cat > p.py <<'EOF'\n# don't\n{text}{run}" for text in (
+            "os.system('git commit -qam x')", "run('git -c core.pager=x log')", "run('git --git-dir=x log')",
+            "run('git ci -m x')", "run('git $sub -m x')", "run('git log; git rebase main')", "run('git push; git pull')")))
+        self.assertQuiet(tuple(f"cat > p.py <<'EOF'\n# don't\n{text}{run}" for text in (
+            "run('git -C /w log')", "run('git -c color.ui=always show x')", "run('git log; git status')", "print(1)")))
+
+    def test_expanding_head_that_cannot_be_git_is_quiet(self) -> None:
+        self.assertQuiet(("$HOME/bin/tool && git status", '"$VENV/bin/pytest" -q; git log -1', "$G/bin/tool; git log"))
+        self.assertCommits(("$G status; git log", "$X/git status", "${G:-git} status", "`which git` status",
+                            '"$(command -v uv)" run pytest; git status', "x=git; $x commit -qam y"), ambiguous=True)
+
     def test_case_inside_a_substitution_is_a_documented_over_block(self) -> None:
         self.assertCommits(('echo "$(git ls-files | while read f; do case $f in *) echo $f;; esac; done)"',),
                            ambiguous=True)
@@ -726,6 +763,28 @@ class Analysis(unittest.TestCase):
                     self.assertNotEqual(before, after, "the vector no longer commits under this bash")
 
 
+PROBE_SCRIPT = (
+    "import subprocess\ncmds = [\n"
+    '    "git show origin/main:x",\n    "git worktree add /tmp/w -b b origin/main",\n'
+    '    "cat > f <<\'EOF\'\\nit\'s done\\nEOF\\ngit status",\n'
+    '    "git -C wt log -1 $(pwd)",\n    "ls $HOME",\n    "gh api x --input f",\n'
+    "]\nfor c in cmds:\n    print(c)\n"
+)
+PROBE = f"cat > /p/probe.py <<'EOF'\n{PROBE_SCRIPT}EOF\npython3 /p/probe.py"
+# Read-only or data-only shapes that once ran the PII scan and the unit suite.
+OVER_DETECTED = (
+    PROBE, f"cat > /p/probe.py <<'EOF'\n{PROBE_SCRIPT}EOF\nuv run python /p/probe.py --help",
+    "# note\ncat > f <<'EOF'\nit's done\nEOF\ngit status",
+    "# a\n# b\ncat > f <<'EOF'\nit's git commit text\nEOF\nuv run pytest -q",
+    "cat > f <<'EOF'\nit's git commit text\nEOF\nuv run pytest -q",
+    "tee f <<'EOF'\nit's git commit text\nEOF\nuv run pytest -q",
+    "cat >> notes.txt <<'EOF'\ngit commit it's\nEOF\ngit add notes.txt\nwc -l notes.txt",
+    "cat > $F <<'EOF'\nit's git status\nEOF\nuv run pytest -q",
+    "git -C wt log -1 $(pwd)", "git show origin/x:path", "gh api repos/o/r/issues --input body.json -X POST",
+    "git -C wt log | head -$N", "git -C \"$D\" log -1", "env -C wt git log", "ls $HOME; git status",
+    "$HOME/bin/tool && git status", '"$VENV/bin/pytest" -q; git log -1', "$REPO/scripts/run.sh; git diff",
+    "git worktree add $P -b b origin/main", "git diff $A $B -- $F", "# c\ngit log\n# d\ngit show HEAD",
+)
 BENIGN = (
     "git ls-files | xargs wc -l", "git diff | awk '{print $1}'", "ls -l | awk '{print $5}'",
     "timeout 5 uv run pytest; git status", "git log -1 | python3 -c 'import sys'",
@@ -741,6 +800,7 @@ BENIGN = (
     "gh issue create --title \"$(git log -1 --format=%s)\" --body \"$(cat <<'EOF'\nit's a fix\nEOF\n)\"",
     "(cd x && ls); cat <<'EOF'\nrebase stuff with git\nEOF", "f() { true; }; cat > f <<'EOF'\nrun git commit later\nEOF",
     "cat > f <<EOF\nit's $HOME\nEOF\ngit status", "GIT_TERMINAL_PROMPT=0 git fetch", "GIT_PAGER=cat git log",
+    *OVER_DETECTED,
 )
 # Commands whose detection grows on purpose: each runs a program or cannot be read with confidence.
 NEWLY_DETECTED = {
@@ -777,3 +837,50 @@ class Verdicts(unittest.TestCase):
         for command in NO_LONGER_DETECTED:
             with self.subTest(command=command):
                 self.assertEqual(self.verdict(command), (False, False))
+
+
+class NoSlowPath(unittest.TestCase):
+    """Over-detected shapes reach neither the PII scan nor the unit suite, and cost one linear pass."""
+
+    STEPS = ("run_messages", "run_pii", "run_tests", "repo_of")
+
+    def counted(self, command: str) -> tuple[int, dict[str, int]]:
+        guard = load_guard(GUARD, "mf_commit_guard_counted")
+        calls = dict.fromkeys(self.STEPS, 0)
+
+        def stub(name: str):  # type: ignore[no-untyped-def]
+            def count(*args: object) -> None:
+                calls[name] += 1
+
+            return count
+
+        for name in self.STEPS:
+            setattr(guard, name, stub(name))
+        payload = {"tool_input": {"command": command}, "cwd": "/nonexistent/repo"}
+        return guard.main("all", payload), calls
+
+    def test_over_detected_commands_run_nothing(self) -> None:
+        for command in OVER_DETECTED:
+            with self.subTest(command=command):
+                self.assertEqual(self.counted(command), (0, dict.fromkeys(self.STEPS, 0)))
+
+    def test_a_commit_reaches_the_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["CLAUDE_PROJECT_DIR"] = tmp
+            Path(tmp, ".git").mkdir()
+            try:
+                status, calls = self.counted("cat > f <<'EOF'\ngit commit -qam x\nEOF\nsh f")
+            finally:
+                del os.environ["CLAUDE_PROJECT_DIR"]
+        self.assertEqual(status, 2)
+        self.assertEqual(calls["repo_of"], 1)
+
+    def test_probe_cost_scales_linearly(self) -> None:
+        guard = load_guard(GUARD, "mf_commit_guard_timing")
+
+        def work(n: int) -> object:
+            body = PROBE_SCRIPT * n
+            return guard.analyse(f"cat > /p/probe.py <<'EOF'\n{body}EOF\npython3 /p/probe.py", Path("/x"))
+
+        self.assertFalse(work(1).detected)
+        assert_scales_linearly(work, 40, 320)
