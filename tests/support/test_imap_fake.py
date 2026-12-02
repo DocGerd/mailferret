@@ -29,6 +29,7 @@ from tests.support.imap_fake import (
     TlsMaterial,
     make_tls_material,
 )
+from tests.support.imap_fake.server import STOP_JOIN_TIMEOUT
 from tests.support.imap_fake.tls import _find_openssl
 
 TIMEOUT = 10.0
@@ -151,13 +152,15 @@ def test_literals_can_be_refused() -> None:
         raw.close()
 
 
-@pytest.mark.parametrize("flags", [{"literals": False}, {"literal_plus": False}])
+@pytest.mark.parametrize(
+    "literals,literal_plus", [(False, True), (True, False)], ids=["literals", "literal_plus"]
+)
 def test_non_synchronizing_literal_is_refused_and_bytes_become_a_command(
-    flags: dict[str, bool],
+    literals: bool, literal_plus: bool
 ) -> None:
     payload = b"a9 UID STORE 1 +FLAGS (\\Seen)"
     assert len(payload) == 29
-    with FakeImapServer(**flags) as server:
+    with FakeImapServer(literals=literals, literal_plus=literal_plus) as server:
         raw = Raw(server)
         raw.read_until(b"\r\n")
         raw.send(b"a1 SEARCH CHARSET UTF-8 TEXT {29+}\r\n" + payload + b"\r\n")
@@ -305,6 +308,18 @@ def test_connection_accounting_and_attribution(fake_imap: FakeImapServer) -> Non
     b.close()
 
 
+@pytest.mark.parametrize("literal_plus", [True, False])
+def test_literal_plus_controls_the_advertised_capability(literal_plus: bool) -> None:
+    with FakeImapServer(
+        literal_plus=literal_plus, capabilities=["IMAP4rev1", "LITERAL+"]
+    ) as server:
+        raw = Raw(server)
+        raw.read_until(b"\r\n")
+        raw.send(b"a1 CAPABILITY\r\n")
+        assert (b"LITERAL+" in raw.read_until(b"\r\n")) is literal_plus
+        raw.close()
+
+
 def test_stop_leaves_no_threads_behind() -> None:
     before = set(threading.enumerate())
     server = FakeImapServer()
@@ -323,7 +338,7 @@ def _stop_promptly_without_leaks(server: FakeImapServer, before: set[threading.T
     elapsed = time.monotonic() - started
     leaked = [t for t in threading.enumerate() if t not in before and t.is_alive()]
     assert leaked == []
-    assert elapsed < 1.0
+    assert elapsed < STOP_JOIN_TIMEOUT
 
 
 def test_stop_closes_a_connection_accepted_during_teardown(
@@ -524,6 +539,23 @@ def test_plaintext_login_after_starttls_ok_is_logged_and_skips_handshake(
     assert raw.read_until(b"\r\n") == b"a2 OK done\r\n"
     assert fake_imap_tls.wire == ["a1 STARTTLS", "a2 LOGIN user@example.com dummy"]
     assert [c.verb for c in fake_imap_tls.commands] == ["STARTTLS", "LOGIN"]
+    assert fake_imap_tls.events.count("pre-tls-bytes") == 1
+    assert "handshake" not in fake_imap_tls.events
+    raw.close()
+
+
+def test_pipelined_partial_tail_is_kept_and_pre_tls_bytes_recorded_once(
+    fake_imap_tls: FakeImapServer,
+) -> None:
+    raw = Raw(fake_imap_tls)
+    raw.read_until(b"\r\n")
+    raw.send(b"a1 STARTTLS\r\na2 NOOP\r\na3 NO")
+    assert raw.read_until(b"\r\n") == b"a1 OK begin TLS\r\n"
+    fake_imap_tls.wait_for_wire("a2 NOOP")
+    raw.send(b"OP\r\n")
+    assert raw.read_until(b"\r\n") == b"a3 OK done\r\n"
+    assert fake_imap_tls.wire == ["a1 STARTTLS", "a2 NOOP", "a3 NOOP"]
+    assert [c.tag for c in fake_imap_tls.commands] == ["a1", "a2", "a3"]
     assert fake_imap_tls.events.count("pre-tls-bytes") == 1
     assert "handshake" not in fake_imap_tls.events
     raw.close()
