@@ -4,18 +4,24 @@ Pure: no I/O, no network. libxml2 ends an open ``<a>`` when a ``<table>`` starts
 a ``<p>`` starts; the tree then looks as if the element had its end tag. The two cannot be told
 apart from the tree, so the source is tokenised alongside it: ``early_closes`` replays libxml2's
 open-element stack over the start and end tags and names, for each start tag, the open elements
-libxml2 closed that a browser keeps open. Wherever the replay may differ from libxml2 (a tag
-count or a parent that does not match the tree, an unusual construct, a limit) it returns None
-and the caller falls back to reading every adjacent pair as an early close.
+libxml2 closed that a browser keeps open. The replay is trusted only after it is checked against
+the tree: every element's name and attributes, every parent and all character data must be what
+the scan read. Anything else (a mismatch, an unmodelled construct, another libxml2, a limit) gives
+None, and the caller falls back to reading every adjacent pair as an early close.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from functools import cache
+from html import unescape
 from typing import Any, Final
 
 from lxml import etree
+
+from mailferret.content.css import Expired
+from mailferret.limits import CHECK_INTERVAL
 
 
 def _names(text: str) -> frozenset[str]:
@@ -119,6 +125,8 @@ END_PRIORITY: Final = {
 TRANSPARENT: Final = frozenset({"html", "head", "body"})  # libxml2 merges repeats and implies them
 MAX_EVENTS: Final = 400_000
 MAX_DEPTH: Final = 512
+WORK_FACTOR: Final = 32  # stack steps per tag, beyond which the replay gives up
+LIBXML2_MODELLED: Final = (2, 14)  # the libxml2 whose tokenizer and tree builder are modelled
 
 
 @cache
@@ -139,115 +147,218 @@ def libxml2_closes(tag: str, other: str) -> bool:
     return tag in KNOWN_TAGS and other in KNOWN_TAGS and tag not in CHILDLESS and closes(tag, other)
 
 
-@cache
-def _self_closing_ends() -> bool:
-    """Whether the running libxml2 ends an element written ``<b/>`` (releases before 2.14 do)."""
-    try:
-        root = etree.fromstring(b"<html><body><b/>x", etree.HTMLParser(recover=True))
-        return next(root.iter("b")).text is None
-    except Exception:
-        return True
-
-
 # --- the tokenizer ---------------------------------------------------------------------------
 
-_TOKEN: Final = re.compile(r"<(?:(?P<comment>!--)|(?P<end>/)?(?P<name>[A-Za-z][^\s/>]*)|[!?/])")
-_ATTRIBUTES: Final = re.compile(r"""(?:"[^"]*"|'[^']*'|[^>"'])*+""")
-_COMMENT_END: Final = re.compile(r"--(!?)>")
-_DOCTYPE: Final = re.compile(r"<!doctype[\s>]", re.IGNORECASE)
-_MARKUP: Final = re.compile(r"<[A-Za-z/!?]")
+_NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9:_.-]*")
+_ATTRIBUTE: Final = re.compile(r"[A-Za-z_:][A-Za-z0-9_:.-]*")
+_SPACE: Final = re.compile(r"[\t\n\f\r ]*")
+_UNQUOTED: Final = re.compile(r"[^\t\n\f\r >]*")
+_DOCTYPE: Final = re.compile(r"<!doctype[\t\n\f\r >]", re.IGNORECASE)
+_BLANKS: Final = "\t\n\f\r "
 _RAW: Final = frozenset({"script", "style"})
 _RCDATA: Final = frozenset({"title", "textarea"})
 _UNPARSED: Final = frozenset({"xmp", "iframe", "noembed", "noframes", "plaintext"})
-_Event = tuple[bool, str]  # (start, lowercase name)
+_RAW_END: Final = {
+    name: re.compile(rf"</{name}(?=[\t\n\f\r />])", re.IGNORECASE) for name in _RAW | _RCDATA
+}
+_Attributes = dict[str, str]
 
 
-def _scan(source: str) -> list[_Event] | None:
-    """The start and end tags of ``source`` in order, None where its tokens are in doubt.
+def _skip_blanks(source: str, position: int) -> int:
+    found = _SPACE.match(source, position)
+    return position if found is None else found.end()
 
-    Not an HTML5 tokenizer: a construct that tokenizers read differently (a comment that ends
-    early, a declaration, a bogus comment, an unterminated tag or quote, the text of an element
-    that some parsers read as markup) is doubt, not a guess.
-    """
-    events: list[_Event] = []
-    position = 0
-    while (found := _TOKEN.search(source, position)) is not None:
-        if len(events) > MAX_EVENTS:
+
+class _Scan:
+    """The start tags (name, attributes), end tags and character data of a source."""
+
+    def __init__(self) -> None:
+        self.tags: list[tuple[bool, str]] = []
+        self.attributes: list[_Attributes] = []  # of the start tags that are not transparent
+        self.text: list[str] = []
+        self.raw: list[str] = []
+
+
+def _tag(source: str, position: int) -> tuple[_Attributes, int] | None:
+    """The attributes of the tag whose name ends at ``position`` and the index after its ``>``,
+    read in the HTML5 states; None for anything outside the plain forms."""
+    attributes: _Attributes = {}
+    size = len(source)
+    while True:
+        position = _skip_blanks(source, position)
+        if position >= size:
             return None
-        start = found.start()
-        if found.group("comment"):
-            body = start + 4
-            if source.startswith((">", "->"), body):
-                return None
-            ending = _COMMENT_END.search(source, body)
-            if ending is None:
-                position = len(source)
-            elif ending.group(1):
-                return None
-            else:
-                position = ending.end()
+        char = source[position]
+        if char == ">":
+            return attributes, position + 1
+        if char == "/":  # self-closing only before a ">"; no meaning for the elements read here
+            position += 1
             continue
-        name = found.group("name")
+        name = _ATTRIBUTE.match(source, position)
         if name is None:
-            if not _DOCTYPE.match(source, start):
+            return None
+        position = _skip_blanks(source, name.end())
+        value = ""
+        if source.startswith("=", position):
+            position = _skip_blanks(source, position + 1)
+            if position >= size:
                 return None
-            position = source.find(">", start) + 1 or len(source)
-            continue
-        attributes = _ATTRIBUTES.match(source, found.end())
-        if attributes is None or attributes.end() >= len(source):
+            if source[position] in "\"'":
+                end = source.find(source[position], position + 1)
+                if end < 0 or end + 1 >= size or source[end + 1] not in _BLANKS + "/>":
+                    return None
+                value = source[position + 1 : end]
+                position = end + 1
+            else:
+                unquoted = _UNQUOTED.match(source, position)
+                if unquoted is None:
+                    return None
+                value = unquoted.group()
+                position = unquoted.end()
+        attributes.setdefault(name.group().lower(), unescape(value) if "&" in value else value)
+
+
+def _scan(source: str, expired: Callable[[], bool] | None) -> _Scan | None:
+    """Tokenise ``source``; None where it holds anything but the plain forms read here: a bad
+    name, a stray quote, a comment that tokenizers end differently, a declaration, a processing
+    instruction, a CDATA section, an unparsed or escaped raw-text element, a limit."""
+    scan = _Scan()
+    position = text_start = 0
+    size = len(source)
+    turn = 0
+    while (start := source.find("<", position)) >= 0:
+        turn += 1
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        if len(scan.tags) > MAX_EVENTS:
             return None
-        closing = attributes.end()
-        if source[closing] != ">":
-            return None
-        position = closing + 1
-        name = name.lower()
-        if name in TRANSPARENT:
-            continue
-        is_start = not found.group("end")
-        events.append((is_start, name))
-        if not is_start:
-            continue
-        if source[closing - 1] == "/" and (name in VOID or _self_closing_ends()):
-            events.append((False, name))
-        if name in _UNPARSED:
-            return None
-        if name in _RAW or name in _RCDATA:
-            end = re.compile(rf"</{name}(?=[\s/>])", re.IGNORECASE).search(source, position)
-            stop = len(source) if end is None else end.start()
-            if name in _RCDATA and _MARKUP.search(source, position, stop):
+        kind = source[start + 1 : start + 2]
+        position = start + 1
+        if kind == "!":
+            if source.startswith("<!--", start):
+                body = start + 4
+                end = source.find("-->", body)
+                if end < 0 or source.startswith((">", "->"), body):
+                    return None
+                if source.find("--!>", body, end) >= 0:
+                    return None
+                scan.text.append(source[text_start:start])
+                position = text_start = end + 3
+            elif _DOCTYPE.match(source, start):
+                end = source.find(">", start)
+                if end < 0:
+                    return None
+                scan.text.append(source[text_start:start])
+                position = text_start = end + 1
+            else:
                 return None
-            position = stop
-    return events
+            continue
+        if kind == "?":
+            return None
+        ending = kind == "/"
+        name = _NAME.match(source, start + 1 + ending)
+        if name is None:
+            if ending:
+                return None
+            continue  # a "<" that is character data
+        read = _tag(source, name.end())
+        if read is None or source[name.end()] not in _BLANKS + "/>":
+            return None
+        attributes, position = read
+        scan.text.append(source[text_start:start])
+        text_start = position
+        tag = name.group().lower()
+        if tag not in TRANSPARENT:
+            scan.tags.append((not ending, tag))
+            if not ending:
+                scan.attributes.append(attributes)
+        if ending:
+            continue
+        if tag in _UNPARSED:
+            return None
+        if tag in _RAW or tag in _RCDATA:
+            found = _RAW_END[tag].search(source, position)
+            stop = size if found is None else found.start()
+            content = source[position:stop]
+            if "<!--" in content:
+                return None
+            (scan.raw if tag in _RAW else scan.text).append(content)
+            position = text_start = stop
+    scan.text.append(source[text_start:])
+    return scan
+
+
+def _flat(text: str) -> str:
+    return "".join(text.split())
+
+
+def _agrees(scan: _Scan, tree: list[Any], root: Any) -> bool:
+    """Whether the tree has the elements, attributes and character data the scan read."""
+    starts = [name for start, name in scan.tags if start]
+    if len(starts) != len(tree) or len(scan.attributes) != len(tree):
+        return False
+    for name, attributes, element in zip(starts, scan.attributes, tree, strict=True):
+        if element.tag != name or dict(element.attrib) != attributes:
+            return False
+    text: list[str] = []
+    raw: list[str] = []
+    for node in root.iter():
+        if isinstance(node.tag, str):
+            (raw if node.tag in _RAW else text).append(node.text or "")
+        if node is not root:
+            text.append(node.tail or "")
+    return _flat("".join(raw)) == _flat("".join(scan.raw)) and _flat("".join(text)) == _flat(
+        unescape("".join(scan.text))
+    )
 
 
 # --- the replay ------------------------------------------------------------------------------
 
 
-def early_closes(source: str, root: Any) -> dict[Any, list[Any]] | None:
+def early_closes(
+    source: str,
+    root: Any,
+    expired: Callable[[], bool] | None = None,
+    original: str | None = None,
+) -> dict[Any, list[Any]] | None:
     """For each element libxml2 closed when a later start tag arrived, where a browser keeps it
     open: the chain of elements (it, then the last child open inside it, and so on) that stay
-    open, keyed by the first. None where the tags of ``source`` and the tree ``root`` do not
-    agree on every element and parent."""
-    events = _scan(source)
-    if events is None:
+    open, keyed by the first. None unless the scan of ``source`` provably read what libxml2 did
+    (see ``_agrees``) and every element has the parent the replay gives it. ``original`` is
+    ``source`` before cleaning altered it: a browser reads its tags, so they must be the same."""
+    if etree.LIBXML_VERSION[:2] != LIBXML2_MODELLED:
         return None
+    scan = _scan(source, expired)
+    if scan is None:
+        return None
+    if original is not None and original != source:
+        before = _scan(original, expired)
+        if before is None or (before.tags, [*map(list, before.attributes)]) != (
+            scan.tags,
+            [*map(list, scan.attributes)],
+        ):
+            return None
     tree = [el for el in root.iter() if isinstance(el.tag, str) and el.tag not in TRANSPARENT]
-    if sum(start for start, _ in events) != len(tree):
+    if not _agrees(scan, tree, root):
         return None
     stack: list[int] = []
+    open_at: dict[str, list[int]] = {}  # per name, the stack depths of its open elements
     found: dict[Any, list[Any]] = {}
     index = 0
-    for start, name in events:
-        if len(stack) > MAX_DEPTH:
+    budget = WORK_FACTOR * len(scan.tags) + 1000
+    for turn, (start, name) in enumerate(scan.tags, 1):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        if len(stack) > MAX_DEPTH or budget < 0:
             return None
         if not start:
-            _end(stack, tree, name)
+            budget = _end(stack, open_at, tree, name, budget)
             continue
-        if tree[index].tag != name:
-            return None
         popped: list[int] = []
         while stack and libxml2_closes(tree[stack[-1]].tag, name):
             popped.append(stack.pop())
+            open_at[tree[popped[-1]].tag].pop()
+        budget -= len(popped)
         parent = tree[index].getparent()
         if stack:
             if parent is not tree[stack[-1]]:
@@ -261,16 +372,25 @@ def early_closes(source: str, root: Any) -> dict[Any, list[Any]] | None:
         if kept:
             found[chain[0]] = chain[:kept]
         if name not in VOID:
+            open_at.setdefault(name, []).append(len(stack))
             stack.append(index)
         index += 1
     return found
 
 
-def _end(stack: list[int], tree: list[Any], name: str) -> None:
-    """Close ``name`` and what is open inside it, unless an element there outranks it."""
-    for depth in range(len(stack) - 1, -1, -1):
-        if tree[stack[depth]].tag == name:
-            priority = END_PRIORITY.get(name, 100)
-            if all(END_PRIORITY.get(tree[i].tag, 100) <= priority for i in stack[depth + 1 :]):
-                del stack[depth:]
-            return
+def _end(
+    stack: list[int], open_at: dict[str, list[int]], tree: list[Any], name: str, budget: int
+) -> int:
+    """Close ``name`` and what is open inside it, unless an element there outranks it; the work
+    left. An end tag whose name is not open costs nothing."""
+    depths = open_at.get(name)
+    if not depths:
+        return budget
+    depth = depths[-1]
+    priority = END_PRIORITY.get(name, 100)
+    budget -= len(stack) - depth
+    if all(END_PRIORITY.get(tree[i].tag, 100) <= priority for i in stack[depth + 1 :]):
+        for i in stack[depth:]:
+            open_at[tree[i].tag].pop()
+        del stack[depth:]
+    return budget

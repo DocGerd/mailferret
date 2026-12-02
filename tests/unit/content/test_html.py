@@ -21,6 +21,7 @@ from mailferret.content.html import (
     NOTE_FORMAT,
     NOTE_HIDDEN,
     NOTE_LIMIT_BODY,
+    NOTE_LIMIT_DEADLINE,
     NOTE_LIMIT_PART,
     NOTE_NESTING,
     NOTE_PARSE_FAILED,
@@ -3779,3 +3780,146 @@ def test_reading_the_tags_of_the_source_is_linear(unit: str) -> None:
         hoisting.early_closes(source, root)
 
     assert_scales_linearly(convert, 4000, 16000)
+
+
+@pytest.mark.parametrize("char", ["\x0b", "\xa0", "\x1c", "\x85", chr(0x2028), chr(0x200B)])
+def test_a_character_that_is_not_blank_after_an_end_tag_name_leaves_the_element_open(
+    char: str,
+) -> None:
+    assert not _shown(f'<b style="display:none">x</b{char}><p>{{c}}</p>')
+    assert _shown('<b style="display:none">x</b ><p>{c}</p>')
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<b style="display:none" a"b>x</b><p>{c}</p>',
+        "<b style=\"display:none\" a='x'y>x</b><p>{c}</p>",
+        '<b style="display:none" "a=x>x</b><p>{c}</p>',
+        '<b style="display:none" a=">x</b><p>{c}</p>',
+        '<b style="display:none" a=x"y>x<p>{c}</p>',
+        '<b style="display:none" a=/>x<p>{c}</p>',
+        '<b style="display:none">x<script><!--<script></script></b>y</script><p>{c}</p>',
+        '<b style="display:none">x<style><!-- </b> --></style><p>{c}</p>',
+        '<b style="display:none">x<textarea><!--</b>--></textarea><p>{c}</p>',
+        '<b style="display:none">x<bé></b><p>{c}</p>',
+        '<b style="display:none">x</bé><p>{c}</p>',
+    ],
+)
+def test_where_the_scan_may_differ_from_libxml2_the_element_counts_as_left_open(html: str) -> None:
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<b style="display:none" a=x"y>x</b><p>{c}</p>',
+        '<b style="display:none" a=/>x</b><p>{c}</p>',
+        '<b style="display:none" c=d/>x</b><p>{c}</p>',
+        '<b style="display:none" A=1 a=2 B>x</B><p>{c}</p>',
+        '<b style="display:none" title="a&amp;b">x</b><p>{c}</p>',
+        '<b style="display:none">x</b\n><p>{c}</p>',
+        '<b style="display:none">x</b / ><p>{c}</p>',
+        '<b style="display:none">x<script>if (a<b) {}</script></b><p>{c}</p>',
+        '<b style="display:none">x<!-- </b> -->y</b><p>{c}</p>',
+        '<b style="display:none">&lt;/b&gt;x</b><p>{c}</p>',
+    ],
+)
+def test_where_the_scan_agrees_with_libxml2_an_end_tag_closes_the_element(html: str) -> None:
+    assert _shown(html)
+
+
+def test_a_different_libxml2_than_the_modelled_one_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = '<b style="display:none">x</b><p>{c}</p>'
+    assert _shown(html)
+    monkeypatch.setattr(hoisting.etree, "LIBXML_VERSION", (2, 12, 0))
+    assert not _shown(html)
+
+
+def test_the_source_replay_gives_up_at_the_deadline() -> None:
+    source = "<b>x</b><p>y</p>" * 600
+    root, _ = html_module._parse(source)
+    with pytest.raises(html_module.Expired):
+        hoisting.early_closes(source, root, lambda: True)
+    result = html_to_text(source, expired=lambda: True)
+    assert NOTE_LIMIT_DEADLINE in result.notes
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["</i>", "<b>", "<div>", "<div></b>", "<a b=c d=e f=g>", "&amp;", "<!-- c -->"],
+)
+def test_the_replay_of_end_tags_is_linear(unit: str) -> None:
+    def convert(n: int) -> None:
+        source = "<b><div>" + unit * n + "</b>" * n
+        root, _ = html_module._parse(source)
+        hoisting.early_closes(source, root)
+
+    assert_scales_linearly(convert, 3000, 12000)
+
+
+JUNK = st.lists(
+    st.sampled_from(
+        [" ", '"', "'", "=", "/", ">", "a", "x", " a=", "</b>", "\x0b", "\xa0", "<", "<!--", "-->"]
+    ),
+    max_size=6,
+).map("".join)
+
+
+@settings(max_examples=300, deadline=None)
+@given(junk=JUNK, tail=JUNK)
+def test_the_replay_never_reads_an_end_tag_that_libxml2_took_for_text(junk: str, tail: str) -> None:
+    source = f'<b style="display:none"{junk}>x{tail}</b><p>m</p>'
+    root, _ = html_module._parse(clean_text(source)[0])
+    early = hoisting.early_closes(clean_text(source)[0], root, original=source)
+    if early is None:
+        return
+    taken_for_text = etree_text(root).count("</b>")
+    closed = not any(el.tag == "b" for el in early)
+    assert not closed or source.count("</b>") > taken_for_text
+
+
+def etree_text(root: Any) -> str:
+    """Text, attribute values and comments of a tree, where a ``</b>`` is not an end tag."""
+    from lxml import etree
+
+    parts = []
+    for node in root.iter():
+        if isinstance(node.tag, str):
+            parts.append(node.text or "")
+            parts.extend(node.attrib.values())
+        elif node.tag is etree.Comment:
+            parts.append(node.text or "")
+        parts.append(node.tail or "")
+    return "".join(parts)
+
+
+def _agrees(read: str, parsed: str) -> bool:
+    scan = hoisting._scan(read, None)
+    assert scan is not None
+    root, _ = html_module._parse(parsed)
+    tree = [e for e in root.iter() if isinstance(e.tag, str) and e.tag not in hoisting.TRANSPARENT]
+    return hoisting._agrees(scan, tree, root)
+
+
+@pytest.mark.parametrize(
+    ("read", "parsed", "agree"),
+    [
+        ("<b a=1>x &amp; y</b>", "<b a=1>x &amp; y</b>", True),
+        ("<b a=1>x</b>", "<b a=1>x</b>", True),
+        ("<b a=1>x</b>", "<b a=2>x</b>", False),
+        ("<b a=1>x</b>", "<b a=1 c=3>x</b>", False),
+        ("<b>x</b>", "<b>y</b>", False),
+        ("<b>x</b><i>z</i>", "<b>x</b>", False),
+        ("<b>x</b>", "<i>x</i>", False),
+        ("<b>x</b>&lt;/a&gt;", "<b>x</b>", False),
+        ("<script>a</script>", "<script>b</script>", False),
+        ("<b>x</b>", "<b>x</b>\n  ", True),
+    ],
+)
+def test_the_scan_is_trusted_only_where_it_read_the_tree_libxml2_built(
+    read: str, parsed: str, agree: bool
+) -> None:
+    assert _agrees(read, parsed) is agree
