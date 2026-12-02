@@ -37,7 +37,7 @@ def serve(config_path: Path | None = None) -> None:
     def reload() -> Runtime | None:
         """``ConfigError`` leaves the server at zero accounts and answers ``BAD_CONFIG``."""
         fresh = load(config_path)
-        return build_runtime(fresh, limits=runtime.limits) if fresh.accounts else None
+        return build_runtime(fresh) if fresh.accounts else None
 
     holder = RuntimeHolder(runtime, reload if not config.accounts else None)
     try:

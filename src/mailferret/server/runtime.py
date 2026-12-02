@@ -109,7 +109,7 @@ def build_runtime(
     backend_factory: BackendFactory = default_backend,
     limits: Limits | None = None,
 ) -> Runtime:
-    limits = limits or config.limits.resolve()
+    limits = limits if limits is not None else config.limits.resolve()
     directory = data_dir or default_data_dir()
     accounts: dict[str, AccountRuntime] = {}
     broken: set[str] = set()
