@@ -234,18 +234,8 @@ CODEC_SAMPLES = [
 ]
 
 
-# Allowed, but no label reaches them: WHATWG reads those labels as a superset codec.
-UNREACHED = {
-    "ascii",
-    "big5",
-    "euc_kr",
-    "gb2312",
-    "iso8859-1",
-    "iso8859-9",
-    "iso8859-11",
-    "shift_jis",
-    "tis-620",
-}
+# Allowed, but no label reaches them: their labels read as a superset codec.
+UNREACHED = {"ascii", "euc_kr", "gb2312", "iso8859-1", "shift_jis"}
 
 
 def test_sweep_reaches_exactly_the_codecs_the_label_table_targets() -> None:
@@ -339,14 +329,15 @@ def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str)
         ("US-ASCII", "cp1252"),
         ("ANSI_X3.4-1968", "cp1252"),
         ("ISO_8859-1:1987", "cp1252"),
-        ("ISO-8859-9", "cp1254"),
+        ("ISO-8859-9", "iso8859-9"),
+        ("windows-1254", "cp1254"),
         ("ISO-8859-2", "iso8859-2"),
         ("windows-1251", "cp1251"),
         ("KOI8-R", "koi8-r"),
         ("GB2312", "gbk"),
         ("GBK", "gbk"),
         ("GB18030", "gb18030"),
-        ("Big5", "big5hkscs"),
+        ("Big5", "big5"),
         ("Big5-HKSCS", "big5hkscs"),
         ("EUC-JP", "euc_jp"),
         ("Shift_JIS", "cp932"),
@@ -355,8 +346,8 @@ def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str)
         ("ISO-2022-JP-2", "iso2022_jp_2"),
         ("EUC-KR", "cp949"),
         ("ms949", "cp949"),
-        ("TIS-620", "cp874"),
-        ("ISO-8859-11", "cp874"),
+        ("TIS-620", "tis-620"),
+        ("ISO-8859-11", "iso8859-11"),
         ("ISO-2022-KR", "iso2022_kr"),
         ("cp874", "cp874"),
         ("macintosh", "mac-roman"),
@@ -464,8 +455,8 @@ DRIFTING = [
     ("windows_874", "cp874"),
     ("ms874", "cp874"),
     ("cp874", "cp874"),
-    ("tis-620", "cp874"),
-    ("iso-8859-11", "cp874"),
+    ("tis-620", "tis-620"),
+    ("iso-8859-11", "iso8859-11"),
     ("cseuckr", "cp949"),
     ("euc-kr", "cp949"),
     ("ks_c_5601", "cp949"),
@@ -492,8 +483,7 @@ def test_drifting_labels_resolve_the_same_on_every_python(label: str, codec: str
     [
         ("utf-16", "utf-16"),
         ("utf-32", "utf-32"),
-        ("unicode", "utf-16-le"),
-        ("ucs-2", "utf-16-le"),
+        ("utf-16le", "utf-16-le"),
         ("utf8", "utf-8"),
         ("utf_8", "utf-8"),
         ("iso88591", "cp1252"),
@@ -505,7 +495,9 @@ def test_drifting_labels_resolve_the_same_on_every_python(label: str, codec: str
         ("ibm850", "cp850"),
         ("437", "cp437"),
         ("x-sjis", "cp932"),
-        ("big5", "big5hkscs"),
+        ("big5", "big5"),
+        ("big5-hkscs", "big5hkscs"),
+        ("latin5", "iso8859-9"),
         ("gb2312", "gbk"),
         ("macintosh", "mac-roman"),
     ],
@@ -551,3 +543,81 @@ def test_resolution_depends_on_the_table_alone(label: str | bytes) -> None:
 def _text(label: str | bytes) -> str:
     text = label.decode("ascii") if isinstance(label, bytes) else label
     return text.strip().strip("\"'").strip()
+
+
+UCS2_STYLE = [
+    "ucs-2",
+    "ucs_2",
+    "unicode",
+    "iso-10646-ucs-2",
+    "csunicode",
+    "unicodefeff",
+    "unicodefffe",
+    "iso10646ucs2",
+]
+
+
+@pytest.mark.parametrize("label", UCS2_STYLE)
+def test_ucs2_style_labels_fail_closed_instead_of_guessing_a_byte_order(label: str) -> None:
+    assert resolve_charset(label) is None
+    for order in ("utf-16-be", "utf-16-le", "utf-16"):
+        result = decode_text("Héllo wörld".encode(order), label)
+        assert result.fallback
+        result.text.encode("utf-8")
+
+
+@pytest.mark.parametrize(("label", "codec"), [("iso-8859-9", "iso8859-9"), ("tis-620", "tis-620")])
+def test_a_hole_byte_of_the_labelled_codec_still_decodes_strictly(label: str, codec: str) -> None:
+    for byte in (b"\x81", b"\x9d"):
+        data = b"ab" + byte
+        result = decode_text(data, label)
+        assert result.charset == codec
+        assert not result.fallback
+        assert result.text == data.decode(codec)
+
+
+# Remaps whose target does not decode what the labelled codec decoded: latin1 labels go through
+# the fallback chain (utf-8, cp1252, then iso8859-1) as before, so no byte is lost there.
+NOT_STRICT_SUPERSETS = {("iso8859-1", "cp1252")}
+# Remaps that decode every sequence, a handful of them to different (WHATWG) characters.
+SOME_TEXT_DIFFERS = {("shift_jis", "cp932"), ("gb2312", "gbk")}
+
+
+def _remaps() -> list[tuple[str, str]]:
+    pairs = set()
+    for label, new in charset.LABELS.items():
+        old = _canonical(label)
+        if old in charset.ALLOWED_CODECS and old != new:
+            pairs.add((old, new))
+    return sorted((o, n) for o, n in pairs if o is not None)
+
+
+def _sequences() -> list[bytes]:
+    singles = [bytes([a]) for a in range(256)]
+    return singles + [bytes([a, b]) for a in range(0x80, 256) for b in range(256)]
+
+
+@pytest.mark.parametrize(("old", "new"), _remaps())
+def test_a_remapped_label_still_decodes_every_sequence_its_own_codec_decoded(
+    old: str, new: str
+) -> None:
+    lost = 0
+    changed = 0
+    for seq in _sequences():
+        try:
+            expected = seq.decode(old)
+        except UnicodeDecodeError:
+            continue
+        try:
+            actual = seq.decode(new)
+        except UnicodeDecodeError:
+            lost += 1
+            continue
+        changed += actual != expected
+    pair = (old, new)
+    if pair not in NOT_STRICT_SUPERSETS:
+        assert lost == 0
+    if pair in SOME_TEXT_DIFFERS:
+        assert changed <= 16
+    elif pair not in NOT_STRICT_SUPERSETS:
+        assert changed == 0
