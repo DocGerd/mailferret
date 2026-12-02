@@ -203,3 +203,14 @@ def live_run_frames_holding(path_part: str, password: str, user: str) -> list[ty
         and path_part in obj.f_code.co_filename
         and any(holds_secret(value, password, user) for value in obj.f_locals.values())
     ]
+
+
+def live_run_frames(path_part: str) -> list[types.FrameType]:
+    """Frames of ``_run`` in a file matching ``path_part`` that gc still tracks."""
+    return [
+        obj
+        for obj in gc.get_objects()
+        if isinstance(obj, types.FrameType)
+        and obj.f_code.co_name == "_run"
+        and path_part in obj.f_code.co_filename
+    ]

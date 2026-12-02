@@ -50,6 +50,8 @@ def _clear_frames(exc: BaseException) -> None:
         seen.add(id(link))
         traceback.clear_frames(link.__traceback__)
         pending += [link.__cause__, link.__context__]
+        if isinstance(link, BaseExceptionGroup):
+            pending += link.exceptions
 
 
 class _Credentials:
@@ -232,9 +234,11 @@ class ReadOnlySession:
             started = imap.commands_started > sent
             if login:
                 self.login_sent = started
-            failure = self._classify(exc, login=login, sent=started)
-            # The finished library frames still hold the credentials passed to them.
-            _clear_frames(exc)
+            try:
+                failure = self._classify(exc, login=login, sent=started)
+            finally:
+                # The finished library frames still hold the credentials passed to them.
+                _clear_frames(exc)
         except BaseException as exc:
             _clear_frames(exc)
             self.close()
