@@ -620,3 +620,80 @@ def test_an_html_attachment_with_time_left_is_converted_as_before(text_of: TextR
     )
     got = text_of(box, deadline=_clock_set_by_the_part_fetch(box, 10.0))
     assert got.text == "one\n\ntwo" and not got.truncated and got.notes == ()
+
+
+# --- forwarded messages -----------------------------------------------------------------------
+
+_FORWARD = gen.Forwarded(gen.Multi("mixed", (gen.Leaf(), gen.Leaf("application/pdf"))))
+_TWO_LEVELS = gen.Forwarded(
+    gen.Multi(
+        "mixed",
+        (
+            gen.Leaf(),
+            gen.Forwarded(gen.Multi("mixed", (gen.Leaf("text/html"), gen.Leaf("image/png")))),
+        ),
+    )
+)
+
+
+def forwarded(*models: gen.Model) -> str:
+    return mixed(*[gen.forwarded_wire(m) for m in models])
+
+
+def test_attachments_inside_a_forwarded_message_are_listed(listing: ListRun) -> None:
+    box = build(stored(forwarded(_FORWARD)))
+    got = listing(box)
+    assert [(a.section, a.content_type) for a in got.items] == [
+        ("2", "message/rfc822"),
+        ("2.1", "text/plain"),
+        ("2.2", "application/pdf"),
+    ]
+    assert got.items[2].filename == "a.pdf"
+    assert got.total == 3 and got.notes == ()
+    assert part_fetches(box) == []
+    assert gen.NESTED_CANARY not in repr(got)
+
+
+def test_a_pdf_inside_a_forwarded_message_is_read_by_its_nested_section(
+    server: FakeImapServer, text_of: TextRun
+) -> None:
+    pdf = generators.plain_pdf(text="Forwarded figures")
+    box = build(stored(forwarded(_FORWARD), {"2.2": b64(pdf)}))
+    got = text_of(box, "2.2")
+    assert got.text is not None and "Forwarded figures" in got.text
+    assert got.attachment.section == "2.2" and got.attachment.filename == "a.pdf"
+    (fetch,) = part_fetches(box)
+    assert f"BODY.PEEK[2.2]<0.{Limits().max_attachment_bytes}>" in fetch
+    assert_read_only(server, box)
+
+
+def test_a_text_part_inside_a_forwarded_message_is_an_attachment(text_of: TextRun) -> None:
+    box = build(stored(forwarded(_FORWARD), {"2.1": "Grüße".encode()}))
+    got = text_of(box, "2.1")
+    assert got.text == "Grüße" and got.attachment.content_type == "text/plain"
+
+
+def test_a_part_two_forwards_deep_is_read_by_its_full_section(text_of: TextRun) -> None:
+    page = b"<p>Deep</p><div style='display:none'>CANARY-HIDDEN</div>"
+    box = build(stored(forwarded(_TWO_LEVELS), {"2.2.1": page}))
+    got = text_of(box, "2.2.1")
+    assert got.text == "Deep" and "hidden_content_removed" in kinds(got)
+    (fetch,) = part_fetches(box)
+    assert "BODY.PEEK[2.2.1]<0." in fetch
+
+
+@pytest.mark.parametrize("encoding", ["base64", "quoted-printable"])
+def test_a_transfer_encoded_forward_is_not_descended(text_of: TextRun, encoding: str) -> None:
+    model = gen.Forwarded(gen.Multi("mixed", (gen.Leaf(), gen.Leaf("application/pdf"))), encoding)
+    box = build(stored(forwarded(model), {"2.2": b"x"}))
+    with pytest.raises(QueryError) as caught:
+        text_of(box, "2.2")
+    assert caught.value.code == "not_found"
+    assert part_fetches(box) == []
+
+
+def test_the_forwarded_message_itself_has_no_text(text_of: TextRun) -> None:
+    box = build(stored(forwarded(_FORWARD), {"2": b"x"}))
+    got = text_of(box, "2")
+    assert got.text is None and "unsupported" in kinds(got)
+    assert part_fetches(box) == []

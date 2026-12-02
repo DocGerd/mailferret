@@ -21,6 +21,7 @@ from mailferret.query import (
     search,
 )
 from mailferret.query.postfilter import PostFilter, header_item, parse_header_block
+from tests.fixtures import mime_generators as gen
 from tests.support.imap_fake import Command, FakeImapServer, Part
 from tests.unit.query.conftest import Opener
 from tests.unit.query.mailbox import ATTACHED, PDF, STRUCTURE, FakeMailbox, Msg
@@ -117,6 +118,21 @@ def test_has_attachment_keeps_messages_with_an_attachment_part(
     page = search(opener(server), ACCOUNT, request, RULES)
     assert [h.uid for h in page.hits] == [5, 2]
     assert not page.truncated and page.next_cursor is None
+
+
+def test_has_attachment_keeps_a_forwarded_message_and_only_that(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    box = FakeMailbox({u: Msg(u) for u in range(1, 5)})
+    forward = gen.Multi("mixed", (gen.Leaf(), gen.Forwarded(gen.Leaf())))
+    wrapped = gen.Multi("mixed", (gen.Leaf(), gen.Forwarded(gen.Leaf(), "base64")))
+    box.messages[2].structure = gen.forwarded_wire(forward)
+    box.messages[3].structure = gen.forwarded_wire(wrapped)
+    box.install(server)
+    request = SearchRequest("INBOX", SearchFilters(has_attachment=True))
+    page = search(opener(server), ACCOUNT, request, RULES)
+    assert [h.uid for h in page.hits] == [3, 2]
+    assert not page.truncated and page.notes == ()
 
 
 def test_a_structure_too_deep_for_the_parser_is_unusable_and_the_session_lives(

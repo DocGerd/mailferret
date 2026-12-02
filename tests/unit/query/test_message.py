@@ -667,3 +667,53 @@ def test_an_html_body_with_time_left_is_converted_as_before(fetch: Fetch) -> Non
     box = build(Stored(1, structure=html(len(_PAGE)), parts={"1": _PAGE}))
     got = fetch(box, deadline=_clock_set_by_the_body_fetch(box, 10.0))
     assert got.body == "one\n\ntwo" and not got.truncated and got.notes == ()
+
+
+# --- forwarded messages -----------------------------------------------------------------------
+
+_FORWARD = gen.Forwarded(gen.Multi("alternative", (gen.Leaf(), gen.Leaf("text/html"))))
+
+
+def test_a_forwarded_message_lists_its_parts_and_leaves_the_body_alone(fetch: Fetch) -> None:
+    structure = f'({plain(5)}{gen.forwarded_wire(_FORWARD)} "MIXED" ("BOUNDARY" "b") NIL NIL NIL)'
+    box = build(Stored(1, structure=structure, parts={"1": b"Hello"}))
+    got = fetch(box)
+    assert got.body == "Hello" and got.body_type == "text/plain"
+    assert [a.section for a in got.attachments] == ["2", "2.1", "2.2"]
+    assert got.attachments_total == 3
+    assert "extra_text" not in _kinds(got)
+    fetched = [line for line in box.fetch_lines if "BODY.PEEK[" in line and "HEADER" not in line]
+    assert len(fetched) == 1 and "BODY.PEEK[1]<0." in fetched[0]
+    assert gen.NESTED_CANARY not in repr(got)
+
+
+def test_a_mail_that_only_forwards_has_no_body(fetch: Fetch) -> None:
+    structure = f'({gen.forwarded_wire(_FORWARD)} "MIXED" ("BOUNDARY" "b") NIL NIL NIL)'
+    box = build(Stored(1, structure=structure, parts={"1.1": b"inner"}))
+    got = fetch(box)
+    assert got.body is None
+    assert [a.section for a in got.attachments] == ["1", "1.1", "1.2"]
+    assert not any("BODY.PEEK[1" in line for line in box.fetch_lines)
+
+
+def test_the_fallback_lists_a_forwarded_message_like_the_structure_does(fetch: Fetch) -> None:
+    raw = gen.forwarded_raw(gen.Multi("mixed", (gen.Leaf(), _FORWARD)))
+    got = fetch(build(Stored(1, structure=SHORT_LEAF, raw=raw, size=len(raw))))
+    assert got.body == "plain text"
+    assert [a.section for a in got.attachments] == ["2", "2.1", "2.2"]
+    assert gen.NESTED_CANARY not in repr(got)
+
+
+def test_the_fallback_walk_stops_at_the_deadline(fetch: Fetch) -> None:
+    raw = gen.forwarded_raw(gen.Multi("mixed", (gen.Leaf(), _FORWARD)))
+    box = build(Stored(1, structure=SHORT_LEAF, raw=raw, size=len(raw)))
+    now = [0.0]
+
+    def hook(cmd: Any) -> None:
+        if "BODY.PEEK[]" in cmd.line:
+            now[0] = 29.0
+
+    box.hook = hook
+    got = fetch(box, deadline=Deadline(30.0, lambda: now[0]))
+    assert got.body is None and got.attachments == ()
+    assert "L-13" in _limits(got)
