@@ -7,9 +7,10 @@ share one lock, and a connect in progress is shut down through its ``ConnectHand
 deadline holds from the TLS handshake on. DNS and the TCP connect before the first socket exists
 cannot be interrupted: a socket they open after the deadline is closed unused, nothing sent.
 
-A session unused for `L-44` is logged out and closed by a daemon timer, or at the start of the
-next call if the timer is late. The timer takes the call lock without waiting, so it never races a
-running command; the call re-arms it when it ends. The next call is a fresh connect and login.
+A session unused for `L-44` is closed by a daemon timer, which sends LOGOUT first. A call that
+finds the session idle closes its socket without sending anything. The timer takes the call lock
+without waiting, so it never races a running command; the call re-arms it when it ends. The next
+call is a fresh connect and login.
 """
 
 from __future__ import annotations
