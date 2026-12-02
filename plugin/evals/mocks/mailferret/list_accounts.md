@@ -7,3 +7,10 @@ accounts[0].port: 993
 accounts[0].tls: "implicit"
 accounts[0].default: true
 accounts[0].aliases_enabled: false
+accounts[1].id: "work"
+accounts[1].usable: true
+accounts[1].host: "imap.example.net"
+accounts[1].port: 993
+accounts[1].tls: "implicit"
+accounts[1].default: false
+accounts[1].aliases_enabled: false
