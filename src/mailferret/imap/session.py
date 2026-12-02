@@ -172,9 +172,16 @@ class ReadOnlySession:
     def close_folder(self) -> None:
         """UNSELECT (RFC 3691) when advertised, else CLOSE; both are safe after EXAMINE."""
         if self.capabilities.unselect:
-            self._run(None, lambda c: c.unselect_folder())
+            self._run(None, self._unselect)
         else:
             self._run(None, lambda c: c.close_folder())
+
+    @staticmethod
+    def _unselect(client: Any) -> None:
+        """imaplib before 3.14 has no ``unselect``; imapclient's own swallows a tagged NO."""
+        typ, data = client._imap._simple_command("UNSELECT")
+        client._checkok("unselect", typ, data)
+        client._imap.state = "AUTH"
 
     def search(self, criteria: list[Any], charset: str | None = None) -> Any:
         """``criteria`` is always a list, never a raw string (T-09)."""

@@ -367,3 +367,23 @@ def test_close_folder_falls_back_to_close_without_unselect(
     verbs = _close_wire(server, opener)
     assert "CLOSE" in verbs
     assert "UNSELECT" not in verbs
+
+
+@pytest.mark.parametrize(("cap", "verb"), [("UNSELECT", "UNSELECT"), (None, "CLOSE")])
+def test_close_folder_maps_a_tagged_no_the_same_for_both_commands(
+    server: FakeImapServer, opener: Opener, cap: str | None, verb: str
+) -> None:
+    if cap:
+        server.capabilities = [*server.capabilities, cap]
+    server.on(verb, ["{tag} NO café-Needle gone\r\n"])
+    _script(server)
+    session = opener(server)
+    session.login("user@example.com", "secret")
+    session.refresh_capabilities()
+    session.examine("INBOX")
+    server.commands.clear()
+    with pytest.raises(CommandRejected) as err:
+        session.close_folder()
+    assert err.value.completion == "NO"
+    assert "Needle" not in str(err.value) + repr(err.value.args)
+    assert [c.verb for c in server.commands] == [verb]
