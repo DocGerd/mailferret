@@ -84,9 +84,12 @@ def test_real_imapclient_shape_and_raw_walk_agree() -> None:
         ("1.2.1", "text/html"),
         ("1.2.2", "image/png"),
         ("2", "message/rfc822"),
+        ("2.1", "text/plain"),
     ]
     assert [(p.section, p.content_type) for p in from_structure.parts] == expected
     assert [(p.section, p.content_type) for p in from_raw.parts] == expected
+    for tree in (from_structure, from_raw):
+        assert [p.nested for p in tree.parts] == [False] * 4 + [True]
     assert from_structure.usable and from_raw.usable
     assert not from_structure.notes and not from_raw.notes
     assert from_structure.parts[0].charset == "utf-8"
@@ -367,7 +370,7 @@ def test_attachments_and_embedded_messages_are_never_the_body() -> None:
     tree = walk_message(FIXTURES["nested_structure"].raw)
     part = select_body(tree).part
     assert part is not None and part.section == "1.1"
-    assert [p.section for p in list_attachments(tree, part).items] == ["1.2.2", "2"]
+    assert [p.section for p in list_attachments(tree, part).items] == ["1.2.2", "2", "2.1"]
 
 
 def test_empty_and_garbage_structures_are_unusable() -> None:
@@ -379,6 +382,18 @@ def test_empty_and_garbage_structures_are_unusable() -> None:
 
 
 # --- per-part fault isolation ---------------------------------------------------------------
+
+
+def _kept(parts: tuple[PartInfo, ...], bad: set[str]) -> list[PartInfo]:
+    """The parts a poisoned walk keeps: all but the poisoned ones and what a poisoned forwarded
+    message holds (a part that cannot be read is not descended)."""
+    return [
+        p for p in parts if not any(p.section == b or p.section.startswith(b + ".") for b in bad)
+    ]
+
+
+def _outermost(bad: set[str]) -> set[str]:
+    return {s for s in bad if not any(s.startswith(b + ".") for b in bad)}
 
 
 def _poison(real: Callable[..., PartInfo], bad: set[str], index: int) -> Callable[..., PartInfo]:
@@ -401,8 +416,8 @@ def test_poisoned_bodystructure_part_leaves_siblings_untouched(
     bad = set(data.draw(st.lists(st.sampled_from(sections), unique=True))) if sections else set()
     with mock.patch.object(mime, "_leaf", _poison(mime._leaf, bad, 1)):
         poisoned = parse_bodystructure(structure)
-    assert [p for p in baseline.parts if p.section not in bad] == list(poisoned.parts)
-    for section in bad:
+    assert _kept(baseline.parts, bad) == list(poisoned.parts)
+    for section in _outermost(bad):
         assert Note("part_failed", None, section) in poisoned.notes
 
 
@@ -414,8 +429,8 @@ def test_poisoned_raw_part_leaves_siblings_untouched(raw: bytes, data: st.DataOb
     bad = set(data.draw(st.lists(st.sampled_from(sections), unique=True))) if sections else set()
     with mock.patch.object(mime, "_raw_leaf", _poison(mime._raw_leaf, bad, 3)):
         poisoned = walk_message(raw)
-    assert [p for p in baseline.parts if p.section not in bad] == list(poisoned.parts)
-    for section in bad:
+    assert _kept(baseline.parts, bad) == list(poisoned.parts)
+    for section in _outermost(bad):
         assert Note("part_failed", None, section) in poisoned.notes
 
 
@@ -436,6 +451,7 @@ def test_bodystructure_walk_respects_limits(structure: object, limits: Limits) -
     tree = parse_bodystructure(structure, limits)
     assert len(tree.parts) <= limits.max_mime_parts
     assert all(p.depth <= limits.max_mime_depth for p in tree.parts)
+    assert all(len(p.section.split(".")) <= p.depth for p in tree.parts)
     assert len({p.section for p in tree.parts}) == len(tree.parts)
     listing = list_attachments(tree, select_body(tree, limits).part, limits)
     assert len(listing.items) <= limits.max_attachments_listed
@@ -447,6 +463,7 @@ def test_raw_walk_respects_limits(raw: bytes, limits: Limits) -> None:
     tree = walk_message(raw, limits)
     assert len(tree.parts) <= limits.max_mime_parts
     assert all(p.depth <= limits.max_mime_depth for p in tree.parts)
+    assert all(len(p.section.split(".")) <= p.depth for p in tree.parts)
     assert len({p.section for p in tree.parts}) == len(tree.parts)
     for part in tree.parts:
         assert part.span is not None
