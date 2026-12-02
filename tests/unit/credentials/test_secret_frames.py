@@ -217,7 +217,7 @@ def test_a_command_set_cut_short_by_a_base_exception_leaves_the_new_secret_in_no
 
 
 def test_a_failing_keyring_set_leaves_the_new_secret_in_no_frame(tmp_path: Path) -> None:
-    backend = KeyringBackend(tmp_path / "data", environ={})
+    backend = KeyringBackend(tmp_path / "data", environ={}, argv=py("import sys; sys.exit(1)"))
     with pytest.raises(CredentialError) as err:
         backend.set(KEY, Secret(NEW))
     _assert_new_secret_in_no_frame(err.value, "set", "_run")
