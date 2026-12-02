@@ -85,9 +85,12 @@ def resolve_charset(label: str | bytes | None) -> str | None:
     return name
 
 
-def _attempt(data: bytes, codec: str, errors: str, *, final: bool) -> str | None:
+def _attempt(data: bytes, codec: str, errors: str, *, final: bool) -> tuple[str, bool] | None:
+    """The text and whether a UTF-8 tail was held back unread, or ``None`` if it cannot decode."""
     try:
-        return codecs.getincrementaldecoder(codec)(errors=errors).decode(data, final=final)
+        decoder = codecs.getincrementaldecoder(codec)(errors=errors)
+        text = decoder.decode(data, final=final)
+        return text, codec == _UTF8 and not final and bool(decoder.getstate()[0])
     except Exception:  # CPython codecs can raise outside the documented errors
         return None
 
@@ -119,17 +122,24 @@ def decode_text(
         order = [declared, _UTF8]
 
     for codec in order:
-        text = _attempt(data, codec, "strict", final=final)
-        if text is not None:
-            same_family = codec in _LATIN_FAMILY and declared in _LATIN_FAMILY
-            fallback = (
-                bool(charset) and codec != declared and not same_family and not data.isascii()
-            )
-            return DecodedText(text, codec, fallback, truncated)
+        attempt = _attempt(data, codec, "strict", final=final)
+        if attempt is None:
+            continue
+        text, held_back = attempt
+        # A held-back tail after pure ASCII is no sign of UTF-8: a Latin label reads it as a
+        # byte; with no label it stays dropped, but flagged.
+        unproven = held_back and text.isascii()
+        if unproven and declared in _LATIN_FAMILY:
+            continue
+        same_family = codec in _LATIN_FAMILY and declared in _LATIN_FAMILY
+        fallback = (
+            bool(charset) and codec != declared and not same_family and not data.isascii()
+        ) or unproven
+        return DecodedText(text, codec, fallback, truncated)
 
     codec = _UTF8 if declared is None or declared in _LATIN_FAMILY else declared
-    text = _attempt(data, codec, "replace", final=final)
-    if text is None:
+    attempt = _attempt(data, codec, "replace", final=final)
+    if attempt is None:
         codec = _UTF8
-        text = _attempt(data, _UTF8, "replace", final=final) or ""
-    return DecodedText(text, codec, True, truncated)
+        attempt = _attempt(data, _UTF8, "replace", final=final)
+    return DecodedText(attempt[0] if attempt else "", codec, True, truncated)

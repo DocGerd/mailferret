@@ -366,3 +366,24 @@ def test_no_hostile_label_picks_an_unlisted_codec_or_raises(
     assert result.charset in charset.ALLOWED_CODECS
     assert result.charset not in NON_TEXT_CODECS
     result.text.encode("utf-8")
+
+
+@pytest.mark.parametrize("label", ["latin1", "iso-8859-1", "windows-1252", "us-ascii"])
+def test_a_partial_single_byte_charset_keeps_its_last_byte(label: str) -> None:
+    for tail in (b"\xe9", b"\xc3", b"\xf4"):
+        result = decode_text(b"caf" + tail, label, partial=True)
+        assert result.text == "caf" + tail.decode("cp1252")
+
+
+def test_a_partial_latin1_label_still_drops_a_cut_utf8_tail_after_multibyte_text() -> None:
+    result = decode_text("Grü".encode() + b"\xc3", "latin1", partial=True)
+    assert result.text == "Grü"
+    assert result.fallback
+
+
+def test_an_unlabelled_partial_ascii_prefix_with_a_lone_lead_byte_is_flagged() -> None:
+    cut = decode_text(b"abc\xe9", None, partial=True)
+    assert cut.text == "abc"
+    assert cut.fallback
+    assert not decode_text(b"abc", None, partial=True).fallback
+    assert not decode_text("Grü".encode() + b"\xc3", None, partial=True).fallback
