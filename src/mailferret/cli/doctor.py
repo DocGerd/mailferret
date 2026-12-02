@@ -6,6 +6,7 @@ the exit status is non-zero when any is a failure.
 
 from __future__ import annotations
 
+import contextlib
 import platform
 import shlex
 import sys
@@ -46,7 +47,7 @@ def _env_of(ctx: click.Context) -> tuple[Deps, Services]:
     return deps, services
 
 
-def _check_interpreter(report: Report) -> None:
+def _check_interpreter(report: Report, pdf_memory_bytes: int) -> None:
     report.info(f"Python {platform.python_version()} on {sys.platform}")
     if free_threaded_build():
         report.warn(
@@ -56,8 +57,16 @@ def _check_interpreter(report: Report) -> None:
         )
     elif cap_unenforced_here():
         report.warn("the PDF memory cap is not enforced on this platform; PDF results note it")
-    if job_memory_cap_unavailable(Limits().pdf_worker_memory_bytes):
+    if job_memory_cap_unavailable(pdf_memory_bytes):
         report.warn("the PDF memory cap cannot be applied: no job object could be created")
+
+
+def _probe_memory_bytes(config: Config | ConfigError) -> int:
+    """The configured PDF memory cap; the default when there is no valid config to ask."""
+    if isinstance(config, Config):
+        with contextlib.suppress(ValidationError):
+            return config.limits.resolve().pdf_worker_memory_bytes
+    return Limits().pdf_worker_memory_bytes
 
 
 def _check_hooks(report: Report) -> bool:
@@ -142,15 +151,18 @@ def doctor(ctx: click.Context, config_path: Path | None, desktop_config: tuple[P
     deps, services = _env_of(ctx)
     report = Report()
     data_dir = deps.directory()
-    _check_interpreter(report)
+    try:
+        loaded: Config | ConfigError = load(config_path, services.env)
+    except ConfigError as exc:
+        loaded = exc
+    _check_interpreter(report, _probe_memory_bytes(loaded))
     hooks_ok = _check_hooks(report)
     _check_config(report, services, data_dir, config_path)
-    try:
-        config = load(config_path, services.env)
-    except ConfigError as exc:
-        for line in str(exc).splitlines():
+    if isinstance(loaded, ConfigError):
+        for line in str(loaded).splitlines():
             report.fail(line)
     else:
+        config = loaded
         if not config.accounts:
             report.warn("no account is configured; run `mailferret setup`")
         limits = _limits(report, config)
