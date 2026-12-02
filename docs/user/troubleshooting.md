@@ -14,10 +14,10 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 
 | Code | Meaning and fix |
 |---|---|
-| `not_configured` | No account, no stored secret, or an invalid config. In a terminal run `uvx mailferret setup` or `uvx mailferret auth set <account>` (without `uvx` if installed as a tool); never paste a password into the chat. |
+| `not_configured` | No account, no stored secret, or an invalid config. In a terminal run `uvx mailferret setup` (`mailferret setup` if installed as a tool) or `mailferret auth set <account>`; never paste a password into the chat. |
 | `auth_failed` | The server rejected the login, or a pause is active. Fix the password with `mailferret auth set <account>`. No retry happens until you do. |
 | `backend_unavailable` | The credential backend is not usable; the message names the cause, see [credential backend causes](#credential-backend-causes). A locked `pass` store needs one decrypt in a terminal. |
-| `timeout` / `server_error` | Network, TLS or server trouble. `the server certificate was not accepted` means a private CA: set `ca_file` on the account. `server_error: credential backend failed: ...` is a backend cause: see [credential backend causes](#credential-backend-causes). After an indeterminate login the account pauses for a while; `mailferret accounts list` shows `login paused`. |
+| `timeout` / `server_error` | Network, TLS or server trouble. `the server certificate was not accepted`: if the server uses a private CA, set `ca_file` on the account; otherwise check the host name (a mismatch, an expired certificate or an intercepted connection fail the same way). Never trust a certificate you did not expect. `server_error: credential backend failed: ...` is a backend cause: see [credential backend causes](#credential-backend-causes). After an indeterminate login the account pauses for a while; `mailferret accounts list` shows `login paused`. |
 | `limit_exceeded` | A bound in the L-table was hit; narrow the search or lower the page size. |
 | `invalid_input` | A bad argument, or `account` missing with several accounts. |
 | `not_found` | Unknown account, folder or message reference. |
