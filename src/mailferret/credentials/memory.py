@@ -11,6 +11,9 @@ class MemoryBackend:
     def __init__(self) -> None:
         self._store: dict[tuple[str, str], str] = {}
 
+    def read_only(self) -> MemoryBackend:
+        return self
+
     def get(self, key: EntryKey) -> Secret:
         try:
             return Secret(self._store[(key.service, key.username)])
