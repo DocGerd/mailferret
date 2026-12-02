@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import codecs
 import contextlib
+import inspect
 import zlib
 from email import message_from_bytes
 
@@ -168,9 +170,9 @@ def test_decompression_bomb_label_cannot_inflate() -> None:
     ("label", "expected"),
     [
         ("UTF8", "utf-8"),
-        ("latin1", "iso8859-1"),
+        ("latin1", "cp1252"),
         ("ISO_8859-15", "iso8859-15"),
-        (b"Shift_JIS", "shift_jis"),
+        (b"Shift_JIS", "cp932"),
         ('"utf-8"', "utf-8"),
         (None, None),
     ],
@@ -232,8 +234,24 @@ CODEC_SAMPLES = [
 ]
 
 
-def test_sweep_reaches_every_allowed_codec_and_nothing_else() -> None:
-    assert set(ACCEPTED) == set(charset.ALLOWED_CODECS)
+# Allowed, but no label reaches them: WHATWG reads those labels as a superset codec.
+UNREACHED = {
+    "ascii",
+    "big5",
+    "euc_kr",
+    "gb2312",
+    "iso8859-1",
+    "iso8859-9",
+    "iso8859-11",
+    "shift_jis",
+    "tis-620",
+}
+
+
+def test_sweep_reaches_exactly_the_codecs_the_label_table_targets() -> None:
+    assert set(ACCEPTED) == set(charset.LABELS.values())
+    assert set(ACCEPTED) | UNREACHED == set(charset.ALLOWED_CODECS)
+    assert not set(ACCEPTED) & UNREACHED
     assert "iso2022_jp_2" in ACCEPTED
 
 
@@ -311,7 +329,6 @@ def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str)
     assert getattr(info, "_is_text_encoding", False)
     sample = "Mail, 123 <b>x</b> & more."
     assert sample.encode(codec).decode(codec) == sample
-    assert resolve_charset(codec) == codec
     with contextlib.suppress(UnicodeDecodeError):  # BOM-less UTF-16/32 refuse even with replace
         codecs.getincrementaldecoder(codec)("replace").decode(bytes(range(256)), final=True)
 
@@ -319,26 +336,28 @@ def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str)
 @pytest.mark.parametrize(
     ("label", "codec"),
     [
-        ("US-ASCII", "ascii"),
-        ("ANSI_X3.4-1968", "ascii"),
-        ("ISO_8859-1:1987", "iso8859-1"),
+        ("US-ASCII", "cp1252"),
+        ("ANSI_X3.4-1968", "cp1252"),
+        ("ISO_8859-1:1987", "cp1252"),
+        ("ISO-8859-9", "cp1254"),
         ("ISO-8859-2", "iso8859-2"),
         ("windows-1251", "cp1251"),
         ("KOI8-R", "koi8-r"),
-        ("GB2312", "gb2312"),
+        ("GB2312", "gbk"),
         ("GBK", "gbk"),
         ("GB18030", "gb18030"),
-        ("Big5", "big5"),
+        ("Big5", "big5hkscs"),
         ("Big5-HKSCS", "big5hkscs"),
         ("EUC-JP", "euc_jp"),
-        ("Shift_JIS", "shift_jis"),
+        ("Shift_JIS", "cp932"),
         ("Windows-31J", "cp932"),
         ("ISO-2022-JP", "iso2022_jp"),
         ("ISO-2022-JP-2", "iso2022_jp_2"),
-        ("EUC-KR", "euc_kr"),
+        ("EUC-KR", "cp949"),
         ("ms949", "cp949"),
+        ("TIS-620", "cp874"),
+        ("ISO-8859-11", "cp874"),
         ("ISO-2022-KR", "iso2022_kr"),
-        ("TIS-620", "tis-620"),
         ("cp874", "cp874"),
         ("macintosh", "mac-roman"),
         ("IBM437", "cp437"),
@@ -396,3 +415,139 @@ def test_a_utf8_label_vouches_for_a_cut_tail(data: bytes, text: str) -> None:
     result = decode_text(data, "utf-8", partial=True)
     assert result.text == text
     assert not result.fallback
+
+
+@pytest.mark.parametrize(("label", "codec"), sorted(charset.LABELS.items()))
+def test_every_table_target_is_allowed_and_canonical_on_this_python(label: str, codec: str) -> None:
+    assert codec in charset.ALLOWED_CODECS
+    assert codecs.lookup(codec).name == codec
+    assert charset.normalise_label(label) == label
+    assert resolve_charset(label) == codec
+
+
+def test_no_label_is_listed_twice() -> None:
+    tree = ast.parse(inspect.getsource(charset))
+    tables = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "LABELS"
+        and isinstance(node.value, ast.Dict)
+    ]
+    assert len(tables) == 1
+    keys = [k.value for k in tables[0].keys if isinstance(k, ast.Constant)]
+    assert len(keys) == len(tables[0].keys) == len(charset.LABELS)
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalised"),
+    [
+        ("UTF_8", "utf-8"),
+        ("ISO__8859 - 1", "iso-8859-1"),
+        ("Windows_1252", "windows-1252"),
+        ("ks_c_5601-1987", "ks-c-5601-1987"),
+        ("x-user  defined", "x-user-defined"),
+        ("-", "-"),
+        ("a.b", "a.b"),
+    ],
+)
+def test_label_normalisation_is_lowercase_and_collapses_separator_runs(
+    raw: str, normalised: str
+) -> None:
+    assert charset.normalise_label(raw) == normalised
+
+
+# The labels whose codec Python's own alias tables answer differently by version.
+DRIFTING = [
+    ("windows-874", "cp874"),
+    ("windows_874", "cp874"),
+    ("ms874", "cp874"),
+    ("cp874", "cp874"),
+    ("tis-620", "cp874"),
+    ("iso-8859-11", "cp874"),
+    ("cseuckr", "cp949"),
+    ("euc-kr", "cp949"),
+    ("ks_c_5601", "cp949"),
+    ("ks_c_5601-1987", "cp949"),
+    ("ks_c_5601_1987", "cp949"),
+    ("ksc5601", "cp949"),
+    ("korean", "cp949"),
+    ("iso_8859_8_e", "iso8859-8"),
+    ("iso-8859-8-e", "iso8859-8"),
+    ("iso_8859_8_i", "iso8859-8"),
+    ("iso-8859-8-i", "iso8859-8"),
+    ("iso-8859-8", "iso8859-8"),
+]
+
+
+@pytest.mark.parametrize(("label", "codec"), DRIFTING)
+def test_drifting_labels_resolve_the_same_on_every_python(label: str, codec: str) -> None:
+    assert resolve_charset(label) == codec
+    assert resolve_charset(label.upper()) == codec
+
+
+@pytest.mark.parametrize(
+    ("label", "codec"),
+    [
+        ("utf-16", "utf-16"),
+        ("utf-32", "utf-32"),
+        ("unicode", "utf-16-le"),
+        ("ucs-2", "utf-16-le"),
+        ("utf8", "utf-8"),
+        ("utf_8", "utf-8"),
+        ("iso88591", "cp1252"),
+        ("windows1252", "cp1252"),
+        ("latin-1", "cp1252"),
+        ("ascii", "cp1252"),
+        ("iso-2022-kr", "iso2022_kr"),
+        ("iso_2022_jp_2", "iso2022_jp_2"),
+        ("ibm850", "cp850"),
+        ("437", "cp437"),
+        ("x-sjis", "cp932"),
+        ("big5", "big5hkscs"),
+        ("gb2312", "gbk"),
+        ("macintosh", "mac-roman"),
+    ],
+)
+def test_spellings_real_mail_uses_resolve_to_their_reading(label: str, codec: str) -> None:
+    assert resolve_charset(label) == codec
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["replacement", "hz-gb-2312", "iso-2022-cn", "x-user-defined", "x-mac-cyrillic", "utf-7"],
+)
+def test_whatwg_labels_without_an_allowed_codec_stay_unusable(label: str) -> None:
+    assert resolve_charset(label) is None
+
+
+def test_the_codec_registry_never_sees_the_untrusted_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+    real = codecs.lookup
+
+    def spy(name: str) -> codecs.CodecInfo:
+        seen.append(name)
+        return real(name)
+
+    monkeypatch.setattr(charset.codecs, "lookup", spy)
+    for label, codec in charset.LABELS.items():
+        assert resolve_charset(label) == codec
+    for label in [*NON_TEXT_LABELS, *UNLISTED_TEXT_LABELS, "zlib", " 'UTF_8' "]:
+        resolve_charset(label)
+    assert seen == []
+
+
+@FUZZ
+@given(hostile_labels)
+def test_resolution_depends_on_the_table_alone(label: str | bytes) -> None:
+    resolved = resolve_charset(label)
+    if resolved is not None:
+        assert resolved == charset.LABELS[charset.normalise_label(_text(label))]
+
+
+def _text(label: str | bytes) -> str:
+    text = label.decode("ascii") if isinstance(label, bytes) else label
+    return text.strip().strip("\"'").strip()
