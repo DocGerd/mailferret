@@ -209,13 +209,14 @@ def ci_oses(text: str) -> list[str]:
 OS_FAMILIES = ("ubuntu", "windows", "macos")
 # A `--python` argument: `=`, whitespace (newlines, `\` continuations) or a `, ` pair (JSON, Python
 # lists), then a quoted or bare value; the flag itself may be quoted or in inline code. An
-# unterminated quote leaves `close` unset. Both check and retarget use it. The bare value is a run
+# unterminated quote leaves `close` unset; a backslash before a quote is JSON escaping. Both check
+# and retarget use it. The bare value is a run
 # of non-delimiters minus its trailing `.;:,` (a lone punctuation run keeps its first character):
 # no lookahead, so the scan stays linear.
 PYTHON_ARG = re.compile(
-    r"--python[\"'`]?(?:=|\s*,\s*|[\s\\]+)"
-    r"(?P<q>[\"'`])?+"
-    r"(?P<v>(?(q)[^\"'`\n]*|(?:[^\s\"'`)\\]*[^\s\"'`)\\.;:,]|[.;:,])))"
+    r"--python\\?[\"'`]?(?:=|\s*,\s*|[\s\\]+)"
+    r"(?P<q>\\?[\"'`])?+"
+    r"(?P<v>(?(q)[^\"'`\n\\]*|(?:[^\s\"'`)\\]*[^\s\"'`)\\.;:,]|[.;:,])))"
     r"(?(q)(?P<close>(?P=q))?)"
 )
 RANGE = re.compile(r">=3\.[0-9]+,<3\.[0-9]+")
@@ -270,6 +271,31 @@ def python_range_errors(plugin: Path, expected: str) -> list[str]:
     return errors
 
 
+def nested_launch_errors(plugin: Path, expected: dict[str, object]) -> list[str]:
+    """One error per server under any `.mcp.json` below plugin/ (bar plugin/.mcp.json) that names
+    mailferret but is not the A§9.2 launch; an unreadable or non-object file is an error too."""
+    errors = []
+    for path in sorted(plugin.rglob(".mcp.json")):
+        rel = path.relative_to(plugin.parent).as_posix()
+        if rel == "plugin/.mcp.json":
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"{rel}: unreadable ({exc})")
+            continue
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            errors.append(f"{rel}: no mcpServers object")
+            continue
+        errors += [
+            f"{rel}: launch {json.dumps(server)} != {json.dumps(expected)}"
+            for server in servers.values()
+            if server != expected and "mailferret" in json.dumps(server).lower()
+        ]
+    return errors
+
+
 def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str]:
     lo, minors = requires_floor(pyproject), ci_minors(ci)
     errors = []
@@ -286,6 +312,7 @@ def launch_errors(repo: Path, version: str, pyproject: str, ci: str) -> list[str
     actual = servers.get("mailferret") if isinstance(servers, dict) else None
     if actual != expected:
         errors.append(f"plugin/.mcp.json: launch {json.dumps(actual)} != {json.dumps(expected)}")
+    errors += nested_launch_errors(repo / "plugin", expected)
     return errors + python_range_errors(repo / "plugin", f">=3.{lo},<3.{minors[-1] + 1}")
 
 
