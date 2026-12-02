@@ -35,13 +35,21 @@ def test_capability_flags() -> None:
         [b"IMAP4rev1", b"starttls", b"LOGINDISABLED", b"THREAD=REFERENCES", b"AUTH=PLAIN"]
     )
     assert caps.starttls and caps.logindisabled and caps.thread_references and caps.auth_plain
-    assert not (caps.sort or caps.uidplus or caps.condstore or caps.special_use or caps.idle)
+    assert not (
+        caps.sort
+        or caps.uidplus
+        or caps.condstore
+        or caps.special_use
+        or caps.idle
+        or caps.unselect
+    )
     assert "IMAP4REV1" in caps.raw
 
 
 def test_capability_flags_all_set_and_str_tokens() -> None:
-    caps = parse_capabilities(["SORT", "UIDPLUS", "CONDSTORE", "SPECIAL-USE", "IDLE"])
+    caps = parse_capabilities(["SORT", "UIDPLUS", "CONDSTORE", "SPECIAL-USE", "IDLE", "unselect"])
     assert caps.sort and caps.uidplus and caps.condstore and caps.special_use and caps.idle
+    assert caps.unselect
     assert not caps.starttls
 
 
