@@ -5,11 +5,17 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import random
+import shlex
 import subprocess
+import tempfile
+import time
+import unittest
 import sys
 from pathlib import Path
 
 from .support import EMAIL, ENV, GUARD, HOME, RepoCase, git, run
+from .support import REPO as REPO_ROOT
 from .test_githooks import FULL, SELECTION
 
 ENV_LINE = "IMAP_PASS" + "WORD=" + "s3cr3t" + "Value9"
@@ -290,6 +296,35 @@ class Selection(Guard):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
+    def test_literal_heredoc_message_selects_the_affected_tests(self) -> None:
+        self.stage("src/mailferret/query/a.py")
+        command = "git commit -m \"$(cat <<'EOF'\nfix: x\n\nbody with \"q\" 'a'\nEOF\n)\""
+        self.assertEqual(self.argv(command), self.CMD + "tests/unit/query")
+        self.stage("docs/a.md")
+        git(self.repo, "reset", "-q", "src")
+        self.assertIsNone(self.argv(command))
+        unquoted = "git commit -m \"$(cat <<EOF\nfix: x\nEOF\n)\""
+        self.assertEqual(self.argv(unquoted), self.CMD + FULL[0])
+
+    def test_literal_heredoc_message_body_is_scanned(self) -> None:
+        self.assertEqual(self.guard(f"git commit -m \"$(cat <<'EOF'\nfix: x\n\"{EMAIL}\" 'y'\nEOF\n)\""), 2)
+        self.assertEqual(self.guard("git commit -m \"$(cat <<'EOF'\nfix: clean\nEOF\n)\""), 0)
+
+    def test_message_of_an_unparsable_commit_is_scanned(self) -> None:
+        self.assertEqual(self.guard(f"git commit -m 'contact {EMAIL}"), 2)
+
+    def test_message_of_commit_tree_is_scanned(self) -> None:
+        self.assertEqual(self.guard(f"git commit-tree -m 'contact {EMAIL}' HEAD^{{tree}}"), 2)
+        self.assertEqual(self.guard(f"git filter-branch --msg-filter 'echo {EMAIL}' HEAD"), 2)
+
+    def test_commit_in_a_redirection_target_is_scanned(self) -> None:
+        self.stage_hit(self.repo)
+        for command in ('true > "$(git commit -qam x)"', 'echo hi 2> "`git commit -qam x`"',
+                        'c=commit; echo "$(git $c -qam x)"', "sh <<< 'git commit -qam x'",
+                        "bash <<EOF\ngit commit -qam x\nEOF", "cat <<EOF\nEOF\ngit commit -qam x\nEOF"):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard(command), 2)
+
     def test_unresolvable_cd_before_a_replay_is_blocked(self) -> None:
         self.assertEqual(self.guard("cd @{; git rebase {-i,HEAD~2}"), 2)
 
@@ -309,3 +344,298 @@ class Selection(Guard):
                 git(self.repo, "config", key, value)
                 self.assertEqual(self.argv("git pull"), self.CMD + FULL[0])
                 self.assertEqual(self.argv("bash -c 'git pull'"), self.CMD + FULL[0])
+
+
+def load_guard(path: Path, name: str):  # type: ignore[no-untyped-def]
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class Analysis(unittest.TestCase):
+    """analyse() on its own: what a command is judged to do, without a repository."""
+
+    guard = load_guard(GUARD, "mf_commit_guard_analysis")
+    cwd = Path("/nonexistent/repo")
+
+    def analyse(self, command: str):  # type: ignore[no-untyped-def]
+        return self.guard.analyse(command, self.cwd)
+
+    def assertCommits(self, commands: tuple[str, ...], **flags: bool) -> None:
+        for command in commands:
+            with self.subTest(command=command):
+                result = self.analyse(command)
+                self.assertTrue(result.detected)
+                for name, value in flags.items():
+                    self.assertEqual(getattr(result, name), value, name)
+
+    def assertQuiet(self, commands: tuple[str, ...], **flags: bool) -> None:
+        for command in commands:
+            with self.subTest(command=command):
+                result = self.analyse(command)
+                self.assertFalse(result.detected)
+                for name, value in flags.items():
+                    self.assertEqual(getattr(result, name), value, name)
+
+    def test_segments_keep_redirection_operands(self) -> None:
+        segs, _, redirected = self.guard.segments("cat < a >> b 2>&1 | wc")
+        self.assertTrue(redirected)
+        self.assertEqual(segs[0], (["cat", "2"], [("<", "a"), (">>", "b"), (">&", "1")]))
+        self.assertEqual(segs[1], (["wc"], []))
+        self.assertEqual(self.guard.segments("echo a;>f git status")[0],
+                         [(["echo", "a"], []), (["git", "status"], [(">", "f")])])
+
+    def test_substitution_in_a_redirection_target(self) -> None:
+        self.assertCommits(('true > "$(git commit -qam x)"', "echo hi 2> \"`git commit -qam x`\"",
+                            'git log >> "$(git commit -qam x)"', "cat < <(git commit -qam x)"))
+
+    def test_substitution_inside_any_word(self) -> None:
+        self.assertCommits(('c=commit; echo "$(git $c -qam x)"', "c=commit; echo \"`git $c -qam x`\"",
+                            'git log "$(git commit -qam x)"', 'echo "a $(echo b; git commit -qam x) c"',
+                            'echo "$(echo "$(git commit -qam x)")"'))
+
+    def test_substitution_quoting_follows_bash_not_the_token(self) -> None:
+        self.assertCommits(('c=commit; echo "$(echo "it\'s"; git $c -qam y; echo "it\'s")"',
+                            'c=commit; true "$(echo \\); git $c -qam y)"',
+                            'c=commit; true "$(echo \')\'; git $c -qam y)"'))
+
+    def test_unbalanced_substitution_that_mentions_git_fails_closed(self) -> None:
+        self.assertCommits(('echo "$(git status', "echo `git status", 'echo "$(echo a # )\n git status)"',
+                            'echo "$(case x in x) git status;; esac)"'), ambiguous=True, all_worktrees=True)
+        self.assertQuiet(('echo "$(date', "echo `date"))
+
+    def test_variables_and_quiet_substitutions_stay_undetected(self) -> None:
+        self.assertQuiet(('git log > "$f"', 'x="$(grep -c "foo bar" f)"; git status', "echo $HOME",
+                          'git log -1 --format="$(echo %h)"', "git diff <(echo a) <(echo b)"))
+
+    def test_process_substitution_is_still_detected(self) -> None:
+        self.assertCommits(("diff <(git commit -qam x) f", "tee >(git commit -qam x) < f"))
+
+    def test_here_strings_and_heredocs_into_an_executing_reader(self) -> None:
+        self.assertCommits(("sh <<< 'git commit -qam x'", "bash <<EOF\ngit commit -qam x\nEOF",
+                            "sudo bash <<'EOF'\ngit commit -qam x\nEOF", "cat <<'EOF' | sh\ngit commit -qam x\nEOF",
+                            "cat <<'EOF' | bash -s\ngit commit -qam x\nEOF", "xargs -0 <<'EOF'\ngit commit -qam x\nEOF",
+                            "sed -n p <<< 'git commit -qam x'", "<<< 'git commit -qam x' bash",
+                            "bash <<'EOF'\ngit commit -qam x\nEOF\ntrue"))
+
+    def test_heredoc_body_that_a_naive_strip_would_hide(self) -> None:
+        self.assertCommits(("cat <<EOF\nEOF\ngit commit -qam x\nEOF", 'echo "<<EOF"\ngit commit -qam x\nEOF',
+                            "echo $((1<<A))\ngit commit -qam x\nA", "echo hi # <<EOF\ngit commit -qam x\nEOF",
+                            "cat <<-EOF\n\tEOF\ngit commit -qam x\nEOF", "cat <<EOF\n$(git commit -qam x)\nEOF",
+                            "cat <<EOF\n`git commit -qam x`\nEOF",
+                            "cat <<EOF\n  EOF\nfoo\nEOF\ngit commit -qam x",
+                            "echo `true`; cat <<EOF\nEOF\ngit commit -qam x\nEOF",
+                            "cat <<A <<B\nA\nB\ngit commit -qam x\nA\nB", "cat <<EOF\\\n\nEOF\ngit commit -qam x\nEOF",
+                            "cat <<$'EOF'\nEOF\ngit commit -qam x\nEOF", "cat <<EOF\n$(echo)\nEOF\ngit commit -qam x"))
+        replay = self.analyse('git pull "<<EOF\n"; git add -A; git commit -qm x; git pull "\nEOF\n"')
+        self.assertTrue(replay.detected and replay.adds)
+
+    def test_unterminated_or_near_miss_terminators_stay_visible(self) -> None:
+        self.assertCommits(("cat <<EOF\ngit commit -qam x", "cat <<EOF\ngit commit -qam x\nEOF ",
+                            "cat <<'EOF'\ngit commit -qam x\nEO"))
+
+    def test_data_heredocs_stay_quiet(self) -> None:
+        self.assertQuiet(("cat > f <<'EOF'\nnotes: git commit -qam x\nEOF",
+                          "gh pr create --body-file - <<'EOF'\nit's a 'body'\nEOF",
+                          "cat > f <<'EOF'\ngit commit -qam x\nEOF\ngit status", "git log | cat <<< 'hello'",
+                          "tee f <<EOF\nplain text\nEOF", "cat <<EOF\n$HOME and ${X}\nEOF", 'echo "<<EOF"',
+                          "cat  <<-EOF\n\tgit commit -qam x\n\tEOF", "cat <<'EOF'\n$(git commit -qam x)\nEOF"))
+
+    def test_heredoc_body_is_a_message_of_a_commit(self) -> None:
+        result = self.analyse("git commit -F - <<'EOF'\nfix: body line\nEOF")
+        self.assertTrue(result.detected)
+        self.assertEqual(result.messages, ["fix: body line"])
+        self.assertFalse(result.ambiguous)
+
+    def test_heredocs_after_an_unsure_prefix_are_not_cut(self) -> None:
+        for prefix in ("echo $(true); ", "echo `true`; ", "(true) && ", "echo ${X}; ", "echo $'a'; "):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(self.analyse(f"{prefix}cat <<EOF\nEOF\ngit commit -qam x\nEOF").detected)
+
+    def test_many_heredocs_stay_bounded(self) -> None:
+        self.assertTrue(self.analyse("cat <<EOF\nx\nEOF\n" * 40 + "git commit -qam x").detected)
+        self.assertTrue(self.analyse("cat <<EOF\n" * 3000 + "git commit -qam x").detected)
+
+    def test_literal_heredoc_message_is_not_ambiguous(self) -> None:
+        body = "fix: thing\n\nhas \"double\" and 'single' and $(git commit -qam z) and `x`"
+        result = self.analyse(f"git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\"")
+        self.assertTrue(result.detected)
+        self.assertFalse(result.ambiguous)
+        self.assertFalse(result.all_worktrees)
+        self.assertIn(body, result.messages)
+        self.assertFalse(self.analyse("git commit -m \"$(cat <<\"EOF\"\nfix: x\nEOF\n  )\"").ambiguous)
+        self.assertFalse(
+            self.analyse("git add f && git commit -qm \"$(cat <<'EOF'\nx\nEOF\n)\" && git status").ambiguous)
+
+    def test_other_heredoc_message_forms_stay_ambiguous(self) -> None:
+        self.assertCommits(("git commit -m \"$(cat <<EOF\nfix: $(date)\nEOF\n)\"",
+                            "git commit -m \"$(cat <<'EOF'\nx\nEOF\ngit status\n)\"",
+                            "git commit -m \"$(cat <<'EOF'\nx\nEOF\n) extra\"",
+                            "git commit -m \"$(cat <<'EOF'\nx\nEOF ) \"",
+                            "git commit -m \"$(cat <<'EOF'\nx\n\"",
+                            "git commit -m \"$(cat <<'EOF'\nx)\nEOF\ngit commit -qam y\n)\"",
+                            "git commit -m \"$(echo hi; cat <<'EOF'\nx\nEOF\n)\"",
+                            "echo $(true) \"$(cat <<'EOF'\nx\nEOF\n)\"; git commit -m x"), ambiguous=True)
+
+    def test_unquoted_heredoc_message_analyses_its_substitutions(self) -> None:
+        self.assertCommits(("echo \"$(cat <<EOF\n$(git commit -qam x)\nEOF\n)\"",
+                            "git log -1 \"$(cat <<EOF\nx\nEOF\n)\""))
+        self.assertTrue(self.analyse("git log \"$(cat <<EOF\nx\nEOF\n)\"").ambiguous)
+
+    def test_unparsable_command_keeps_its_text_as_a_message(self) -> None:
+        result = self.analyse("git commit -m 'unbalanced")
+        self.assertTrue(result.detected and result.ambiguous and result.all_worktrees)
+        self.assertEqual(result.messages, ["git commit -m 'unbalanced"])
+        self.assertFalse(self.analyse("echo 'unbalanced").detected)
+
+    def test_ansi_c_quoting_fails_closed_when_git_is_mentioned(self) -> None:
+        self.assertCommits(("git log --format=$'%h'", "g$'it' commit -qam x", "git $'commit' -qam x"), ambiguous=True)
+        self.assertQuiet(("echo $'a\\tb'",))
+
+    def test_git_options_that_run_programs_before_a_read_only_subcommand(self) -> None:
+        self.assertCommits(("git -c core.fsmonitor=x status", "git -c core.pager=x log", "git -c alias.x=y log",
+                            "git --config-env=core.pager=V log", "git --exec-path=/x status",
+                            "git --git-dir=x status", "git --work-tree=x status",
+                            "git -c color.ui=always -c core.editor=x diff"), ambiguous=True)
+        self.assertQuiet(("git --no-pager diff", "git -P log", "git --no-optional-locks status", "git --paginate log",
+                          "git -c color.ui=always log", "git -c core.quotepath=off -c advice.x=false status",
+                          "git -c user.name=a -c user.email=b@example.com log", "git -C sub diff"), ambiguous=False)
+
+    def test_read_only_forms_are_not_commits(self) -> None:
+        self.assertQuiet(("git cherry main", "git symbolic-ref HEAD", "git merge-tree a b c", "git notes show HEAD",
+                          "git notes list", "git submodule status", "git submodule summary", "git bisect start",
+                          "git bisect good", "git bisect bad", "git bisect new", "git bisect old",
+                          "git bisect reset", "git bisect log", "git bisect visualize", "git bisect view",
+                          "git stash list", "git stash show -p"), ambiguous=False)
+
+    def test_forms_that_run_commands_or_write_stay_ambiguous(self) -> None:
+        self.assertCommits(("git bisect run make", "git bisect replay f", "git submodule foreach 'git status'",
+                            "git submodule update", "git notes add -m x", "git notes edit", "git notes append -m x",
+                            "git notes copy a b", "git notes merge x", "git notes remove", "git notes prune",
+                            "git notes", "git bisect", "git submodule"), ambiguous=True)
+        self.assertCommits(("git stash", "git stash pop", "git stash push -m x"))
+
+    def test_exported_git_env_redirects_a_later_commit(self) -> None:
+        self.assertCommits(("export GIT_INDEX_FILE=/x; git commit -m x", "declare -x GIT_DIR=/x; git commit -m x",
+                            "typeset GIT_WORK_TREE=/x\ngit commit -m x", "readonly GIT_COMMON_DIR=/x; git commit -m x",
+                            "local GIT_OBJECT_DIRECTORY=/x; git commit -m x",
+                            "export A=1 GIT_NAMESPACE=x; git commit -m x",
+                            "export GIT_INDEX_FILE=/x; bash -c 'git commit -m x'",
+                            "export GIT_CONFIG_COUNT=1; git commit -m x"), ambiguous=True, all_worktrees=True)
+        self.assertCommits(("export FOO=1; git commit -m x", "export GIT_EDITOR=x; git commit -m x",
+                            "git commit -m x"), ambiguous=False, all_worktrees=False)
+        self.assertQuiet(("export GIT_INDEX_FILE=/x; git status",))
+
+    def test_messages_of_commit_tree_and_filter_branch(self) -> None:
+        self.assertEqual(self.analyse('git commit-tree -p HEAD -m "note" HEAD^{tree}').messages, ["note"])
+        self.assertEqual(self.analyse("git commit-tree -mnote T").messages, ["note"])
+        self.assertEqual(self.analyse("git filter-branch --msg-filter 'sed s/a/b/' HEAD").messages, ["sed s/a/b/"])
+        self.assertEqual(self.analyse("git filter-branch --env-filter=export HEAD").messages, ["export"])
+        self.assertEqual(self.analyse("git filter-branch --tree-filter 'rm f' -- --all").messages, ["rm f"])
+        self.assertTrue(self.analyse("git commit-tree -F msg T").message_files)
+
+    def test_earlier_catches_stay_caught(self) -> None:
+        self.assertCommits(("trap 'git commit -qam x' EXIT", "alias g='git commit'; g",
+                            "mapfile -C 'git commit -qam x' -c1 a",
+                            'git commit -m "#$(GIT_INDEX_FILE=/x git commit -qam y)"', "g''it commit -qam x",
+                            "'git' commit -qam x", "\\git commit -qam x", "eval 'git commit -qam x'",
+                            "cat <(git commit -qam x)", "tee >(git commit -qam x)", "diff <(git commit -qam x) f"))
+
+    def test_nothing_escapes_analyse(self) -> None:
+        nasty = ["", "\0", "git \0 commit", "cd ~\0x && git commit -m x", '"$(' * 3000,
+                 "$(" * 3000 + "git commit" + ")" * 3000, "`" * 5000, "<<EOF\n" * 3000, "<<<" * 3000,
+                 "(" * 5000 + "git commit", "git commit -m '" + "\\" * 4001, "$((" * 2000,
+                 "\\\n" * 5000 + "git commit", "git " + "$'" * 2000, "\n" * 5000 + "git commit",
+                 "git commit -m \"$(cat <<'EOF'\n" + "x\n" * 5000 + "EOF\n)\"",
+                 "bash -c '" * 50 + "git commit" + "'" * 50, 'bash -c "' * 20 + "git commit" + '"' * 20,
+                 "\udc80git commit", "git commit \x7f\x1b[0m\r\n"]
+        rng = random.Random(7)
+        alphabet = list("gitcomm $()`'\"\\<>|;&#\n\t{}") + ["<<EOF\n", "EOF\n", "$(", "bash -c ", "git commit "]
+        nasty += ["".join(rng.choice(alphabet) for _ in range(rng.randrange(1, 60))) for _ in range(3000)]
+        for command in nasty:
+            result = self.guard.analyse(command, self.cwd)
+            if command.startswith("git commit"):
+                self.assertTrue(result.detected, command[:40])
+
+    def test_deep_nesting_fails_closed_past_the_bound(self) -> None:
+        deep = "git status"
+        for _ in range(12):
+            deep = f"bash -c {shlex.quote(deep)}"
+        result = self.analyse(deep)
+        self.assertTrue(result.detected and result.ambiguous and result.all_worktrees)
+        nested = "git status"
+        for _ in range(12):
+            nested = f"echo \"$({nested})\""
+        self.assertTrue(self.analyse(nested).detected)
+        self.assertTrue(self.analyse("echo " + '"$(' * 50 + "git commit -qam x" + ')"' * 50).detected)
+
+
+BENIGN = (
+    "git ls-files | xargs wc -l", "git diff | awk '{print $1}'", "ls -l | awk '{print $5}'",
+    "timeout 5 uv run pytest; git status", "git log -1 | python3 -c 'import sys'",
+    "gh api repos/o/r/git/refs/heads/main | python3 -m json.tool", "sh -c 'echo $HOME'", 'echo "<<EOF"',
+    "git diff <(echo a) <(echo b)", 'git log > "$f"', "git --no-pager diff",
+    "cat > f <<'EOF'\nnotes: git commit -qam x\nEOF", "gh pr create --body-file - <<'EOF'\nit's a 'body'\nEOF",
+    "git commit -F - <<'EOF'\nfix: x\nEOF", "echo $HOME", "uv run pytest -q", "git -c color.ui=always log",
+    "git log -1 --format=%h $(git rev-parse HEAD)", 'x="$(grep -c "foo bar" f)"; git status',
+    "git status # comment", "git add . && git status", "git log | cat <<< 'hello'", "git pull -q --ff-only",
+    "git commit -m \"fix (scope): x\" <<'EOF'\nbody\nEOF", 'echo "$(git rev-parse HEAD)"',
+    "git rebase main", "git stash",
+)
+# Commands whose detection grows on purpose: each runs a program or cannot be read with confidence.
+NEWLY_DETECTED = {
+    "git log --format=$'%h\\t%s'", "git --git-dir=x status", "python3 - <<'PY'\nprint(\"git commit\")\nPY",
+}
+NO_LONGER_DETECTED = {
+    "git cherry main", "git symbolic-ref HEAD", "git merge-tree a b c", "git notes show HEAD",
+    "git submodule status", "git bisect start", "git stash list", "git stash show -p",
+}
+DETECTED_PLAIN = {
+    "git commit -F - <<'EOF'\nfix: x\nEOF", "git pull -q --ff-only", "git rebase main", "git stash",
+    "git commit -m \"fix (scope): x\" <<'EOF'\nbody\nEOF",
+}
+
+
+class Differential(unittest.TestCase):
+    """The guard of origin/main and this one agree on ordinary commands; the only differences are the listed ones."""
+
+    old = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        res = subprocess.run(["git", "show", "origin/main:.claude/hooks/commit_guard.py"], cwd=REPO_ROOT,
+                             capture_output=True, text=True)
+        if res.returncode == 0:
+            path = Path(tempfile.mkdtemp()) / "old_commit_guard.py"
+            path.write_text(res.stdout, encoding="utf-8")
+            cls.old = load_guard(path, "mf_commit_guard_main")
+        cls.new = load_guard(GUARD, "mf_commit_guard_candidate")
+
+    def verdict(self, module, command: str) -> tuple[bool, bool]:  # type: ignore[no-untyped-def]
+        result = module.analyse(command, Path("/nonexistent/repo"))
+        return result.detected, result.detected and result.ambiguous
+
+    def test_ordinary_commands_are_not_detected_more_than_before(self) -> None:
+        if self.old is None:
+            self.skipTest("origin/main is not readable")
+        for command in (*BENIGN, *NO_LONGER_DETECTED):
+            with self.subTest(command=command):
+                self.assertLessEqual(self.verdict(self.new, command), self.verdict(self.old, command))
+
+    def test_the_listed_differences_are_the_only_ones(self) -> None:
+        for command in NEWLY_DETECTED:
+            with self.subTest(command=command):
+                self.assertTrue(self.verdict(self.new, command)[0])
+                if self.old is not None:
+                    self.assertFalse(self.verdict(self.old, command)[0])
+
+    def test_expected_verdicts(self) -> None:
+        for command in BENIGN:
+            with self.subTest(command=command):
+                self.assertEqual(self.verdict(self.new, command), (command in DETECTED_PLAIN, False))
+        for command in NO_LONGER_DETECTED:
+            with self.subTest(command=command):
+                self.assertEqual(self.verdict(self.new, command), (False, False))

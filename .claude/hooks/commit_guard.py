@@ -43,7 +43,7 @@ COMMIT_OPTS_WITH_VALUE = {
     "--author", "--date", "--fixup", "--squash", "-t", "--template", "--cleanup", "--trailer",
     "--pathspec-from-file", "--strategy", "--strategy-option",
 }
-SHORT_WITH_VALUE = {"commit": set("mFCct"), "merge": set("mFsX")}
+SHORT_WITH_VALUE = {"commit": set("mFCct"), "merge": set("mFsX"), "commit-tree": set("mFp")}
 # Subcommands that create commits from the index, the working tree or external input.
 COMMIT_LIKE = {"commit", "merge", "cherry-pick", "revert", "am", "rebase", "stash", "commit-tree", "pull",
                "filter-branch", "citool", "gui"}
@@ -62,14 +62,34 @@ NON_COMMITTING = {
     "init", "remote", "clean", "format-patch", "help", "version", "worktree", "whatchanged", "name-rev",
     "merge-base", "push", "config", "gc", "fsck", "prune", "ls-remote", "show-branch", "range-diff",
     "apply", "archive", "bundle", "count-objects", "var", "check-ignore", "check-attr", "check-ref-format",
-    "hash-object", "verify-commit", "verify-tag", "maintenance", "sparse-checkout", "lfs",
+    "hash-object", "verify-commit", "verify-tag", "maintenance", "sparse-checkout", "lfs", "cherry", "symbolic-ref",
+    "merge-tree",
 }
 # Deliberately absent: `bisect run` and `submodule foreach` execute arbitrary commands.
 WRAPPERS = {"timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "env", "then", "do", "else",
             "exec", "!", "{", "if", "while", "until", "elif"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 COULD_COMMIT = re.compile(r"\bgit\b|[$`]|\b(?:" + "|".join(map(re.escape, COMMIT_LIKE)) + r")\b")
-HEREDOC = re.compile(r"(<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\2[^\n]*)\n(?:(.*?)\n)?[ \t]*\3[ \t]*(?=\n|$)", re.S)
+MAX_DEPTH = 6
+MAX_HEREDOCS = 8
+MAX_SUBSTITUTIONS = 256
+# Heads that only read stdin as data; anything else (sed, awk, xargs, a shell) may execute it.
+DATA_SINKS = {"cat", "tee", "gh", "git", "grep", "egrep", "fgrep", "wc", "head", "tail", "sort", "uniq", "cut", "tr",
+              "diff", "base64", "jq", "printf", "echo", "true", "read"}
+EXEC_STDIN = SHELLS | {"eval", "source", ".", "xargs"}
+ENV_BUILTINS = {"export", "declare", "typeset", "readonly", "local"}
+BENIGN_CONFIG = re.compile(r"color\..+|core\.quotepath|core\.abbrev|advice\..+|user\.name|user\.email")
+# Not committing, but only in these forms; every other form of the subcommand is ambiguous.
+QUIET_FORMS = {
+    "notes": {"show", "list"}, "submodule": {"status", "summary"}, "stash": {"list", "show"},
+    "bisect": {"start", "good", "bad", "new", "old", "reset", "log", "visualize", "view"},
+}
+HD_OP = re.compile(r"(?<!<)<<(?!<)")
+HD_HEAD = re.compile(r"<<(-?)[ \t]*(?:(['\"])(\w+)\2|(\w+))")
+LITERAL_HEAD = re.compile(r"\"\$\(cat[ \t]+<<[ \t]*(['\"])(\w+)\1[ \t]*\n")
+LITERAL_TAIL = re.compile(r"\n[ \t\n]*\)\"")
+NOT_CLEAN = re.compile(r"\$[({']|`")
+PLACEHOLDER = re.compile(r"\$\x00(\d+)\x00")
 
 
 class Blocked(Exception):
@@ -85,6 +105,7 @@ class Commit:
     all_worktrees: bool = False  # the target directory cannot be known: scan every worktree
     prefixed: bool = False  # an env assignment precedes a command: it may carry git config or editors
     replay: bool = False
+    env_redirect: bool = False  # export/declare of a GIT_* variable that redirects a later commit
     foreign: bool = False  # a redirection or a segment other than cd or a replay: it may set config or env for a replay
     pull: bool = False  # a plain `git pull` skips the tests unless the config makes it rebase interactively
     new_content: bool = False  # the command may commit content that no existing commit holds
@@ -96,7 +117,7 @@ class Commit:
     message_files: list[Path] = field(default_factory=list)
 
     def merge(self, other: Commit) -> None:
-        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content", "prefixed", "pull", "replay", "foreign"):
+        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content", "prefixed", "pull", "replay", "foreign", "env_redirect"):
             setattr(self, name, getattr(self, name) or getattr(other, name))
         for name in ("dirs", "maybe_dirs", "force_paths", "messages", "message_files"):
             getattr(self, name).extend(getattr(other, name))
@@ -106,28 +127,138 @@ def expands(token: str) -> bool:
     return "$" in token or "`" in token
 
 
-def segments(text: str) -> tuple[list[list[str]], bool, bool] | None:
-    """Command words split at shell operators, redirections dropped; plus whether a subshell and a redirection occur."""
+Seg = tuple[list[str], list[tuple[str, str]]]
+OPERATORS = re.compile(r"[<>]\(|&>>|&>|<<<|<<-?|>>|>&|<&|<>|>\||[<>]|\|\||&&|;;&|;;|;&|\|&|.", re.S)
+
+
+def segments(text: str) -> tuple[list[Seg], bool, bool] | None:
+    """Per command: its words and its redirections (operator, operand); plus whether a subshell and a redirection occur."""
     lex = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
     lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
     try:
         tokens = list(lex)
     except ValueError:
         return None
-    out: list[list[str]] = [[]]
-    skip = subshell = redirected = False
+    out: list[Seg] = [([], [])]
+    pending: str | None = None
+    subshell = redirected = False
     for tok in tokens:
-        if skip:
-            skip = False
-        elif tok and all(c in PUNCT for c in tok):
-            if ("<" in tok or ">" in tok) and "(" not in tok:  # `<(`/`>(` open a process substitution
-                skip = redirected = True  # redirection target
-            else:
-                subshell = subshell or "(" in tok or ")" in tok
-                out.append([])
+        if tok and all(c in PUNCT for c in tok):
+            for match in OPERATORS.finditer(tok):
+                op = match.group()
+                if op in ("<(", ">("):  # process substitution
+                    subshell, pending = True, None
+                    out.append(([], []))
+                elif "<" in op or ">" in op:
+                    pending, redirected = op, True
+                else:
+                    subshell = subshell or op in ("(", ")")
+                    pending = None
+                    out.append(([], []))
+        elif pending is not None:
+            out[-1][1].append((pending, tok))
+            pending = None
         else:
-            out[-1].append(tok)
-    return [s for s in out if s], subshell, redirected
+            out[-1][0].append(tok)
+    return [s for s in out if s[0] or s[1]], subshell, redirected
+
+
+def _close_tick(text: str, i: int) -> int | None:
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            return i
+        else:
+            i += 1
+    return None
+
+
+def _skip_double(text: str, i: int) -> int | None:
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i + 1
+        elif text.startswith("$(", i) or text[i] == "`":
+            end = _close(text, i + 2) if text[i] == "$" else _close_tick(text, i + 1)
+            if end is None:
+                return None
+            i = end + 1
+        else:
+            i += 1
+    return None
+
+
+def _close(text: str, i: int) -> int | None:
+    """Index of the `)` that closes a `$(` whose body starts at i; None when bash could read it differently."""
+    start, level = i, 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            i = text.find("'", i + 1) + 1
+            if i == 0:
+                return None
+            continue
+        if c in '"`':
+            end = _skip_double(text, i + 1) if c == '"' else _close_tick(text, i + 1)
+            if end is None:
+                return None
+            i = end if c == '"' else end + 1
+            continue
+        if text.startswith("$'", i) or (c == "#" and (i == start or text[i - 1] in " \t\n;&|()")):
+            return None
+        level += (c == "(") - (c == ")")
+        if level == 0:
+            return i
+        i += 1
+    return None
+
+
+def extract_substitutions(text: str, subs: list[str]) -> str | None:
+    """Text with each `$(...)` and backtick span replaced by `$\\0<n>\\0` (n indexes subs); None when unsure.
+
+    Reads the raw text, so bash's quoting rules apply inside a span. A heredoc, a comment, `case`
+    or `$'` inside one cannot be delimited with confidence.
+    """
+    out: list[str] = []
+    i, double = 0, False
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            out.append(text[i : i + 2])
+            i += 2
+        elif c == "'" and not double:
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            out.append(text[i : end + 1])
+            i = end + 1
+        elif c == '"':
+            double = not double
+            out.append(c)
+            i += 1
+        elif text.startswith("$'", i) and not double:
+            return None
+        elif text.startswith("$(", i) or c == "`":
+            tick = c == "`"
+            end = _close_tick(text, i + 1) if tick else _close(text, i + 2)
+            if end is None:
+                return None
+            inner = text[i + 1 : end] if tick else text[i + 2 : end]
+            inner = re.sub(r"\\([`$\\])", r"\1", inner) if tick else inner
+            if HD_OP.search(inner) or re.search(r"\bcase\b", inner) or len(subs) >= MAX_SUBSTITUTIONS:
+                return None
+            subs.append(inner)
+            out.append(f"$\0{len(subs) - 1}\0")
+            i = end + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 REFLOG = re.compile(r"@\{[\w.:+-]*\}")
@@ -220,7 +351,7 @@ def _commit_args(rest: list[str], target: Path, result: Commit, sub: str) -> Non
 def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
     if any(expands(t) for t in tokens):
         result.ambiguous = True
-    i, cdir, extra = 1, Path(), False
+    i, cdir, extra, risky = 1, Path(), False, False
     while i < len(tokens) and tokens[i].startswith("-"):
         name, eq, value = tokens[i].partition("=")
         extra = extra or name != "-C"
@@ -229,6 +360,10 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
         if name in GIT_OPTS_WITH_VALUE and not eq:
             value = tokens[i + 1] if i + 1 < len(tokens) else ""
             i += 1
+        if name == "-c":  # a config value can name a program that even a read-only subcommand runs
+            risky = risky or not BENIGN_CONFIG.fullmatch(value.partition("=")[0].lower())
+        elif name in ("--config-env", "--exec-path", "--git-dir", "--work-tree"):
+            risky = True
         if name == "-C":
             if expands(value):
                 result.all_worktrees = True
@@ -250,7 +385,10 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
                 result.force_paths.append(target if bad else target / spec)
     if sub not in REPLAY or expands(sub):
         result.foreign = True
-    if sub in NON_COMMITTING and not expands(sub):
+    if (sub in NON_COMMITTING or (rest and rest[0] in QUIET_FORMS.get(sub, ()))) and not expands(sub):
+        if risky:
+            result.detected = result.ambiguous = True
+            result.dirs.append(target)
         return
     result.detected = True
     result.dirs.append(target)
@@ -265,32 +403,160 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
         result.pull = result.pull or sub == "pull"
     if sub != "commit":
         result.worktree = result.opaque = True
-    if sub in ("commit", "merge"):
+    if sub in ("commit", "merge", "commit-tree"):
         _commit_args(rest, target, result, sub)
+    if sub == "filter-branch":
+        for j, arg in enumerate(rest):
+            name, eq, value = arg.partition("=")
+            if name.startswith("--") and (name.endswith("-filter") or name == "--setup"):
+                result.messages.append(value if eq else (rest[j + 1] if j + 1 < len(rest) else ""))
 
 
-def analyse(command: str, cwd: Path) -> Commit:
+def _lex(text: str, comments: str) -> list[str]:
+    lex = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
+    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, comments
+    return list(lex)
+
+
+def _clean(text: str) -> bool:
+    """The shell reads `text` exactly as the lexer does: quotes balanced, no comment, no expansion or grouping."""
+    if NOT_CLEAN.search(text) or text.endswith("\\") or HD_OP.search(text):
+        return False
+    try:
+        tokens = _lex(text, "")
+        if tokens != _lex(text, "#"):
+            return False
+    except ValueError:
+        return False
+    return not any(set(t) <= set(PUNCT) and ("(" in t or ")" in t) for t in tokens)
+
+
+def _terminator(text: str, i: int, delim: str, dash: bool) -> tuple[int, int] | None:
+    """Start and end of the first line bash takes as the heredoc terminator: equal to the delimiter, nothing else."""
+    while i <= len(text):
+        nl = text.find("\n", i)
+        stop = len(text) if nl < 0 else nl
+        line = text[i:stop]
+        if (line.lstrip("\t") if dash else line) == delim:
+            return i, stop
+        if nl < 0:
+            return None
+        i = nl + 1
+    return None
+
+
+def _strip_literal(text: str, head: re.Match[str], bodies: list[tuple[str, bool]]) -> tuple[str, int] | None:
+    """`"$(cat <<'D' ... D )"` with a quoted delimiter is a literal message: replace it by a plain word."""
+    if not _clean(text[: head.start()]):
+        return None
+    term = _terminator(text, head.end(), head.group(2), False)
+    tail = LITERAL_TAIL.match(text, term[1]) if term else None
+    if term is None or tail is None:
+        return None
+    bodies.append((text[head.end() : term[0] - 1] if term[0] > head.end() else "", True))
+    start = text[: head.start()] + "BODY"
+    return start + text[tail.end() :], len(start)
+
+
+def _strip_one(text: str, op: re.Match[str], pos: int, bodies: list[tuple[str, bool]]) -> tuple[str, int] | None:
+    literal = LITERAL_HEAD.search(text, pos)
+    if literal and literal.start() <= op.start() < literal.end():
+        return _strip_literal(text, literal, bodies)
+    head = HD_HEAD.match(text, op.start())
+    if head is None or (head.end() < len(text) and text[head.end()] not in " \t\n;&|"):
+        return None
+    nl = text.find("\n", head.end())
+    if nl < 0 or not _clean(text[: op.start()] + " " + text[head.end() : nl]):
+        return None
+    term = _terminator(text, nl + 1, head.group(3) or head.group(4), bool(head.group(1)))
+    if term is None:
+        return None
+    sentinel = f"\0h{len(bodies)}\0"
+    bodies.append((text[nl + 1 : term[0] - 1] if term[0] > nl + 1 else "", head.group(2) is not None))
+    start = f"{text[: op.start()]}<<< {sentinel}{text[head.end() : nl]}\n"
+    return start + text[term[1] + 1 :], len(start)
+
+
+def strip_heredocs(text: str) -> tuple[str, list[tuple[str, bool]]]:
+    """Text with each heredoc body cut out and its header turned into a here-string of `\\0h<n>\\0`.
+
+    Bodies are (text, delimiter quoted). Only a heredoc whose terminator and surroundings are certain is
+    cut; anything else stays in the text, where it is read as commands.
+    """
+    bodies: list[tuple[str, bool]] = []
+    pos = 0
+    while len(bodies) < MAX_HEREDOCS and (op := HD_OP.search(text, pos)):
+        done = _strip_one(text, op, pos, bodies)
+        if done is None:
+            break
+        text, pos = done
+    return text, bodies
+
+
+def _fail_closed(result: Commit, cwd: Path) -> None:
+    result.detected = result.ambiguous = result.all_worktrees = True
+    result.dirs.append(cwd)
+
+
+def _here_string(target: str, bodies: list[tuple[str, bool]], tokens: list[str], exec_stdin: bool, cur: Path,
+                 depth: int, result: Commit, mentions_git: bool) -> None:
+    """A heredoc body or here-string: data for a reader, a script for anything that may execute its stdin."""
+    sentinel = re.fullmatch(r"\0h(\d+)\0", target)
+    body, quoted = bodies[int(sentinel.group(1))] if sentinel else (target, False)
+    if tokens and Path(tokens[0]).name in DATA_SINKS and not exec_stdin:
+        if sentinel and not quoted:  # a here-string operand was searched with the other words
+            subs: list[str] = []
+            if extract_substitutions(body, subs) is None:
+                if mentions_git:
+                    _fail_closed(result, cur)
+                return
+            for sub in subs:
+                result.merge(analyse(sub, cur, depth + 1))
+        return
+    result.merge(analyse(body, cur, depth + 1))
+
+
+def analyse(command: str, cwd: Path, depth: int = 0) -> Commit:
+    try:
+        return _analyse(command.replace("\0", ""), cwd, depth)
+    except Exception:  # a crash would block the session; unsure means a possible commit
+        result = Commit()
+        if COULD_COMMIT.search(command):
+            _fail_closed(result, cwd)
+            result.messages.append(command)
+        return result
+
+
+def _analyse(command: str, cwd: Path, depth: int) -> Commit:
     result = Commit()
-    bodies: list[str] = []
-
-    def keep_header(m: re.Match[str]) -> str:
-        bodies.append(m.group(4) or "")
-        return m.group(1)
-
-    text = HEREDOC.sub(keep_header, command).replace("\\\n", " ")  # line continuations
-    parsed = segments(text)
-    mentions_git = re.search(r"\bgit\b", command) is not None
+    if depth > MAX_DEPTH:
+        _fail_closed(result, cwd)
+        return result
+    text, bodies = strip_heredocs(command)
+    text = text.replace("\\\n", " ")  # line continuations
+    mentions_git = re.search(r"\bgit\b", command) is not None or (
+        "$'" in command and re.search(r"\b(?:" + "|".join(map(re.escape, COMMIT_LIKE)) + r")\b", command) is not None)
+    subs: list[str] = []
+    extracted = extract_substitutions(text, subs)
+    parsed = segments(extracted) if extracted is not None else None
     if parsed is None:
         if mentions_git:
-            result.detected = result.ambiguous = result.all_worktrees = True
-            result.dirs.append(cwd)
+            _fail_closed(result, cwd)
+            result.messages.append(command)
     else:
         segs, subshell, redirected = parsed
         result.foreign = result.foreign or redirected
         cur, visited = cwd, [cwd]
         unplain = False
-        for raw in segs:
+        exec_stdin = any(Path(w).name in EXEC_STDIN for raw, _ in segs for w in raw)
+        for raw, redirects in segs:
+            for tok in [*raw, *(target for _, target in redirects)]:
+                for index in PLACEHOLDER.findall(tok):
+                    result.merge(analyse(subs[int(index)], cur, depth + 1))
             tokens = _strip_wrappers(list(raw), result)
+            for op, target in redirects:
+                if op == "<<<":
+                    _here_string(target, bodies, tokens, exec_stdin, cur, depth, result, mentions_git)
             checked = list(raw)
             body = _shell_body(tokens)
             if body is not None:
@@ -300,6 +566,10 @@ def analyse(command: str, cwd: Path) -> Commit:
             if not tokens:
                 continue
             head = tokens[0]
+            if head in ENV_BUILTINS and any(
+                (m := re.match(r"(GIT_\w+)=", t)) and m.group(1) in REDIRECTING_ENV for t in tokens[1:]
+            ):
+                result.env_redirect = True
             if head in ("cd", "pushd", "popd"):
                 args = [t for t in tokens[1:] if not t.startswith("-")]
                 if head == "popd" or (args and (args[0] == "-" or expands(args[0]))):
@@ -309,7 +579,7 @@ def analyse(command: str, cwd: Path) -> Commit:
                     visited.append(cur)
                 continue
             if body is not None:
-                result.merge(analyse(body, cur))
+                result.merge(analyse(body, cur, depth + 1))
                 continue
             if expands(head) or Path(head).name not in ("git", "git.exe"):
                 result.foreign = True
@@ -327,11 +597,13 @@ def analyse(command: str, cwd: Path) -> Commit:
         if result.replay and unplain:
             result.foreign = True
     if result.detected:
-        result.messages.extend(bodies)
+        result.messages.extend(text for text, _ in bodies)
         if "\0stdin" in result.messages:
             result.messages = [m for m in result.messages if m != "\0stdin"]
             if not bodies:
                 result.messages.append(command)  # piped message: the command text is all we can see
+    if result.env_redirect and result.detected:
+        result.all_worktrees = result.ambiguous = True
     if result.ambiguous:
         result.worktree = result.adds = True
     if result.replay and not _plain_text(command):
@@ -340,6 +612,7 @@ def analyse(command: str, cwd: Path) -> Commit:
         result.foreign = True
     if result.replay and result.foreign:
         result.new_content = True
+    result.messages = [PLACEHOLDER.sub(lambda m: f"$({subs[int(m.group(1))]})", text) for text in result.messages]
     return result
 
 
