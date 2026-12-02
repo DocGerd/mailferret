@@ -178,10 +178,10 @@ class ReadOnlySession:
 
     @staticmethod
     def _unselect(client: Any) -> None:
-        """imaplib before 3.14 has no ``unselect``; imapclient's own swallows a tagged NO."""
-        typ, data = client._imap._simple_command("UNSELECT")
-        client._checkok("unselect", typ, data)
-        client._imap.state = "AUTH"
+        """imapclient's ``unselect_folder`` swallows a tagged NO, hence the direct call."""
+        typ, _ = client._imap.unselect()
+        if typ != "OK":
+            raise imaplib.IMAP4.error("unselect failed")
 
     def search(self, criteria: list[Any], charset: str | None = None) -> Any:
         """``criteria`` is always a list, never a raw string (T-09)."""
