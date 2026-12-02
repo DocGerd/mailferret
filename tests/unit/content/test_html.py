@@ -4172,7 +4172,18 @@ def test_renaming_the_page_end_tags_gives_up_at_the_deadline() -> None:
 
 
 TEXT_ELEMENTS = ["textarea", "title", "xmp", "iframe", "noembed", "noframes", "script", "style"]
-SELF_CLOSED = ["<{n}/>", "<{n} />", "<{n}\n/>", '<{n} a="b"/>', "<{n} a=b/>", "<{n} a=b />"]
+SELF_CLOSED = ["<{n}/>", "<{n} />", "<{n}\n/>", '<{n} a="b"/>', "<{n} a/>", "<{n} a=b />"]
+DOUBTFUL = ["<{n} / >", "<{n}/ >", "<{n}\n/\n>", '<{n} a="b"/ >']
+OPEN = [
+    "<{n}>",
+    "<{n} a=b/ >",
+    "<{n} a=b>",
+    '<{n} a="x/>y">',
+    "<{n} a=b/>",
+    "<{n} a= />",
+    "<{n} a=/>",
+    "<{n}/a>",
+]
 
 
 @pytest.mark.parametrize("end", ["</body>", "</html>"])
@@ -4199,9 +4210,65 @@ def test_a_hidden_element_stays_hidden_past_a_self_closed_text_element(
     assert "SECRET" not in result.text
 
 
+@pytest.mark.parametrize("form", OPEN)
 @pytest.mark.parametrize("name", TEXT_ELEMENTS)
-def test_a_text_element_not_self_closed_keeps_its_page_end_tag_text(name: str) -> None:
-    for open_tag in (f"<{name}>", f"<{name} a=b>", f'<{name} a="x/>y">'):
-        html = f"{open_tag}c</body>d</{name}>"
-        expected = html if name not in ("script", "style") else html.replace("</b", "</x-b")
-        assert html_module._unend(html) == expected
+def test_a_text_element_not_self_closed_keeps_its_page_end_tag_text(name: str, form: str) -> None:
+    html = f"{form.format(n=name)}c</body>d</{name}>"
+    expected = html.replace("</b", "</x-b") if name in ("script", "style") else html
+    assert html_module._unend(html) == expected
+
+
+@pytest.mark.parametrize("end", ["</body>", "</html>"])
+@pytest.mark.parametrize("form", [*DOUBTFUL, *OPEN])
+@pytest.mark.parametrize("name", TEXT_ELEMENTS)
+def test_the_page_end_tag_after_the_text_of_an_element_is_renamed_whatever_closes_it(
+    name: str, form: str, end: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "_drop_after_body", lambda root: False)
+    for hidden in (
+        f'<i title="</{name}>{end}SECRET">',
+        f"<textarea></{name}>{end}SECRET",
+        f"<title></{name}>{end}SECRET",
+    ):
+        source = f'<b style="display:none">x{form.format(n=name)}{hidden}'
+        result = html_to_text("<p>Hello</p>" + source)
+        assert NOTE_PARSE_FAILED not in result.notes
+        assert result.text.startswith("Hello")
+        assert "SECRET" not in result.text
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<b style="display:none">x<iframe a=b/><textarea></iframe></body>SECRET',
+        '<b style="display:none">x<xmp / ><title></xmp></body>SECRET',
+        '<b style="display:none">x<noframes/ ><textarea></noframes></body>SECRET',
+        '<b style="display:none">x<textarea / ><title></textarea></body>SECRET',
+        '<b style="display:none">x<textarea a=b/><i title="</textarea></body>SECRET">',
+    ],
+)
+def test_a_text_element_that_is_not_self_closed_does_not_hide_the_page_end(
+    html: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "_drop_after_body", lambda root: False)
+    result = html_to_text("<p>Hello</p>" + html)
+    assert NOTE_PARSE_FAILED not in result.notes
+    assert result.text.startswith("Hello")
+    assert "SECRET" not in result.text
+
+
+def test_a_textarea_whose_value_ends_in_a_slash_keeps_its_text() -> None:
+    assert html_module._unend("<p>Hi</p><textarea a=b/>c</body>d</textarea>") == (
+        "<p>Hi</p><textarea a=b/>c</body>d</textarea>"
+    )
+
+
+@pytest.mark.parametrize("form", DOUBTFUL)
+@pytest.mark.parametrize("name", TEXT_ELEMENTS)
+def test_the_text_of_an_element_a_slash_and_blanks_may_close_is_renamed_too(
+    name: str, form: str
+) -> None:
+    open_tag = form.format(n=name)
+    assert html_module._unend(f"{open_tag}c</body>d</{name}>") == (
+        f"{open_tag}c</x-body>d</{name}>"
+    )
