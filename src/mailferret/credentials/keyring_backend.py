@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -57,8 +58,13 @@ class KeyringBackend:
         return accept_registered(self._run("get", key), key.login)
 
     def set(self, key: EntryKey, secret: Secret) -> None:
-        register_secret(secret.reveal(), key.login)
-        self._run("set", key, secret)
+        try:
+            register_secret(secret.reveal(), key.login)
+            self._run("set", key, secret)
+        except BaseException as exc:
+            del secret
+            traceback.clear_frames(exc.__traceback__)
+            raise
 
     def delete(self, key: EntryKey) -> None:
         self._run("delete", key)

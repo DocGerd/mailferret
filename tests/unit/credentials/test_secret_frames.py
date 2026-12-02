@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import traceback
+import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -164,3 +166,88 @@ def test_a_failing_command_leaves_no_run_frame_alive_without_a_gc_pass(
         assert live_run_frames_holding("command_backend", canary, KEY.login) == []
     finally:
         gc.enable()
+
+
+NEW = "pw-NEW-canary-9c1"  # pii-check: ignore
+
+
+def _assert_new_secret_in_no_frame(err: BaseException, *names: str) -> None:
+    frames = [frame for frame, _ in traceback.walk_tb(err.__traceback__)]
+    assert set(names) <= {frame.f_code.co_name for frame in frames}
+    for frame in frames:
+        leaked = [
+            name for name, value in frame.f_locals.items() if holds_secret(value, NEW, KEY.login)
+        ]
+        assert not leaked, (frame.f_code.co_name, leaked)
+
+
+def _set_command(tmp_path: Path, tail: str, limits: Limits) -> CommandBackend:
+    data = tmp_path / "data"
+    data.mkdir()
+    argv = py("import sys; sys.stdin.buffer.read(); " + tail)
+    return CommandBackend(data, argv, set_argv=argv, limits=limits)
+
+
+@pytest.mark.parametrize(
+    ("tail", "limits"),
+    [
+        ("sys.exit(3)", Limits(credential_command_seconds=10)),
+        ("import time; time.sleep(30)", Limits(credential_command_seconds=1)),
+        ("sys.stdout.write('x' * 99)", Limits(credential_command_output_bytes=40)),
+    ],
+    ids=["exit_status", "timeout", "limit_exceeded"],
+)
+def test_a_failing_command_set_leaves_the_new_secret_in_no_frame(
+    tmp_path: Path, tail: str, limits: Limits
+) -> None:
+    backend = _set_command(tmp_path, tail, limits)
+    with pytest.raises(CredentialError) as err:
+        backend.set(KEY, Secret(NEW))
+    _assert_new_secret_in_no_frame(err.value, "set", "_run")
+
+
+def test_a_command_set_cut_short_by_a_base_exception_leaves_the_new_secret_in_no_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _set_command(tmp_path, "pass", Limits(credential_command_seconds=10))
+    monkeypatch.setattr("mailferret.credentials.command_backend.register_secret", _refuse)
+    with pytest.raises(_Interrupt) as err:
+        backend.set(KEY, Secret(NEW))
+    _assert_new_secret_in_no_frame(err.value, "set")
+
+
+def test_a_failing_keyring_set_leaves_the_new_secret_in_no_frame(tmp_path: Path) -> None:
+    backend = KeyringBackend(tmp_path / "data", environ={})
+    with pytest.raises(CredentialError) as err:
+        backend.set(KEY, Secret(NEW))
+    _assert_new_secret_in_no_frame(err.value, "set", "_run")
+
+
+def test_a_keyring_set_cut_short_by_a_base_exception_leaves_the_new_secret_in_no_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(
+        self: KeyringBackend, op: str, key: EntryKey | None, secret: Any = None
+    ) -> bytes:
+        raise _Interrupt
+
+    monkeypatch.setattr(KeyringBackend, "_run", interrupted)
+    with pytest.raises(_Interrupt) as err:
+        KeyringBackend(tmp_path / "data").set(KEY, Secret(NEW))
+    _assert_new_secret_in_no_frame(err.value, "set", "interrupted")
+
+
+def test_a_probe_that_cannot_start_leaves_the_new_secret_in_no_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise _Interrupt
+
+    monkeypatch.setattr("mailferret.credentials.probe.run_bounded", refuse)
+    usable = types.SimpleNamespace(usable=True, status="ok", address=None)
+    monkeypatch.setattr("mailferret.credentials.probe.check_bus_address", lambda _: usable)
+    monkeypatch.setattr("mailferret.credentials.probe.process_cwd", lambda *a, **k: tmp_path)
+    backend = KeyringBackend(tmp_path / "data", environ={})
+    with pytest.raises(_Interrupt) as err:
+        backend.set(KEY, Secret(NEW))
+    _assert_new_secret_in_no_frame(err.value, "set", "_run", "run_probe")

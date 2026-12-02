@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -131,13 +132,21 @@ class CommandBackend:
             raise CredentialBackendUnavailable from None
         if not self._create:
             raise CredentialBackendError(Cause.READ_ONLY) from None
-        accepted = validate_new_secret(secret, self._limits.credential_command_output_bytes)
-        register_secret(accepted.reveal(), key.login)
-        env = self._prepare(self._set_argv)
-        # A failed or ambiguous write must leave no binding, so a later get finds nothing.
-        remove_binding(self._data_dir, key)
-        self._run(self._set_argv, env, accepted.reveal().encode() + b"\n", write=True)
-        write_binding(self._data_dir, key)
+        accepted: Secret | None = None
+        try:
+            accepted = validate_new_secret(secret, self._limits.credential_command_output_bytes)
+            register_secret(accepted.reveal(), key.login)
+            env = self._prepare(self._set_argv)
+            # A failed or ambiguous write must leave no binding, so a later get finds nothing.
+            remove_binding(self._data_dir, key)
+            self._run(self._set_argv, env, accepted.reveal().encode() + b"\n", write=True)
+            write_binding(self._data_dir, key)
+        except BaseException as exc:
+            # The finished frames below still hold the new secret and its encoding.
+            del secret
+            accepted = None
+            traceback.clear_frames(exc.__traceback__)
+            raise
 
     def delete(self, key: EntryKey) -> None:
         if not self._create:
