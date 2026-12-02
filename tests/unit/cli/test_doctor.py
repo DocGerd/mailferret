@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import shlex
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -231,9 +232,8 @@ def test_ca_file_and_the_credential_argv_are_reported(env: Env, server: FakeImap
         ca=env.config.parent / "ca.pem",
     )
     result = run(env)
-    root = str(env.config.parent)
-    assert f", ca_file {root}/ca.pem" in result.output
-    assert f"credential command get: {root}/tool show it" in result.output
+    assert f", ca_file {env.config.parent / 'ca.pem'}" in result.output
+    assert f"credential command get: {shlex.join([str(tool), 'show', 'it'])}" in result.output
     assert "executable is missing" in result.output
     assert result.exit_code != 0
 
@@ -242,6 +242,7 @@ def test_a_long_credential_argv_and_ca_file_are_reported_whole(
     env: Env, server: FakeImapServer
 ) -> None:
     pad = "p" * 150
+    long_ca = env.config.parent / ("c" * 150 + ".pem")
     tail = "--LD_PRELOAD_TAIL"
     write_config(
         env,
@@ -250,12 +251,12 @@ def test_a_long_credential_argv_and_ca_file_are_reported_whole(
             'credential_backend = "command"\n[accounts.work.credential_command]\n'
             f'get = ["/usr/bin/gpg", "--decrypt", "{pad}", "{tail}"]\n'
         ),
-        ca=env.config.parent / ("c" * 150 + ".pem"),
+        ca=long_ca,
     )
     result = run(env)
     out = result.output.replace("\n", "")
     assert f"credential command get: /usr/bin/gpg --decrypt {pad} {tail}" in out
-    assert f"/{'c' * 150}.pem" in out
+    assert f", ca_file {long_ca}" in out
     assert "(cut" not in out
 
 
