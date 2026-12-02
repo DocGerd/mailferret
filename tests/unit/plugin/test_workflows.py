@@ -593,7 +593,7 @@ def test_the_full_matrix_runs_only_weekly_or_by_hand_and_the_reduced_one_otherwi
 
 
 def test_code_jobs_wait_for_the_changes_verdict() -> None:
-    for name in ("test", "test-matrix", "free-threaded", "uv-floor", "install-smoke"):
+    for name in ("test", "test-matrix", "free-threaded", "coverage", "uv-floor", "install-smoke"):
         job = "\n".join(jobs(CI)[name])
         assert needs(jobs(CI)[name]) == {"changes"}, name
         assert "needs.changes.outputs.code == 'true'" in job, name
@@ -824,7 +824,14 @@ def test_the_changes_script_picks_the_matrix_and_runs_everything_off_pull_reques
 
 
 EVENTS = ["pull_request", "push", "schedule", "workflow_dispatch"]
-SKIPPED_WITHOUT_CODE = ("test", "test-matrix", "free-threaded", "uv-floor", "install-smoke")
+SKIPPED_WITHOUT_CODE = (
+    "test",
+    "test-matrix",
+    "free-threaded",
+    "coverage",
+    "uv-floor",
+    "install-smoke",
+)
 
 
 def gate(event: str, code: str, results: dict[str, str]) -> int:
