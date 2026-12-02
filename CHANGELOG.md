@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Charset labels resolve through an owned table: the same decoding on every supported Python, real-mail labels kept, a few labels now decode via cp1252, cp949, gbk or cp932 (#273, #275).
 - Terminal hints name the `uvx mailferret ...` form, and a TLS verification failure has its own text (#258, #272).
 - The remaining resource bounds moved to `limits.py` as L-61 to L-84, values unchanged (#259).
-- Internal: commit guard hardening and over-detection fixes, docs, CI, hooks, hygiene, CodeQL, coverage gate, plugin and uv pins, `.gitignore` coverage artefacts, workflow rules for every workflow, timing assertions skipped under coverage (#255-#257, #260, #271, #277, #278, #282, #285, #286).
+- Internal: commit guard hardening and over-detection fixes, docs, CI, hooks, hygiene, CodeQL, coverage gate, plugin and uv pins, `.gitignore` coverage artefacts, workflow rules for every workflow, timing assertions skipped under coverage (#255-#257, #260, #271, #277, #278, #282, #285, #288).
 
 ## [0.1.2] - 2026-12-02
 
