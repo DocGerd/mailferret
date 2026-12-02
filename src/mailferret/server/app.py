@@ -291,7 +291,9 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                 )
                 for i in runtime.ids()
             ]
-            return await asyncio.to_thread(build_result, AccountList(accounts=infos), runtime.limits)
+            return await asyncio.to_thread(
+                build_result, AccountList(accounts=infos), runtime.limits
+            )
         except Exception as exc:
             failure = failure_from(exc)
         return error_result(failure)

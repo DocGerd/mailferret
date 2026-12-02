@@ -33,15 +33,22 @@ if TYPE_CHECKING:
     )
 
 
+_LAZY = frozenset({"AttachmentList", "AttachmentText", "get_attachment_text", "list_attachments"})
+
+
 # Resolved on first use so importing a query module does not load the PDF host.
 def __getattr__(name: str) -> Any:
-    if name in {"AttachmentList", "AttachmentText", "get_attachment_text", "list_attachments"}:
+    if name in _LAZY:
         from mailferret.query import attachments
 
         value = getattr(attachments, name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_LAZY})
 
 
 __all__ = [
