@@ -218,6 +218,7 @@ def test_literal_plus_is_refused_when_the_server_does_not_advertise_it(
         _script(server)
         session = opener(server)
         session.login("user@example.com", "secret")
+        assert "LITERAL+" not in session.capabilities.raw
         with pytest.raises(ReadOnlyViolation):
             session.search(["TEXT", "café"], charset="UTF-8")
         assert not any(w.startswith("<literal") for w in server.wire)
@@ -233,6 +234,7 @@ def test_a_search_literal_carrying_a_store_never_reaches_the_wire_as_a_command(
         _script(server)
         session = opener(server)
         session.login("user@example.com", "secret")
+        assert "LITERAL+" not in session.capabilities.raw
         probe = "é\r\nA9 UID STORE 1:* +FLAGS (\\Seen)\r\n"
         with pytest.raises(SessionError):
             session.search(["TEXT", probe], charset="UTF-8")

@@ -308,15 +308,26 @@ def test_connection_accounting_and_attribution(fake_imap: FakeImapServer) -> Non
     b.close()
 
 
+@pytest.mark.parametrize("in_caps", [True, False], ids=["listed", "unlisted"])
 @pytest.mark.parametrize("literal_plus", [True, False])
-def test_literal_plus_controls_the_advertised_capability(literal_plus: bool) -> None:
-    with FakeImapServer(
-        literal_plus=literal_plus, capabilities=["IMAP4rev1", "LITERAL+"]
-    ) as server:
+def test_literal_plus_is_advertised_only_when_listed_and_enabled(
+    in_caps: bool, literal_plus: bool
+) -> None:
+    caps = ["IMAP4rev1", "LITERAL+"] if in_caps else ["IMAP4rev1"]
+    with FakeImapServer(literal_plus=literal_plus, capabilities=caps) as server:
         raw = Raw(server)
         raw.read_until(b"\r\n")
         raw.send(b"a1 CAPABILITY\r\n")
-        assert (b"LITERAL+" in raw.read_until(b"\r\n")) is literal_plus
+        assert (b"LITERAL+" in raw.read_until(b"\r\n")) is (in_caps and literal_plus)
+        raw.close()
+
+
+def test_default_capabilities_do_not_advertise_literal_plus() -> None:
+    with FakeImapServer() as server:
+        raw = Raw(server)
+        raw.read_until(b"\r\n")
+        raw.send(b"a1 CAPABILITY\r\n")
+        assert b"LITERAL+" not in raw.read_until(b"\r\n")
         raw.close()
 
 
@@ -378,6 +389,23 @@ def handshake_traced(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Even
 
     monkeypatch.setattr(ssl.SSLSocket, "do_handshake", traced)
     yield entered
+
+
+def test_attribute_error_from_a_handshake_is_an_error_event_not_a_thread_crash(
+    tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: ssl.SSLSocket, block: bool = False) -> None:
+        raise AttributeError("'NoneType' object has no attribute 'do_handshake'")
+
+    crashes: list[object] = []
+    monkeypatch.setattr(threading, "excepthook", crashes.append)
+    monkeypatch.setattr(ssl.SSLSocket, "do_handshake", broken)
+    with FakeImapServer(tls=tls_material, implicit_tls=True) as server:
+        raw = Raw(server)
+        server.wait_for("closed")
+        raw.close()
+    assert "error:OSError" in server.events
+    assert crashes == []
 
 
 def test_stop_interrupts_an_implicit_tls_handshake(
