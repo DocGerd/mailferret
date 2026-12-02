@@ -731,3 +731,54 @@ def test_the_python_arg_scan_is_linear(name: str) -> None:
     t_large = best_time(ADVERSARIAL[name](large))
     # 8x the input: linear is about 8x; quadratic about 64x. The floor absorbs timer noise.
     assert t_large < 20 * max(t_small, 2e-3), (t_small, t_large)
+
+
+ESCAPED = '\\"--python\\", \\">=3.13,<3.16\\"'
+
+
+def test_a_json_escaped_correct_range_passes(case: Case) -> None:
+    case.edit(SKILL, LAUNCH, ESCAPED)
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_json_escaped_wrong_range_is_flagged(case: Case) -> None:
+    case.edit(SKILL, LAUNCH, ESCAPED.replace("<3.16", "<3.15"))
+    case.assert_fails(f"{SKILL}: --python range")
+
+
+def test_generate_version_retargets_a_json_escaped_range(case: Case) -> None:
+    case.edit(SKILL, LAUNCH, ESCAPED)
+    case.commit()
+    release_2(case)
+    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert "<3.17" in case.path(SKILL).read_text(encoding="utf-8")
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+NESTED = "plugin/skills/doctor/.mcp.json"
+
+
+def write_nested(case: Case, servers: object) -> None:
+    case.path(NESTED).write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
+def test_a_nested_mcp_json_with_the_expected_launch_passes(case: Case) -> None:
+    root = json.loads(case.path("plugin/.mcp.json").read_text(encoding="utf-8"))
+    write_nested(case, root["mcpServers"])
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+
+
+def test_a_nested_mcp_json_with_another_launch_is_flagged(case: Case) -> None:
+    root = json.loads(case.path("plugin/.mcp.json").read_text(encoding="utf-8"))
+    server = root["mcpServers"]["mailferret"]
+    server["args"] = [a for a in server["args"] if a != "--no-build"]
+    write_nested(case, {"other": server})
+    case.assert_fails(f"{NESTED}: launch")
+
+
+def test_a_nested_mcp_json_that_is_not_parseable_is_flagged(case: Case) -> None:
+    case.path(NESTED).write_text("{not json", encoding="utf-8")
+    case.assert_fails(f"{NESTED}: unreadable")
