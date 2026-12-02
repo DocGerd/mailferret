@@ -133,7 +133,7 @@ def _tool_or_skip(name: str) -> str:
     found = shutil.which(name)
     if found:
         return found
-    if os.environ.get("CI") and sys.platform.startswith("linux"):
+    if os.environ.get("CI") and sys.platform.startswith(("linux", "darwin")):
         pytest.fail(f"{name} is required in CI")
     pytest.skip(f"{name} not available")
 

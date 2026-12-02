@@ -642,7 +642,7 @@ class Allow(RepoCase):
         self.assertIn("README.md:2: local-pattern", self.run_scan("README.md")[1])
 
     def test_unicode_space_separators_do_not_split_a_multi_word_local_pattern(self) -> None:
-        for space in ("\u00a0", "\u2003", "\u3000", "\u202f", " "):
+        for space in ("\u00a0", "\u2003", "\u3000", "\u202f", " ", "\t", "  ", "\u2028", "\x85", " \u200b "):
             with self.subTest(space=space):
                 found = list(pii.scan_line(f"x foo{space}bar y", ["foo bar"]))
                 self.assertIn("local-pattern", found)

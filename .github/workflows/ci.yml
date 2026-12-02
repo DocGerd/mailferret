@@ -87,7 +87,7 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_ANALYTICS: "1"
-        run: brew install pass
+        run: brew install pass gnupg
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy --strict src
