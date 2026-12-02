@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `mailferret doctor` wording, echo limits and backend-selection errors are clearer; echoed file values are bounded (#244).
 - Logging scrubs extra key names, renders `IntEnum` arguments as values and silences the `lxml` GIL warning (#238).
 - Tool results are built off the event loop and under the L-13 deadline (#240, #249).
-- Internal: review gate, hooks (including replay test-skip hardening), merge guard, over-removal diff script, docs fixes and eval-runner hardening (#221-#229, #237, #243, #247).
+- Internal: review gate, hooks (including replay test-skip hardening), merge guard, over-removal diff script, docs fixes and eval-runner hardening (#221-#229, #237, #243, #247, #253).
 
 ### Fixed
 
