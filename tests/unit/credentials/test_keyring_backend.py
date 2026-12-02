@@ -640,3 +640,13 @@ def test_a_read_only_probe_spawns_nothing_but_reads(
             secret=Secret(SECRET),
             create_data_dir=False,
         )
+
+
+def test_a_locked_describe_keeps_its_body_and_is_not_secure(tmp_path: Path, bus: str) -> None:
+    body = '{"backend": "keyring.backends.SecretService.Keyring", "secure": true, "reason": null}'
+    code = f"import sys; sys.stdout.write({body!r}); sys.exit(12)"
+    kb = KeyringBackend(tmp_path / "data", environ=env_for(tmp_path, bus), argv=py(code))
+    desc = kb.describe()
+    assert desc.status == "locked"
+    assert desc.backend == "keyring.backends.SecretService.Keyring"
+    assert desc.secure is False
