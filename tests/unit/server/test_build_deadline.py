@@ -1,4 +1,4 @@
-"""A§2.1: the result build runs on its own pool inside the L-13 scope; a build past it ends the
+"""A§2.2: the result build runs on its own pool inside the L-13 scope; a build past it ends the
 call with `timeout` and its late result goes nowhere."""
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from mailferret.imap import DeadlineExceeded
 from mailferret.limits import Limits
 from mailferret.query import Deadline
 from mailferret.server import app
+from mailferret.server import result as result_module
+from mailferret.server import serve as serve_module
 from mailferret.server.models import ToolResult
 from mailferret.server.outputs import AccountInfo, AccountList
 from mailferret.server.result import build_result
@@ -201,3 +203,45 @@ def test_build_result_checks_the_deadline_between_trim_steps() -> None:
         build_result(model, Limits(max_response_bytes=2000), deadline=ticking)
     assert calls[0] >= 6
     assert model.model_dump_json() == before
+
+
+def test_a_build_whose_last_make_crosses_the_deadline_is_discarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+    deadline = Deadline(10, clock=lambda: now[0])
+    real = result_module._make
+
+    def slow(model: ToolResult, nonce: str) -> CallToolResult:
+        built = real(model, nonce)
+        now[0] = 11.0
+        return built
+
+    monkeypatch.setattr(result_module, "_make", slow)
+    model = _big()
+    assert build_result(model, Limits(), deadline=deadline)
+    now[0] = 0.0
+    with pytest.raises(DeadlineExceeded):
+        app._built(model, Limits(), deadline)
+
+
+def test_serve_shuts_the_build_pool_down_on_exit(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[RuntimeHolder] = []
+
+    class _Mcp:
+        def run(self, transport: str) -> None:
+            held[0].build_pool()
+
+    def build(holder: RuntimeHolder) -> _Mcp:
+        held.append(holder)
+        return _Mcp()
+
+    config = tmp_path / "config.toml"
+    config.write_text("schema_version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(serve_module, "configure_logging", lambda level: None)
+    monkeypatch.setattr(serve_module, "build_server", build)
+    serve_module.serve(config)
+    with pytest.raises(RuntimeError):
+        held[0].build_pool()

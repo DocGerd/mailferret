@@ -47,7 +47,7 @@ from mailferret.server.outputs import (
     thread_out,
 )
 from mailferret.server.refs import InvalidRef, MessageRef, decode_ref
-from mailferret.server.result import build_result
+from mailferret.server.result import build_result, check_deadline
 from mailferret.server.runtime import AccountRuntime, Runtime, RuntimeHolder
 
 T = TypeVar("T")
@@ -166,7 +166,9 @@ def _named_schemas(mapping: Any) -> Any:
 
 
 def _built(model: ToolResult, limits: Limits, deadline: Deadline) -> CallToolResult:
-    return build_result(model, limits, deadline=deadline)
+    result = build_result(model, limits, deadline=deadline)
+    check_deadline(deadline)
+    return result
 
 
 def _ref_for(account: AccountRuntime, text: str) -> MessageRef:
