@@ -8,7 +8,8 @@ import pytest
 
 from mailferret.credentials import CommandBackend
 from mailferret.credentials.keyring_backend import KeyringBackend
-from mailferret.credentials.registry import BackendSelectionError, select_backend
+from mailferret.credentials.memory import MemoryBackend
+from mailferret.credentials.registry import BackendSelectionError, read_only, select_backend
 from mailferret.limits import Limits
 
 LIMITS = Limits()
@@ -58,3 +59,17 @@ def test_credentials_does_not_import_config() -> None:
         ).returncode
         == 0
     )
+
+
+def test_read_only_keeps_the_known_backends_and_refuses_any_other(tmp_path: Path) -> None:
+    command = select_backend("command", tmp_path, LIMITS, get=["/bin/get"])
+    assert isinstance(read_only(command), CommandBackend)
+    assert isinstance(read_only(select_backend("keyring", tmp_path, LIMITS)), KeyringBackend)
+    memory = MemoryBackend()
+    assert read_only(memory) is memory
+
+    class Foreign:
+        pass
+
+    with pytest.raises(BackendSelectionError):
+        read_only(Foreign())  # type: ignore[arg-type]

@@ -32,6 +32,7 @@ from mailferret.credentials import (
 from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.errors import Cause
 from mailferret.credentials.keyring_backend import KeyringBackend
+from mailferret.credentials.memory import MemoryBackend
 from mailferret.imap import ConnectError
 from mailferret.limits import Limits
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
@@ -325,8 +326,9 @@ def test_a_command_backend_lookup_is_found_without_printing_the_secret(
     assert PASSWORD not in result.output
 
 
-class _Failing:
+class _Failing(MemoryBackend):
     def __init__(self, error: CredentialError) -> None:
+        super().__init__()
         self._error = error
 
     def get(self, key: EntryKey) -> Secret:
