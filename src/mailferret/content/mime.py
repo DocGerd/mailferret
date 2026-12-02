@@ -154,6 +154,8 @@ def _join(section: str, index: int) -> str:
 
 
 def _token(value: object, default: str) -> str:
+    if isinstance(value, bytes | str) and len(value) > MIME_TOKEN_CHARS:
+        return default
     if isinstance(value, bytes):
         value = value.decode("latin-1")
     if isinstance(value, str):
@@ -161,6 +163,16 @@ def _token(value: object, default: str) -> str:
         if _TOKEN.fullmatch(lowered):
             return lowered
     return default
+
+
+def _encoding(value: object) -> str:
+    """Cut to L-56 before any copy; an over-long value stays unstripped."""
+    if not isinstance(value, bytes | str):
+        return ""
+    over = len(value) > MIME_ENCODING_CHARS
+    text = value[:MIME_ENCODING_CHARS]
+    text = text.decode("latin-1") if isinstance(text, bytes) else text
+    return (text.lower() if over else text.strip().lower())[:MIME_ENCODING_CHARS]
 
 
 def _size(value: object) -> int | None:
@@ -199,6 +211,10 @@ def _pairs(value: object) -> list[tuple[bytes | str, bytes | str]]:
         for name, val in zip(flat[0::2], flat[1::2], strict=False)
         if isinstance(name, bytes | str) and isinstance(val, bytes | str)
     ]
+
+
+def _pairs_dropped(value: object) -> bool:
+    return isinstance(value, tuple | list) and len(value) > MAX_PARAMETER_PAIRS * 2
 
 
 def _param_values(value: object, limits: Limits) -> Parameters:
@@ -240,6 +256,7 @@ def _leaf(
     depth: int,
     limits: Limits,
     alternative: str | None = None,
+    notes: _Notes | None = None,
 ) -> PartInfo:
     if len(node) < 7:
         raise ValueError("short body part")
@@ -248,15 +265,19 @@ def _leaf(
     content_type = f"{maintype}/{subtype}"
     params = _param_values(node[2], limits)
     index = 9 if maintype == "text" else 11 if content_type == "message/rfc822" else 8
-    disposition, disp_params = _disposition(node[index] if len(node) > index else None, limits)
+    dispo = node[index] if len(node) > index else None
+    disposition, disp_params = _disposition(dispo, limits)
+    if notes is not None and (
+        _pairs_dropped(node[2])
+        or (isinstance(dispo, tuple | list) and len(dispo) > 1 and _pairs_dropped(dispo[1]))
+    ):
+        notes.add("limit_exceeded", "L-68")
     filename, name_stripped = _filename(disp_params, params)
     content_id, id_stripped = _content_id(node[3], limits)
-    encoding = node[5]
-    encoded = encoding.decode("latin-1") if isinstance(encoding, bytes) else encoding
     return PartInfo(
         section=section,
         content_type=content_type,
-        encoding=encoded.strip().lower()[:MIME_ENCODING_CHARS] if isinstance(encoded, str) else "",
+        encoding=_encoding(node[5]),
         size=_size(node[6]),
         depth=depth,
         charset=params.values.get("charset"),
@@ -302,7 +323,7 @@ def parse_bodystructure(structure: object, limits: Limits = _DEFAULT_LIMITS) -> 
                 for index in reversed(range(len(kids))):
                     stack.append((kids[index], depth + 1, _join(section, index + 1), group))
             else:
-                parts.append(_leaf(node, section or "1", depth, limits, alternative))
+                parts.append(_leaf(node, section or "1", depth, limits, alternative, notes))
         except Exception:  # per-part fault isolation: hostile shapes raise anything
             notes.add("part_failed", part=section or "1")
             failed = True
