@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.1.0 released to PyPI (modules, CLI, plugin, evals, docs and the release workflow are all merged).
+Phase: 0.1.2 released to PyPI (modules, CLI, plugin, evals, docs and the release workflow are all merged).
 
 ## Done
 
@@ -10,7 +10,7 @@ Phase: 0.1.0 released to PyPI (modules, CLI, plugin, evals, docs and the release
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
-- First release 0.1.0 on PyPI, marketplace entry, install docs on PyPI.
+- Releases 0.1.0 to 0.1.2 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
 
 ## Next
@@ -24,7 +24,7 @@ Phase: 0.1.0 released to PyPI (modules, CLI, plugin, evals, docs and the release
 - Decisions for the user: the OpenSSF maintainer answers on issue #50.
 - Issue #120 (release pipeline test) is still open; a TestPyPI run was skipped. Close it or keep it for that run.
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
-- CI: macOS test jobs do not gate merges (user decision; the ruleset requires only `scan`); the matrix tiering is a separate PR.
+- CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); the matrix tiering is a separate PR.
 - The Claude Code CLI pin (`plugin-validate`, `plugin-evals`) is bumped by hand; Dependabot does not cover it.
 - Open after P3 (ARCHITECTURE §10): item 17, the `PowerShell(Get-Command uvx)` rule on Windows (manual); item 18, the tool list of the agent started as a subagent is not observable (the `/smoke-test` is the backstop); item 24, an eval run with a valid token under the isolated `HOME` and the first CI run (needs the secret above).
 - Item 23: the platform-keyring probe test counts only on a runner with a usable keyring.

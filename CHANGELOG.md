@@ -6,7 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Pre-release: the server and CLI are under construction and nothing has been released yet.
+## [0.1.2] - 2026-12-02
+
+### Added
+
+- Config reload works while zero accounts are configured, and the server names the `uvx` setup command (#235).
+- `UNSELECT` leaves a folder when the server advertises it (#239).
+- `mailferret register` warns when registering at project scope (#242).
+- `dir()` lists the lazy attachment names (#240).
+- Natural-phrasing baseline cases in the plugin evals (#250).
+
+### Changed
+
+- `mailferret doctor` wording, echo limits and backend-selection errors are clearer; echoed file values are bounded (#244).
+- Logging scrubs extra key names, renders `IntEnum` arguments as values and silences the `lxml` GIL warning (#238).
+- Tool results are built off the event loop and under the L-13 deadline (#240, #249).
+- Internal: review gate, hooks, merge guard, over-removal diff script and eval-runner hardening (#221-#229, #237).
+
+### Fixed
+
+- HTML text hidden by an unknown or dark backdrop, link colours and CSS-wide keywords is now read correctly (#233, #248).
+- Invisible filler characters (U+2800, U+FFFC, stray U+FE0F) are stripped from HTML, attachment text and folder names (#234).
+- Config validation rejects invisible characters and no longer echoes user-chosen keys or environment names in errors (#230).
+- Secret residue is cleared from session and command-backend frames (#236).
+- `mailferret doctor` lookup no longer creates the data directory (#251).
+- Read-only mode refuses every write, and the credential fallback working directory is fixed (#251).
+
+### Security
+
+- New limits L-59 and L-60 cap the file-derived values and finding lines `doctor` echoes (#244).
+
+## [0.1.1] - 2026-12-01
+
+### Added
+
+- Claude Desktop plugin walkthrough and a guide-only setup skill (#205).
+- Marketplace entry and post-0.1.0 install docs (#201).
+- A GitHub Release is created for each published tag (#202).
+
+### Changed
+
+- Clearer `register`, `doctor` and `serve` messages (#197).
+
+### Fixed
+
+- Secret frames are cleared when the guard or a credential lookup fails with a `BaseException` (#198).
+- The evals point `MAILFERRET_CONFIG` at an existing minimal config (#199).
+
+## [0.1.0] - 2026-12-01
 
 ### Added
 
@@ -31,4 +78,7 @@ Pre-release: the server and CLI are under construction and nothing has been rele
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/commits/main
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/DocGerd/mailferret/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/DocGerd/mailferret/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/DocGerd/mailferret/releases/tag/v0.1.0
