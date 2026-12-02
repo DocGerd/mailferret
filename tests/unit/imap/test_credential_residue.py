@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import gc
 import traceback
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ from tests.unit.imap.support import (
     assert_frames_clean,
     frames_under,
     holds_secret,
+    live_run_frames_holding,
     strings,
 )
 
@@ -334,3 +337,20 @@ def test_the_library_frames_of_an_interrupted_login_are_cleared(
     with pytest.raises(_Interrupt) as err:
         getattr(session, method)(USER, PASSWORD)
     _assert_no_frame_holds_it(err.value)
+
+
+@pytest.mark.parametrize("method", ["login", "plain_login"])
+def test_a_rejected_login_leaves_no_run_frame_alive_without_a_gc_pass(
+    server: FakeImapServer, opener: Opener, method: str
+) -> None:
+    server.on("LOGIN", ["{tag} NO nope\r\n"])
+    server.on("AUTHENTICATE", [b"+ \r\n", ReadLine(), "{tag} NO nope\r\n"])
+    session = opener(server)
+    gc.collect()
+    gc.disable()
+    try:
+        with contextlib.suppress(SessionError):
+            getattr(session, method)(USER, PASSWORD)
+        assert live_run_frames_holding("session.py", PASSWORD, USER) == []
+    finally:
+        gc.enable()
