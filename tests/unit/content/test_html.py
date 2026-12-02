@@ -3990,7 +3990,10 @@ def test_the_page_end_tags_are_renamed_before_libxml2_reads_them(
     shape: str, end: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(html_module, "_drop_after_body", lambda root: False)
-    assert "SECRET" not in _text(shape.format(e=end))
+    result = html_to_text("<p>Hello</p>" + shape.format(e=end))
+    assert NOTE_PARSE_FAILED not in result.notes
+    assert result.text.startswith("Hello")
+    assert "SECRET" not in result.text
 
 
 @pytest.mark.parametrize("end", PAGE_ENDS)
@@ -3998,8 +4001,11 @@ def test_the_page_end_tags_are_renamed_before_libxml2_reads_them(
 def test_what_libxml2_puts_after_the_body_is_dropped_where_the_tags_were_not_renamed(
     shape: str, end: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(html_module, "_unend", lambda source: source)
-    assert "SECRET" not in _text(shape.format(e=end))
+    monkeypatch.setattr(html_module, "_unend", lambda source, expired=None: source)
+    result = html_to_text("<p>Hello</p>" + shape.format(e=end))
+    assert NOTE_PARSE_FAILED not in result.notes
+    assert result.text.startswith("Hello")
+    assert "SECRET" not in result.text
 
 
 def test_a_hidden_element_closed_by_its_own_tag_does_not_hide_what_follows() -> None:
@@ -4136,7 +4142,10 @@ def test_a_style_sheet_after_the_body_still_applies_where_the_net_catches_it(
     html: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(html_module, "_unend", lambda source, expired=None: source)
-    assert "SECRET" not in _text(html)
+    result = html_to_text("<p>Hello</p>" + html)
+    assert NOTE_PARSE_FAILED not in result.notes
+    assert result.text.startswith("Hello")
+    assert "SECRET" not in result.text
 
 
 @pytest.mark.parametrize("end", ["</body>", "</body></html>", "</html>"])
