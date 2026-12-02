@@ -214,7 +214,7 @@ OS_FAMILIES = ("ubuntu", "windows", "macos")
 # of non-delimiters minus its trailing `.;:,` (a lone punctuation run keeps its first character):
 # no lookahead, so the scan stays linear.
 PYTHON_ARG = re.compile(
-    r"--python\\?[\"'`]?(?:=|\s*,\s*|[\s\\]*\s)"
+    r"--python\\?[\"'`]?(?:=|\s*,\s*|[\s\\]*\s|[\s\\]+)"
     r"(?P<q>\\?[\"'`])?+"
     r"(?P<v>(?(q)[^\"'`\n\\]*|(?:[^\s\"'`)\\]*[^\s\"'`)\\.;:,]|[.;:,])))"
     r"(?(q)(?P<close>(?P=q))?)"
