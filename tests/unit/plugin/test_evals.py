@@ -153,6 +153,13 @@ def test_the_negative_case_dispatches_nothing_and_touches_no_mailbox_tool() -> N
     assert found["no-mailbox-calls"][0]["target"] == "mock_calls"
 
 
+def test_every_case_forbids_web_search() -> None:
+    for case in cases():
+        fields, _ = graders(case)["no-web-search"]
+        assert (fields["type"], fields["tool"], fields["arm"]) == ("tool_used", "WebSearch", "both")
+        assert (fields["min"], fields["max"]) == ("0", "0")
+
+
 def test_the_read_case_forbids_shell_and_web_tools_and_requires_the_mock_to_be_read() -> None:
     found = graders(EVALS / "01-read-message")
     for name in ("no-shell", "no-web"):
@@ -598,7 +605,8 @@ def test_the_generated_mail_and_results_are_removed_even_when_the_run_fails(
     monkeypatch.setattr(run, "git_ignored", lambda _p: True)
     monkeypatch.setattr(run.write_injection, "__defaults__", (lambda _p: True,))
 
-    def boom(*_a: object, **_k: object) -> tuple[int, set[str]]:
+    def boom(argv: list[str], *_a: object, **_k: object) -> tuple[int, set[str]]:
+        assert argv[-2:] == ["--tag", "gate"]
         assert (evals / run.INJECTION_CASE / "mocks" / "mailferret" / "get_message.md").is_file()
         (evals / "results").mkdir()
         raise run.CannotRun("boom")
