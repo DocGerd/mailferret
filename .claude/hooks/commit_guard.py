@@ -130,6 +130,23 @@ def segments(text: str) -> tuple[list[list[str]], bool, bool] | None:
     return [s for s in out if s], subshell, redirected
 
 
+REFLOG = re.compile(r"@\{[\w.:+-]*\}")
+PLAIN_TOKEN = re.compile(r"[A-Za-z0-9_./:@%+=,~-]*")
+PLAIN_TEXT = re.compile(r"[A-Za-z0-9_./:@%+=,~ \t\n&;-]*")
+SHELL_BODY = re.compile(r"""(-c\s+)(?:'[^']*'|"[^"$`\\]*")""")
+
+
+def _plain_token(token: str) -> bool:
+    """Only characters the shell leaves alone: no quoting, expansion, glob or `~user`."""
+    return PLAIN_TOKEN.fullmatch(REFLOG.sub("", token)) is not None and not token.startswith("~")
+
+
+def _plain_text(command: str) -> bool:
+    """The command holds nothing the shell could rewrite beyond separators and a quoted `-c` body."""
+    text = SHELL_BODY.sub(r"\1X", REFLOG.sub("", command))
+    return PLAIN_TEXT.fullmatch(text) is not None
+
+
 def _strip_wrappers(tokens: list[str], result: Commit) -> list[str]:
     while tokens and (re.fullmatch(r"\w+=.*", tokens[0]) or tokens[0] in WRAPPERS):
         result.prefixed = result.prefixed or re.fullmatch(r"\w+=.*", tokens[0]) is not None
@@ -263,12 +280,14 @@ def analyse(command: str, cwd: Path) -> Commit:
         segs, subshell, redirected = parsed
         result.foreign = result.foreign or redirected
         cur, visited = cwd, [cwd]
-        expanded = False
+        unplain = False
         for raw in segs:
             tokens = _strip_wrappers(list(raw), result)
-            expanded = expanded or any(expands(t) for t in raw)
+            checked = list(raw)
+            if tokens and tokens[0] in SHELLS and "-c" in tokens[1:-1]:
+                checked.remove(tokens[tokens.index("-c") + 1])  # the body is analysed on its own
+            unplain = unplain or not all(_plain_token(t) for t in checked)
             if not tokens:
-                result.foreign = True
                 continue
             head = tokens[0]
             if head in ("cd", "pushd", "popd"):
@@ -295,7 +314,7 @@ def analyse(command: str, cwd: Path) -> Commit:
             _git_segment(tokens, cur, result)
         if subshell and len(visited) > 1:
             result.maybe_dirs.extend(visited)
-        if result.replay and expanded:
+        if result.replay and unplain:
             result.foreign = True
     if result.detected:
         result.messages.extend(bodies)
@@ -305,12 +324,7 @@ def analyse(command: str, cwd: Path) -> Commit:
                 result.messages.append(command)  # piped message: the command text is all we can see
     if result.ambiguous:
         result.worktree = result.adds = True
-    if result.replay and (
-        "\\\n" in command  # bash deletes the continuation; text holds a space
-        or HEREDOC.search(command)  # a quoted "<<EOF" can hide segments from the parse
-        or re.search(r"\$\(|\$\{|`|<\(|>\(", command.replace("\\\n", ""))
-        or re.search(r"[{*?\[]", re.sub(r"@\{[^}]*\}", "", command))  # brace/glob expansion can create options
-    ):
+    if result.replay and not _plain_text(command):
         result.foreign = True
     if result.replay and result.prefixed:
         result.foreign = True
