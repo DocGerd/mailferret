@@ -22,6 +22,118 @@ def accepted_codecs() -> list[str]:
     return sorted({name for name in map(resolve_charset, names) if name})
 
 
+# Python codecs that transform instead of label a charset, as canonical names and as the
+# aliases a hostile label can spell them with. Written out, not derived, so the oracle does not
+# share the resolver's own idea of what a text codec is.
+NON_TEXT_CODECS = frozenset(
+    {
+        "rot-13",
+        "base64",
+        "zlib",
+        "hex",
+        "uu",
+        "bz2",
+        "quopri",
+        "punycode",
+        "idna",
+        "utf-7",
+        "unicode-escape",
+        "raw-unicode-escape",
+        "undefined",
+        "charmap",
+        "mbcs",
+        "oem",
+    }
+)
+NON_TEXT_LABELS = [
+    "rot13",
+    "rot_13",
+    "rot-13",
+    "base64",
+    "base_64",
+    "base64_codec",
+    "b64",
+    "zip",
+    "zlib",
+    "zlib_codec",
+    "hex",
+    "hex_codec",
+    "uu",
+    "uu_codec",
+    "bz2",
+    "bz2_codec",
+    "bz",
+    "quopri",
+    "quoted_printable",
+    "quotedprintable",
+    "quopri_codec",
+    "punycode",
+    "puny_code",
+    "idna",
+    "utf-7",
+    "utf7",
+    "u7",
+    "unicode-1-1-utf-7",
+    "unicode_escape",
+    "unicode-escape",
+    "raw_unicode_escape",
+    "raw-unicode-escape",
+    "undefined",
+    "mbcs",
+    "ansi",
+    "dbcs",
+    "oem",
+    "charmap",
+]
+# Text codecs that are not IANA-registered mail charsets, or that no mail uses.
+UNLISTED_TEXT_LABELS = [
+    "cp037",
+    "ibm500",
+    "cp1026",
+    "cp1140",
+    "hz",
+    "utf-8-sig",
+    "utf8-sig",
+    "koi8-t",
+    "cp1006",
+    "johab",
+    "euc-jis-2004",
+    "shift-jisx0213",
+    "iso-2022-jp-3",
+    "iso-2022-jp-ext",
+    "mac-cyrillic",
+    "ptcp154",
+    "hp-roman8",
+    "palmos",
+]
+
+
+def _spelt(label: str, how: int) -> str:
+    return [
+        label,
+        label.upper(),
+        f" {label}\t",
+        f'"{label}"',
+        f"'{label}'",
+        f"{label}\x00",
+        f"{label}̇",
+        label.replace("_", "-"),
+        label.replace("-", " "),
+    ][how]
+
+
+hostile_labels = st.one_of(
+    st.builds(
+        _spelt,
+        st.sampled_from(NON_TEXT_LABELS + UNLISTED_TEXT_LABELS + accepted_codecs()),
+        st.integers(0, 8),
+    ),
+    st.text(max_size=100),
+    st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_.:+ \"'\t\r\n\\/", max_size=70),
+    st.binary(max_size=80),
+    st.integers(60, 400).map(lambda n: "a" * n),
+)
+
 charset_labels = st.one_of(
     st.sampled_from(accepted_codecs()),
     st.sampled_from(KNOWN_CHARSETS),
