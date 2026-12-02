@@ -305,7 +305,11 @@ def analyse(command: str, cwd: Path) -> Commit:
                 result.messages.append(command)  # piped message: the command text is all we can see
     if result.ambiguous:
         result.worktree = result.adds = True
-    if result.replay and re.search(r"\$\(|\$\{|`|<\(|>\(", text):
+    if result.replay and (
+        "\\\n" in command  # bash deletes the continuation; text holds a space
+        or HEREDOC.search(command)  # a quoted "<<EOF" can hide segments from the parse
+        or re.search(r"\$\(|\$\{|`|<\(|>\(", command.replace("\\\n", ""))
+    ):
         result.foreign = True
     if result.replay and result.prefixed:
         result.foreign = True
