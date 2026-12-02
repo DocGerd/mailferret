@@ -24,7 +24,7 @@ Phase: 0.1.2 released to PyPI (modules, CLI, plugin, evals, docs and the release
 - Decisions for the user: the OpenSSF maintainer answers on issue #50.
 - Issue #120 (release pipeline test) is still open; a TestPyPI run was skipped. Close it or keep it for that run.
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
-- CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); the matrix tiering is a separate PR.
+- CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.
 - The Claude Code CLI pin (`plugin-validate`, `plugin-evals`) is bumped by hand; Dependabot does not cover it.
 - Open after P3 (ARCHITECTURE §10): item 17, the `PowerShell(Get-Command uvx)` rule on Windows (manual); item 18, the tool list of the agent started as a subagent is not observable (the `/smoke-test` is the backstop); item 24, an eval run with a valid token under the isolated `HOME` and the first CI run (needs the secret above).
 - Item 23: the platform-keyring probe test counts only on a runner with a usable keyring.
