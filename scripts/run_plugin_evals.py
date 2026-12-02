@@ -93,6 +93,7 @@ PASS_ENV = frozenset(
         "SSL_CERT_DIR",
         "NODE_EXTRA_CA_CERTS",
         "REQUESTS_CA_BUNDLE",
+        "ANTHROPIC_BASE_URL",
         # Bedrock
         "AWS_REGION",
         "AWS_PROFILE",
@@ -100,7 +101,9 @@ PASS_ENV = frozenset(
         "AWS_SECRET_ACCESS_KEY",
         "AWS_SESSION_TOKEN",
         "AWS_BEARER_TOKEN_BEDROCK",
+        "ANTHROPIC_BEDROCK_BASE_URL",
         # Vertex
+        "ANTHROPIC_VERTEX_BASE_URL",
         "ANTHROPIC_VERTEX_PROJECT_ID",
         "CLOUD_ML_REGION",
         "GOOGLE_APPLICATION_CREDENTIALS",
@@ -1072,12 +1075,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not is_posix():
         print("run_plugin_evals: POSIX only (A§9.8)", file=sys.stderr)
         return 2
-    if shutil.which(args.claude) is None:
+    found = shutil.which(args.claude)
+    if found is None:
         print(f"run_plugin_evals: {args.claude} not found", file=sys.stderr)
         return 2
     tmp = Path(tempfile.mkdtemp(prefix="mf-plugin-evals-"))
     ctx = Context(
-        claude=args.claude,
+        claude=str(Path(found).resolve()),
         real_home=args.real_home,
         max_cost_usd=args.max_cost_usd,
         max_budget_usd=args.max_budget_usd,
