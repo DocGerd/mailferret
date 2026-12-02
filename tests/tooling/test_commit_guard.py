@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import random
+import shutil
 import shlex
 import subprocess
 import tempfile
@@ -680,9 +681,38 @@ class Analysis(unittest.TestCase):
         self.assertQuiet(tuple(f"cat > p.py <<'EOF'\n# don't\n{text}{run}" for text in (
             "run('git -C /w log')", "run('git -c color.ui=always show x')", "run('git log; git status')", "print(1)")))
 
+    def test_review_vectors_are_detected(self) -> None:
+        self.assertCommits(review_vectors("/usr/lib/git-core", "/usr/bin") + IMPLICIT_LOADERS)
+
+    def test_shell_run_file_with_an_unparsable_body_fails_closed(self) -> None:
+        self.assertCommits(("cat > p.sh <<'EOF'\n# don't\ngit status\nEOF\nbash p.sh",
+                            "cat > p.sh <<'EOF'\n# don't\ngit status\nEOF\nsh p.sh", "cat > p <<'EOF'\n# don't\ngit status\nEOF\n./p"))
+
+    def test_only_a_plain_interpreter_run_of_the_file_is_judged_by_its_text(self) -> None:
+        body = "cat > p.py <<'EOF'\n# don't\nrun('git log')\nEOF\n"
+        self.assertQuiet((body + "python3 p.py", body + "uv run python p.py", body + "python p.py"))
+        self.assertCommits((body + "python3 -c 'x' p.py", body + "python3 -m p", body + "python3 p.py -", body + "PYTHONSTARTUP=p.py python3 p.py",
+                            body + "python3 p.py | sh", body + "env python3 p.py", body + "make", body + "pytest",
+                            body + "python3 other.py", body + "python3 p.py; sh p.py", body + "echo x > sitecustomize.py; python3 p.py",
+                            "cat > json.py <<'EOF'\n# don't\nrun('git -c core.pager=x log')\nEOF\n" + body + "python3 p.py"))
+
+    def test_unnormalised_or_loader_targets_are_not_data(self) -> None:
+        for target in ("//dev/stdout", "/./dev/stdout", "../x", "a/../b", ".hidden", "a/.git/x", "Makefile", "conftest.py",
+                       "a/hooks/x", "x.mk", "config", "/proc/self/fd/1", "/sys/x", "~/x", "$F", "a b"):
+            with self.subTest(target=target):
+                command = f"cat > {target} <<'EOF'\ngit commit -qam x\nEOF\nsh q"
+                self.assertTrue(self.analyse(command).detected)
+                self.assertFalse(self.guard._plain_target(target))
+
+    def test_a_quoted_hash_word_and_unverified_comments_keep_their_head(self) -> None:
+        self.assertCommits(('cat <<\'EOF\' |\ngit commit -qam x\nEOF\n"#x"\nsh',
+                            "cat <<'EOF' |\ngit commit -qam x\nEOF\n# a \\\nsh", "cat <<'EOF' |\ngit commit -qam x\nEOF\n# it's\nsh\n# it's"))
+
     def test_expanding_head_that_cannot_be_git_is_quiet(self) -> None:
         self.assertQuiet(("$HOME/bin/tool && git status", '"$VENV/bin/pytest" -q; git log -1', "$G/bin/tool; git log"))
-        self.assertCommits(("$G status; git log", "$X/git status", "${G:-git} status", "`which git` status",
+        self.assertCommits(("P=/u; $P/git-commit -qam x; git log", "$D/gi[t] commit -qam x; git log", "$D/gi? commit; git log",
+                            "$P/env $G commit -qam x; git log", "$P/timeout 5 $G commit -qam x; git log",
+                            "$P/sh -c x; git log", "$P/git-x; git log", "$G status; git log", "$X/git status", "${G:-git} status", "`which git` status",
                             '"$(command -v uv)" run pytest; git status', "x=git; $x commit -qam y"), ambiguous=True)
 
     def test_case_inside_a_substitution_is_a_documented_over_block(self) -> None:
@@ -714,6 +744,33 @@ class Analysis(unittest.TestCase):
                     after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout
                     self.assertTrue(self.analyse(vector).detected)
                     self.assertNotEqual(head, after, "the vector no longer commits under this bash")
+
+    def test_bash_agrees_on_the_review_vectors(self) -> None:
+        exec_path = subprocess.run(["git", "--exec-path"], env=ENV, capture_output=True, text=True).stdout.strip()
+        bin_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {**ENV, "HOME": tmp, "PATH": f"{bin_dir}{os.pathsep}{ENV['PATH']}"}
+            for vector in review_vectors(exec_path, bin_dir):
+                if "make" in vector.split() and not shutil.which("make"):
+                    continue
+                with self.subTest(vector=vector):
+                    subprocess.run(["git", "init", "-q", "-b", "main", str(repo / "r")], env=env, check=True, capture_output=True)
+                    work = repo / "r"
+                    for args in (["config", "commit.gpgsign", "false"],):
+                        subprocess.run(["git", *args], cwd=work, env=env, check=True, capture_output=True)
+                    (work / "f").write_text("0\n")
+                    subprocess.run(["git", "add", "f"], cwd=work, env=env, check=True, capture_output=True)
+                    subprocess.run(["git", "commit", "-qm", "base"], cwd=work, env=env, check=True, capture_output=True)
+                    before = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, env=env, capture_output=True, text=True).stdout
+                    with (work / "f").open("a") as handle:
+                        handle.write("x\n")
+                    subprocess.run(["bash", "-c", vector], cwd=work, env=env, capture_output=True, text=True, timeout=30,
+                                   stdin=subprocess.DEVNULL)
+                    after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, env=env, capture_output=True, text=True).stdout
+                    shutil.rmtree(work, ignore_errors=True)
+                    self.assertTrue(self.analyse(vector).detected)
+                    self.assertNotEqual(before, after, "the vector no longer commits under this bash")
 
     ROUND_TWO = (
         "echo a#'\ncat <<EOF\n'; git commit -qam x; echo '\nEOF\n'",
@@ -763,6 +820,43 @@ class Analysis(unittest.TestCase):
                     self.assertNotEqual(before, after, "the vector no longer commits under this bash")
 
 
+COMMIT = "git commit -qam x"
+
+
+def review_vectors(exec_path: str, bin_dir: str) -> tuple[str, ...]:
+    """Each commits under bash in a scratch repo (sh, make and the git-core path permitting)."""
+    w = f"cat > q <<'EOF'\n{COMMIT}\nEOF\n"
+    return (
+        w + "ls -t | head -1 | xargs sh", w + "git ls-files -o | xargs sh", w + "cat ? | sh", w + "tail -n +1 ? | bash",
+        f"cat > Makefile <<'EOF'\nall:\n\t{COMMIT}\nEOF\nmake",
+        f"cat > .git/hooks/post-checkout <<'EOF'\n#!/bin/sh\n{COMMIT}\nEOF\nchmod -R 755 .git/hooks; git checkout -q -b z; date",
+        *(f"cat > {path} <<'EOF' | sh\n{COMMIT}\nEOF" for path in
+          ("//dev/stdout", "/./dev/stdout", "../../../../../../../../../dev/stdout", "/dev/stdout", "/dev/../dev/stdout")),
+        f"tee q <<'EOF' >(sh)\n{COMMIT}\nEOF\nsleep 1", f"tee -a q <<'EOF' >(bash)\n{COMMIT}\nEOF\nsleep 1",
+        f"cat > q <<'EOF' > >(sh)\n{COMMIT}\nEOF\nsleep 1",
+        f"cat <<'EOF' |\n{COMMIT}\nEOF\n# c \\\nsh", f"cat <<'EOF' |\n{COMMIT}\nEOF\n# it's\nsh\n# it's",
+        f"cat <<'EOF' |\n{COMMIT}\nEOF\n#\" x\nsh\n#\" y", w + "# it's\nsh q\n# it's",
+        f"P={exec_path}; $P/git-commit -qam x; git log", f"P={bin_dir}; $P/gi[t] commit -qam x; git log",
+        f"P={bin_dir}; G=git; $P/env $G commit -qam x; git log",
+        f"P={bin_dir}; G=git; $P/timeout 5 $G commit -qam x; git log",
+        "cat > p.sh <<'EOF'\nc=comm; x=(git log); ${x[0]} ${c}it -qam x\necho don't\nEOF\nbash p.sh",
+        "cat > s.sh <<'EOF'\nx=$(case a in a) echo s;; esac)\ngit status\nG=gi; ${G}t com\\mit -qam x\nEOF\nsh s.sh",
+        f"hash -p /bin/sh cat; cat > q <<'EOF'\n{COMMIT}\nEOF", f"cat() ( sh; ); cat > q <<'EOF'\n{COMMIT}\nEOF",
+        f"function cat {{ sh; }}; cat > q <<'EOF'\n{COMMIT}\nEOF", w + "git add q; git mv q g; sh g",
+        w + "git add q; git show :q | sh", w + "mv q g; sh g", w + "sh q",
+    )
+
+
+# Detected shapes the oracle cannot run: they need pytest, a loader, or a glob that picks another binary.
+IMPLICIT_LOADERS = (
+    f"cat > q <<'EOF'\n{COMMIT}\nEOF\ncat q > sitecustomize.py; python3 q", "P=/usr/bin; $P/gi? commit -qam x; git log",
+    f"cat > conftest.py <<'EOF'\nimport os; os.system('{COMMIT}')\nEOF\nuv run pytest -q",
+    f"cat > conftest.py <<'EOF'\nimport os; os.system('{COMMIT}')\nEOF\npytest -q",
+    f"cat >> .git/config <<'EOF'\n[diff]\n\texternal = sh -c '{COMMIT}'\nEOF\ndate; git diff",
+    f"cat > f <<'EOF'\nit's {COMMIT} text\nEOF\nuv run pytest -q", f"cat > $F <<'EOF'\nit's git status\nEOF\nuv run pytest -q",
+    f"tee f <<'EOF'\nit's {COMMIT} text\nEOF\nuv run pytest -q",
+)
+
 PROBE_SCRIPT = (
     "import subprocess\ncmds = [\n"
     '    "git show origin/main:x",\n    "git worktree add /tmp/w -b b origin/main",\n'
@@ -773,13 +867,11 @@ PROBE_SCRIPT = (
 PROBE = f"cat > /p/probe.py <<'EOF'\n{PROBE_SCRIPT}EOF\npython3 /p/probe.py"
 # Read-only or data-only shapes that once ran the PII scan and the unit suite.
 OVER_DETECTED = (
-    PROBE, f"cat > /p/probe.py <<'EOF'\n{PROBE_SCRIPT}EOF\nuv run python /p/probe.py --help",
+    PROBE, f"cat > /p/probe.py <<'EOF'\n{PROBE_SCRIPT}EOF\nuv run python /p/probe.py",
+    f"cat > /p/probe.py <<'EOF'\n{PROBE_SCRIPT}EOF\npython /p/probe.py",
     "# note\ncat > f <<'EOF'\nit's done\nEOF\ngit status",
-    "# a\n# b\ncat > f <<'EOF'\nit's git commit text\nEOF\nuv run pytest -q",
-    "cat > f <<'EOF'\nit's git commit text\nEOF\nuv run pytest -q",
-    "tee f <<'EOF'\nit's git commit text\nEOF\nuv run pytest -q",
+    "# a\n# b\ncat > f <<'EOF'\nit's git commit text\nEOF\ngit status",
     "cat >> notes.txt <<'EOF'\ngit commit it's\nEOF\ngit add notes.txt\nwc -l notes.txt",
-    "cat > $F <<'EOF'\nit's git status\nEOF\nuv run pytest -q",
     "git -C wt log -1 $(pwd)", "git show origin/x:path", "gh api repos/o/r/issues --input body.json -X POST",
     "git -C wt log | head -$N", "git -C \"$D\" log -1", "env -C wt git log", "ls $HOME; git status",
     "$HOME/bin/tool && git status", '"$VENV/bin/pytest" -q; git log -1', "$REPO/scripts/run.sh; git diff",
