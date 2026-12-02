@@ -13,6 +13,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from mailferret.content import hoisting
 from mailferret.content import html as html_module
 from mailferret.content.css import CANVAS_TEXT, INHERITED
 from mailferret.content.html import (
@@ -3418,20 +3419,20 @@ def test_a_root_rule_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: st
 _LINK = '<a href="https://example.com/"'
 HOISTED = [
     (parent, child)
-    for parent in sorted(html_module._KNOWN_TAGS - html_module._CHILDLESS)
-    for child in sorted(html_module._KNOWN_TAGS)
-    if html_module._closes(parent, child) and child not in html_module._BENIGN_CLOSE.get(parent, ())
+    for parent in sorted(hoisting.KNOWN_TAGS - hoisting.CHILDLESS)
+    for child in sorted(hoisting.KNOWN_TAGS)
+    if hoisting.closes(parent, child) and child not in hoisting.BENIGN_CLOSE.get(parent, ())
 ]
 BENIGN = [
     (parent, child)
-    for parent, children in sorted(html_module._BENIGN_CLOSE.items())
+    for parent, children in sorted(hoisting.BENIGN_CLOSE.items())
     for child in sorted(children)
-    if html_module._closes(parent, child)
+    if hoisting.closes(parent, child)
 ]
 
 
 def _closed_early(parent: str, child: str, style: str, tail: str = "") -> str:
-    context = html_module._PROBE_CONTEXT.get(parent, "")
+    context = hoisting.PROBE_CONTEXT.get(parent, "")
     return f'{context}<{parent} style="{style}">lead<{child}>{{c}}</{child}>{tail}</{parent}>'
 
 
@@ -3530,22 +3531,94 @@ def test_every_hoisting_pair_carries_the_parents_text_colour(parent: str, child:
 
 @pytest.mark.parametrize(("parent", "child"), BENIGN)
 def test_a_pair_html5_closes_too_does_not_carry(parent: str, child: str) -> None:
-    context = html_module._PROBE_CONTEXT.get(parent, "")
+    context = hoisting.PROBE_CONTEXT.get(parent, "")
     html = f'{context}<{parent} style="display:none">x</{parent}><{child}>{CANARY}</{child}>'
     assert CANARY in _text(html)
 
 
 def test_a_hidden_element_closed_by_a_listed_tag_hides_every_later_sibling() -> None:
-    html = '<div><b style="display:none">x</b><p>one</p><span>two</span></div><p>{c}</p>'
+    html = '<div><b style="display:none">x<p>one</p><span>two</span></div><p>{c}</p>'
     assert _text(html.replace("{c}", CANARY)) == CANARY
     assert not any(word in _text(html) for word in ("one", "two"))
 
 
-def test_a_comment_or_text_between_the_two_proves_an_explicit_close() -> None:
-    for gap in ("<!-- c -->", " ", "text"):
-        html = f'<b style="display:none">x</b>{gap}<p>{{c}}</p>'
-        assert _shown(html), gap
-    assert not _shown('<b style="display:none">x</b><p>{c}</p>')
+EXPLICIT = [
+    '<b style="display:none">x</b><p>{c}</p>',
+    '<a href="https://example.com/" style="display:none">x</a><table><tr><td>{c}</td></tr></table>',
+    '<font style="display:none;font-size:0">x</font><center>{c}</center>',
+    '<h2 style="color:#ffffff;background:#222222">x</h2><p style="background:#ffffff">{c}</p>',
+    '<b style="display:none">x</b>\n<p>{c}</p>',
+    '<b style="display:none">x</b><!-- c --><p>{c}</p>',
+    '<b><i style="display:none">x</i></b><p>{c}</p>',
+    '<a style="display:none">x</a><table><tr><td>{c}</td></tr></table>'
+    '<a style="display:none">y</a><table><tr><td>{c}</td></tr></table>',
+    '<B style="display:none">x</B ><P>{c}</P>',
+    '<table><tr><td><b style="display:none">x</td><td>{c}</td></tr></table>',
+]
+
+
+@pytest.mark.parametrize("html", EXPLICIT)
+def test_an_element_with_its_own_end_tag_hides_nothing_after_it(html: str) -> None:
+    assert _shown(html)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<b style="display:none">x<p>{c}</p>',
+        '<a style="display:none">x<table><tr><td>{c}</td></tr></table>',
+        '<b style="display:none">x<!-- </b> --><p>{c}</p>',
+        '<b style="display:none">x<script>"</b>"</script><p>{c}</p>',
+        '<b style="display:none" title="</b>">x<p>{c}</p>',
+        '<b style="display:none">x</i><p>{c}</p>',
+        '<a style="display:none"><table><tr><td>x</td></tr></table></a>{c}',
+    ],
+)
+def test_an_element_left_open_where_libxml2_closes_it_hides_what_follows(html: str) -> None:
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<a style="display:none"><textarea></a></textarea><table>{c}</table>',
+        '<![CDATA[ y ]]><a style="display:none">x</a><table>{c}</table>',
+        '<!--><a style="display:none">x</a><table>{c}</table>',
+        '<!-- --!><a style="display:none">x</a><table>{c}</table>',
+        '<xmp>y</xmp><a style="display:none">x</a><table>{c}</table>',
+        '<a style="display:none" title="x>x</a><table>{c}</table>',
+    ],
+)
+def test_where_the_tags_may_not_match_the_tree_every_adjacent_pair_counts_as_closed_early(
+    html: str,
+) -> None:
+    assert not _shown(html)
+
+
+def test_the_replay_agrees_with_the_tree_on_ordinary_mail() -> None:
+    source = (
+        "<!DOCTYPE html><html><head><title>t</title><style>p{}</style></head><body>"
+        '<a href="https://example.com/">x</a><table><tr><td><b>y</b><p>z</p></td></tr></table>'
+        "<script>if (a<b) {}</script><ul><li>one<li>two</ul></body></html>"
+    )
+    root, _ = html_module._parse(source)
+    assert hoisting.early_closes(source, root) == {}
+
+
+def test_the_replay_names_what_libxml2_closed_before_its_end_tag() -> None:
+    source = "<body><div><b>x<i>y<p>z</p></div>"
+    root, _ = html_module._parse(source)
+    early = hoisting.early_closes(source, root)
+    assert early is not None
+    assert [[el.tag for el in chain] for chain in early.values()] == [["b", "i"]]
+
+
+def test_an_end_tag_that_libxml2_ignores_does_not_close_the_element() -> None:
+    source = "<b><div>x</b>y</div><p>z</p>"
+    root, _ = html_module._parse(source)
+    early = hoisting.early_closes(source, root)
+    assert early is not None
+    assert [[el.tag for el in chain] for chain in early.values()] == [["b"]]
 
 
 def test_an_unlisted_or_unknown_sibling_is_not_carried_to() -> None:
@@ -3576,6 +3649,137 @@ def test_hoisting_checks_are_linear_in_the_siblings() -> None:
 
 
 def test_the_probe_runs_only_for_known_tags() -> None:
-    before = html_module._closes.cache_info().currsize
+    before = hoisting.closes.cache_info().currsize
     html_to_text("".join(f"<a{n} style='display:none'>x</a{n}><table></table>" for n in range(500)))
-    assert html_module._closes.cache_info().currsize == before
+    assert hoisting.closes.cache_info().currsize == before
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "safe"),
+    [
+        ("visibility:hidden", "visibility:visible", "visibility:visible"),
+        ("font-size:0", "font-size:13px", "font-size:13px"),
+        ("color:#ffffff", "color:#000000", "color:#000000"),
+        ("color:#ffffff;background:#ffffff", "color:#000000;background:#ffffff", "color:#000000"),
+    ],
+)
+def test_the_carried_context_only_adds_hiding_to_the_real_one(
+    outer: str, inner: str, safe: str
+) -> None:
+    def page(outer_style: str, inner_style: str) -> str:
+        return f'<div style="{outer_style}"><b style="{inner_style}">lead<p>{{c}}</p></b></div>'
+
+    assert not _shown(page(outer, inner))
+    assert not _shown(
+        page(outer, inner)
+        .replace("<p>", "<table><tr><td>")
+        .replace("</p>", "</td></tr></table>")
+        .replace("<b ", "<a ")
+    )
+    assert _shown(page(safe, inner))
+
+
+def test_a_visible_hoisted_element_under_a_visible_parent_is_shown() -> None:
+    assert _shown('<div><b style="color:#000">lead<p>{c}</p></b></div>')
+    assert _shown(
+        '<div style="color:#000"><a href="https://example.com/">lead<table>{c}</table></a>'
+    )
+
+
+CHAINS = [
+    ('<b style="display:none"><i>lead<p>{c}</p></i></b>', "display:none", "display:inline"),
+    ('<b><i style="display:none">lead<p>{c}</p></i></b>', "display:none", "display:inline"),
+    ('<b><i style="visibility:hidden">lead<p>{c}</p></i></b>', "hidden", "visible"),
+    ('<b><i style="color:#ffffff">lead<p>{c}</p></i></b>', "#ffffff", "#000000"),
+    ('<a style="display:none"><p>lead<table><tr><td>{c}</td></tr></table>', "none", "inline"),
+    ('<a style="color:#fff"><p>lead<table><tr><td>{c}</td></tr></table>', "#fff", "#000"),
+    ('<font style="display:none"><b>lead<center>{c}</center></b></font>', "none", "inline"),
+    ('<font><b style="font-size:0">lead<center>{c}</center></b></font>', "0", "13px"),
+    ('<div><u><b style="display:none"><i>lead<p>{c}</p></i></b></u></div>', "none", "inline"),
+]
+
+
+@pytest.mark.parametrize(("html", "hiding", "shown"), CHAINS)
+def test_content_libxml2_hoists_out_of_a_chain_of_last_children_is_judged_inside_it(
+    html: str, hiding: str, shown: str
+) -> None:
+    assert not _shown(html)
+    assert _shown(html.replace(hiding, shown))
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<div><b style="display:none">x</b></div><p>{c}</p>',
+        '<div><i style="color:#fff">x</i></div><p>{c}</p>',
+        '<b><i style="display:none">x</i> </b><p>{c}</p>',
+        '<b><i style="display:none">x</i>text</b><p>{c}</p>',
+        "<b><i>x</i><!-- c --></b><p>{c}</p>",
+        '<div><a><b style="display:none">x</b><table><tr><td>{c}</td></tr></table></a></div>',
+        '<ul><li><a style="display:none">x</a></li><form>{c}</form></ul>',
+    ],
+)
+def test_a_parent_libxml2_did_not_close_early_hides_nothing_after_it(html: str) -> None:
+    assert _shown(html)
+
+
+def test_the_chain_of_last_children_followed_is_bounded() -> None:
+    depth = html_module._MAX_CHAIN * 4
+    nested = "<i>" * depth + "x" + "</i>" * depth
+    html = f'<b style="display:none">{nested}</b><p>{CANARY}</p>'
+    assert CANARY not in _text(html)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<table><tr><td><font style="display:none">x</font></td><td>{c}</td></tr></table>',
+        '<table><tr><td><span style="display:none">x</span></td><th>{c}</th></tr></table>',
+        '<ul><li><b style="display:none">x</b></li><li>{c}</li></ul>',
+    ],
+)
+def test_what_an_ancestor_html5_closes_closes_the_elements_inside_it_too(html: str) -> None:
+    assert _shown(html)
+
+
+def test_more_contexts_than_can_be_followed_hide_the_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = '<b style="color:#111111">lead<p>{c}</p></b>'
+    assert _shown(html)
+    monkeypatch.setattr(html_module, "_MAX_CONTEXTS", 0)
+    assert not _shown(html)
+
+
+def test_when_libxml2_cannot_be_probed_every_adjacent_pair_is_read_as_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = '<b style="display:none">x</b><em>{c}</em>'
+    assert _shown(html)
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError
+
+    hoisting.closes.cache_clear()
+    try:
+        monkeypatch.setattr(html_module.etree, "fromstring", fail)
+        assert hoisting.closes("b", "em")
+        hoisting.closes.cache_clear()
+        assert not _shown(html)
+    finally:
+        monkeypatch.undo()
+        hoisting.closes.cache_clear()
+    assert _shown(html)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["<b>x<p>y</p>", "<a ", "<a b='", "<!-- ", "<a>x</a><table></table>", "<", "</", "<textarea>"],
+)
+def test_reading_the_tags_of_the_source_is_linear(unit: str) -> None:
+    def convert(n: int) -> None:
+        source = '<a style="display:none">x</a><table></table>' + unit * n
+        root, _ = html_module._parse(source)
+        hoisting.early_closes(source, root)
+
+    assert_scales_linearly(convert, 4000, 16000)
