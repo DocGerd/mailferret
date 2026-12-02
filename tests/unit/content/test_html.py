@@ -2792,7 +2792,9 @@ def test_a_system_colour_marker_resolves_with_the_scheme_of_the_element_that_rea
     assert html_module._camouflaged(None, white, dark=True)
     assert not html_module._camouflaged(None, white)
     assert html_module._camouflaged(CANVAS_TEXT, None, dark=True)
-    assert not html_module._camouflaged(None, None, dark=True)  # the canvas dark paints to match
+    assert html_module._camouflaged(None, None, dark=True)  # the canvas stays light
+    assert not html_module._camouflaged(None, None, dark=True, canvas_dark=True)
+    assert html_module._camouflaged(CANVAS_TEXT, None, dark=True, canvas_dark=True)
     for slot in ("color", "fill", "text_fill"):
         kwargs: dict[str, Any] = {"background": white, "color": (0, 0, 0), slot: CANVAS_TEXT}
         assert not html_module._State(**kwargs).soft_hidden
@@ -2971,6 +2973,12 @@ ROOT_LIGHT = {
     "explicit_colour_sheet": "<style>:root{color-scheme:dark}p{color:#000}</style>"
     '<div style="background:#fff"><p>{c}</p></div>',
     "no_background": META.format("light dark") + "<p>{c}</p>",
+    "no_background_link": META.format("light dark") + "<p>" + SCHEME_LINK + "</p>",
+    "no_background_html_dark": '<html style="color-scheme:dark"><body><p>{c}</p>',
+    "light_media_query_in_an_at_rule": "<style>@supports (x:y){@media (prefers-color-scheme:light)"
+    "{p{color:#000}}}</style>" + UNDECLARED_ON_WHITE,
+    "scheme_in_a_custom_property_name": "<style>@media print{p{--x-color-scheme:dark}}</style>"
+    + UNDECLARED_ON_WHITE,
     "no_background_root_rule": "<style>:root{color-scheme:dark}</style><p>{c}</p>",
     "readable_on_dark": META.format("dark") + '<div style="color:#fff;background:#000">{c}</div>',
 }
@@ -3004,6 +3012,17 @@ SCHEME_PER_ELEMENT = {
     "</span></div>",
     "initial_over_no_background": '<div style="color-scheme:dark"><span style="color:initial">'
     "{c}</span></div>",
+    "undeclared_over_a_light_canvas": '<div style="color-scheme:dark">{c}</div>',
+    "undeclared_dark_body_over_a_light_canvas": '<body style="color-scheme:dark"><p>{c}</p></body>',
+    "undeclared_dark_body_rule_over_a_light_canvas": "<style>body{color-scheme:dark}</style>"
+    "<p>{c}</p>",
+    "link_over_a_light_canvas": '<div style="color-scheme:dark">' + SCHEME_LINK + "</div>",
+    "dark_inside_a_link": '<div style="color:#000"><a href="https://example.com/">'
+    '<span style="color-scheme:dark;background:#fff">{c}</span></a></div>',
+    "variable_text_colour": '<div style="color-scheme:dark;background:#fff"><span '
+    'style="--c:windowtext;color:var(--c)">{c}</span></div>',
+    "variable_background": '<div style="color-scheme:dark;--b:canvas"><span '
+    'style="color:#000;background:var(--b)">{c}</span></div>',
     "undeclared_dark_link": '<div style="color-scheme:dark;background:#fff">'
     + SCHEME_LINK
     + "</div>",
@@ -3030,7 +3049,11 @@ SCHEME_PER_ELEMENT_VISIBLE = [
     '<svg style="fill:windowtext"><text style="background:#fff;color:#000">{c}</text></svg>',
     '<div><span style="background:#fff">{c}</span></div>',
     '<div style="background:#fff">' + SCHEME_LINK + "</div>",
-    '<div style="color-scheme:dark">' + SCHEME_LINK + "</div>",
+    '<div style="background:#fff"><span style="--c:windowtext;color:var(--c)">{c}</span></div>',
+    '<div style="--b:canvas"><span style="color:#000;background:var(--b)">{c}</span></div>',
+    '<html style="color-scheme:dark"><body>' + SCHEME_LINK,
+    "<style>html{color-scheme:dark}</style>" + SCHEME_LINK,
+    "<style>:root{color-scheme:dark}</style><p>" + SCHEME_LINK + "</p>",
     '<div style="color-scheme:dark"><span style="color:#000">{c}</span></div>',
     META.format("light dark") + '<p><a href="https://example.com/">{c}</a></p>',
 ]

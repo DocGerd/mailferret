@@ -178,7 +178,12 @@ _SYSTEM_COLORS: Final = {
     "visitedtext": (85, 26, 139),
     **dict.fromkeys(("activetext", "-webkit-activelink"), (255, 0, 0)),
 }
-_SYSTEM_MARKERS: Final = {SYSTEM_PREFIX + name: rgb for name, rgb in _SYSTEM_COLORS.items()}
+# What a browser paints a link in without a rule: read like an unset colour, never declared.
+LINK_DEFAULT: Final = SYSTEM_PREFIX + "link-default"
+_SYSTEM_MARKERS: Final = {
+    **{SYSTEM_PREFIX + name: rgb for name, rgb in _SYSTEM_COLORS.items()},
+    LINK_DEFAULT: (0, 0, 238),
+}
 
 
 def is_system_text(color: ColorValue) -> bool:
@@ -1973,7 +1978,7 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
 
 _SPECIFICITY: Final = {"t": 1, "c": 10, "r": 10, "tc": 11, "i": 100, "ti": 101}  # by selector kind
 _ROOT: Final = ":root"
-_COLOR_SCHEME: Final = re.compile(r"color-scheme\s*:([^;{}]*)")
+_COLOR_SCHEME: Final = re.compile(r"(?<![\w-])color-scheme\s*:([^;{}]*)")
 _Key = tuple[str, str]
 # Per selector, the last effect on each inherited property and level: (rule position, value).
 _Entries = dict[tuple[bool, str], tuple[int, Props]]
@@ -2172,6 +2177,7 @@ __all__ = [
     "CHECK_INTERVAL",
     "CURRENT",
     "INHERITED",
+    "LINK_DEFAULT",
     "SYSTEM_PREFIX",
     "UNKNOWN",
     "WHITE",
