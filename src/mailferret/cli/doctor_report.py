@@ -10,10 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Literal
 
+from mailferret.limits import DOCTOR_LINE_CHARS as LINE_CAP
+from mailferret.limits import DOCTOR_VALUE_CHARS as VALUE_CAP
 from mailferret.registration.runtime import plain
-
-VALUE_CAP = 120
-LINE_CAP = 600
 
 
 def printable(value: object) -> str:
