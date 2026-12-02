@@ -214,7 +214,7 @@ OS_FAMILIES = ("ubuntu", "windows", "macos")
 # of non-delimiters minus its trailing `.;:,` (a lone punctuation run keeps its first character):
 # no lookahead, so the scan stays linear.
 PYTHON_ARG = re.compile(
-    r"--python\\?[\"'`]?(?:=|\s*,\s*|[\s\\]+)"
+    r"--python\\?[\"'`]?(?:=|\s*,\s*|[\s\\]*\s)"
     r"(?P<q>\\?[\"'`])?+"
     r"(?P<v>(?(q)[^\"'`\n\\]*|(?:[^\s\"'`)\\]*[^\s\"'`)\\.;:,]|[.;:,])))"
     r"(?(q)(?P<close>(?P=q))?)"
@@ -272,8 +272,8 @@ def python_range_errors(plugin: Path, expected: str) -> list[str]:
 
 
 def nested_launch_errors(plugin: Path, expected: dict[str, object]) -> list[str]:
-    """One error per server under any `.mcp.json` below plugin/ (bar plugin/.mcp.json) that names
-    mailferret but is not the A§9.2 launch; an unreadable or non-object file is an error too."""
+    """One error per server under any `.mcp.json` below plugin/ (bar plugin/.mcp.json) that is not the
+    A§9.2 launch; an unreadable or non-object file is an error too."""
     errors = []
     for path in sorted(plugin.rglob(".mcp.json")):
         rel = path.relative_to(plugin.parent).as_posix()
@@ -291,7 +291,7 @@ def nested_launch_errors(plugin: Path, expected: dict[str, object]) -> list[str]
         errors += [
             f"{rel}: launch {json.dumps(server)} != {json.dumps(expected)}"
             for server in servers.values()
-            if server != expected and "mailferret" in json.dumps(server).lower()
+            if server != expected
         ]
     return errors
 

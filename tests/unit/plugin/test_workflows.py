@@ -586,7 +586,7 @@ def test_the_full_matrix_runs_only_weekly_or_by_hand_and_the_reduced_one_otherwi
     assert "fromJSON(needs.changes.outputs.matrix)" in ci_jobs["test-matrix"]
     assert "macos" in ci_jobs["test"]
     assert "macos" not in ci_jobs["test-matrix"]
-    brew = re.compile(r"      - if: runner\.os == 'macOS'\n.*?run: brew install pass\n", re.S)
+    brew = re.compile(r"      - if: runner\.os == 'macOS'\n.*?run: brew install pass gnupg\n", re.S)
     assert len(brew.findall(ci_jobs["test"])) == 1
     full = brew.sub("", ci_jobs["test"].split("    steps:")[1])
     assert full == ci_jobs["test-matrix"].split("    steps:")[1]

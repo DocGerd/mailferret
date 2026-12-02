@@ -782,3 +782,32 @@ def test_a_nested_mcp_json_with_another_launch_is_flagged(case: Case) -> None:
 def test_a_nested_mcp_json_that_is_not_parseable_is_flagged(case: Case) -> None:
     case.path(NESTED).write_text("{not json", encoding="utf-8")
     case.assert_fails(f"{NESTED}: unreadable")
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"command": "uvx", "args": ["x"]},
+        {"command": "uvx", "args": ["other-pkg", "serve"]},
+        {"command": "./run.sh"},
+    ],
+)
+@pytest.mark.parametrize("key", ["mailferret", "x"])
+def test_every_nested_server_must_be_the_expected_launch(
+    case: Case, key: str, server: dict[str, object]
+) -> None:
+    write_nested(case, {key: server})
+    case.assert_fails(f"{NESTED}: launch")
+
+
+ESCAPED_SPACE = '--python \\">=3.13,<3.16\\"'
+
+
+def test_a_json_escaped_space_separated_range_passes_and_retargets(case: Case) -> None:
+    case.edit(SKILL, LAUNCH, ESCAPED_SPACE)
+    checked = case.script("check")
+    assert checked.returncode == 0, checked.stderr
+    case.commit()
+    release_2(case)
+    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert "<3.17" in case.path(SKILL).read_text(encoding="utf-8")

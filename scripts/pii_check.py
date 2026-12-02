@@ -173,12 +173,10 @@ def _space_table() -> dict[int, str]:
 def _local_hit(lowered: str, local: list[str], spans: list[tuple[int, int]]) -> bool:
     """A pattern is a hit unless every occurrence lies wholly inside an excused span.
 
-    With spans, whitespace runs match as `\\s+`, as they do when a token is recognised.
+    Whitespace runs in a pattern match as `\\s+`, as they do when a token is recognised.
     """
     lowered = lowered.translate(_space_table())
     local = [p.translate(_space_table()) for p in local]
-    if not spans:
-        return any(p in lowered for p in local)
     for pattern in local:
         regex = _spaced(pattern)
         m = regex.search(lowered)
