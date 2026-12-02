@@ -24,6 +24,7 @@ from tests.unit.imap.support import (
     assert_frames_clean,
     frames_under,
     holds_secret,
+    live_run_frames,
     live_run_frames_holding,
     strings,
 )
@@ -352,5 +353,128 @@ def test_a_rejected_login_leaves_no_run_frame_alive_without_a_gc_pass(
         with contextlib.suppress(SessionError):
             getattr(session, method)(USER, PASSWORD)
         assert live_run_frames_holding("session.py", PASSWORD, USER) == []
+    finally:
+        gc.enable()
+
+
+def _leaky(secret: str) -> None:
+    held = secret
+    raise ValueError(len(held))
+
+
+def _raise_group(base: bool) -> None:
+    inner: ValueError | None = None
+    try:
+        _leaky(PASSWORD)
+    except ValueError as err:
+        inner = err
+    assert inner is not None
+    if base:
+        raise BaseExceptionGroup("group", [inner, _Interrupt()])
+    raise ExceptionGroup("group", [inner])
+
+
+def _inner_frames_hold_nothing(group: BaseException) -> None:
+    assert isinstance(group, BaseExceptionGroup)
+    frames = [
+        frame
+        for member in group.exceptions
+        for frame, _ in traceback.walk_tb(member.__traceback__)
+        if frame.f_code.co_name == "_leaky"
+    ]
+    assert frames
+    for frame in frames:
+        assert not holds_secret(dict(frame.f_locals), PASSWORD, USER)
+
+
+@pytest.mark.parametrize("base", [False, True])
+def test_the_frames_of_an_exception_group_members_are_cleared(
+    server: FakeImapServer, opener: Opener, base: bool
+) -> None:
+    session = opener(server)
+    caught: list[BaseException] = []
+    classify = session._classify
+
+    def record(exc: Exception, *, login: bool, sent: bool) -> SessionError:
+        caught.append(exc)
+        return classify(exc, login=login, sent=sent)
+
+    session._classify = record  # type: ignore[method-assign]
+    with pytest.raises((SessionError, BaseExceptionGroup)):
+        session._run(None, lambda _c: _raise_group(base))
+    if not base:
+        assert len(caught) == 1
+        _inner_frames_hold_nothing(caught[0])
+
+
+def test_the_members_of_a_base_exception_group_are_cleared_on_the_interrupt_path(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    session = opener(server)
+    with pytest.raises(BaseExceptionGroup) as err:
+        session._run(None, lambda _c: _raise_group(True))
+    _inner_frames_hold_nothing(err.value)
+
+
+def test_a_classify_that_raises_still_clears_the_library_frames(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LOGIN", ["{tag} NO nope\r\n"])
+    session = opener(server)
+    caught: list[BaseException] = []
+
+    def broken(exc: Exception, *, login: bool, sent: bool) -> SessionError:
+        caught.append(exc)
+        raise RuntimeError
+
+    session._classify = broken  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        session.login(USER, PASSWORD)
+    assert len(caught) == 1
+    _assert_no_frame_holds_it(caught[0])
+
+
+def _fail_limit(session: Any, server: FakeImapServer) -> None:
+    server.on("EXAMINE", [b"* 3 EXISTS\r\n", OK])
+    server.on("UID FETCH", [Literal(2 * KIB, prefix=b"* 1 FETCH (UID 1 BODY[] "), OK])
+    session.login(USER, PASSWORD)
+    session.examine("INBOX")
+    caps = CommandCaps(literal_cap=KIB, total=10**9, limit="L-02", line_total=10**9)
+    session.fetch([1], ["BODY.PEEK[]"], caps=caps)
+
+
+def _fail_timeout(session: Any, server: FakeImapServer) -> None:
+    session.expire()
+    session.noop()
+
+
+def _fail_interrupt(session: Any, server: FakeImapServer) -> None:
+    session._imap.sock = _BrokenSocket(session._imap.sock, 0)
+    session.login(USER, PASSWORD)
+
+
+def _fail_group(session: Any, server: FakeImapServer) -> None:
+    session._run(None, lambda _c: _raise_group(False))
+
+
+def _fail_base_group(session: Any, server: FakeImapServer) -> None:
+    session._run(None, lambda _c: _raise_group(True))
+
+
+@pytest.mark.parametrize(
+    "fail",
+    [_fail_limit, _fail_timeout, _fail_interrupt, _fail_group, _fail_base_group],
+    ids=lambda f: f.__name__,
+)
+def test_no_run_frame_stays_alive_without_a_gc_pass_after_a_failure(
+    server: FakeImapServer, opener: Opener, fail: Any
+) -> None:
+    session = opener(server)
+    gc.collect()
+    gc.disable()
+    try:
+        with contextlib.suppress(BaseException):
+            fail(session, server)
+        assert live_run_frames("session.py") == []
     finally:
         gc.enable()
