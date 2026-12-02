@@ -4169,3 +4169,39 @@ def test_renaming_the_page_end_tags_is_linear(unit: str) -> None:
 def test_renaming_the_page_end_tags_gives_up_at_the_deadline() -> None:
     with pytest.raises(html_module.Expired):
         html_module._unend("<a>" * 50000 + "</body>", lambda: True)
+
+
+TEXT_ELEMENTS = ["textarea", "title", "xmp", "iframe", "noembed", "noframes", "script", "style"]
+SELF_CLOSED = ["<{n}/>", "<{n} />", "<{n}\n/>", '<{n} a="b"/>', "<{n} a=b/>", "<{n} a=b />"]
+
+
+@pytest.mark.parametrize("end", ["</body>", "</html>"])
+@pytest.mark.parametrize("form", SELF_CLOSED)
+@pytest.mark.parametrize("name", TEXT_ELEMENTS)
+def test_a_page_end_tag_after_a_self_closed_text_element_is_renamed(
+    name: str, form: str, end: str
+) -> None:
+    source = f'<b style="display:none">x{form.format(n=name)}{end}SECRET'
+    assert html_module._unend(source).count("</x-") == 1
+    assert end.replace("</", "</x-") in html_module._unend(source)
+
+
+@pytest.mark.parametrize("end", ["</body>", "</html>"])
+@pytest.mark.parametrize("form", SELF_CLOSED)
+@pytest.mark.parametrize("name", TEXT_ELEMENTS)
+def test_a_hidden_element_stays_hidden_past_a_self_closed_text_element(
+    name: str, form: str, end: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "_drop_after_body", lambda root: False)
+    result = html_to_text(f'<p>Hello</p><b style="display:none">x{form.format(n=name)}{end}SECRET')
+    assert NOTE_PARSE_FAILED not in result.notes
+    assert result.text.startswith("Hello")
+    assert "SECRET" not in result.text
+
+
+@pytest.mark.parametrize("name", TEXT_ELEMENTS)
+def test_a_text_element_not_self_closed_keeps_its_page_end_tag_text(name: str) -> None:
+    for open_tag in (f"<{name}>", f"<{name} a=b>", f'<{name} a="x/>y">'):
+        html = f"{open_tag}c</body>d</{name}>"
+        expected = html if name not in ("script", "style") else html.replace("</b", "</x-b")
+        assert html_module._unend(html) == expected

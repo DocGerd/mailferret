@@ -1005,6 +1005,7 @@ _TEXT_ELEMENTS: Final = {
     )
 }
 _NOT_SHOWN: Final = ("script", "style")
+_SELF_CLOSED: Final = re.compile(r"/[\t\n\f\r ]*>\Z")
 
 
 def _rename(text: str) -> str:
@@ -1031,7 +1032,9 @@ def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     hidden. Ending the page at its end changes nothing, and the renamed tags cannot join with
     their neighbours into an end tag again. What a browser reads as the value of an attribute or
     as the text of a ``textarea`` or ``xmp`` is not a tag and is left as it is; comments,
-    declarations and anything this does not read as a plain tag are renamed throughout.
+    declarations and anything this does not read as a plain tag are renamed throughout. A text
+    element written as self-closing starts no text: a browser keeps reading its text there, but
+    some libxml2 ends the element and reads tags again.
     """
     if _PAGE_END.search(source) is None:
         return source
@@ -1067,7 +1070,7 @@ def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
         tag = source[start:position]
         parts.append(_rename(tag) if ending or "<" in name.group() else tag)
         lower = name.group().lower()
-        if not ending and lower in _TEXT_ELEMENTS:
+        if not ending and lower in _TEXT_ELEMENTS and _SELF_CLOSED.search(tag) is None:
             found = _TEXT_ELEMENTS[lower].search(source, position)
             stop = size if found is None else found.start()
             content = source[position:stop]
