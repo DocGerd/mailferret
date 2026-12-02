@@ -39,6 +39,12 @@ Colours: ``rgb()``, ``hsl()``, ``hwb()``, hex and the named colours are evaluate
 declared but not evaluated (``oklch()``, ``color-mix()``, ``light-dark()``, the system colours not
 listed, garbage, a variable that does not resolve) is ``UNKNOWN`` and fails closed; it is never
 read as undeclared.
+
+CSS-wide keywords are declared values too. For ``color``: ``inherit``, ``unset`` and
+``currentcolor`` take the parent's colour (and override an earlier declaration), ``initial`` is
+black, ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but ``revert-layer``
+leave the parent's showing. In a ``background`` a keyword is valid only as the whole value, so
+beside anything else it is ``UNKNOWN``; one that comes out of a ``var()`` fallback fails closed.
 """
 
 from __future__ import annotations
@@ -62,7 +68,9 @@ Color = tuple[int, int, int]
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
 # None: not declared. "transparent": fully transparent. A frozenset: a backdrop that is any of
 # several opaque colours (gradient stops, a fallback). UNKNOWN: declared but not evaluated, or an
-# image without a fallback colour, so it fails closed. CURRENT: ``currentcolor``.
+# image without a fallback colour, so it fails closed. CURRENT: ``currentcolor``. INHERITED: a
+# text colour that is the parent's (``inherit``, ``unset``): declared, so it overrides an earlier
+# colour, and resolved by the caller before it can be compared.
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +93,8 @@ CHECK_INTERVAL: Final = 256
 ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
+INHERITED: Final = "inherited"
+_BLACK_TEXT: Final = (0, 0, 0)  # CanvasText, as the module reads an undeclared root colour
 
 _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
 # An unquoted ``url(`` (the name may be escaped) runs to ``)``; quotes inside are not strings
@@ -587,21 +597,42 @@ def _color(value: str) -> ColorValue:
 _RESET_KEYWORDS: Final = frozenset({"inherit", "initial", "unset", "revert", "revert-layer"})
 
 
-def _declared_color(value: str, *, backdrop: bool) -> ColorValue:
-    """The colour a ``color`` or ``background-color`` value declares.
+def _declared_backdrop(value: str) -> ColorValue:
+    """The colour a ``background-color`` value declares.
 
-    A reset keyword for a backdrop is ``"transparent"`` (the parent shows through), for text
-    (and ``currentcolor`` for text) it leaves the colour undeclared; any other value that is not
-    evaluated is ``UNKNOWN``, never undeclared.
+    ``initial``, ``unset``, ``revert`` and ``inherit`` leave no backdrop of their own (the parent
+    shows); ``revert-layer`` is whatever an earlier layer says, so ``UNKNOWN``, as is any value
+    that is not evaluated.
     """
     if not value:
         return None
+    if value == "revert-layer":
+        return UNKNOWN
     if value in _RESET_KEYWORDS:
-        return "transparent" if backdrop else None  # no backdrop of its own: the parent shows
+        return "transparent"
+    found = _color(value)
+    return UNKNOWN if found is None else found
+
+
+def _declared_text(value: str, *, initial: ColorValue, current: ColorValue) -> ColorValue:
+    """The colour a ``color``, ``-webkit-text-fill-color`` or ``fill`` value declares.
+
+    ``inherit`` and ``unset`` (these properties inherit) are ``INHERITED``, ``initial`` is
+    ``initial`` and ``currentcolor`` is ``current``. ``revert`` and ``revert-layer`` come from a
+    sheet this module cannot see, so they and any value not evaluated are ``UNKNOWN``.
+    """
+    if not value:
+        return None
+    if value in ("inherit", "unset"):
+        return INHERITED
+    if value == "initial":
+        return initial
+    if value in _RESET_KEYWORDS:
+        return UNKNOWN
     found = _color(value)
     if found is None:
         return UNKNOWN
-    return None if found == CURRENT and not backdrop else found
+    return current if found == CURRENT else found
 
 
 def _tokens(value: str, separators: str = " ") -> list[str]:
@@ -647,7 +678,6 @@ _BACKGROUND_WORDS: Final = frozenset(
         "auto",
         "cover",
         "contain",
-        *_RESET_KEYWORDS,
     }
 )
 _BACKGROUND_FUNCTIONS: Final = frozenset({"url", "calc", "min", "max", "clamp"})
@@ -667,10 +697,15 @@ def _background_token(token: str) -> bool:
 
 
 def _images_known(value: str) -> bool:
-    """Whether every layer of a ``background-image`` is ``none``, a url or a known gradient."""
+    """Whether every layer of a ``background-image`` is ``none``, a url or a known gradient.
+
+    A CSS-wide keyword is only valid as the whole value; ``revert-layer`` is not known.
+    """
+    if value in _RESET_KEYWORDS:
+        return value != "revert-layer"
     for layer in _tokens(value, ","):
         name = _function_name(layer.strip())
-        if layer.strip() not in ("none", *_RESET_KEYWORDS) and not (
+        if layer.strip() != "none" and not (
             name == "url" or (name is not None and _GRADIENT_NAME.fullmatch(name))
         ):
             return False
@@ -680,8 +715,12 @@ def _images_known(value: str) -> bool:
 def first_color(value: str) -> ColorValue:
     """The colour of a ``background`` shorthand; ``UNKNOWN`` if any part is not understood.
 
-    Only the last comma-separated layer may hold a colour, and only one.
+    Only the last comma-separated layer may hold a colour, and only one. A CSS-wide keyword is
+    valid only as the whole value (no colour of its own, or ``UNKNOWN`` for ``revert-layer``);
+    beside anything else the declaration is invalid, so a keyword in a layer is ``UNKNOWN``.
     """
+    if value in _RESET_KEYWORDS:
+        return UNKNOWN if value == "revert-layer" else None
     layers = _tokens(value, ",")
     found: ColorValue = None
     for index, layer in enumerate(layers):
@@ -1498,7 +1537,7 @@ def _background(name: str, value: str) -> tuple[ColorValue, list[Backdrop | None
         return color, images
     if name == "background":
         return first_color(value) or "transparent", images
-    return _declared_color(value, backdrop=True), []
+    return _declared_backdrop(value), []
 
 
 def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorValue:
@@ -1552,7 +1591,7 @@ def _props(declarations: Declarations) -> Props:
             size = _font_size(value) if name == "font-size" else _shorthand_size(value)
             tiny = override(tiny, size)
         elif name == "color":
-            declared = _declared_color(value, backdrop=False)
+            declared = _declared_text(value, initial=_BLACK_TEXT, current=INHERITED)
             color = color if declared is None else declared
         elif name in ("background", "background-color", "background-image"):
             found, found_images = _background(name, value)
@@ -1564,7 +1603,9 @@ def _props(declarations: Declarations) -> Props:
                 layer, images = found or layer, found_images
             image = image or bool(found_images)
         elif name in ("-webkit-text-fill-color", "fill"):
-            declared = _declared_color(value, backdrop=False)
+            # the text fill defaults to the text colour, the SVG fill to black
+            initial = CURRENT if name == "-webkit-text-fill-color" else _BLACK_TEXT
+            declared = _declared_text(value, initial=initial, current=CURRENT)
             fill = fill if declared is None else declared
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
@@ -1776,6 +1817,18 @@ def custom_properties(declarations: Declarations) -> tuple[dict[str, str], dict[
     )
 
 
+_COLOUR_PROPERTIES: Final = frozenset(
+    {
+        "color",
+        "background",
+        "background-color",
+        "background-image",
+        "-webkit-text-fill-color",
+        "fill",
+    }
+)
+
+
 def _uses_variable(name: str, value: str) -> bool:
     return (name in _VARIABLE_PROPERTIES or _is_mask(name)) and ("var(" in value or "env(" in value)
 
@@ -1788,6 +1841,12 @@ def _close_variables(declarations: Declarations, scope: Scope | None) -> Declara
     for name, value, important in declarations:
         if _uses_variable(name, value):
             resolved = None if scope is None else _expand(value, scope)
+            if (
+                resolved is not None
+                and name in _COLOUR_PROPERTIES
+                and resolved.strip() in _RESET_KEYWORDS
+            ):
+                resolved = None  # a keyword that came out of a fallback is not a CSS-wide keyword
             closed.append((name, _FAILED if resolved is None else resolved, important))
         else:
             closed.append((name, value, important))
@@ -2011,6 +2070,7 @@ def parse_stylesheet(
 __all__ = [
     "CHECK_INTERVAL",
     "CURRENT",
+    "INHERITED",
     "UNKNOWN",
     "WHITE",
     "Backdrop",

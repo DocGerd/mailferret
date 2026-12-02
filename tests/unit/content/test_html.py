@@ -2594,3 +2594,100 @@ def test_nesting_limit_is_recognised_from_older_libxml2_error_types() -> None:
     assert html_module._is_depth_limit(entry("ERR_RESOURCE_LIMIT", "something else"))
     assert not html_module._is_depth_limit(entry("ERR_INTERNAL_ERROR", "Memory allocation failed"))
     assert not html_module._is_depth_limit(entry("ERR_TAG_NAME_MISMATCH", "Opening and ending"))
+
+
+STYLED_LINK = '<a href="https://example.com/" style="{}">{{c}}</a>'
+LIGHT_ON_DARK = ("color:#fff;background:#000", "color:#fff;background:#fff")
+
+
+def _nest(parent: str, child: str, tag: str = "span") -> str:
+    return f'<div style="{parent}"><{tag} style="{child}">{{c}}</{tag}></div>'
+
+
+def _link(parent: str, child: str) -> str:
+    return f'<div style="{parent}">{STYLED_LINK.format(child)}</div>'
+
+
+DARK, WHITE_ON_WHITE, DARK_TEXT = LIGHT_ON_DARK[0], LIGHT_ON_DARK[1], "color:#000;background:#fff"
+
+# A CSS-wide keyword is a declared value, never "undeclared" (T-04).
+WIDE_KEYWORD_HIDDEN = {
+    "initial_is_black_on_black": _nest(DARK, "color:initial"),
+    "initial_after_a_colour": _nest(DARK, "color:#fff;color:initial"),
+    "initial_important": _nest(DARK, "color:#fff;color:initial!important"),
+    "initial_from_a_sheet": "<style>.k{{color:initial}}</style>"
+    + f'<div style="{DARK}"><span class="k">{{c}}</span></div>',
+    "initial_on_a_link": _link(DARK, "color:initial"),
+    "initial_in_a_fallback": _nest(DARK, "color:var(--x, initial)"),
+    "inherit_after_a_colour": _nest(WHITE_ON_WHITE, "color:#000;color:inherit"),
+    "unset_after_a_colour": _nest(WHITE_ON_WHITE, "color:#000;color:unset"),
+    "currentcolor_after_a_colour": _nest(WHITE_ON_WHITE, "color:#000;color:currentcolor"),
+    "inherit_beats_a_sheet_colour": "<style>span{{color:#000}}</style>"
+    + _nest(WHITE_ON_WHITE, "color:inherit"),
+    "inherit_important_beats_a_sheet": "<style>span{{color:#000}}</style>"
+    + _nest(WHITE_ON_WHITE, "color:inherit!important"),
+    "inherit_on_a_link": _link(WHITE_ON_WHITE, "color:#000;color:inherit"),
+    "revert": _nest(DARK, "color:revert"),
+    "revert_layer": _nest(DARK, "color:revert-layer"),
+    "revert_on_a_light_page": '<span style="color:revert">{c}</span>',
+    "fill_inherit_after_a_colour": _nest(
+        WHITE_ON_WHITE, "-webkit-text-fill-color:#000;-webkit-text-fill-color:inherit"
+    ),
+    "fill_revert": '<span style="-webkit-text-fill-color:revert">{c}</span>',
+    "svg_fill_initial_is_black": '<svg style="background:#000;color:#fff"><g fill="#fff">'
+    '<text style="fill:initial">{c}</text></g></svg>',
+    "background_revert_layer": _nest("background:#000", "color:#fff;background-color:revert-layer"),
+    "background_shorthand_revert_layer": _nest(
+        "background:#000", "color:#fff;background:revert-layer"
+    ),
+    "background_image_revert_layer": _nest(
+        "background:#000", "color:#fff;background-image:revert-layer"
+    ),
+    "background_keyword_beside_a_colour": '<span style="color:#fff;background:#000 initial">'
+    "{c}</span>",
+    "background_keyword_beside_a_url": '<span style="color:#fff;background:url(x.png) initial">'
+    "{c}</span>",
+    "background_keyword_in_a_layer": '<span style="color:#fff;background:inherit, #000">{c}</span>',
+    "background_image_keyword_in_a_layer": '<span style="color:#fff;'
+    'background-image:none, initial">{c}</span>',
+    "background_keyword_in_a_fallback": '<span style="color:#fff;background:var(--b, initial)">'
+    "{c}</span>",
+}
+
+
+@pytest.mark.parametrize("name", sorted(WIDE_KEYWORD_HIDDEN))
+def test_a_css_wide_keyword_is_not_read_as_undeclared(name: str) -> None:
+    html = WIDE_KEYWORD_HIDDEN[name].replace("{{", "{").replace("}}", "}")
+    assert CANARY not in _text(html.replace("{c}", CANARY))
+
+
+WIDE_KEYWORD_VISIBLE = [
+    _nest(DARK_TEXT, "color:#fff;color:inherit"),
+    _nest(DARK_TEXT, "color:#fff;color:unset"),
+    _nest(DARK_TEXT, "color:#fff;color:currentcolor"),
+    _nest(DARK, "color:inherit"),
+    _nest(DARK, "color:unset"),
+    _nest(WHITE_ON_WHITE, "color:initial"),
+    _nest(WHITE_ON_WHITE, "color:#fff;color:initial"),
+    '<span style="color:initial;background:#fff">{c}</span>',
+    _link(WHITE_ON_WHITE, "color:initial"),
+    _link(DARK, "color:inherit"),
+    _nest(DARK, "background:initial;color:#fff"),
+    _nest(DARK, "background-color:unset"),
+    _nest(DARK, "background-color:revert"),
+    _nest(DARK, "background:revert"),
+    _nest(DARK, "background:inherit"),
+    _nest(DARK, "background-color:inherit"),
+    _nest(DARK, "background-image:initial"),
+    '<span style="color:#fff;background:#000;background-image:unset">{c}</span>',
+    '<span style="-webkit-text-fill-color:initial;color:#000;background:#fff">{c}</span>',
+    _nest(
+        "-webkit-text-fill-color:#fff;background:#000;color:#fff", "-webkit-text-fill-color:inherit"
+    ),
+]
+
+
+@pytest.mark.parametrize("visible", WIDE_KEYWORD_VISIBLE)
+def test_a_css_wide_keyword_that_resolves_to_a_contrasting_colour_is_kept(visible: str) -> None:
+    html = visible.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY)
+    assert CANARY in _text(html)
