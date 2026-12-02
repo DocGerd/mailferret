@@ -9,7 +9,9 @@ import pytest
 
 from mailferret.server import serve as serve_module
 
-NOTE = "no accounts configured; run `mailferret setup`"
+NOTE = (
+    "no accounts configured; run `uvx mailferret setup` (`mailferret setup` if installed as a tool)"
+)
 
 
 class _Runtime:
