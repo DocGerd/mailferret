@@ -14,7 +14,7 @@ from click.testing import Result
 
 from mailferret.cli import main
 from mailferret.cli.context import Deps
-from mailferret.cli.doctor_report import Report
+from mailferret.cli.doctor_report import Report, shown
 from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
 from tests.unit.cli.conftest import Env
 from tests.unit.cli.test_doctor import DoctorEnv, _no_process, snapshot
@@ -87,19 +87,20 @@ def test_a_good_user_scope_entry_has_its_launcher_and_constraints_checked(
     _user_file(root, _entry(uvx, constraints))
     result = run(env, root)
     assert result.exit_code == 0, result.output
-    assert f"launcher {uvx}" in result.output
-    assert f"constraints file {constraints}" in result.output
+    assert f"launcher {shown(uvx)}" in result.output
+    assert f"constraints file {shown(constraints)}" in result.output
 
 
 @posix_only
 def test_a_missing_launcher_or_constraints_file_is_a_failure(env: Env, root: Path) -> None:
     uvx, constraints = _launchers(root)
-    _user_file(root, _entry(root / "tools" / "gone", root / "data" / "gone.txt"))
+    gone, gone_txt = root / "tools" / "gone", root / "data" / "gone.txt"
+    _user_file(root, _entry(gone, gone_txt))
     result = run(env, root)
     assert result.exit_code != 0
-    assert "gone does not exist" in result.output
-    assert "gone.txt does not exist" in result.output
-    assert str(uvx) not in result.output
+    assert f"launcher {shown(gone)} does not exist" in result.output
+    assert f"constraints file {shown(gone_txt)} does not exist" in result.output
+    assert shown(uvx) not in result.output
     assert constraints.exists()
 
 
@@ -232,7 +233,7 @@ def test_a_wsl_desktop_entry_has_its_script_and_the_launcher_it_execs_checked(
 ) -> None:
     result = _wsl(env, root)
     assert result.exit_code == 0, result.output
-    assert f"launcher script {wsl_script}" in result.output
+    assert f"launcher script {shown(wsl_script)}" in result.output
     assert "script: launcher" in result.output
     assert "script: constraints file" in result.output
     assert "(T-11)" not in result.output
@@ -304,8 +305,8 @@ def test_a_script_exec_line_with_spaces_and_metacharacters_is_read_back(
     _launcher_script(root, uvx, constraints)
     result = _wsl(env, root)
     assert result.exit_code == 0, result.output
-    assert f"launcher {uvx}" in result.output
-    assert f"constraints file {constraints}" in result.output
+    assert f"launcher {shown(uvx)}" in result.output
+    assert f"constraints file {shown(constraints)}" in result.output
 
 
 @posix_only

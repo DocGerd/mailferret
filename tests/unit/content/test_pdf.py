@@ -595,7 +595,10 @@ def test_the_worker_gets_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
     names = json.loads(result.stdout)
     assert "PATH" not in names
     if sys.platform != "win32":
-        assert set(names) <= {"LC_CTYPE"}  # set by the interpreter's own locale coercion
+        allowed = {"LC_CTYPE"}  # set by the interpreter's own locale coercion
+        if sys.platform == "darwin":
+            allowed.add("__CF_USER_TEXT_ENCODING")  # added by macOS to every child
+        assert set(names) <= allowed
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
