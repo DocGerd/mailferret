@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 from imapclient.response_parser import parse_fetch_response
 
 from mailferret.content import mime
+from mailferret.content.headers import MAX_PARAMETER_PAIRS
 from mailferret.content.mime import (
     MimeTree,
     Note,
@@ -863,3 +864,57 @@ def test_a_transfer_encoding_is_cut_at_its_cap(monkeypatch: pytest.MonkeyPatch) 
     assert [p.encoding for p in walk_message(_SMALL_MAIL).parts] == ["quoted-printable"]
     monkeypatch.setattr(mime, "MIME_ENCODING_CHARS", 6)
     assert [p.encoding for p in walk_message(_SMALL_MAIL).parts] == ["quoted"]
+
+
+def _param_nodes(pairs: int) -> tuple[bytes, ...]:
+    return tuple(b"p%d" % i if i % 2 == 0 else b"v" for i in range(pairs * 2))
+
+
+def _leaf_with(
+    params: object = None, disposition: object = None, encoding: object = b"7bit"
+) -> object:
+    return (b"text", b"plain", params, None, None, encoding, 5, 1, None, disposition, None)
+
+
+@pytest.mark.parametrize("where", ["type", "disposition"])
+def test_parameter_pairs_past_the_cap_are_noted(where: str) -> None:
+    def tree(pairs: int) -> MimeTree:
+        if where == "type":
+            return parse_bodystructure(_leaf_with(params=_param_nodes(pairs)))
+        return parse_bodystructure(_leaf_with(disposition=(b"attachment", _param_nodes(pairs))))
+
+    at_cap = tree(MAX_PARAMETER_PAIRS)
+    over = tree(MAX_PARAMETER_PAIRS + 1)
+    assert ("limit_exceeded", "L-05") not in _notes(at_cap)
+    assert ("limit_exceeded", "L-05") in _notes(over)
+    assert over.usable
+    assert len(over.parts) == 1
+
+
+def test_a_token_past_its_cap_reads_as_the_default() -> None:
+    def content_type(token: bytes) -> str:
+        leaf = (token, b"plain", None, None, None, b"7bit", 5, 1, None, None, None)
+        return parse_bodystructure(leaf).parts[0].content_type
+
+    assert content_type(b"a" * 64) == f"{'a' * 64}/plain"
+    assert content_type(b"a" * 65) == "application/plain"
+    assert content_type(b" TEXT ") == "text/plain"
+
+
+def test_an_encoding_past_its_cap_never_reads_as_a_known_one() -> None:
+    def encoding(value: bytes) -> str:
+        return parse_bodystructure(_leaf_with(encoding=value)).parts[0].encoding
+
+    assert encoding(b"  Base64 ") == "base64"
+    assert encoding(b"base64" + b" " * 40 + b"junk") != "base64"
+    assert encoding(b" " * 40 + b"base64") != "base64"
+
+
+@pytest.mark.parametrize("field", ["maintype", "encoding"])
+def test_an_oversized_token_is_cut_before_it_is_copied(field: str) -> None:
+    big = b"a" * (32 * MIB)
+    if field == "maintype":
+        structure: object = (big, b"plain", None, None, None, b"7bit", 5, 1, None, None, None)
+    else:
+        structure = _leaf_with(encoding=big)
+    assert _peak(lambda: parse_bodystructure(structure)) < MIB
