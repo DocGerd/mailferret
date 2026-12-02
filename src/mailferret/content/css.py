@@ -311,6 +311,7 @@ class Props:
     scheme_set: bool = False  # some ``color-scheme`` is declared
     scheme_light: bool = False  # a declared ``color-scheme`` admits light
     dark_only: bool = False  # a declared ``color-scheme`` admits dark and no light
+    scheme_reset: bool = False  # a declared ``color-scheme`` is ``normal`` or a CSS-wide keyword
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -327,6 +328,7 @@ class Props:
             self.scheme_set or later.scheme_set,
             self.scheme_light or later.scheme_light,
             self.dark_only or later.dark_only,
+            self.scheme_reset or later.scheme_reset,
         )
 
 
@@ -404,6 +406,10 @@ class Style:
     @property
     def scheme_set(self) -> bool:
         return self.normal.scheme_set or self.important.scheme_set
+
+    @property
+    def scheme_reset(self) -> bool:
+        return self.normal.scheme_reset or self.important.scheme_reset
 
     @property
     def dark_only(self) -> bool:
@@ -1703,7 +1709,7 @@ def _props(declarations: Declarations) -> Props:
     color: ColorValue = None
     fill: ColorValue = None
     text_fill: ColorValue = None
-    dark = scheme_set = scheme_light = only_dark = layer_named = images_named = False
+    dark = scheme_set = scheme_light = only_dark = reset = layer_named = images_named = False
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -1741,6 +1747,7 @@ def _props(declarations: Declarations) -> Props:
                 scheme_set = True
                 dark = dark or admits_dark(value)
                 only_dark = only_dark or admits_only_dark(value)
+                reset = reset or value == "normal" or value in _SCHEME_RESETS
                 scheme_light = scheme_light or not admits_only_dark(value)
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
@@ -1764,6 +1771,7 @@ def _props(declarations: Declarations) -> Props:
         scheme_set,
         scheme_light,
         only_dark,
+        reset,
     )
 
 
@@ -2089,6 +2097,7 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
                     scheme_set=True,
                     scheme_light=props.scheme_light,
                     dark_only=props.dark_only,
+                    scheme_reset=props.scheme_reset,
                 ),
             )
         )
@@ -2107,8 +2116,8 @@ def _merged(own: _Entries, later: _Entries, shift: int) -> _Entries:
 class Sheet:
     """Top-level rules whose selector is exactly ``tag``, ``.class``, ``#id``, ``tag.class``,
     ``tag#id`` or ``:root``; every other selector is ignored, never reduced to a part of itself.
-    A ``color-scheme`` in a rule not modelled may apply anywhere: ``dark`` when it admits dark and
-    no light, ``scheme`` for any.
+    A ``color-scheme`` in a rule not modelled may apply anywhere: ``admits_dark`` when it admits
+    dark, ``dark_only`` when it admits no light, ``scheme`` for any.
 
     Matching rules are applied in cascade order: specificity, then position in the sheets (all
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
@@ -2120,8 +2129,9 @@ class Sheet:
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
-        self.dark = False  # a rule this sheet does not model may declare dark (only) anywhere
-        self.scheme = False  # ... or any other colour scheme
+        self.admits_dark = False  # a rule this sheet does not model may admit dark anywhere
+        self.dark_only = False  # ... admit no light
+        self.scheme = False  # ... or declare any colour scheme
 
     def add(self, key: _Key, style: Style, position: int) -> None:
         self.add_all((key,), style, position)
@@ -2147,7 +2157,8 @@ class Sheet:
         for key, entries in other._entries.items():
             self._entries[key] = _merged(self._entries.get(key, {}), entries, self.count)
         self.count += other.count
-        self.dark = self.dark or other.dark
+        self.admits_dark = self.admits_dark or other.admits_dark
+        self.dark_only = self.dark_only or other.dark_only
         self.scheme = self.scheme or other.scheme
 
     @staticmethod
@@ -2186,7 +2197,8 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
         return
     if prelude.startswith("@") or "{" in body:
         declared = [found.group(1) for found in _COLOR_SCHEME.finditer(normalize(body))]
-        sheet.dark = sheet.dark or any(map(admits_only_dark, declared))
+        sheet.admits_dark = sheet.admits_dark or any(map(admits_dark, declared))
+        sheet.dark_only = sheet.dark_only or any(map(admits_only_dark, declared))
         sheet.scheme = sheet.scheme or any(value.strip() for value in declared)
         return
     declarations, _ = parse_declarations(body)
@@ -2203,7 +2215,8 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             continue
         match = _SIMPLE_SELECTOR.fullmatch(selector)
         if match is None or not match.group():
-            sheet.dark = sheet.dark or style.dark_only
+            sheet.admits_dark = sheet.admits_dark or style.dark
+            sheet.dark_only = sheet.dark_only or style.dark_only
             sheet.scheme = sheet.scheme or style.scheme_set
             continue
         tag, kind, name = match.groups()
