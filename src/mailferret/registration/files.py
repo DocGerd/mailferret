@@ -93,6 +93,22 @@ def backup_file(path: Path, *, now: datetime | None = None) -> Path:
     return target
 
 
+def _fsync_dir(directory: Path) -> None:
+    """Make a completed create/rename durable; best-effort, never hides the write."""
+    if os.name != "posix":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _write_fd(fd: int, text: str) -> None:
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
@@ -104,6 +120,7 @@ def _install_new(tmp: Path, path: Path, text: str, mode: int) -> None:
     appeared = ConcurrentModificationError(f"{path.name} appeared during update")
     try:
         os.link(tmp, path)
+        _fsync_dir(path.parent)
         return
     except FileExistsError:
         raise appeared from None
@@ -116,6 +133,7 @@ def _install_new(tmp: Path, path: Path, text: str, mode: int) -> None:
     _write_fd(fd, text)
     if os.name == "posix":
         path.chmod(mode)
+    _fsync_dir(path.parent)
 
 
 def atomic_write_text(
@@ -149,13 +167,25 @@ def atomic_write_text(
             if (now.st_mtime_ns, now.st_size) != (expect.st_mtime_ns, expect.st_size):
                 raise ConcurrentModificationError(f"{path.name} changed during update")
         os.replace(tmp, path)
+        _fsync_dir(path.parent)
     finally:
         tmp.unlink(missing_ok=True)
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise RegistrationError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
 def _load(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except RegistrationError as exc:
+        raise RegistrationError(f"{path.name}: {exc}") from None
     except (OSError, ValueError, RecursionError) as exc:
         raise RegistrationError(f"{path.name} is not readable JSON: {exc}") from exc
     if not isinstance(data, dict):
@@ -198,10 +228,16 @@ def _checked(
     return config
 
 
+def _refuse_env(entry: dict[str, Any]) -> None:
+    if "env" in entry:
+        raise RegistrationError("entry must not carry an env key (no secrets in client configs)")
+
+
 def preflight_server(
     path: Path, name: str, entry: dict[str, Any], *, replace: bool = False
 ) -> None:
     """The refusals `merge_server` would raise, without writing anything."""
+    _refuse_env(entry)
     path = Path(os.path.realpath(path))
     if path.exists():
         _checked(path, path.stat(), name, entry, replace)
@@ -223,6 +259,7 @@ def merge_server(
     DuplicateEntryError unless `replace`. RegistrationError means the file is
     unchanged; VerificationError means it was replaced and carries the backup.
     """
+    _refuse_env(entry)
     if not _is_absolute(entry.get("command")):
         raise RegistrationError("entry command must be an absolute path")
     path = Path(os.path.realpath(path))

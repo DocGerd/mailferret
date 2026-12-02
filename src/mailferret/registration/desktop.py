@@ -151,7 +151,7 @@ def register_claude_desktop(
     text = ""
     entry: dict[str, Any] = {"command": launch.command, "args": list(launch.args)}
     if _is_wsl(s):
-        script = Path(os.path.abspath(s.data_dir)) / LAUNCHER_NAME
+        script = Path(os.path.realpath(s.data_dir)) / LAUNCHER_NAME
         distro = s.env["WSL_DISTRO_NAME"]
         user = s.user()
         unsafe = unsafe_arguments(script, distro, user)

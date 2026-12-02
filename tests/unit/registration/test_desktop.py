@@ -444,3 +444,16 @@ def test_a_symlinked_launcher_is_refused_and_its_target_unchanged(tmp_path: Path
 def test_success_names_the_next_step(tmp_path: Path) -> None:
     out = register_claude_desktop(_wsl(tmp_path))
     assert out[-1] == "Next: restart Claude Desktop, then run `mailferret doctor`."
+
+
+@posix_only
+def test_a_symlinked_data_dir_puts_the_resolved_launcher_path_in_the_entry(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "real").mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    s = _wsl(tmp_path, data="link")
+    register_claude_desktop(s)
+    launcher = (tmp_path / "real").resolve() / LAUNCHER_NAME
+    assert _server(tmp_path)["mailferret"]["args"][-1] == str(launcher)
+    assert launcher.is_file()
