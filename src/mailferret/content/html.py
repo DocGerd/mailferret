@@ -24,6 +24,7 @@ from lxml import etree
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
+    CANVAS_TEXT,
     CHECK_INTERVAL,
     INHERITED,
     UNKNOWN,
@@ -278,7 +279,12 @@ def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
     """
     if isinstance(color, frozenset):
         return any(_camouflaged(c, background) for c in color)
-    if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN, INHERITED):
+    if isinstance(background, (str, Backdrop)) or color in (
+        "transparent",
+        UNKNOWN,
+        INHERITED,
+        CANVAS_TEXT,
+    ):
         return True
     text = _BLACK if color is None else color
     if not isinstance(text, tuple):
@@ -293,12 +299,14 @@ class _State:
 
     background: ColorValue = None
     color: ColorValue = None
-    fill: ColorValue = None  # -webkit-text-fill-color
+    fill: ColorValue = None  # the SVG fill
     tiny: bool = False
     invisible: bool = False
     svg: bool = False  # inside <svg>, outside any foreignObject
     svg_text: bool = False  # inside <text>: the only place SVG draws character data
     scope: Scope | None = None  # the custom properties in effect
+    text_fill: ColorValue = None  # -webkit-text-fill-color
+    dark: bool = False  # a colour scheme that admits dark is declared here or above
 
     @property
     def soft_hidden(self) -> bool:
@@ -308,6 +316,7 @@ class _State:
             or (self.svg and not self.svg_text)
             or _camouflaged(self.color, self.background)
             or (self.fill is not None and _camouflaged(self.fill, self.background))
+            or (self.text_fill is not None and _camouflaged(self.text_fill, self.background))
         )
 
 
@@ -454,15 +463,23 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     background = _resolve_backdrop(style.background, inherited.background)
+    dark = inherited.dark or style.dark
     color = inherited.color if style.color in (None, INHERITED) else style.color
+    if color == CANVAS_TEXT:
+        color = UNKNOWN if dark else _BLACK
     if tag == "a" and "href" in attrs and style.color is None:
         color = _link_color(color, walk.link_colors)
     fill = inherited.fill if style.fill in (None, INHERITED) else style.fill
+    text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
     svg = in_svg and tag != "foreignobject"
     svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
-    return False, hidden, _State(background, color, fill, tiny, invisible, svg, svg_text, scope)
+    return (
+        False,
+        hidden,
+        _State(background, color, fill, tiny, invisible, svg, svg_text, scope, text_fill, dark),
+    )
 
 
 def _svg_box_hidden(tag: str, attrs: Any, raw_style: str) -> bool:
@@ -656,6 +673,15 @@ def _exit(el: Any, walk: _Walk) -> None:
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
 
+def _meta_admits_dark(meta: Any) -> bool:
+    """A ``<meta name=color-scheme>`` (or the older ``supported-color-schemes``) naming dark."""
+    name = (meta.get("name") or "").strip().lower()
+    return (
+        name in ("color-scheme", "supported-color-schemes")
+        and "dark" in (meta.get("content") or "").lower()
+    )
+
+
 def _walk(
     root: Any,
     sheet: Sheet,
@@ -674,7 +700,9 @@ def _walk(
         else ()
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
-    stack: list[tuple[int, Any, _State]] = [(_ENTER, root, _State(scope=Scope.root(blocked)))]
+    dark = any(_meta_admits_dark(meta) for meta in root.iter("meta"))
+    first = _State(scope=Scope.root(blocked), dark=dark)
+    stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0
     while stack and not walk.writer.full:
         turn += 1

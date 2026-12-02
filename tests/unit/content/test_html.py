@@ -14,6 +14,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mailferret.content import html as html_module
+from mailferret.content.css import CANVAS_TEXT, INHERITED
 from mailferret.content.html import (
     NOTE_COMMENTS,
     NOTE_FORMAT,
@@ -2676,6 +2677,39 @@ WIDE_KEYWORD_HIDDEN = {
     "fill_inherit_after_a_colour": _nest(
         WHITE_ON_WHITE, "-webkit-text-fill-color:#000;-webkit-text-fill-color:inherit"
     ),
+    "fill_currentcolor_keeps_the_text_fill": _nest(
+        "-webkit-text-fill-color:#fff;background:#fff;color:#000", "fill:currentcolor"
+    ),
+    "fill_initial_keeps_the_text_fill": _nest(
+        "-webkit-text-fill-color:#fff;background:#fff;color:#000", "fill:initial"
+    ),
+    "fill_initial_beside_the_text_fill": '<span style="-webkit-text-fill-color:#fff;'
+    'fill:initial;background:#fff">{c}</span>',
+    "fill_colour_keeps_the_text_fill": _nest(
+        "-webkit-text-fill-color:#fff;background:#fff;color:#000", "fill:#000"
+    ),
+    "text_fill_initial_keeps_the_fill": '<svg><text style="fill:#fff;'
+    '-webkit-text-fill-color:initial">{c}</text></svg>',
+    "text_fill_currentcolor_keeps_the_fill": '<svg fill="#fff"><text '
+    'style="-webkit-text-fill-color:currentcolor">{c}</text></svg>',
+    "text_fill_inherit_after_a_colour": _nest(
+        "-webkit-text-fill-color:#fff;background:#fff;color:#000",
+        "-webkit-text-fill-color:#000;-webkit-text-fill-color:inherit",
+    ),
+    "dark_scheme_initial": _nest("color-scheme:dark;" + WHITE_ON_WHITE, "color:initial"),
+    "dark_scheme_on_the_element": '<span style="color-scheme:dark;color:initial;'
+    'background:#fff">{c}</span>',
+    "light_dark_scheme_initial": _nest(
+        "color-scheme:light dark;" + WHITE_ON_WHITE, "color:initial"
+    ),
+    "only_dark_scheme_initial": _nest("color-scheme:only dark;" + WHITE_ON_WHITE, "color:initial"),
+    "dark_scheme_from_a_sheet": "<style>div{{color-scheme:dark}}</style>"
+    + _nest(WHITE_ON_WHITE, "color:initial"),
+    "dark_scheme_from_meta": '<meta name="color-scheme" content="dark">'
+    + _nest(WHITE_ON_WHITE, "color:initial"),
+    "dark_scheme_from_supported_meta": '<meta name="supported-color-schemes" content="light dark">'
+    + _nest(WHITE_ON_WHITE, "color:initial"),
+    "dark_scheme_canvastext": _nest("color-scheme:dark;" + WHITE_ON_WHITE, "color:canvastext"),
     "fill_revert": '<span style="-webkit-text-fill-color:revert">{c}</span>',
     "svg_fill_initial_is_black": '<svg style="background:#000;color:#fff"><g fill="#fff">'
     '<text style="fill:initial">{c}</text></g></svg>',
@@ -2705,6 +2739,14 @@ def test_a_css_wide_keyword_is_not_read_as_undeclared(name: str) -> None:
 
 
 WIDE_KEYWORD_VISIBLE = [
+    _link("color:#fff;background:#00e", "color:inherit"),
+    _nest("color-scheme:light;" + WHITE_ON_WHITE, "color:initial"),
+    _nest("color-scheme:normal;" + WHITE_ON_WHITE, "color:initial"),
+    '<meta name="color-scheme" content="light">' + _nest(WHITE_ON_WHITE, "color:initial"),
+    _nest("color-scheme:dark;" + DARK, "color:inherit"),
+    _nest("-webkit-text-fill-color:#fff;background:#000;color:#fff", "fill:#fff"),
+    '<svg style="background:#000;color:#fff"><text '
+    'style="fill:#fff;-webkit-text-fill-color:initial">{c}</text></svg>',
     _nest(DARK_TEXT, "color:#fff;color:inherit"),
     _nest(DARK_TEXT, "color:#fff;color:unset"),
     _nest(DARK_TEXT, "color:#fff;color:currentcolor"),
@@ -2734,3 +2776,10 @@ WIDE_KEYWORD_VISIBLE = [
 def test_a_css_wide_keyword_that_resolves_to_a_contrasting_colour_is_kept(visible: str) -> None:
     html = visible.replace("{{", "{").replace("}}", "}").replace("{c}", CANARY)
     assert CANARY in _text(html)
+
+
+def test_a_leaked_inheritance_marker_fails_closed() -> None:
+    for marker in (INHERITED, CANVAS_TEXT):
+        assert html_module._camouflaged(marker, None)
+        assert html_module._State(fill=marker).soft_hidden
+        assert html_module._State(text_fill=marker).soft_hidden

@@ -42,7 +42,9 @@ read as undeclared.
 
 CSS-wide keywords are declared values too. For ``color``: ``inherit``, ``unset`` and
 ``currentcolor`` take the parent's colour (and override an earlier declaration), ``initial`` is
-black, ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but ``revert-layer``
+CanvasText (black, but ``UNKNOWN`` where a ``color-scheme`` admits dark, on the element, an
+ancestor or a ``<meta>``; an undeclared root colour and the other system colours are always read
+as light), ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but ``revert-layer``
 leave the parent's showing. In a ``background`` a keyword is valid only as the whole value, so
 beside anything else it is ``UNKNOWN``; one that comes out of a ``var()`` fallback fails closed.
 """
@@ -94,7 +96,9 @@ ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 INHERITED: Final = "inherited"
-_BLACK_TEXT: Final = (0, 0, 0)  # CanvasText, as the module reads an undeclared root colour
+# CanvasText: black in a light colour scheme, white in a dark one, so the caller resolves it.
+CANVAS_TEXT: Final = "canvas-text"
+_BLACK_TEXT: Final = (0, 0, 0)
 
 _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
 # An unquoted ``url(`` (the name may be escaped) runs to ``)``; quotes inside are not strings
@@ -244,7 +248,9 @@ class Props:
     color: ColorValue = None  # text colour
     background: ColorValue = None  # the known (fallback) colour, never "transparent"
     image: bool = False  # a background image or gradient
-    fill: ColorValue = None  # -webkit-text-fill-color, which paints text over ``color``
+    fill: ColorValue = None  # the SVG ``fill``
+    text_fill: ColorValue = None  # -webkit-text-fill-color, which paints text over ``color``
+    dark: bool = False  # a ``color-scheme`` that admits dark
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -254,6 +260,8 @@ class Props:
             self.background if later.background is None else later.background,
             self.image or later.image,
             self.fill if later.fill is None else later.fill,
+            self.text_fill if later.text_fill is None else later.text_fill,
+            self.dark or later.dark,
         )
 
 
@@ -300,6 +308,16 @@ class Style:
     @property
     def fill(self) -> ColorValue:
         return self.normal.fill if self.important.fill is None else self.important.fill
+
+    @property
+    def text_fill(self) -> ColorValue:
+        return (
+            self.normal.text_fill if self.important.text_fill is None else self.important.text_fill
+        )
+
+    @property
+    def dark(self) -> bool:
+        return self.normal.dark or self.important.dark
 
     @property
     def background(self) -> ColorValue:
@@ -1581,6 +1599,8 @@ def _props(declarations: Declarations) -> Props:
     invisible: Flag | None = None
     color: ColorValue = None
     fill: ColorValue = None
+    text_fill: ColorValue = None
+    dark = False
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -1591,7 +1611,9 @@ def _props(declarations: Declarations) -> Props:
             size = _font_size(value) if name == "font-size" else _shorthand_size(value)
             tiny = override(tiny, size)
         elif name == "color":
-            declared = _declared_text(value, initial=_BLACK_TEXT, current=INHERITED)
+            declared = _declared_text(value, initial=CANVAS_TEXT, current=INHERITED)
+            if value == "canvastext":
+                declared = CANVAS_TEXT
             color = color if declared is None else declared
         elif name in ("background", "background-color", "background-image"):
             found, found_images = _background(name, value)
@@ -1602,17 +1624,20 @@ def _props(declarations: Declarations) -> Props:
             else:
                 layer, images = found or layer, found_images
             image = image or bool(found_images)
-        elif name in ("-webkit-text-fill-color", "fill"):
-            # the text fill defaults to the text colour, the SVG fill to black
-            initial = CURRENT if name == "-webkit-text-fill-color" else _BLACK_TEXT
-            declared = _declared_text(value, initial=initial, current=CURRENT)
+        elif name == "fill":
+            declared = _declared_text(value, initial=_BLACK_TEXT, current=CURRENT)
             fill = fill if declared is None else declared
+        elif name == "-webkit-text-fill-color":
+            declared = _declared_text(value, initial=CURRENT, current=CURRENT)
+            text_fill = text_fill if declared is None else declared
+        elif name == "color-scheme":
+            dark = dark or "dark" in value or "var(" in value
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
         ):
             clip_text = True  # the text is painted with the background
     background = UNKNOWN if clip_text else _flatten(layer, images)
-    return Props(tiny, invisible, color, background, image, fill)
+    return Props(tiny, invisible, color, background, image, fill, text_fill, dark)
 
 
 # --- variables ---------------------------------------------------------------------------------
@@ -1915,6 +1940,10 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
         singles.append(("image", Props(image=True)))
     if props.fill is not None:
         singles.append(("fill", Props(fill=props.fill)))
+    if props.text_fill is not None:
+        singles.append(("text_fill", Props(text_fill=props.text_fill)))
+    if props.dark:
+        singles.append(("dark", Props(dark=True)))
     return singles
 
 
@@ -2068,6 +2097,7 @@ def parse_stylesheet(
 
 
 __all__ = [
+    "CANVAS_TEXT",
     "CHECK_INTERVAL",
     "CURRENT",
     "INHERITED",
