@@ -523,6 +523,19 @@ def test_bidi_override_in_display_name_cannot_reorder_the_display() -> None:
     assert not set(NAMED_CF) & set(result.display)
 
 
+@pytest.mark.parametrize(
+    "hidden", ["\ufe0f", "\ufe00", "\u034f", "\u3164", "\u2800", "\U000e0100", "\ufffc"]
+)
+def test_invisible_non_cf_characters_cannot_hide_in_names_and_addresses(hidden: str) -> None:
+    name = f"<{hidden}<{hidden}<{hidden}END".encode()
+    result = format_address(_address(name=name, mailbox=f"us{hidden}er".encode()))
+    assert result is not None
+    assert result.name == "<<<END"
+    assert result.address == "user@example.com"
+    assert hidden not in result.display
+    assert result.stripped
+
+
 def test_cf_cannot_hide_inside_address_parts() -> None:
     result = format_address(_address(mailbox=b"us\xe2\x80\x8ber", host=b"exam\xe2\x80\xaeple.com"))
     assert result is not None

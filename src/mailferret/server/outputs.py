@@ -12,7 +12,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from mailferret.content.invisible import strip_format
+from mailferret.content.invisible import strip_invisible
 from mailferret.query import (
     AliasListing,
     AttachmentList,
@@ -68,7 +68,7 @@ def _ref(account: str, folder: OpenFolder, uidvalidity: int, uid: int) -> str:
 
 def folder_name(display: str, *, stripped: bool = False, cut: bool = False) -> Untrusted:
     """A folder name block; a removed control character or an `L-41` cut is noted on it."""
-    display, removed = strip_format(display)
+    display, removed = strip_invisible(display)
     stripped = stripped or removed
     found: list[ResultNote] = []
     if stripped:
