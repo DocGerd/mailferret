@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import posixpath
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
@@ -61,7 +62,7 @@ def check_bus_address(
             continue
         if "path" in params:
             path = _decode(params["path"])
-            if not path or "\0" in path or not os.path.isabs(path):
+            if not path or "\0" in path or not posixpath.isabs(path):
                 refused = True
                 continue
             if not exists(path):
