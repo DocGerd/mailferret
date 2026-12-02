@@ -8,8 +8,9 @@ format or invisible character is stripped from the text, including those produce
 decoding.
 
 Residual risk: only inline styles and single-class, single-id, single-tag or ``:root``
-stylesheet rules are evaluated. Content hidden by a descendant selector, ``@media`` rule or
-external stylesheet is kept; a dark ``color-scheme`` in such a rule makes the document dark.
+stylesheet rules are evaluated. Content hidden by a descendant selector, ``@media`` rule,
+external stylesheet or the user agent's own colours is kept; a ``color-scheme`` in such a rule
+only makes the document dark.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from mailferret.content.css import (
     INHERITED,
     LINK_DEFAULT,
     UNKNOWN,
+    VISITED_DEFAULT,
     WHITE,
     Backdrop,
     ColorValue,
@@ -270,7 +272,7 @@ _ENTER, _EXIT, _TAIL = 0, 1, 2
 
 _BLACK: Final = (0, 0, 0)
 _LINK_TEXT: Final = LINK_DEFAULT  # the colours a browser paints a link in without a rule
-_VISITED_TEXT: Final = (85, 26, 139)
+_VISITED_TEXT: Final = VISITED_DEFAULT
 
 
 def _camouflaged(
@@ -280,19 +282,22 @@ def _camouflaged(
     background white.
 
     Under dark an unset colour (and a link's default) is ``UNKNOWN`` over a declared backdrop, and
-    over none unless the document's own canvas is dark (``canvas_dark``); a system colour is
-    ``UNKNOWN`` over any. Fails closed: a colour
+    over none unless the element shares the document's dark canvas (``canvas_dark``); a system
+    colour is ``UNKNOWN`` over any. Over no backdrop on a dark canvas, which is not white, every
+    other colour is ``UNKNOWN`` too. Fails closed: a colour
     declared but not evaluated, a backdrop that is ``currentcolor``, an image without a fallback or
     otherwise not evaluated, and translucent text over anything but a plain colour. Over several
     colours (gradient stops, a fallback) the text must differ from all.
     """
     if isinstance(color, frozenset):
         return any(_camouflaged(c, background, dark, canvas_dark) for c in color)
-    if dark and (color is None or color == LINK_DEFAULT):
+    if dark and (color is None or color in (LINK_DEFAULT, VISITED_DEFAULT)):
         return background is not None or not canvas_dark
     if dark and is_system_text(color):
         return True
     color = light_text(color)
+    if canvas_dark and background is None:
+        return True
     if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN, INHERITED):
         return True
     text = _BLACK if color is None else color
@@ -318,7 +323,7 @@ class _State:
     scope: Scope | None = None  # the custom properties in effect
     text_fill: ColorValue = None  # -webkit-text-fill-color
     dark: bool = False  # a colour scheme that admits dark is declared here or above
-    canvas_dark: bool = False  # the document's canvas is dark: a <meta>, a sheet or the root
+    canvas_dark: bool = False  # the root's scheme is dark and no element since declared its own
 
     def _camouflaged(self, color: ColorValue) -> bool:
         return _camouflaged(color, self.background, self.dark, self.canvas_dark)
@@ -478,7 +483,10 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     dark = inherited.dark or style.dark
-    canvas_dark = inherited.canvas_dark or (tag == "html" and style.dark)
+    if el.getparent() is None and style.scheme_set:  # the root's own scheme beats the <meta>
+        canvas_dark = style.dark and not style.scheme_light and not walk.sheet.scheme
+    else:
+        canvas_dark = inherited.canvas_dark and not style.scheme_set
     background = _resolve_backdrop(style.background, inherited.background)
     if dark and style.scheme_bg:
         background = UNKNOWN
@@ -728,7 +736,8 @@ def _walk(
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
     dark = sheet.dark or any(_meta_admits_dark(meta) for meta in root.iter("meta"))
-    first = _State(scope=Scope.root(blocked), dark=dark, canvas_dark=dark)
+    canvas_dark = not sheet.scheme and any(_meta_admits_dark(meta) for meta in root.iter("meta"))
+    first = _State(scope=Scope.root(blocked), dark=dark, canvas_dark=canvas_dark)
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0
     while stack and not walk.writer.full:

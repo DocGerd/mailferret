@@ -2795,6 +2795,9 @@ def test_a_system_colour_marker_resolves_with_the_scheme_of_the_element_that_rea
     assert html_module._camouflaged(None, None, dark=True)  # the canvas stays light
     assert not html_module._camouflaged(None, None, dark=True, canvas_dark=True)
     assert html_module._camouflaged(CANVAS_TEXT, None, dark=True, canvas_dark=True)
+    for explicit in ((0, 0, 0), white):
+        assert html_module._camouflaged(explicit, None, dark=True, canvas_dark=True)
+        assert not html_module._camouflaged(explicit, None, dark=True) or explicit == white
     for slot in ("color", "fill", "text_fill"):
         kwargs: dict[str, Any] = {"background": white, "color": (0, 0, 0), slot: CANVAS_TEXT}
         assert not html_module._State(**kwargs).soft_hidden
@@ -3061,4 +3064,93 @@ SCHEME_PER_ELEMENT_VISIBLE = [
 
 @pytest.mark.parametrize("html", SCHEME_PER_ELEMENT_VISIBLE)
 def test_a_system_colour_that_stays_readable_is_kept(html: str) -> None:
+    assert _shown(html)
+
+
+CANVAS_NOT_DARK = {
+    "unmodelled_at_rule_elsewhere": "<style>@media print{.z{color-scheme:dark}}</style>"
+    '<div style="color-scheme:dark">{c}</div>',
+    "unmodelled_compound_rule": "<style>.x{color-scheme:dark} div.y.z{color-scheme:dark}</style>"
+    '<div class="x">{c}</div>',
+    "unmodelled_descendant_rule": "<style>div p{color-scheme:dark}</style><div><p>{c}</p></div>",
+    "unmodelled_nested_rule": "<style>div{& p{color-scheme:dark}}</style><div><p>{c}</p></div>",
+    "root_light_over_meta_dark": '<html style="color-scheme:light"><head>'
+    '<meta name="color-scheme" content="dark"></head><body><p style="color-scheme:dark">{c}</p>',
+    "root_dark_and_light": '<html style="color-scheme:dark"><body style="color-scheme:light">'
+    "<p>{c}</p>",
+    "root_dark_rule_and_inline_light": '<html style="color-scheme:light"><head><style>'
+    "html{color-scheme:dark}</style></head><body><p>{c}</p>",
+    "unmodelled_rule_may_light_the_root": META.format("dark")
+    + "<style>html:not(.q){color-scheme:light}</style><p>{c}</p>",
+    "meta_dark_unmodelled_scheme_rule": META.format("dark")
+    + "<style>@media print{html{color-scheme:light}}</style><p>{c}</p>",
+}
+
+
+@pytest.mark.parametrize("name", sorted(CANVAS_NOT_DARK))
+def test_the_dark_canvas_comes_only_from_the_roots_own_scheme(name: str) -> None:
+    assert not _shown(CANVAS_NOT_DARK[name])
+
+
+ELEMENT_SCHEME_BELOW_A_DARK_ROOT = [
+    '<html style="color-scheme:dark"><body><div style="color-scheme:{}">{{c}}</div>',
+    META.format("light dark") + '<div style="color-scheme:{}">{{c}}</div>',
+    META.format("dark") + '<body style="color-scheme:{}"><p>{{c}}</p>',
+    "<style>html{{color-scheme:dark}} div{{color-scheme:{}}}</style><div>{{c}}</div>",
+    '<style>:root{{color-scheme:dark}}</style><div style="color-scheme:{}">{{c}}</div>',
+]
+
+
+@pytest.mark.parametrize(
+    "scheme", ["light", "only light", "normal", "dark", "light dark", "inherit"]
+)
+@pytest.mark.parametrize("html", ELEMENT_SCHEME_BELOW_A_DARK_ROOT)
+def test_an_element_scheme_below_a_dark_root_ends_the_shared_canvas(html: str, scheme: str) -> None:
+    assert not _shown(html.format(scheme).replace("{{", "{").replace("}}", "}"))
+    link = html.format(scheme).replace("{{c}}", SCHEME_LINK).replace("{{", "{").replace("}}", "}")
+    assert not _shown(link)
+
+
+@pytest.mark.parametrize("colour", ["#000", "#fff", "#1e1e1e", "rgb(0 0 0 / 0.5)"])
+@pytest.mark.parametrize(
+    "root",
+    [
+        '<html style="color-scheme:dark"><body>',
+        META.format("dark"),
+        META.format("light dark"),
+        "<style>:root{color-scheme:dark}</style>",
+        "<style>html{color-scheme:dark}</style>",
+    ],
+)
+def test_an_explicit_colour_over_no_backdrop_on_a_dark_canvas_is_unknown(
+    root: str, colour: str
+) -> None:
+    assert not _shown(f'{root}<p style="color:{colour}">{{c}}</p>')
+    assert _shown(f'{root}<p style="color:{colour};background:#fff">{{c}}</p>') is (
+        colour != "#fff"
+    )
+
+
+@pytest.mark.parametrize("scheme", ["inherit", "unset", "initial", "revert", "light", "normal"])
+def test_a_scheme_that_cannot_be_dark_keeps_text_on_white(scheme: str) -> None:
+    for html in (
+        f'<div style="color-scheme:{scheme};background:#fff">{{c}}</div>',
+        f"<style>div{{color-scheme:{scheme}}}</style>"
+        + UNDECLARED_ON_WHITE.replace("<div", "<div"),
+        f'<div style="color-scheme:{scheme};background:#fff">{SCHEME_LINK}</div>',
+    ):
+        assert _shown(html)
+
+
+PLAIN_UNDER_ROOT_DARK = [
+    META.format("light dark") + "<p>{c}</p>",
+    META.format("dark") + '<div><p>{c}</p><a href="https://example.com/">{c}</a></div>',
+    '<html style="color-scheme:dark"><body><div><span>{c}</span></div>',
+    "<style>:root{color-scheme:dark}</style><table><tr><td>{c}</td></tr></table>",
+    '<html style="color-scheme:dark"><body><ul><li><a href="https://example.com/">{c}</a></li></ul>',
+]
+
+
+@pytest.mark.parametrize("html", PLAIN_UNDER_ROOT_DARK)
+def test_plain_text_under_a_dark_root_with_no_element_override_is_kept(html: str) -> None:
     assert _shown(html)
