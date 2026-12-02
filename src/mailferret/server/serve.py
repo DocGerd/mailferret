@@ -43,4 +43,5 @@ def serve(config_path: Path | None = None) -> None:
     try:
         build_server(holder).run("stdio")
     finally:
+        holder.shutdown_builds()
         holder.current.close()
