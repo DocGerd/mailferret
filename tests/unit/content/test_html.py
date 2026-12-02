@@ -3418,6 +3418,10 @@ def test_a_root_rule_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: st
 # --- content libxml2 hoists out of an element that a browser keeps it in (#245) ---------------
 
 _LINK = '<a href="https://example.com/"'
+replay = pytest.mark.skipif(
+    hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED,
+    reason="the source replay models one libxml2; elsewhere the tree-only reading applies",
+)
 HOISTED = [
     (parent, child)
     for parent in sorted(hoisting.KNOWN_TAGS - hoisting.CHILDLESS)
@@ -3558,6 +3562,7 @@ EXPLICIT = [
 ]
 
 
+@replay
 @pytest.mark.parametrize("html", EXPLICIT)
 def test_an_element_with_its_own_end_tag_hides_nothing_after_it(html: str) -> None:
     assert _shown(html)
@@ -3596,6 +3601,7 @@ def test_where_the_tags_may_not_match_the_tree_every_adjacent_pair_counts_as_clo
     assert not _shown(html)
 
 
+@replay
 def test_the_replay_agrees_with_the_tree_on_ordinary_mail() -> None:
     source = (
         "<!DOCTYPE html><html><head><title>t</title><style>p{}</style></head><body>"
@@ -3606,6 +3612,7 @@ def test_the_replay_agrees_with_the_tree_on_ordinary_mail() -> None:
     assert hoisting.early_closes(source, root) == {}
 
 
+@replay
 def test_the_replay_names_what_libxml2_closed_before_its_end_tag() -> None:
     source = "<body><div><b>x<i>y<p>z</p></div>"
     root, _ = html_module._parse(source)
@@ -3614,6 +3621,7 @@ def test_the_replay_names_what_libxml2_closed_before_its_end_tag() -> None:
     assert [[el.tag for el in chain] for chain in early.values()] == [["b", "i"]]
 
 
+@replay
 def test_an_end_tag_that_libxml2_ignores_does_not_close_the_element() -> None:
     source = "<b><div>x</b>y</div><p>z</p>"
     root, _ = html_module._parse(source)
@@ -3791,6 +3799,10 @@ def test_a_character_that_is_not_blank_after_an_end_tag_name_leaves_the_element_
     char: str,
 ) -> None:
     assert not _shown(f'<b style="display:none">x</b{char}><p>{{c}}</p>')
+
+
+@replay
+def test_a_blank_after_an_end_tag_name_closes_the_element() -> None:
     assert _shown('<b style="display:none">x</b ><p>{c}</p>')
 
 
@@ -3814,6 +3826,7 @@ def test_where_the_scan_may_differ_from_libxml2_the_element_counts_as_left_open(
     assert not _shown(html)
 
 
+@replay
 @pytest.mark.parametrize(
     "html",
     [
@@ -3833,15 +3846,17 @@ def test_where_the_scan_agrees_with_libxml2_an_end_tag_closes_the_element(html: 
     assert _shown(html)
 
 
-def test_a_different_libxml2_than_the_modelled_one_is_not_trusted(
+def test_an_unmodelled_libxml2_is_not_trusted_and_the_tree_alone_decides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    html = '<b style="display:none">x</b><p>{c}</p>'
-    assert _shown(html)
     monkeypatch.setattr(hoisting.etree, "LIBXML_VERSION", (2, 12, 0))
-    assert not _shown(html)
+    source = '<b style="display:none">x</b><p>{c}</p>'
+    root, _ = html_module._parse(source)
+    assert hoisting.early_closes(source, root) is None
+    assert not _shown(source)
 
 
+@replay
 def test_the_source_replay_gives_up_at_the_deadline() -> None:
     source = "<b>x</b><p>y</p>" * 600
     root, _ = html_module._parse(source)
