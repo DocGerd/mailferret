@@ -180,9 +180,11 @@ _SYSTEM_COLORS: Final = {
 }
 # What a browser paints a link in without a rule: read like an unset colour, never declared.
 LINK_DEFAULT: Final = SYSTEM_PREFIX + "link-default"
+VISITED_DEFAULT: Final = SYSTEM_PREFIX + "visited-default"
 _SYSTEM_MARKERS: Final = {
     **{SYSTEM_PREFIX + name: rgb for name, rgb in _SYSTEM_COLORS.items()},
     LINK_DEFAULT: (0, 0, 238),
+    VISITED_DEFAULT: (85, 26, 139),
 }
 
 
@@ -203,12 +205,16 @@ def _names_system_color(value: str) -> bool:
 
 
 _LIGHT_SCHEMES: Final = frozenset({"light", "normal", "only"})
+# These take the parent's scheme or the initial one (normal), never dark of their own.
+_SCHEME_RESETS: Final = frozenset({"inherit", "unset", "initial", "revert"})
 
 
 def admits_dark(value: str) -> bool:
     """Whether a ``color-scheme`` or ``<meta>`` value may select dark: anything but the
     ``light``, ``normal`` and ``only`` words, so a ``var()`` or an odd spelling counts."""
     words = value.split()
+    if len(words) == 1 and words[0] in _SCHEME_RESETS:
+        return False
     return bool(words) and not set(words) <= _LIGHT_SCHEMES
 
 
@@ -294,6 +300,8 @@ class Props:
     text_fill: ColorValue = None  # -webkit-text-fill-color, which paints text over ``color``
     dark: bool = False  # a ``color-scheme`` that admits dark
     scheme_bg: bool = False  # ``background`` names a system colour, which dark reads differently
+    scheme_set: bool = False  # some ``color-scheme`` is declared
+    scheme_light: bool = False  # a declared ``color-scheme`` does not admit dark
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -306,6 +314,8 @@ class Props:
             self.text_fill if later.text_fill is None else later.text_fill,
             self.dark or later.dark,
             self.scheme_bg if later.background is None else later.scheme_bg,
+            self.scheme_set or later.scheme_set,
+            self.scheme_light or later.scheme_light,
         )
 
 
@@ -362,6 +372,14 @@ class Style:
     @property
     def dark(self) -> bool:
         return self.normal.dark or self.important.dark
+
+    @property
+    def scheme_set(self) -> bool:
+        return self.normal.scheme_set or self.important.scheme_set
+
+    @property
+    def scheme_light(self) -> bool:
+        return self.normal.scheme_light or self.important.scheme_light
 
     @property
     def scheme_bg(self) -> bool:
@@ -1653,7 +1671,7 @@ def _props(declarations: Declarations) -> Props:
     color: ColorValue = None
     fill: ColorValue = None
     text_fill: ColorValue = None
-    dark = layer_named = images_named = False
+    dark = scheme_set = scheme_light = layer_named = images_named = False
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -1687,14 +1705,29 @@ def _props(declarations: Declarations) -> Props:
             declared = _declared_text(value, initial=CURRENT, current=CURRENT)
             text_fill = text_fill if declared is None else declared
         elif name == "color-scheme":
-            dark = dark or admits_dark(value)
+            if value:
+                scheme_set = True
+                dark = dark or admits_dark(value)
+                scheme_light = scheme_light or not admits_dark(value)
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
         ):
             clip_text = True  # the text is painted with the background
     background = UNKNOWN if clip_text else _flatten(layer, images)
     scheme_bg = (layer_named or images_named) and background is not None
-    return Props(tiny, invisible, color, background, image, fill, text_fill, dark, scheme_bg)
+    return Props(
+        tiny,
+        invisible,
+        color,
+        background,
+        image,
+        fill,
+        text_fill,
+        dark,
+        scheme_bg,
+        scheme_set,
+        scheme_light,
+    )
 
 
 # --- variables ---------------------------------------------------------------------------------
@@ -2003,8 +2036,13 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
         singles.append(("fill", Props(fill=props.fill)))
     if props.text_fill is not None:
         singles.append(("text_fill", Props(text_fill=props.text_fill)))
-    if props.dark:
-        singles.append(("dark", Props(dark=True)))
+    if props.scheme_set:
+        singles.append(
+            (
+                "scheme",
+                Props(dark=props.dark, scheme_set=True, scheme_light=props.scheme_light),
+            )
+        )
     return singles
 
 
@@ -2020,7 +2058,8 @@ def _merged(own: _Entries, later: _Entries, shift: int) -> _Entries:
 class Sheet:
     """Top-level rules whose selector is exactly ``tag``, ``.class``, ``#id``, ``tag.class``,
     ``tag#id`` or ``:root``; every other selector is ignored, never reduced to a part of itself.
-    A ``color-scheme`` that admits dark in a rule not modelled (``dark``) may apply anywhere.
+    A ``color-scheme`` in a rule not modelled may apply anywhere: ``dark`` when it admits dark,
+    ``scheme`` for any.
 
     Matching rules are applied in cascade order: specificity, then position in the sheets (all
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
@@ -2033,6 +2072,7 @@ class Sheet:
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
         self.dark = False  # a rule this sheet does not model may declare dark anywhere
+        self.scheme = False  # ... or any other colour scheme
 
     def add(self, key: _Key, style: Style, position: int) -> None:
         self.add_all((key,), style, position)
@@ -2059,6 +2099,7 @@ class Sheet:
             self._entries[key] = _merged(self._entries.get(key, {}), entries, self.count)
         self.count += other.count
         self.dark = self.dark or other.dark
+        self.scheme = self.scheme or other.scheme
 
     @staticmethod
     def _keys(tag: str, classes: list[str], ident: str | None) -> list[_Key]:
@@ -2095,9 +2136,9 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     if not prelude:
         return
     if prelude.startswith("@") or "{" in body:
-        sheet.dark = sheet.dark or any(
-            admits_dark(found.group(1)) for found in _COLOR_SCHEME.finditer(normalize(body))
-        )
+        declared = [found.group(1) for found in _COLOR_SCHEME.finditer(normalize(body))]
+        sheet.dark = sheet.dark or any(map(admits_dark, declared))
+        sheet.scheme = sheet.scheme or any(value.strip() for value in declared)
         return
     declarations, _ = parse_declarations(body)
     style = evaluate(declarations, sheet.scope)
@@ -2114,6 +2155,7 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
         match = _SIMPLE_SELECTOR.fullmatch(selector)
         if match is None or not match.group():
             sheet.dark = sheet.dark or style.dark
+            sheet.scheme = sheet.scheme or style.scheme_set
             continue
         tag, kind, name = match.groups()
         if kind is None:
@@ -2180,6 +2222,7 @@ __all__ = [
     "LINK_DEFAULT",
     "SYSTEM_PREFIX",
     "UNKNOWN",
+    "VISITED_DEFAULT",
     "WHITE",
     "Backdrop",
     "Color",

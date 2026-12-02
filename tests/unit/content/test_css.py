@@ -1995,6 +1995,12 @@ def test_the_system_colour_flag_follows_its_background_through_the_cascade() -> 
         ("light", False),
         ("normal", False),
         ("only light", False),
+        ("inherit", False),
+        ("unset", False),
+        ("initial", False),
+        ("revert", False),
+        ("revert-layer", True),
+        ("light inherit", True),
         ("", False),
     ],
 )
@@ -2017,3 +2023,31 @@ def test_a_colour_scheme_in_a_rule_the_sheet_does_not_model_applies_to_the_docum
     assert parse_stylesheet("@media print{body{color-scheme:light dark}}").dark
     assert not parse_stylesheet("@media print{body{color-scheme:light}}").dark
     assert not parse_stylesheet("div{color-scheme:dark}").dark
+
+
+@pytest.mark.parametrize(
+    ("declaration", "dark", "light"),
+    [
+        ("color-scheme:dark", True, False),
+        ("color-scheme:light", False, True),
+        ("color-scheme:dark;color-scheme:light", True, True),
+        ("color-scheme:inherit", False, True),
+        ("color-scheme:", False, False),
+        ("color:#000", False, False),
+    ],
+)
+def test_a_declared_colour_scheme_is_tracked_apart_from_dark(
+    declaration: str, dark: bool, light: bool
+) -> None:
+    style = evaluate(parse_declarations(declaration)[0])
+    assert style.dark is dark
+    assert style.scheme_light is light
+    assert style.scheme_set is (dark or light)
+
+
+def test_a_colour_scheme_in_an_unmodelled_rule_is_noted_whatever_it_says() -> None:
+    for css in ("html:not(.q){color-scheme:light}", "@media print{html{color-scheme:light}}"):
+        sheet = parse_stylesheet(css)
+        assert sheet.scheme and not sheet.dark, css
+    assert not parse_stylesheet("html{color-scheme:light}").scheme
+    assert parse_stylesheet("html{color-scheme:light}").style_for("html", [], None).scheme_set
