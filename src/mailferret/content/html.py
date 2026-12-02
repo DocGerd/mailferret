@@ -407,7 +407,9 @@ class _Walk:
     carries: dict[Any, _Carry] = field(default_factory=dict)
     pending: dict[Any, _State] = field(default_factory=dict)  # may be hoisted at its end
     source: str = ""
+    original: str | None = None
     root: Any = None
+    expired: Callable[[], bool] | None = None
     early: dict[Any, list[Any]] | None = None  # closed early per the source; None: not known
     early_read: bool = False
 
@@ -744,7 +746,10 @@ def _chain(el: Any, walk: _Walk) -> list[Any] | None:
     if chain is None:
         return None
     if not walk.early_read:
-        walk.early, walk.early_read = early_closes(walk.source, walk.root), True
+        walk.early, walk.early_read = (
+            early_closes(walk.source, walk.root, walk.expired, walk.original),
+            True,
+        )
     return chain if walk.early is None else walk.early.get(el)
 
 
@@ -885,6 +890,7 @@ def _walk(
     budget: int,
     expired: Callable[[], bool] | None = None,
     source: str = "",
+    original: str | None = None,
 ) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
@@ -896,7 +902,16 @@ def _walk(
         if body is not None
         else ()
     )
-    walk = _Walk(sheet, _Writer(budget), _Flags(), links, source=source, root=root)
+    walk = _Walk(
+        sheet,
+        _Writer(budget),
+        _Flags(),
+        links,
+        source=source,
+        original=original,
+        root=root,
+        expired=expired,
+    )
     schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
     first = _State(
@@ -1005,13 +1020,14 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
+        original = source
         source, removed = clean_text(source)
         if removed:
             notes.append(NOTE_FORMAT)
         if "<!--" in source:
             notes.append(NOTE_COMMENTS)
         text, flags, full = _extract(
-            source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul, expired
+            source, _BUDGET_FACTOR * limits.max_body_chars + 3, nul, expired, original
         )
     except Expired:
         return HtmlText("", True, (*notes, NOTE_LIMIT_DEADLINE))
@@ -1036,8 +1052,13 @@ def html_to_text(
 
 
 def _extract(
-    source: str, budget: int, nul: bool = False, expired: Callable[[], bool] | None = None
+    source: str,
+    budget: int,
+    nul: bool = False,
+    expired: Callable[[], bool] | None = None,
+    original: str | None = None,
 ) -> tuple[str, _Flags, bool]:
+    """``original``: the text before cleaning, whose tags a browser reads."""
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
@@ -1047,6 +1068,6 @@ def _extract(
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
     sheet = _collect_sheet(root, declared, expired)
-    text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source)
+    text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source, original)
     flags.nesting = limited
     return text, flags, full
