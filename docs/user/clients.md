@@ -10,6 +10,7 @@ $ mailferret register claude-code
 ```
 
 - `--scope user|project|local` (default `user`) is passed to `claude mcp add-json`, which owns its own file format.
+- `--scope project` prints a warning on stderr: the entry holds machine-specific absolute paths and `.mcp.json` is usually committed. Prefer `user` or `local`.
 - `--print` shows the entry and the launch command and changes nothing.
 - It needs the `claude` CLI and a launcher: `uvx`, or a persistent install (pipx, `uv tool install`, venv).
 - With neither it fails with `no usable launcher`, writes nothing and prints no command; use `--print` for the snippet.

@@ -48,6 +48,12 @@ def claude_code(ctx: click.Context, scope: Scope, print_only: bool, force: bool)
     """
     s = _services(ctx)
     _check_env_config(s)
+    if scope == "project":
+        click.echo(
+            "warning: project scope writes machine-specific absolute paths into a file that is "
+            "usually committed and shared (.mcp.json); use --scope user or --scope local instead.",
+            err=True,
+        )
     try:
         lines = register_claude_code(
             s, scope=scope, print_only=print_only, force=force, announce=click.echo
