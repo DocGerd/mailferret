@@ -31,6 +31,13 @@ python3 scripts/pii_check.py
 
 Integration tests start and remove their own GreenMail container (own compose project, ephemeral ports), so runs may overlap. TLS tests need the `openssl` CLI. Tests never touch a real mailbox.
 
+## Testing and analysis
+
+- Hypothesis property and fuzz tests cover MIME, charset and alias parsing; the strategies live in `tests/strategies`.
+- Timing and DoS tests use the helpers in `tests/unit/content/timing.py`.
+- Integration tests run against GreenMail.
+- CodeQL static analysis runs on every pull request and weekly (`.github/workflows/codeql.yml`).
+
 ## Pull requests
 
 - One focused change per PR, from a branch off `main`; small [conventional commits](https://www.conventionalcommits.org/) (`fix(auth): ...`).
