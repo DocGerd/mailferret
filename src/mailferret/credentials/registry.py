@@ -34,3 +34,10 @@ def select_backend(
             raise BackendSelectionError("the command backend needs a get command")
         return CommandBackend(data_dir, get, set_, env=env, limits=limits)
     raise BackendSelectionError("unknown credential backend")
+
+
+def read_only(backend: CredentialBackend) -> CredentialBackend:
+    """``backend`` that never creates the data directory; others are returned unchanged."""
+    if isinstance(backend, CommandBackend | KeyringBackend):
+        return backend.read_only()
+    return backend

@@ -21,7 +21,7 @@ from mailferret.credentials.errors import (
     CredentialTimeout,
     CredentialWriteTimeout,
 )
-from mailferret.credentials.process import BoundedResult, minimal_env, run_bounded
+from mailferret.credentials.process import BoundedResult, minimal_env, process_cwd, run_bounded
 from mailferret.credentials.protocol import BackendDescription, EntryKey
 from mailferret.credentials.secret import Secret, accept_registered, validate_new_secret
 from mailferret.limits import Limits
@@ -41,13 +41,26 @@ class CommandBackend:
         env: Mapping[str, str] | None = None,
         limits: Limits | None = None,
         environ: Mapping[str, str] | None = None,
+        create_data_dir: bool = True,
     ) -> None:
+        self._create = create_data_dir
         self._data_dir = data_dir
         self._get_argv = list(get_argv)
         self._set_argv = list(set_argv) if set_argv is not None else None
         self._env = dict(env or {})
         self._limits = limits or Limits()
         self._environ = environ
+
+    def read_only(self) -> CommandBackend:
+        return CommandBackend(
+            self._data_dir,
+            self._get_argv,
+            self._set_argv,
+            env=self._env,
+            limits=self._limits,
+            environ=self._environ,
+            create_data_dir=False,
+        )
 
     def _prepare(self, argv: Sequence[str]) -> dict[str, str]:
         if not argv or not Path(argv[0]).is_absolute():
@@ -57,14 +70,7 @@ class CommandBackend:
                 raise CredentialBackendError(Cause.COMMAND_ENV_REFUSED) from None
         if not recipe.gpg_opts_allowed(self._env.get(recipe.GPG_OPTS, "")):
             raise CredentialBackendError(Cause.COMMAND_ENV_REFUSED) from None
-        try:
-            self._data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        except OSError:
-            made = False
-        else:
-            made = True
-        if not made:
-            raise CredentialBackendError(Cause.DATA_DIR) from None
+        process_cwd(self._data_dir, create=self._create)
         environ = os.environ if self._environ is None else self._environ
         names: tuple[str, ...] = (
             "GNUPGHOME",
@@ -92,7 +98,7 @@ class CommandBackend:
         result = run_bounded(
             argv,
             env=env,
-            cwd=self._data_dir,
+            cwd=process_cwd(self._data_dir, create=self._create),
             deadline=self._limits.credential_command_seconds,
             stdout_cap=self._limits.credential_command_output_bytes,
             stderr_cap=self._limits.credential_stderr_bytes,
@@ -121,6 +127,8 @@ class CommandBackend:
 
     def set(self, key: EntryKey, secret: Secret) -> None:
         if self._set_argv is None:
+            raise CredentialBackendUnavailable from None
+        if not self._create:
             raise CredentialBackendUnavailable from None
         accepted = validate_new_secret(secret, self._limits.credential_command_output_bytes)
         register_secret(accepted.reveal(), key.login)

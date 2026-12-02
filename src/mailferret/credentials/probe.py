@@ -26,7 +26,7 @@ from mailferret.credentials.errors import (
     CredentialNotFound,
     CredentialTimeout,
 )
-from mailferret.credentials.process import minimal_env, run_bounded
+from mailferret.credentials.process import minimal_env, process_cwd, run_bounded
 from mailferret.credentials.protocol import EntryKey
 from mailferret.credentials.secret import Secret, validate_new_secret
 from mailferret.limits import BACKEND_NAME_CHARS, Limits
@@ -101,10 +101,13 @@ def run_probe(
     secret: Secret | None = None,
     argv: Sequence[str] = PROBE_ARGV,
     platform: str | None = None,
+    create_data_dir: bool = True,
 ) -> ProbeOutcome:
     env_in = os.environ if environ is None else environ
     stdin_data: bytes | None = None
     if op == "set":
+        if not create_data_dir:
+            raise CredentialBackendError(Cause.DATA_DIR) from None
         if secret is None:
             raise CredentialBackendError from None
         stdin_data = (
@@ -118,19 +121,12 @@ def run_probe(
         if not check.usable:
             return ProbeOutcome("unavailable", bus_status)
         bus_address = check.address
-    try:
-        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    except OSError:
-        made = False
-    else:
-        made = True
-    if not made:
-        raise CredentialBackendError(Cause.DATA_DIR) from None
+    cwd = process_cwd(data_dir, create=create_data_dir)
     command = [*argv, op] if key is None else [*argv, op, key.service, key.username]
     result = run_bounded(
         command,
         env=probe_env(env_in, bus_address),
-        cwd=data_dir,
+        cwd=cwd,
         deadline=limits.keyring_probe_seconds,
         stdout_cap=limits.credential_command_output_bytes,
         stderr_cap=limits.credential_stderr_bytes,

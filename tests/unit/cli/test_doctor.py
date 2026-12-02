@@ -730,3 +730,13 @@ def test_a_symlink_chain_over_the_hop_cap_is_a_warning(env: Env, tmp_path: Path)
     env.config.symlink_to(previous)
     result = run(env)
     assert "cyclic or too many to follow" in result.output
+
+
+@posix_only
+def test_doctor_leaves_an_absent_data_dir_absent(
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    write_config(env, server, ca=tls_material.cert_file)
+    assert not env.data_dir.exists()
+    run(env, factory=Deps().backend_factory)
+    assert not env.data_dir.exists()
