@@ -69,6 +69,27 @@ def test_an_empty_or_nul_abstract_name_is_refused(entry: str) -> None:
     assert (check.status, check.accepted) == ("refused", ())
 
 
+@pytest.mark.parametrize(
+    "entry",
+    ["unix:path=run/bus", "unix:path=bus,guid=ab", "unix:path=./bus", "unix:path=%72un/bus"],
+)
+def test_a_relative_path_is_refused_without_an_existence_check(entry: str) -> None:
+    seen: list[str] = []
+
+    def exists(path: str) -> bool:
+        seen.append(path)
+        return True
+
+    check = check_bus_address(entry, exists=exists)
+    assert (check.status, check.accepted) == ("refused", ())
+    assert seen == []
+
+
+def test_a_path_made_absolute_only_by_a_percent_escape_is_accepted_as_decoded() -> None:
+    check = check_bus_address("unix:path=%2Frun%2Fbus", exists=lambda p: p == "/run/bus")
+    assert check.usable
+
+
 def test_missing_path_is_unavailable() -> None:
     check = check_bus_address("unix:path=/nonexistent/bus", exists=lambda _p: False)
     assert not check.usable
