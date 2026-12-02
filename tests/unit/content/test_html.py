@@ -3394,3 +3394,14 @@ def test_canvastext_is_unknown_wherever_the_scheme_admits_dark_whatever_its_sour
 ) -> None:
     assert not _shown(html)
     assert _shown(html.replace("color:initial;", "color:#000;"))
+
+
+@pytest.mark.parametrize("reset", ["normal", "inherit", "initial", "unset", "revert"])
+def test_a_root_rule_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: str) -> None:
+    html = (
+        f"<head>{META.format('dark')}<style>:root{{color-scheme:{reset}}}</style></head>"
+        '<body><p style="color:#000">{c}</p>'
+    )
+    assert not _shown(html)
+    assert _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert _shown(html.replace(f":root{{color-scheme:{reset}}}", ":root{color-scheme:light}"))
