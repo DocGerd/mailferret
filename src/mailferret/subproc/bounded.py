@@ -19,9 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from mailferret.subproc.jobobject import JobObject
+from mailferret.subproc.jobobject import JobObject, resume_process
 
 _USE_JOB = sys.platform == "win32"
+_CREATE_SUSPENDED = 0x00000004
 
 Status = Literal["exited", "timeout", "limit_exceeded"]
 
@@ -180,6 +181,8 @@ def _spawn(
     try:
         if sys.platform == "win32":
             flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            if _USE_JOB:  # held until it is in its job object
+                flags |= _CREATE_SUSPENDED
             return subprocess.Popen(  # noqa: S603
                 list(argv),
                 shell=False,
@@ -296,6 +299,12 @@ def _attach_job(
     return None, True
 
 
+def _resume(proc: subprocess.Popen[bytes]) -> None:
+    """Let the suspended child run; it can do nothing until then, so a failure raises."""
+    if not resume_process(int(getattr(proc, "_handle", 0))):
+        raise BoundedError from None
+
+
 def run_bounded(
     argv: Sequence[str],
     *,
@@ -319,10 +328,10 @@ def run_bounded(
     terms as stderr: the first ``status_cap`` bytes are kept, in ``aux``. ``status_env`` maps the
     child's fd number of that pipe to the environment entries that name it. A stderr not at EOF
     is a ``timeout`` unless ``stderr_must_end`` is false. ``stdin_data`` (even empty) gives the
-    child a stdin pipe; ``None`` gives it ``/dev/null``. On Windows the child runs in a job
-    object, with ``memory_bytes`` as its per-process limit; without one, ``job_required`` raises
-    :class:`BoundedError` and otherwise ``job_failed`` is set. Every parent pipe end is closed at
-    the return.
+    child a stdin pipe; ``None`` gives it ``/dev/null``. On Windows the child is created
+    suspended, put in a job object (``memory_bytes`` is its per-process limit) and only then
+    resumed; without a job, ``job_required`` raises :class:`BoundedError` and otherwise
+    ``job_failed`` is set. A failed resume raises. Every parent pipe end is closed at the return.
     """
     end = time.monotonic() + deadline
     status_pipe: tuple[int, int] | None = None
@@ -353,6 +362,7 @@ def run_bounded(
                 _close_fds(status_pipe[1])
         if _USE_JOB:
             job, job_failed = _attach_job(proc, memory_bytes, required=job_required)
+            _resume(proc)
         if proc.stdout is None or proc.stderr is None:
             raise BoundedError from None
         caps = [

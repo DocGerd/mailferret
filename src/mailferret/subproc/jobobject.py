@@ -1,7 +1,7 @@
 """Windows job object with kill-on-close and an optional process memory limit (A§2.1, T-06).
 
-Breakaway is not permitted, so a descendant cannot leave the job. Every method is inert off
-Windows.
+Breakaway is not permitted, so a descendant cannot leave the job. A child created suspended is
+resumed with :func:`resume_process` once it is in its job. Every method is inert off Windows.
 """
 
 from __future__ import annotations
@@ -57,6 +57,19 @@ if sys.platform == "win32":
         k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
         k32.CloseHandle.argtypes = (wintypes.HANDLE,)
         return k32
+
+    def _ntdll() -> Any:
+        nt = ctypes.WinDLL("ntdll")
+        nt.NtResumeProcess.restype = ctypes.c_long
+        nt.NtResumeProcess.argtypes = (wintypes.HANDLE,)
+        return nt
+
+
+def resume_process(process_handle: int) -> bool:
+    """Resume a process created with ``CREATE_SUSPENDED``; ``True`` where nothing was suspended."""
+    if sys.platform == "win32":
+        return bool(_ntdll().NtResumeProcess(process_handle) >= 0)
+    return True
 
 
 class JobObject:
