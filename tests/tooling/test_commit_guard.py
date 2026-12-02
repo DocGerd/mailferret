@@ -275,7 +275,9 @@ class Selection(Guard):
                         "git pull \"<<EOF\n\"; git commit -qam x; git pull \"\nEOF\n\"",
                         "git pull \"<<EOF\n\"; git config pull.rebase i; git pull; echo \"\nEOF\n\"",
                         "git rebase -q\\\ni HEAD~2", "git pull --rebase\\\n=interactive",
-                        "git rebase -q\\\nx make main", "git pull $\\\n(true)"):
+                        "git rebase -q\\\nx make main", "git pull $\\\n(true)",
+                        "git rebase {-i,HEAD~2}", "git rebase {-qi,} HEAD~2", "git pull {--rebase=interactive,}",
+                        "git rebase {-x,make} main", "git rebase [-]i HEAD~2"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
