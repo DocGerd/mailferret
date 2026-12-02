@@ -10,13 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
-- Hidden-text fixes: a dark colour-scheme root that admits no light is read as unknown (#252), styling of an element libxml2 closes early now carries to what follows (#281), and a premature `</body>` or `</html>` no longer lets a hidden element's following text show (#284).
-- The early-close replay models libxml2 2.14; elsewhere (for example Windows wheels) more ordinary text may be hidden (fail closed) (#281).
+- Hidden-text fixes: under a root colour scheme that admits no light, scheme-dependent system colours and text whose colour cannot be judged against the dark canvas are read as unknown (#252); styling of an element libxml2 closes early now carries to what follows, the replay models libxml2 2.14 and elsewhere (for example Windows wheels) more ordinary text may be hidden (fail closed) (#281); a premature `</body>` or `</html>` no longer lets a hidden element's following text show (#284).
 - Delimiter runs are judged on the normalized view (compatibility forms of `<`, invisible characters between them); names, addresses and folder names strip the same invisible set; a stray U+FE0F after ASCII symbols is dropped (#265).
 - Charset labels resolve only to an allowlist of text codecs, a partial tail is no longer misread, and dropped BODYSTRUCTURE parameters are noted (#268).
 - Logging redacts the repr, ascii, bytes and JSON forms of the secret; logger class names, extras and handlers are hardened (#263).
 - PDF worker hardening: config checked before parsing, fail closed on unknown fields, no `PATH` in the worker environment, Windows child started suspended into its job object, `doctor` probes with the configured cap (#267).
-- Secret residue is cleared on failure paths, an unknown credential backend type fails closed, a relative `unix:path=` bus address is refused, and a locked Secret Service is reported (#269).
+- Secret references are dropped from exception frames on failure paths (best effort, T-02), an unknown credential backend type fails closed, a relative `unix:path=` bus address is refused, and a locked Secret Service is reported (#269).
 - `register` refuses an `env` key and duplicate JSON keys, fsyncs the directory, checks the constraints file's owner and mode, and resolves the data directory with `realpath` (#270).
 
 ### Added
@@ -99,7 +98,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/DocGerd/mailferret/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/DocGerd/mailferret/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/DocGerd/mailferret/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DocGerd/mailferret/releases/tag/v0.1.0
