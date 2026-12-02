@@ -343,5 +343,18 @@ def test_no_create_cwd_fails_closed_without_a_system_root(
     monkeypatch.delenv("SYSTEMROOT", raising=False)
     with pytest.raises(CredentialBackendError) as info:
         process.process_cwd(tmp_path / "x", create=False)
-    assert info.value.cause_text == Cause.DATA_DIR.value
+    assert info.value.cause_text == Cause.SYSTEM_DIR.value
     assert info.value.__context__ is None
+
+
+@pytest.mark.parametrize("root", [None, "", "relative", "/nonexistent-system-root"])
+def test_an_unusable_system_root_names_the_system_directory_not_the_data_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, root: str | None
+) -> None:
+    monkeypatch.setattr(process, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.delenv("SYSTEMROOT", raising=False)
+    if root is not None:
+        monkeypatch.setenv("SYSTEMROOT", root)
+    with pytest.raises(CredentialBackendError) as err:
+        process.process_cwd(tmp_path / "absent", create=False)
+    assert err.value.cause_text == Cause.SYSTEM_DIR.value
