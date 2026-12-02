@@ -988,7 +988,7 @@ _NEWLINES: Final = re.compile(r"\n{3,}")
 _PAGE_END: Final = re.compile(r"</(?=body|html)", re.IGNORECASE | re.ASCII)
 _TAG_NAME: Final = re.compile(r"[A-Za-z][^\t\n\f\r />]*")
 _TAG_STEP: Final = re.compile(
-    r"[\t\n\f\r /]*(?:(>)|[^\t\n\f\r />][^\t\n\f\r />=]*"
+    r"([\t\n\f\r /]*)(?:(>)|[^\t\n\f\r />][^\t\n\f\r />=]*"
     r"(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:\"[^\"]*\"?|'[^']*'?|[^\t\n\f\r >]*))?)?"
 )
 _TEXT_ELEMENTS: Final = {
@@ -1005,23 +1005,29 @@ _TEXT_ELEMENTS: Final = {
     )
 }
 _NOT_SHOWN: Final = ("script", "style")
-_SELF_CLOSED: Final = re.compile(r"/[\t\n\f\r ]*>\Z")
+_SLASH_THEN_BLANKS: Final = re.compile(r"/[\t\n\f\r ]+\Z")
+_OPEN, _SELF_CLOSING, _DOUBTFUL = range(3)
 
 
 def _rename(text: str) -> str:
     return _PAGE_END.sub("</x-", text)
 
 
-def _tag_end(source: str, position: int) -> int:
-    """The index after the ``>`` of the tag whose name ends at ``position``, read in the HTML5
-    states (quoted values may hold ``>``); the end of ``source`` if it has none."""
+def _tag_end(source: str, position: int) -> tuple[int, int]:
+    """The index after the ``>`` of the tag whose name ends at ``position`` (the end of ``source``
+    if it has none), read in the HTML5 states, and how it ends: a ``/`` right before the ``>``
+    that no value holds closes the element itself; a ``/`` and blanks before it might, in a
+    reading that differs from that of a browser."""
     while True:
         step = _TAG_STEP.match(source, position)
         if step is None or step.end() == position:
-            return len(source)
+            return len(source), _OPEN
         position = step.end()
-        if step.group(1):
-            return position
+        if step.group(2):
+            leading = step.group(1)
+            if leading.endswith("/"):
+                return position, _SELF_CLOSING
+            return position, _DOUBTFUL if _SLASH_THEN_BLANKS.search(leading) else _OPEN
 
 
 def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
@@ -1032,9 +1038,9 @@ def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     hidden. Ending the page at its end changes nothing, and the renamed tags cannot join with
     their neighbours into an end tag again. What a browser reads as the value of an attribute or
     as the text of a ``textarea`` or ``xmp`` is not a tag and is left as it is; comments,
-    declarations and anything this does not read as a plain tag are renamed throughout. A text
-    element written as self-closing starts no text: a browser keeps reading its text there, but
-    some libxml2 ends the element and reads tags again.
+    declarations and anything this does not read as a plain tag are renamed throughout, as is the
+    text of an element that a ``/`` and blanks before the ``>`` may close. A text element closed
+    by a ``/`` right before the ``>`` starts no text.
     """
     if _PAGE_END.search(source) is None:
         return source
@@ -1066,15 +1072,16 @@ def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
             parts.append(_rename(source[start:end]))
             position = end
             continue
-        position = _tag_end(source, name.end())
+        position, closing = _tag_end(source, name.end())
         tag = source[start:position]
         parts.append(_rename(tag) if ending or "<" in name.group() else tag)
         lower = name.group().lower()
-        if not ending and lower in _TEXT_ELEMENTS and _SELF_CLOSED.search(tag) is None:
+        if not ending and lower in _TEXT_ELEMENTS and closing != _SELF_CLOSING:
             found = _TEXT_ELEMENTS[lower].search(source, position)
             stop = size if found is None else found.start()
             content = source[position:stop]
-            parts.append(_rename(content) if lower in _NOT_SHOWN else content)
+            doubtful = lower in _NOT_SHOWN or closing == _DOUBTFUL
+            parts.append(_rename(content) if doubtful else content)
             position = stop
     return "".join(parts)
 
