@@ -16,7 +16,9 @@ Rules:
 - Reviewer scratch worktrees: unique path (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
 - Reviewers read via `git show origin/<branch>:<path>` or their own worktree, never by checking out in the main tree.
 - Reviews are posted as event COMMENT with the verdict (approve/request-changes) on the first body line. One thread per finding, for defects only; hardening ideas go in a "For task owners" list and are collected on issue #14.
-- Merge on each reviewer's latest verdict, not GitHub's review state.
+- Merge only when every required reviewer's latest verdict on the head is approve, not GitHub's review state. A spent round cap or a "no more rounds" instruction never licenses a merge over request-changes: hand back instead.
+- Check CI and reviews in the foreground (`gh pr checks`, the PR's reviews); never wait on a background monitor, since you read no messages while it runs.
+- Children without git (`mf-docs-writer`, read-only roles) leave edits uncommitted: commit them yourself or use an implementer.
 - Fixers never merge main into the branch. On a conflict (`mergeable_state: dirty`, no CI run) or a CI failure from a bug since fixed on main, rebuild as a fresh PR (new branch from main, cherry-pick) and have the same reviewers confirm it with `git range-diff`.
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
 - Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge. Batch scan findings for one security-reviewer triage on the final head.
