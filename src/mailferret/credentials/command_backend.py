@@ -128,12 +128,12 @@ class CommandBackend:
             del result
 
     def set(self, key: EntryKey, secret: Secret) -> None:
-        if self._set_argv is None:
-            raise CredentialBackendUnavailable from None
-        if not self._create:
-            raise CredentialBackendError(Cause.READ_ONLY) from None
         accepted: Secret | None = None
         try:
+            if self._set_argv is None:
+                raise CredentialBackendUnavailable from None
+            if not self._create:
+                raise CredentialBackendError(Cause.READ_ONLY) from None
             accepted = validate_new_secret(secret, self._limits.credential_command_output_bytes)
             register_secret(accepted.reveal(), key.login)
             env = self._prepare(self._set_argv)

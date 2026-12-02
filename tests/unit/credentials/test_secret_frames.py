@@ -23,7 +23,7 @@ from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.secret import Secret, accept_registered
 from mailferret.limits import Limits
 from tests.unit.credentials.helpers import py
-from tests.unit.imap.support import frames_under, holds_secret, live_run_frames_holding
+from tests.unit.imap.support import frames_under, holds_secret, live_run_frames
 
 KEY = EntryKey("work", "user", "imap.example.com")
 SECRET = "pw-CANARY-7f3a"  # noqa: S105  # pii-check: ignore
@@ -147,23 +147,32 @@ def test_a_failing_command_leaves_its_stdout_in_no_frame(
     assert err.value.__context__ is None
 
 
+@pytest.mark.parametrize(
+    ("tail", "limits"),
+    [
+        ("sys.exit(3)", Limits(credential_command_seconds=10)),
+        ("import time; time.sleep(30)", Limits(credential_command_seconds=1)),
+        ("pass", Limits(credential_command_output_bytes=4)),
+    ],
+    ids=["exit_status", "timeout", "limit_exceeded"],
+)
 @pytest.mark.parametrize("op", ["get", "set"])
 def test_a_failing_command_leaves_no_run_frame_alive_without_a_gc_pass(
-    tmp_path: Path, op: str
+    tmp_path: Path, op: str, tail: str, limits: Limits
 ) -> None:
-    backend = _failing_command(tmp_path, "sys.exit(3)", Limits(credential_command_seconds=10))
-    canary = "pw-NEW-canary-1" if op == "set" else SECRET
+    backend = _failing_command(tmp_path, tail, limits)
     gc.collect()
     gc.disable()
     try:
-        try:
+        before = live_run_frames("command_backend")
+        with pytest.raises(CredentialError) as err:
             if op == "get":
                 backend.get(KEY)
             else:
-                backend.set(KEY, Secret(canary))
-        except CredentialError:
-            pass
-        assert live_run_frames_holding("command_backend", canary, KEY.login) == []
+                backend.set(KEY, Secret("pw-NEW-canary-1"))
+        del err
+        left = [f for f in live_run_frames("command_backend") if all(f is not b for b in before)]
+        assert left == []
     finally:
         gc.enable()
 
@@ -251,3 +260,13 @@ def test_a_probe_that_cannot_start_leaves_the_new_secret_in_no_frame(
     with pytest.raises(_Interrupt) as err:
         backend.set(KEY, Secret(NEW))
     _assert_new_secret_in_no_frame(err.value, "set", "_run", "run_probe")
+
+
+def test_a_set_refused_before_any_work_leaves_the_new_secret_in_no_frame(tmp_path: Path) -> None:
+    no_set = CommandBackend(tmp_path / "data", py("pass"))
+    read_only = CommandBackend(tmp_path / "data", py("pass"), py("pass")).read_only()
+    keyring_read_only = KeyringBackend(tmp_path / "data").read_only()
+    for backend in (no_set, read_only, keyring_read_only):
+        with pytest.raises(CredentialError) as err:
+            backend.set(KEY, Secret(NEW))
+        _assert_new_secret_in_no_frame(err.value, "set")
