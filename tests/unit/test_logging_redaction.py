@@ -14,6 +14,7 @@ SECRETS = [
     f"it's-{MARK}",
     f'say"hi"-{MARK}',
     f"both'\"-{MARK}",
+    f"it's\x1b-{MARK}",
     f"trailing-{MARK}\\",
     f"tab\there-{MARK}\x1b",
     f"café-{MARK}-€",
@@ -293,3 +294,23 @@ def test_handle_returns_the_original_result() -> None:
     assert handler.handle(record)
     handler.addFilter(lambda r: False)
     assert not handler.handle(record)
+
+
+def test_huge_int_extra_is_redacted_by_make_record(seen) -> None:
+    logger, out = seen
+    logger.info("hi", extra={"n": 10**5000, "ok": 1})
+    assert out[0]["n"] == mflog.REDACTED
+    assert out[0]["ok"] == 1
+
+
+def test_huge_int_extra_is_redacted_by_the_handle_backstop() -> None:
+    record = logging.LogRecord("n", logging.INFO, "f", 1, "m", None, None)
+    record.__dict__["n"] = 10**5000
+    seen: list[Any] = []
+
+    class Grab(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.__dict__["n"])
+
+    Grab().handle(record)
+    assert seen == [mflog.REDACTED]
