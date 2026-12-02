@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from mailferret.server import outputs
 from mailferret.server.envelope import Untrusted
 from mailferret.server.models import ResultNote
-from mailferret.server.outputs import OUTPUT_MODELS
+from mailferret.server.outputs import OUTPUT_MODELS, folder_name
 
 # Per model, so a new bare string field cannot hide behind another model's name.
 # Server-made or shape-validated: ids from the config, refs and cursors the server encodes, IMAP
@@ -136,3 +136,9 @@ def test_a_folder_name_with_controls_is_one_clean_line_in_both_channels() -> Non
         "x\ufffdy",
     ]
     assert all(f["selectable"] is False for f in result.structured_content["folders"])
+
+
+def test_folder_name_strips_the_invisible_set_not_only_cf() -> None:
+    result = folder_name(f"Ar{chr(0xFE0F)}chi{chr(0x3164)}ve{chr(0xE0100)}")
+    assert result.text == "Archive"
+    assert [n.kind for n in result.notes] == ["format_stripped"]

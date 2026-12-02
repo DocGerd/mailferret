@@ -14,7 +14,7 @@ from typing import Final, Protocol
 from urllib.parse import unquote_to_bytes
 
 from mailferret.content.charset import decode_text
-from mailferret.content.invisible import strip_format
+from mailferret.content.invisible import strip_invisible
 from mailferret.content.truncate import Truncated, truncate_chars, truncate_utf8_bytes
 from mailferret.limits import Limits
 
@@ -31,7 +31,7 @@ _WHITESPACE: Final = " \t\r\n"
 
 
 def _clean(text: str) -> tuple[str, bool]:
-    return strip_format(text.translate(_CONTROLS))
+    return strip_invisible(text.translate(_CONTROLS))
 
 
 def _header_text(raw: bytes | str, limits: Limits) -> tuple[str, bool]:
@@ -295,7 +295,7 @@ class FormattedAddress:
 
 def _address_part(raw: bytes | str, limits: Limits) -> Truncated:
     text, cut = _header_text(raw, limits)
-    text, removed = strip_format(text)
+    text, removed = strip_invisible(text)
     text, rewritten = _ADDRESS_UNSAFE.subn("?", text)
     result = truncate_chars(text, limits.max_header_value_chars)
     return Truncated(result.text, result.truncated or cut, removed or rewritten > 0)
