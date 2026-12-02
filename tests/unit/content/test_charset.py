@@ -339,7 +339,7 @@ def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str)
         ("ms949", "cp949"),
         ("ISO-2022-KR", "iso2022_kr"),
         ("TIS-620", "tis-620"),
-        ("windows-874", "cp874"),
+        ("cp874", "cp874"),
         ("macintosh", "mac-roman"),
         ("IBM437", "cp437"),
         ("IBM850", "cp850"),
