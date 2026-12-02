@@ -13,7 +13,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 
 ## Product scope
 - Output is for agents only: formatting just good enough to understand, never insecure. Security is the only merge bar for content work; display polish is a future-feature issue.
-- Platforms: Linux and Windows. macOS CI runs on cron/dispatch only; don't fix macOS-only failures (file or defer them).
+- macOS is out of focus for now (maintainer decision, R§7 unchanged): its CI legs run on cron/dispatch only; file macOS-only test failures as deferred issues instead of fixing them.
 
 ## Architecture (A§1–2)
 - One package `src/mailferret`: the `mailferret` CLI and `mailferret serve` (async MCP SDK v2; sync `imapclient` in worker threads, one lock per account).
@@ -44,10 +44,10 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - A PR whose CI failed because of a bug since fixed on main needs a fresh merge ref: close+reopen or push a new commit; re-running CI reuses the old one.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
-- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1`; the normal matrix jobs enforce them.
+- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1` to skip the absolute budgets (`assert_costs_at_most`, CPU budgets); the normal matrix jobs enforce them.
 - Monkeypatched stubs must match the real signature, and the test must assert the code path ran (e.g. no parse-failed note); otherwise it passes vacuously.
 - `pii-check` runs `tests/tooling` under plain unittest: no top-level `pytest` import there or in helpers it reaches.
-- libxml2 differs by platform (the Windows wheels ship an older one): the hoisting replay models one version (`LIBXML2_MODELLED`) and fails closed elsewhere; tests that depend on it use the `replay` skipif.
+- The lxml wheels bundle different libxml2 versions per platform: the hoisting replay models one (`LIBXML2_MODELLED`) and fails closed elsewhere; content tests that depend on it use the `replay` skipif.
 - Tests never touch a real mailbox. Integration tests use GreenMail; `/smoke-test` (manual, the user's own account) never runs in CI.
 
 ## Security rules (R§9, SECURITY.md)
