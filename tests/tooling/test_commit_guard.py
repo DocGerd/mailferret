@@ -231,7 +231,8 @@ class Selection(Guard):
     def test_replay_only_commands_skip_the_tests(self) -> None:
         for command in ("git pull -q --ff-only", "git rebase main", "git stash", "git stash pop", "git merge feature",
                         "git cherry-pick abc", "git revert abc", "git pull --rebase -q", "git merge --abort",
-                        f"git -C {self.repo} pull"):
+                        f"git -C {self.repo} pull", f"cd {self.repo} && git pull", "git status && git pull",
+                        "bash -c 'git pull'"):
             with self.subTest(command=command):
                 self.assertIsNone(self.argv(command))
 
@@ -248,7 +249,13 @@ class Selection(Guard):
                         "GIT_SEQUENCE_EDITOR=x git -c pull.rebase=i pull", "git --config-env=pull.rebase=V pull",
                         "git --exec-path=/x pull",
                         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pull.rebase GIT_CONFIG_VALUE_0=interactive git pull",
-                        "env FOO=1 git pull"):
+                        "env FOO=1 git pull",
+                        "git config pull.rebase interactive && git config sequence.editor x && git pull",
+                        "git config pull.rebase i; git pull -q",
+                        "printf '[pull]\\n\\trebase = interactive\\n' >> .git/config && git pull",
+                        "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pull.rebase GIT_CONFIG_VALUE_0=interactive; git pull",
+                        "export GIT_CONFIG_GLOBAL=/x; git pull", "export GIT_EDITOR=x; git revert abc",
+                        "declare -x GIT_CONFIG_PARAMETERS=y; git pull", "FOO=1; git pull", "git pull | cat"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
@@ -267,3 +274,4 @@ class Selection(Guard):
                 git(self.repo, "config", "pull.rebase", "true")
                 git(self.repo, "config", key, value)
                 self.assertEqual(self.argv("git pull"), self.CMD + FULL[0])
+                self.assertEqual(self.argv("bash -c 'git pull'"), self.CMD + FULL[0])

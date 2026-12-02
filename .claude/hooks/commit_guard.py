@@ -84,6 +84,8 @@ class Commit:
     adds: bool = False  # git add/rm/mv in the same command
     all_worktrees: bool = False  # the target directory cannot be known: scan every worktree
     prefixed: bool = False  # an env assignment precedes a command: it may carry git config or editors
+    replay: bool = False
+    foreign: bool = False  # a segment other than cd or a read-only git command: it may set config or env for a replay
     pull: bool = False  # a plain `git pull` skips the tests unless the config makes it rebase interactively
     new_content: bool = False  # the command may commit content that no existing commit holds
     opaque: bool = False  # rm/mv, merge-like commits: the committed paths are not visible beforehand
@@ -94,7 +96,7 @@ class Commit:
     message_files: list[Path] = field(default_factory=list)
 
     def merge(self, other: Commit) -> None:
-        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content", "prefixed", "pull"):
+        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content", "prefixed", "pull", "replay", "foreign"):
             setattr(self, name, getattr(self, name) or getattr(other, name))
         for name in ("dirs", "maybe_dirs", "force_paths", "messages", "message_files"):
             getattr(self, name).extend(getattr(other, name))
@@ -221,6 +223,8 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
             for spec in specs or ["."]:
                 bad = expands(spec) or spec.startswith(":") or any(t.startswith("--pathspec-from-file") for t in rest)
                 result.force_paths.append(target if bad else target / spec)
+    if sub == "config" or (sub not in NON_COMMITTING and sub not in REPLAY) or expands(sub):
+        result.foreign = True
     if sub in NON_COMMITTING and not expands(sub):
         return
     result.detected = True
@@ -232,6 +236,7 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
     if sub in REPLAY:
         opts = [t for t in rest if t.startswith("-")]
         result.new_content = result.new_content or result.prefixed or extra or any(t not in REPLAY_OPTS for t in opts)
+        result.replay = True
         result.pull = result.pull or sub == "pull"
     if sub != "commit":
         result.worktree = result.opaque = True
@@ -260,6 +265,7 @@ def analyse(command: str, cwd: Path) -> Commit:
         for raw in segs:
             tokens = _strip_wrappers(list(raw), result)
             if not tokens:
+                result.foreign = True
                 continue
             head = tokens[0]
             if head in ("cd", "pushd", "popd"):
@@ -274,6 +280,7 @@ def analyse(command: str, cwd: Path) -> Commit:
                 result.merge(analyse(tokens[tokens.index("-c") + 1], cur))
                 continue
             if expands(head) or Path(head).name not in ("git", "git.exe"):
+                result.foreign = True
                 seg = " ".join(tokens)
                 words = set(re.findall(r"[\w-]+", seg))
                 if (expands(head) and mentions_git) or (re.search(r"\bgit\b", seg) and words & COMMIT_LIKE):
@@ -293,6 +300,8 @@ def analyse(command: str, cwd: Path) -> Commit:
                 result.messages.append(command)  # piped message: the command text is all we can see
     if result.ambiguous:
         result.worktree = result.adds = True
+    if result.replay and result.foreign:
+        result.new_content = True
     return result
 
 
