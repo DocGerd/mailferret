@@ -1555,12 +1555,24 @@ def test_link_text_over_an_unknown_backdrop_is_hidden(backdrop: str) -> None:
     assert NOTE_HIDDEN in result.notes
 
 
-def test_a_nested_link_over_an_unknown_backdrop_is_hidden() -> None:
+def test_a_nested_link_on_its_own_backdrop_over_an_unknown_one_is_kept() -> None:
     html = (
         f'<div style="background:var(--x)">{LINK}<div style="background:#ffffff">'
         f'<a href="https://example.com/b">{CANARY}</a></div></a></div>'
     )
-    assert CANARY not in html_to_text(html).text
+    assert CANARY in html_to_text(html).text
+
+
+@pytest.mark.parametrize("backdrop", UNKNOWN_BACKDROPS)
+@pytest.mark.parametrize("inner", ["#ff6600", "#ffffff"])
+def test_a_link_descendant_on_its_own_backdrop_over_an_unknown_one_is_kept(
+    backdrop: str, inner: str
+) -> None:
+    html = (
+        f'<div style="background:{backdrop}">{LINK}'
+        f'<span style="background:{inner}">{CANARY}</span></a></div>'
+    )
+    assert CANARY in html_to_text(html).text
 
 
 @pytest.mark.parametrize("inner", ["#0000ee", "#551a8b", "#123456"])

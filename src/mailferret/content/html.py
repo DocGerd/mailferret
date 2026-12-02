@@ -395,14 +395,9 @@ def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
-def _link_color(
-    inherited: ColorValue, background: ColorValue, body_links: tuple[ColorValue, ...]
-) -> ColorValue:
+def _link_color(inherited: ColorValue, body_links: tuple[ColorValue, ...]) -> ColorValue:
     """The text colour of a link with none of its own: whichever of the body's link colours and
-    the browser's defaults its state paints, or the inherited colour. Over a backdrop that is
-    not a colour or colours it is unknown."""
-    if isinstance(background, (str, Backdrop)):
-        return UNKNOWN
+    the browser's defaults its state paints, or the inherited colour."""
     members = inherited if isinstance(inherited, frozenset) else {inherited}
     candidates: set[Any] = {_BLACK if c is None else c for c in members}
     candidates.update(c for c in (*body_links, _LINK_TEXT, _VISITED_TEXT) if c)
@@ -460,7 +455,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
     background = _resolve_backdrop(style.background, inherited.background)
     color = inherited.color if style.color is None else style.color
     if tag == "a" and "href" in attrs and style.color is None:
-        color = _link_color(color, background, walk.link_colors)
+        color = _link_color(color, walk.link_colors)
     fill = inherited.fill if style.fill is None else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
