@@ -212,3 +212,33 @@ def test_serve_reload_of_a_file_enabling_write_or_holding_a_secret_stays_at_zero
     assert failure_from(error).text == BAD_CONFIG
     seen = capfd.readouterr().err + caplog.text
     assert "hunter2" not in seen and str(tmp_path) not in seen
+
+
+def test_the_build_pool_is_not_held_up_by_a_blocked_reload(tmp_path: Path) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reload() -> Runtime | None:
+        entered.set()
+        release.wait(timeout=10)
+        return None
+
+    holder = RuntimeHolder(_runtime(tmp_path, {}), reload)
+    refresher = threading.Thread(target=holder.refresh)
+    refresher.start()
+    try:
+        assert entered.wait(timeout=5)
+        done = threading.Event()
+
+        def build() -> None:
+            holder.build_pool()
+            holder.shutdown_builds()
+            done.set()
+
+        worker = threading.Thread(target=build)
+        worker.start()
+        assert done.wait(timeout=2)
+        worker.join(timeout=2)
+    finally:
+        release.set()
+        refresher.join(timeout=10)

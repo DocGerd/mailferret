@@ -35,7 +35,7 @@ Tell the user to run these in PowerShell, not WSL.
 1. Install uv, then open a new terminal: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
 2. `uvx mailferret setup`. It asks for account id, preset, host, login, backend (`keyring` is the Windows Credential Locker) and the password at a hidden prompt. Providers with 2FA need an app password.
 3. `uvx mailferret doctor`. For a plugin install, the `MSIX ... pass --desktop-config` WARN and `no mailferret registration was found` are expected and harmless (issue #204).
-4. Fully quit Desktop (tray icon, Quit; closing the window is not enough), start it again, and open a new conversation.
+4. No restart is needed: the running server picks up the first account on the next tool call. Go to section 4.
 
 ### 3b. macOS and Linux
 
@@ -44,7 +44,7 @@ Point to <https://github.com/DocGerd/mailferret/blob/main/docs/user/getting-star
 1. Install uv.
 2. `uvx mailferret setup`
 3. `uvx mailferret doctor`
-4. Restart the client.
+4. No restart is needed: the running server picks up the first account on the next tool call. Go to section 4.
 
 Linux `keyring` needs a Secret Service and a session bus (DBUS); see <https://github.com/DocGerd/mailferret/blob/main/docs/user/credentials.md>.
 
@@ -56,10 +56,12 @@ Linux `keyring` needs a Secret Service and a session bus (DBUS); see <https://gi
 
 ## 4. Verify
 
-After the user restarts the client, in a NEW conversation call `list_accounts`, then `list_folders` (both read-only).
+The server is already running, so in the same conversation call `list_accounts` again, then `list_folders` (both read-only).
 
-If still `not_configured`:
+If the tool is missing or still `not_configured`:
 
-1. Make sure Desktop was fully quit via the tray icon, then start it again.
-2. Ask the user to run `uvx mailferret doctor`.
-3. Use the `doctor` skill.
+1. Retry once.
+2. Fully quit the client (Desktop: tray icon, Quit; closing the window is not enough), start it again and open a new conversation.
+3. Still failing: ask the user to run `uvx mailferret doctor` and use the `doctor` skill.
+
+Adding a further account to a server that already has one needs that restart.
