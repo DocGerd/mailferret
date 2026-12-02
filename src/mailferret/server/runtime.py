@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,6 +134,29 @@ class RuntimeHolder:
         self._current = runtime
         self._reload = reload
         self._lock = threading.Lock()
+        self._builds: ThreadPoolExecutor | None = None
+        self._builds_closed = False
+
+    def build_pool(self) -> ThreadPoolExecutor:
+        """The executor for result builds, apart from the default one the IMAP workers use: one
+        thread per account, so an overrun build costs a slot, never an IMAP worker."""
+        with self._lock:
+            if self._builds is None:
+                if self._builds_closed:
+                    raise RuntimeError("the build pool is shut down")
+                self._builds = ThreadPoolExecutor(
+                    max_workers=max(1, len(self._current.ids())),
+                    thread_name_prefix="mailferret-build",
+                )
+            return self._builds
+
+    def shutdown_builds(self) -> None:
+        """Drop queued builds without waiting for a running one."""
+        with self._lock:
+            self._builds_closed = True
+            pool, self._builds = self._builds, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     @property
     def current(self) -> Runtime:

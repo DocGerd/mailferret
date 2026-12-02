@@ -12,7 +12,9 @@ import pydantic_core
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel
 
+from mailferret.imap import DeadlineExceeded
 from mailferret.limits import Limits
+from mailferret.query import Deadline
 from mailferret.server.envelope import Untrusted, check_nonce, escape, new_nonce, render_block
 from mailferret.server.models import ResultNote, ToolResult
 
@@ -51,16 +53,19 @@ def build_result(
     limits: Limits = _DEFAULT_LIMITS,
     *,
     nonce: str | None = None,
+    deadline: Deadline | None = None,
 ) -> CallToolResult:
     """Build the result; on an L-19 breach trim the body, then attachment text, in both channels.
 
     If that is not enough, the largest list items (hits, thread members, attachments) are reduced
     to their ids, largest first, each noted with its uid; then items are dropped from the end of
     a list (a folder list, say), never a folder name. Raises ``ResponseTooLargeError`` when the
-    response still exceeds L-19 after all of that.
+    response still exceeds L-19 after all of that. Raises ``DeadlineExceeded`` once ``deadline``
+    (L-13) has passed. The build works on a copy and never changes ``model``.
     """
     nonce = new_nonce() if nonce is None else check_nonce(nonce)
     bound = limits.max_response_bytes
+    check_deadline(deadline)
     result = _make(model, nonce)
     if response_size(result) <= bound:
         return result
@@ -69,28 +74,28 @@ def build_result(
     _mark(work)
     targets = _targets(work)
     for target in targets:
-        if _fits(work, nonce, bound):
+        if _fits(work, nonce, bound, deadline):
             break
         original = target.text
         if not original:
             continue
         _apply(target, "")
-        if not _fits(work, nonce, bound):
+        if not _fits(work, nonce, bound, deadline):
             continue
         low, high, best = 0, len(original) - 1, 0
         while low <= high:
             mid = (low + high) // 2
             _apply(target, _cut(original, mid))
-            if _fits(work, nonce, bound):
+            if _fits(work, nonce, bound, deadline):
                 best, low = mid, mid + 1
             else:
                 high = mid - 1
         _apply(target, _cut(original, best))
         break
-    if not _fits(work, nonce, bound):
-        _degrade_items(work, nonce, bound)
-    if not _fits(work, nonce, bound):
-        _drop_items(work, nonce, bound)
+    if not _fits(work, nonce, bound, deadline):
+        _degrade_items(work, nonce, bound, deadline)
+    if not _fits(work, nonce, bound, deadline):
+        _drop_items(work, nonce, bound, deadline)
     result = _make(work, nonce)
     if response_size(result) > bound:
         raise ResponseTooLargeError("response exceeds L-19")
@@ -126,7 +131,7 @@ def _bare(item: BaseModel) -> BaseModel:
     return item.model_copy(update=update)
 
 
-def _degrade_items(work: ToolResult, nonce: str, bound: int) -> None:
+def _degrade_items(work: ToolResult, nonce: str, bound: int, deadline: Deadline | None) -> None:
     """Reduce as few list items as fit to their ids, largest first, each noted with its uid."""
     for name, items in list(_items(work)):
         bare = [_bare(item) for item in items]
@@ -148,7 +153,7 @@ def _degrade_items(work: ToolResult, nonce: str, bound: int) -> None:
             chosen = set(order[:count])
             shown = [bare[i] if i in chosen else item for i, item in enumerate(items)]
             object.__setattr__(work, name, shown)
-            return _fits(work, nonce, bound)
+            return _fits(work, nonce, bound, deadline)
 
         low, high = 1, len(order)
         while low < high:
@@ -162,20 +167,20 @@ def _degrade_items(work: ToolResult, nonce: str, bound: int) -> None:
         for i in order[:low]:
             uid = getattr(items[i], "uid", None)
             _add_note(work.notes, ResultNote(kind="limit_exceeded", limit="L-19", uid=uid))
-        if _fits(work, nonce, bound):
+        if _fits(work, nonce, bound, deadline):
             return
 
 
-def _drop_items(work: ToolResult, nonce: str, bound: int) -> None:
+def _drop_items(work: ToolResult, nonce: str, bound: int, deadline: Deadline | None) -> None:
     """Drop items from the end of each list until the response fits."""
     for name, items in list(_items(work)):
-        if _fits(work, nonce, bound):
+        if _fits(work, nonce, bound, deadline):
             return
         low, high, best = 0, len(items) - 1, 0
         while low <= high:
             mid = (low + high) // 2
             object.__setattr__(work, name, items[:mid])
-            if _fits(work, nonce, bound):
+            if _fits(work, nonce, bound, deadline):
                 best, low = mid, mid + 1
             else:
                 high = mid - 1
@@ -185,6 +190,11 @@ def _drop_items(work: ToolResult, nonce: str, bound: int) -> None:
             object.__setattr__(work, "next_cursor", None)
 
 
+def check_deadline(deadline: Deadline | None) -> None:
+    if deadline is not None and deadline.remaining() <= 0:
+        raise DeadlineExceeded
+
+
 def _make(model: ToolResult, nonce: str) -> CallToolResult:
     return CallToolResult(
         content=[TextContent(type="text", text=_sanitize(render_text(model, nonce)))],
@@ -192,7 +202,8 @@ def _make(model: ToolResult, nonce: str) -> CallToolResult:
     )
 
 
-def _fits(model: ToolResult, nonce: str, bound: int) -> bool:
+def _fits(model: ToolResult, nonce: str, bound: int, deadline: Deadline | None = None) -> bool:
+    check_deadline(deadline)
     return response_size(_make(model, nonce)) <= bound
 
 
@@ -292,6 +303,7 @@ def _render(value: object, path: str, nonce: str, lines: list[str]) -> None:
 __all__ = [
     "ResponseTooLargeError",
     "build_result",
+    "check_deadline",
     "render_text",
     "response_size",
 ]

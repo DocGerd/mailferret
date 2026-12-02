@@ -18,7 +18,7 @@ from pydantic import Field, ValidationError
 
 from mailferret import __version__
 from mailferret.imap import ReadOnlySession
-from mailferret.limits import CEILINGS, DEADLINE_GRACE_SECONDS
+from mailferret.limits import CEILINGS, DEADLINE_GRACE_SECONDS, Limits
 from mailferret.logging import RedactionFilter
 from mailferret.query import (
     Deadline,
@@ -165,6 +165,10 @@ def _named_schemas(mapping: Any) -> Any:
     return {name: _without_titles(sub) for name, sub in mapping.items()}
 
 
+def _built(model: ToolResult, limits: Limits, deadline: Deadline) -> CallToolResult:
+    return build_result(model, limits, deadline=deadline)
+
+
 def _ref_for(account: AccountRuntime, text: str) -> MessageRef:
     try:
         ref = decode_ref(text)
@@ -224,6 +228,12 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
             return holder.current
         return await asyncio.to_thread(holder.refresh)
 
+    async def build(make: Callable[[], CallToolResult]) -> CallToolResult:
+        """``make`` on the build pool, inside the caller's timeout scope. A cancelled queued build
+        never starts; one already running ends at its next deadline check, and its late result
+        goes nowhere."""
+        return await asyncio.get_running_loop().run_in_executor(holder.build_pool(), make)
+
     server = _Server("mailferret", instructions=INSTRUCTIONS, version=__version__)
 
     async def run(
@@ -248,9 +258,9 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                     functools.partial(target.session.call, remaining=deadline.remaining),
                     lambda s: work(s, target, deadline),
                 )
-            return await asyncio.to_thread(
-                lambda: build_result(render(target.id, found), target.limits)
-            )
+                return await build(
+                    lambda: _built(render(target.id, found), target.limits, deadline)
+                )
         except Exception as exc:
             if scope is not None and scope.expired():
                 failure = ToolFailure("timeout", _DEADLINE_TEXT)
@@ -275,6 +285,7 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
     async def list_accounts() -> CallToolResult:
         """The configured mail accounts: id, host and whether alias search is available."""
         failure: ToolFailure
+        scope: asyncio.Timeout | None = None
         try:
             runtime = await active()
             if not runtime.ids():
@@ -291,11 +302,17 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                 )
                 for i in runtime.ids()
             ]
-            return await asyncio.to_thread(
-                build_result, AccountList(accounts=infos), runtime.limits
-            )
+            deadline = Deadline.from_limits(runtime.limits)
+            scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
+            async with scope:
+                return await build(
+                    lambda: _built(AccountList(accounts=infos), runtime.limits, deadline)
+                )
         except Exception as exc:
-            failure = failure_from(exc)
+            if scope is not None and scope.expired():
+                failure = ToolFailure("timeout", _DEADLINE_TEXT)
+            else:
+                failure = failure_from(exc)
         return error_result(failure)
 
     @server.tool(name="list_folders", **_meta("List folders"))
