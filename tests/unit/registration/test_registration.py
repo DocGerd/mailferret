@@ -517,3 +517,26 @@ def test_a_directory_fsync_failure_does_not_fail_a_completed_write(
     atomic_write_text(target, "1", exclusive=True)
     atomic_write_text(target, "2")
     assert target.read_text() == "2"
+
+
+@posix_only
+def test_the_exclusive_create_fallback_fsyncs_the_directory_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_link(*_: Any, **__: Any) -> None:
+        raise PermissionError("no hard links")
+
+    dirs: list[int] = []
+    real = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            dirs.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(os, "link", no_link)
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    target = tmp_path / "x.json"
+    atomic_write_text(target, "1", exclusive=True)
+    assert target.read_text() == "1"
+    assert len(dirs) == 1
