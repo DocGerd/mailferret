@@ -19,13 +19,14 @@ from mailferret.cli.doctor_report import (
     Report,
     permission_problems,
     posix,
+    printable,
     shown,
     writable_by_others,
 )
 from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
 from mailferret.registration.discovery import claude_code_scope_file, desktop_candidates
 from mailferret.registration.plugin import PluginInstall, detect_plugins
-from mailferret.registration.runtime import Services, lookup_tool, plain
+from mailferret.registration.runtime import Services, lookup_tool
 
 NAME: Final = "mailferret"
 _CLAUDE_CODE_SCOPES: Final = ("user", "local", "project")
@@ -106,7 +107,7 @@ def _claude_code(s: Services, report: Report) -> list[Found]:
         for project, holder in (projects if isinstance(projects, dict) else {}).items():
             entry = _entry_of(holder)
             if entry is not None:
-                label = f"Claude Code local scope, project {project}"
+                label = f"Claude Code local scope, project {shown(project)}"
                 found.append(Found(label, "local", entry, where=str(project)))
     project_file = claude_code_scope_file("project", s.home, s.cwd)
     data, problem = _read_json(project_file)
@@ -123,9 +124,10 @@ def _desktop(s: Services, report: Report, extra: tuple[Path, ...]) -> list[Found
     for candidate in desktop_candidates(s.platform, s.env, s.home, wsl_mount=s.wsl_mount):
         if candidate.kind == "msix":
             report.warn(
-                f"Claude Desktop MSIX install at {shown(candidate.path)}: its config path is not "
-                "assumed, so a mailferret entry there was not checked; pass --desktop-config "
-                "<path> to check it (not needed if you installed the plugin)"
+                "Claude Desktop MSIX install: its config path is not assumed, so a mailferret "
+                "entry there was not checked; pass --desktop-config <path> to check it (not "
+                "needed if you installed the plugin); the install is at "
+                f"{printable(candidate.path)}"
             )
         else:
             paths[os.path.realpath(candidate.path)] = candidate.path
@@ -279,7 +281,7 @@ def _check_entry(s: Services, report: Report, found: Found) -> None:
 
 
 def _remove_hint(found: Found) -> str:
-    where = f" (run it in {shlex.quote(found.where)})" if found.where else ""
+    where = f" (run it in {shown(shlex.quote(found.where))})" if found.where else ""
     return f"`claude mcp remove {NAME} -s {found.scope}`{where}"
 
 
@@ -289,7 +291,7 @@ def _check_duplicates(
     here = os.path.realpath(cwd)
     scopes = [f for f in manual if f.scope != "local" or os.path.realpath(f.where) == here]
     if installs and manual:
-        ids = ", ".join(sorted({i.id for i in installs}))
+        ids = shown(", ".join(sorted({i.id for i in installs})))
         for found in manual:
             report.warn(
                 f"{found.label} duplicates the installed plugin ({ids}): two servers and two "
@@ -309,9 +311,10 @@ def check_registrations(s: Services, report: Report, desktop_config: tuple[Path,
     installs = detect_plugins(claude, s)
     for install in installs:
         enabled = {True: "yes", False: "no", None: "unknown"}[install.enabled]
-        where = f" projectPath={plain(install.project_path)}" if install.project_path else ""
+        where = f" projectPath={shown(install.project_path)}" if install.project_path else ""
         report.info(
-            f"plugin {install.id} scope={install.scope}{where} enabled here={enabled}; its "
+            f"plugin {shown(install.id)} scope={shown(install.scope)}{where} "
+            f"enabled here={enabled}; its "
             "launcher uses the client's PATH, which only the doctor skill can observe (A§9.2)"
         )
     found = [*_claude_code(s, report), *_desktop(s, report, desktop_config)]
