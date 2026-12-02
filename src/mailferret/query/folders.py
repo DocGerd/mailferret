@@ -19,6 +19,7 @@ _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _SPECIAL_USE: Final = frozenset(
     {"\\all", "\\archive", "\\drafts", "\\flagged", "\\junk", "\\sent", "\\trash", "\\important"}
 )
+_SELECTORS: Final = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 _UNSELECTABLE: Final = frozenset({"\\noselect", "\\nonexistent"})
 
 
@@ -31,6 +32,11 @@ def display_name(name: str) -> tuple[str, bool]:
     sends back is this form (A§2.4).
     """
     return strip_invisible(name)
+
+
+def _fold(key: str) -> str:
+    """``key`` without variation selectors, so two names that render alike share one form."""
+    return _SELECTORS.sub("", key)
 
 
 def _asked(name: str) -> str:
@@ -119,7 +125,7 @@ def _count(value: object) -> int | None:
 def _ambiguous(entries: list[tuple[frozenset[str], str | None, str]]) -> frozenset[str]:
     """Cleaned forms that more than one openable folder has: none of them may be opened."""
     seen = Counter(
-        key
+        _fold(key)
         for flags, _, name in entries
         if not flags & _UNSELECTABLE and (key := _key(name)) is not None
     )
@@ -169,7 +175,7 @@ def list_folders(
         server_ok = not flags & _UNSELECTABLE
         key = _key(name)
         openable = server_ok and not (control or cut or not shown or key is None)
-        openable = openable and key not in ambiguous
+        openable = openable and (key is None or _fold(key) not in ambiguous)
         use = next(iter(sorted(flags & _SPECIAL_USE)), None)
         total = unseen = None
         if counts and server_ok and not (control or cut):
@@ -205,12 +211,14 @@ def resolve_folder(session: ReadOnlySession, name: str, limits: Limits | None = 
     if len(name.encode("utf-8", "replace")) > MAX_FOLDER_NAME_BYTES:
         raise QueryError("not_found")
     wanted = _asked(name)
-    found = {
-        listed
+    keyed = [
+        (listed, key)
         for flags, _, listed in _entries(session.list_folders())
-        if not flags & _UNSELECTABLE and _key(listed) == wanted
-    }
-    if len(found) != 1:
+        if not flags & _UNSELECTABLE and (key := _key(listed)) is not None
+    ]
+    found = {listed for listed, key in keyed if key == wanted}
+    twins = {listed for listed, key in keyed if _fold(key) == _fold(wanted)}
+    if len(found) != 1 or len(twins) != 1:
         raise QueryError("not_found")
     return found.pop()
 

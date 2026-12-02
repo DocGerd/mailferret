@@ -356,7 +356,20 @@ def test_a_dotless_i_name_is_its_own_folder_and_never_folds_to_inbox(
     assert resolve_folder(session, "inbox") == "INBOX"
 
 
-FILLERS = [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC, 0xFE0E, 0xE0100]
+FILLERS = [
+    0x034F,
+    0x115F,
+    0x1160,
+    0x17B4,
+    0x17B5,
+    0x2800,
+    0x3164,
+    0xFFA0,
+    0xFFFC,
+    0xFE0E,
+    0xFE0F,
+    0xE0100,
+]
 
 
 @pytest.mark.parametrize("code", FILLERS)
@@ -387,7 +400,7 @@ def test_a_folder_that_is_only_fillers_cannot_be_opened(
     assert folder.name == "" and folder.stripped and not folder.selectable
 
 
-@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164, 0xFE0E])
+@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164, 0xFE0E, 0xFE0F])
 def test_a_filler_that_cleans_to_inbox_never_opens_inbox_and_inbox_stays_open(
     server: FakeImapServer, opener: Opener, code: int
 ) -> None:
@@ -401,7 +414,7 @@ def test_a_filler_that_cleans_to_inbox_never_opens_inbox_and_inbox_stays_open(
     assert resolve_folder(session, "inbox") == "INBOX"
 
 
-@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164])
+@pytest.mark.parametrize("code", [0x2800, 0xFFFC, 0x3164, 0xFE0F])
 def test_two_folders_that_differ_by_a_filler_cannot_be_opened(
     server: FakeImapServer, opener: Opener, code: int
 ) -> None:
@@ -424,3 +437,37 @@ def test_an_emoji_presentation_selector_in_a_folder_name_is_kept(
     folder = list_folders(session, counts=False).folders[1]
     assert (folder.name, folder.stripped, folder.selectable) == (name, False, True)
     assert resolve_folder(session, name) == name
+
+
+def test_a_selector_after_inbox_is_not_a_second_inbox(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", "INBOX\ufe0f")
+    session = opener(server)
+    folders = list_folders(session, counts=False).folders
+    assert [(f.name, f.stripped, f.selectable) for f in folders] == [
+        ("INBOX", False, True),
+        ("INBOX", True, False),
+    ]
+    assert resolve_folder(session, "INBOX") == "INBOX"
+
+
+@pytest.mark.parametrize("name", ["Mail\u00a9", "Mail\u2122", "Mail\u2139", "Mail\u203c"])
+def test_two_names_that_differ_only_by_a_kept_selector_cannot_be_opened(
+    server: FakeImapServer, opener: Opener, name: str
+) -> None:
+    _install(server, name, name + "\ufe0f")
+    session = opener(server)
+    assert [f.selectable for f in list_folders(session, counts=False).folders] == [False, False]
+    for asked in (name, name + "\ufe0f"):
+        with pytest.raises(QueryError):
+            resolve_folder(session, asked)
+
+
+@pytest.mark.parametrize("name", ["1\ufe0f\u20e3 One", "#\ufe0f\u20e3", "\u2139\ufe0f Info"])
+def test_a_keycap_or_info_selector_in_a_folder_name_is_kept(
+    server: FakeImapServer, opener: Opener, name: str
+) -> None:
+    assert display_name(name) == (name, False)
+    _install(server, "INBOX", name)
+    assert resolve_folder(opener(server), name) == name

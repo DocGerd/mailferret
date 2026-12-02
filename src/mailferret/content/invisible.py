@@ -25,11 +25,21 @@ def strip_format(text: str) -> tuple[str, bool]:
     return kept, len(kept) != len(text)
 
 
+# Emoji bases that are not symbols (``S*``), and what a keycap sequence starts with.
+_EMOJI_BASES: Final = frozenset("\u203c\u2049\u2139\u3030\u303d")
+_KEYCAP_BASES: Final = frozenset("0123456789#*")
+_KEYCAP: Final = chr(0x20E3)
+
+
 def _selector_run(match: re.Match[str]) -> str:
-    """Keep one emoji presentation selector that follows a character; drop any other run."""
-    start = match.start()
-    keep = match.group() == _VS16 and start > 0 and not match.string[start - 1].isspace()
-    return _VS16 if keep else ""
+    """Keep one emoji presentation selector after a symbol or keycap base; drop any other run."""
+    text, start = match.string, match.start()
+    if match.group() != _VS16 or start == 0:
+        return ""
+    before = text[start - 1]
+    keycap = before in _KEYCAP_BASES and text[match.end() : match.end() + 1] == _KEYCAP
+    symbol = unicodedata.category(before).startswith("S") or before in _EMOJI_BASES
+    return _VS16 if keycap or symbol else ""
 
 
 def strip_invisible(text: str) -> tuple[str, bool]:
