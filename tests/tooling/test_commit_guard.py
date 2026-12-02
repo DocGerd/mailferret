@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 
 from .support import EMAIL, ENV, GUARD, HOME, RepoCase, git, run
-from .support import REPO as REPO_ROOT
 from .test_githooks import FULL, SELECTION
 
 ENV_LINE = "IMAP_PASS" + "WORD=" + "s3cr3t" + "Value9"
@@ -757,43 +756,24 @@ DETECTED_PLAIN = {
 }
 
 
-class Differential(unittest.TestCase):
-    """The guard of origin/main and this one agree on ordinary commands; the only differences are the listed ones."""
+class Verdicts(unittest.TestCase):
+    """Absolute verdicts on ordinary commands: what is detected, and whether it is ambiguous."""
 
-    old = None
+    guard = load_guard(GUARD, "mf_commit_guard_verdicts")
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        res = subprocess.run(["git", "show", "origin/main:.claude/hooks/commit_guard.py"], cwd=REPO_ROOT,
-                             capture_output=True, text=True)
-        if res.returncode == 0:
-            path = Path(tempfile.mkdtemp()) / "old_commit_guard.py"
-            path.write_text(res.stdout, encoding="utf-8")
-            cls.old = load_guard(path, "mf_commit_guard_main")
-        cls.new = load_guard(GUARD, "mf_commit_guard_candidate")
-
-    def verdict(self, module, command: str) -> tuple[bool, bool]:  # type: ignore[no-untyped-def]
-        result = module.analyse(command, Path("/nonexistent/repo"))
+    def verdict(self, command: str) -> tuple[bool, bool]:
+        result = self.guard.analyse(command, Path("/nonexistent/repo"))
         return result.detected, result.detected and result.ambiguous
 
-    def test_ordinary_commands_are_not_detected_more_than_before(self) -> None:
-        if self.old is None:
-            self.skipTest("origin/main is not readable")
-        for command in (*BENIGN, *NO_LONGER_DETECTED):
-            with self.subTest(command=command):
-                self.assertLessEqual(self.verdict(self.new, command), self.verdict(self.old, command))
-
-    def test_the_listed_differences_are_the_only_ones(self) -> None:
+    def test_newly_detected_commands(self) -> None:
         for command in NEWLY_DETECTED:
             with self.subTest(command=command):
-                self.assertTrue(self.verdict(self.new, command)[0])
-                if self.old is not None:
-                    self.assertFalse(self.verdict(self.old, command)[0])
+                self.assertTrue(self.verdict(command)[0])
 
     def test_expected_verdicts(self) -> None:
         for command in BENIGN:
             with self.subTest(command=command):
-                self.assertEqual(self.verdict(self.new, command), (command in DETECTED_PLAIN, False))
+                self.assertEqual(self.verdict(command), (command in DETECTED_PLAIN, False))
         for command in NO_LONGER_DETECTED:
             with self.subTest(command=command):
-                self.assertEqual(self.verdict(self.new, command), (False, False))
+                self.assertEqual(self.verdict(command), (False, False))
