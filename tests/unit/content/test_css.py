@@ -20,6 +20,7 @@ from mailferret.content.css import (
     Scope,
     Style,
     admits_dark,
+    admits_only_dark,
     compose,
     custom_name_sets,
     custom_properties,
@@ -2020,7 +2021,8 @@ def test_a_root_rule_carries_its_colour_scheme_to_the_html_element_only() -> Non
 def test_a_colour_scheme_in_a_rule_the_sheet_does_not_model_applies_to_the_document() -> None:
     for css in ("html:root{color-scheme:dark}", "*{color-scheme:dark}", "a>b{color-scheme:dark}"):
         assert parse_stylesheet(css).dark, css
-    assert parse_stylesheet("@media print{body{color-scheme:light dark}}").dark
+    assert parse_stylesheet("@media print{body{color-scheme:light dark}}").scheme
+    assert not parse_stylesheet("@media print{body{color-scheme:light dark}}").dark
     assert not parse_stylesheet("@media print{body{color-scheme:light}}").dark
     assert not parse_stylesheet("div{color-scheme:dark}").dark
 
@@ -2031,6 +2033,8 @@ def test_a_colour_scheme_in_a_rule_the_sheet_does_not_model_applies_to_the_docum
         ("color-scheme:dark", True, False),
         ("color-scheme:light", False, True),
         ("color-scheme:dark;color-scheme:light", True, True),
+        ("color-scheme:light dark", True, True),
+        ("color-scheme:only dark", True, False),
         ("color-scheme:inherit", False, True),
         ("color-scheme:", False, False),
         ("color:#000", False, False),
@@ -2068,3 +2072,39 @@ def test_a_colour_scheme_in_an_unmodelled_rule_is_noted_whatever_it_says() -> No
 )
 def test_an_image_with_no_opaque_colour_under_it_is_bare(declaration: str, bare: bool) -> None:
     assert evaluate(parse_declarations(declaration)[0]).bare_image is bare
+
+
+@pytest.mark.parametrize(
+    ("value", "only"),
+    [
+        ("dark", True),
+        ("only dark", True),
+        ("var(--x)", True),
+        ("light, dark", True),
+        ("light dark", False),
+        ("dark light", False),
+        ("light", False),
+        ("normal", False),
+        ("inherit", False),
+        ("", False),
+    ],
+)
+def test_a_colour_scheme_admits_only_dark_when_it_names_dark_and_no_light(
+    value: str, only: bool
+) -> None:
+    assert admits_only_dark(value) is only
+
+
+def test_a_dark_only_scheme_is_tracked_apart_from_a_light_dark_one() -> None:
+    style = evaluate(parse_declarations("color-scheme:light dark")[0])
+    assert style.dark and not style.dark_only and style.scheme_light
+    assert not parse_stylesheet("*{color-scheme:light dark}").dark
+    assert parse_stylesheet("*{color-scheme:only dark}").dark
+
+
+def test_a_legacy_background_image_is_bare_until_a_colour_is_declared() -> None:
+    from mailferret.content.css import Props
+
+    image = Style(normal=Props(image=True))
+    assert image.bare_image
+    assert not Style(normal=Props(image=True, background=(255, 255, 255))).bare_image

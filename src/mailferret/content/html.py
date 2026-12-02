@@ -25,6 +25,7 @@ from lxml import etree
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
+    CANVAS_TEXT,
     CHECK_INTERVAL,
     CURRENT,
     INHERITED,
@@ -42,6 +43,7 @@ from mailferret.content.css import (
     Sheet,
     Style,
     admits_dark,
+    admits_only_dark,
     blend,
     custom_name_sets,
     custom_properties,
@@ -279,28 +281,31 @@ def _camouflaged(
     color: ColorValue,
     background: ColorValue,
     dark: bool = False,
+    dark_only: bool = False,
     canvas_dark: bool = False,
     canvas_may_be_dark: bool = False,
 ) -> bool:
     """Text colour equal to the background, an unset text colour being black and an unset
     background white.
 
-    Under dark an unset colour (and a link's default) is ``UNKNOWN`` over a declared backdrop, and
-    over none unless the element shares the document's dark canvas (``canvas_dark``); a system
-    colour is ``UNKNOWN`` over any. Over no backdrop where the canvas may be dark
-    (``canvas_may_be_dark``), which is not white, every other colour is ``UNKNOWN`` too. Fails
-    closed: a colour
-    declared but not evaluated, a backdrop that is ``currentcolor``, an image without a fallback or
-    otherwise not evaluated, and translucent text over anything but a plain colour. Over several
-    colours (gradient stops, a fallback) the text must differ from all.
+    Where the scheme admits dark and no light (``dark_only``) an unset colour (and a link's
+    default) is ``UNKNOWN`` over a declared backdrop, and over none unless the element shares the
+    document's dark canvas (``canvas_dark``); a system colour is ``UNKNOWN`` over any. CanvasText
+    is ``UNKNOWN`` wherever the scheme admits dark (``dark``). Over no backdrop where the canvas
+    may be dark (``canvas_may_be_dark``), which is not white, every other colour is ``UNKNOWN``
+    too. Fails closed: a colour declared but not evaluated, a backdrop that is ``currentcolor``,
+    an image without a fallback or otherwise not evaluated, and translucent text over anything but
+    a plain colour. Over several colours (gradient stops, a fallback) the text must differ from
+    all.
     """
     if isinstance(color, frozenset):
         return any(
-            _camouflaged(c, background, dark, canvas_dark, canvas_may_be_dark) for c in color
+            _camouflaged(c, background, dark, dark_only, canvas_dark, canvas_may_be_dark)
+            for c in color
         )
-    if dark and (color is None or color in (LINK_DEFAULT, VISITED_DEFAULT)):
+    if dark_only and (color is None or color in (LINK_DEFAULT, VISITED_DEFAULT)):
         return background is not None or not canvas_dark
-    if dark and is_system_text(color):
+    if is_system_text(color) and (dark_only or (dark and color == CANVAS_TEXT)):
         return True
     color = light_text(color)
     if background is None and (canvas_dark or canvas_may_be_dark):
@@ -330,12 +335,18 @@ class _State:
     scope: Scope | None = None  # the custom properties in effect
     text_fill: ColorValue = None  # -webkit-text-fill-color
     dark: bool = False  # a colour scheme that admits dark is declared here or above
-    canvas_dark: bool = False  # the root's scheme is dark and no element since declared its own
-    canvas_may_be_dark: bool = False  # a <meta>, the root or a rule not modelled may make it dark
+    dark_only: bool = False  # ... one that admits no light
+    canvas_dark: bool = False  # the root admits no light and no element since declared a scheme
+    canvas_may_be_dark: bool = False  # a <meta>, the root or a rule not modelled admits no light
 
     def _camouflaged(self, color: ColorValue) -> bool:
         return _camouflaged(
-            color, self.background, self.dark, self.canvas_dark, self.canvas_may_be_dark
+            color,
+            self.background,
+            self.dark,
+            self.dark_only,
+            self.canvas_dark,
+            self.canvas_may_be_dark,
         )
 
     @property
@@ -497,15 +508,18 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     dark = inherited.dark or style.dark
+    dark_only = inherited.dark_only or style.dark_only
     if el.getparent() is None and style.scheme_set:  # the root's own scheme beats the <meta>
-        canvas_dark = style.dark and not style.scheme_light and not walk.sheet.scheme
+        root_dark = style.dark_only and not style.scheme_light
+        canvas_dark = root_dark and not walk.sheet.scheme
+        may_be_dark = root_dark or walk.sheet.dark
     else:
         canvas_dark = inherited.canvas_dark and not style.scheme_set
-    may_be_dark = inherited.canvas_may_be_dark or (el.getparent() is None and style.dark)
+        may_be_dark = inherited.canvas_may_be_dark
     background = _resolve_backdrop(style.background, inherited.background, may_be_dark)
     if may_be_dark and inherited.background is None and style.bare_image:
         background = UNKNOWN  # an unfetched image shows the canvas
-    if dark and style.scheme_bg:
+    if dark_only and style.scheme_bg:
         background = UNKNOWN
     color = inherited.color if style.color in (None, INHERITED) else style.color
     if tag == "a" and "href" in attrs and style.color is None:
@@ -530,6 +544,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
             scope,
             text_fill,
             dark,
+            dark_only,
             canvas_dark,
             may_be_dark,
         ),
@@ -727,12 +742,12 @@ def _exit(el: Any, walk: _Walk) -> None:
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
 
-def _meta_admits_dark(meta: Any) -> bool:
-    """A ``<meta name=color-scheme>`` (or the older ``supported-color-schemes``) naming dark."""
+def _meta_scheme(meta: Any) -> str:
+    """The content of a ``<meta name=color-scheme>`` (or the older ``supported-color-schemes``)."""
     name = (meta.get("name") or "").strip().lower()
-    return name in ("color-scheme", "supported-color-schemes") and admits_dark(
-        (meta.get("content") or "").lower()
-    )
+    if name not in ("color-scheme", "supported-color-schemes"):
+        return ""
+    return str(meta.get("content") or "").lower()
 
 
 def _walk(
@@ -753,10 +768,14 @@ def _walk(
         else ()
     )
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
-    dark = sheet.dark or any(_meta_admits_dark(meta) for meta in root.iter("meta"))
-    canvas_dark = not sheet.scheme and any(_meta_admits_dark(meta) for meta in root.iter("meta"))
+    schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
+    meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
     first = _State(
-        scope=Scope.root(blocked), dark=dark, canvas_dark=canvas_dark, canvas_may_be_dark=dark
+        scope=Scope.root(blocked),
+        dark=sheet.dark or any(admits_dark(scheme) for scheme in schemes),
+        dark_only=sheet.dark or meta_dark_only,
+        canvas_dark=meta_dark_only and not sheet.scheme,
+        canvas_may_be_dark=meta_dark_only or sheet.dark,
     )
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0

@@ -2789,14 +2789,19 @@ def test_a_system_colour_marker_resolves_with_the_scheme_of_the_element_that_rea
     white = (255, 255, 255)
     assert not html_module._camouflaged(CANVAS_TEXT, white)
     assert html_module._camouflaged(CANVAS_TEXT, white, dark=True)
-    assert html_module._camouflaged(None, white, dark=True)
+    assert not html_module._camouflaged(None, white, dark=True)  # light dark: black on white
+    assert html_module._camouflaged(None, white, dark=True, dark_only=True)
     assert not html_module._camouflaged(None, white)
     assert html_module._camouflaged(CANVAS_TEXT, None, dark=True)
-    assert html_module._camouflaged(None, None, dark=True)  # the canvas stays light
-    assert not html_module._camouflaged(None, None, dark=True, canvas_dark=True)
+    assert not html_module._camouflaged(None, None, dark=True)
+    assert html_module._camouflaged(None, None, dark=True, dark_only=True)  # a light canvas
+    assert not html_module._camouflaged(None, None, True, True, canvas_dark=True)
     assert html_module._camouflaged(CANVAS_TEXT, None, dark=True, canvas_dark=True)
+    assert not html_module._camouflaged("system:windowtext", white, dark=True)
+    assert html_module._camouflaged("system:windowtext", white, dark=True, dark_only=True)
     for explicit in ((0, 0, 0), white):
-        assert html_module._camouflaged(explicit, None, dark=True, canvas_dark=True)
+        assert html_module._camouflaged(explicit, None, True, True, canvas_dark=True)
+        assert html_module._camouflaged(explicit, None, True, True, canvas_may_be_dark=True)
         assert not html_module._camouflaged(explicit, None, dark=True) or explicit == white
     for slot in ("color", "fill", "text_fill"):
         kwargs: dict[str, Any] = {"background": white, "color": (0, 0, 0), slot: CANVAS_TEXT}
@@ -2917,17 +2922,13 @@ UNDECLARED_ON_WHITE = '<div style="background:#fff">{c}</div>'
 META = '<meta name="color-scheme" content="{}">'
 ROOT_DARK = {
     "meta_dark": META.format("dark") + UNDECLARED_ON_WHITE,
-    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
     "meta_only_dark": META.format("only dark") + UNDECLARED_ON_WHITE,
     "meta_comma": META.format("light, dark") + UNDECLARED_ON_WHITE,
-    "meta_supported": '<meta name="supported-color-schemes" content="light dark">'
-    + UNDECLARED_ON_WHITE,
+    "meta_supported": '<meta name="supported-color-schemes" content="dark">' + UNDECLARED_ON_WHITE,
     "html_style": '<html style="color-scheme:dark"><body>' + UNDECLARED_ON_WHITE,
     "body_style": '<body style="color-scheme:dark">' + UNDECLARED_ON_WHITE,
     "body_background": '<body style="color-scheme:dark;background:#fff">{c}</body>',
     "root_rule": "<style>:root{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
-    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
-    + UNDECLARED_ON_WHITE,
     "root_rule_escaped": "<style>:ROOT{color\\-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
     "html_rule": "<style>html{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
     "body_rule": "<style>body{color-scheme:dark}</style>" + UNDECLARED_ON_WHITE,
@@ -2958,6 +2959,14 @@ def test_an_undeclared_text_colour_is_unknown_where_dark_is_declared_at_the_root
 
 ROOT_LIGHT = {
     "nothing": UNDECLARED_ON_WHITE,
+    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
+    "meta_supported_light_dark": '<meta name="supported-color-schemes" content="light dark">'
+    + UNDECLARED_ON_WHITE,
+    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
+    + UNDECLARED_ON_WHITE,
+    "root_style_light_dark": '<html style="color-scheme:light dark"><body>' + UNDECLARED_ON_WHITE,
+    "unmodelled_rule_light_dark": "<style>*{color-scheme:light dark}</style>" + UNDECLARED_ON_WHITE,
+    "scheme_inherit": '<div style="color-scheme:inherit;background:#fff">{c}</div>',
     "light": '<div style="color-scheme:light;background:#fff">{c}</div>',
     "normal": '<div style="color-scheme:normal;background:#fff">{c}</div>',
     "only_light": '<div style="color-scheme:only light;background:#fff">{c}</div>',
@@ -3094,7 +3103,7 @@ def test_the_dark_canvas_comes_only_from_the_roots_own_scheme(name: str) -> None
 
 ELEMENT_SCHEME_BELOW_A_DARK_ROOT = [
     '<html style="color-scheme:dark"><body><div style="color-scheme:{}">{{c}}</div>',
-    META.format("light dark") + '<div style="color-scheme:{}">{{c}}</div>',
+    META.format("dark") + '<div style="color-scheme:{}">{{c}}</div>',
     META.format("dark") + '<body style="color-scheme:{}"><p>{{c}}</p>',
     "<style>html{{color-scheme:dark}} div{{color-scheme:{}}}</style><div>{{c}}</div>",
     '<style>:root{{color-scheme:dark}}</style><div style="color-scheme:{}">{{c}}</div>',
@@ -3117,7 +3126,7 @@ def test_an_element_scheme_below_a_dark_root_ends_the_shared_canvas(html: str, s
     [
         '<html style="color-scheme:dark"><body>',
         META.format("dark"),
-        META.format("light dark"),
+        META.format("only dark"),
         "<style>:root{color-scheme:dark}</style>",
         "<style>html{color-scheme:dark}</style>",
     ],
@@ -3168,9 +3177,6 @@ CANVAS_MAY_SHOW_THROUGH = {
     '<body><p style="color:#000">{c}</p>',
     "unmodelled_dark_rule": "<style>div p{color-scheme:dark}</style>"
     '<div><p style="color:#000">{c}</p></div>',
-    "light_root_over_meta_dark": '<html style="color-scheme:light"><head>'
-    + META.format("dark")
-    + '</head><body><p style="color:#000">{c}</p>',
 }
 
 
@@ -3230,3 +3236,99 @@ def test_a_backdrop_that_leaves_the_canvas_open_is_unknown_where_it_may_be_dark(
 def test_a_backdrop_over_an_opaque_colour_is_kept_where_the_canvas_may_be_dark(div: str) -> None:
     assert _shown(MAY_BE_DARK + div)
     assert _shown(div)
+
+
+LIGHT_ADMITTING_ROOTS = [
+    "",
+    META.format("light"),
+    META.format("normal"),
+    META.format("light dark"),
+    META.format("dark light"),
+    '<meta name="supported-color-schemes" content="light dark">',
+    "<style>:root{color-scheme:light dark}</style>",
+    "<style>html{color-scheme:light dark}</style>",
+    '<html style="color-scheme:light dark"><body>',
+    '<html style="color-scheme:light"><body>',
+]
+LIGHT_ADMITTING_BODIES = [
+    '<p style="color:#333">{c}</p>',
+    '<p><font color="#333">{c}</font></p>',
+    '<a href="https://example.com/" style="color:#06c">{c}</a>',
+    '<body text="#333"><p>{c}</p></body>',
+    '<div style="background:#fff">{c}</div>',
+    '<table bgcolor="#ffffff"><tr><td>{c}</td></tr></table>',
+    '<table bgcolor="#ffffff"><tr><td><a href="https://example.com/">{c}</a></td></tr></table>',
+    '<div style="color:windowtext;background:#fff">{c}</div>',
+    '<div style="background:rgba(255,255,255,.5);color:#222">{c}</div>',
+    '<div style="background:url(https://example.com/a.png);color:#222">{c}</div>',
+    '<div style="background-image:linear-gradient(transparent,transparent);color:#222">{c}</div>',
+    '<table background="https://example.com/a.png"><tr><td style="color:#222">{c}</td></tr>'
+    "</table>",
+    '<div style="color-scheme:light"><p style="color:#222">{c}</p></div>',
+    '<div style="background:#fff;color:#000">{c}</div>',
+    '<p><a href="https://example.com/">{c}</a></p>',
+    '<div style="background:#fff;color:buttontext">{c}</div>',
+    '<div style="color:#000;background:canvas">{c}</div>',
+]
+
+
+@pytest.mark.parametrize("body", LIGHT_ADMITTING_BODIES)
+@pytest.mark.parametrize("root", LIGHT_ADMITTING_ROOTS)
+def test_a_root_that_admits_light_is_judged_against_the_light_canvas(root: str, body: str) -> None:
+    assert _shown(root + body)
+
+
+@pytest.mark.parametrize("root", LIGHT_ADMITTING_ROOTS[1:])
+def test_an_element_that_declares_dark_under_a_light_admitting_root_is_read_per_element(
+    root: str,
+) -> None:
+    assert not _shown(
+        root + '<div style="color:initial"><span style="color-scheme:dark;background:#fff">{c}'
+        "</span></div>"
+    )
+    assert not _shown(
+        root + '<div style="color:windowtext"><span style="color-scheme:dark;background:#fff">{c}'
+        "</span></div>"
+    )
+    assert _shown(
+        root + '<div style="color:initial"><span style="color-scheme:light;background:#fff">{c}'
+        "</span></div>"
+    ) is ("dark" not in root)  # dark, once admitted, stays so
+
+
+LEGACY_BACKGROUNDS = {
+    "table_attribute": '<table background="x.png"><tr><td style="color:#000">{c}</td></tr></table>',
+    "body_attribute": '<body background="x.png"><p style="color:#000">{c}</p>',
+    "cell_attribute": '<table><tr><td background="x.png" style="color:#000">{c}</td></tr></table>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(LEGACY_BACKGROUNDS))
+def test_a_legacy_background_image_leaves_the_dark_canvas_open(name: str) -> None:
+    html = LEGACY_BACKGROUNDS[name]
+    assert not _shown(META.format("dark") + html)
+    assert not _shown('<html style="color-scheme:dark"><body>' + html)
+    assert _shown(html)
+    assert _shown(META.format("light dark") + html)
+    assert _shown(META.format("dark") + html.replace('background="x.png"', 'bgcolor="#fff"'))
+    assert _shown(
+        META.format("dark")
+        + html.replace('background="x.png"', 'background="x.png" bgcolor="#fff"')
+    )
+
+
+STYLE_SHEET_IMAGES = [
+    "background-image:url(x.png)",
+    "background:url(x.png)",
+    "background:url(x.png) no-repeat",
+]
+
+
+@pytest.mark.parametrize("declared", STYLE_SHEET_IMAGES)
+def test_an_image_from_a_style_sheet_rule_leaves_the_dark_canvas_open(declared: str) -> None:
+    html = f'<style>.k{{{declared}}}</style><div class="k" style="color:#000">{{c}}</div>'
+    assert not _shown(META.format("dark") + html)
+    assert _shown(META.format("light dark") + html)
+    assert _shown(html)
+    opaque = f"<style>.k{{background:#fff {declared.split(':', 1)[1]}}}</style>"
+    assert _shown(META.format("dark") + opaque + '<div class="k" style="color:#000">{c}</div>')
