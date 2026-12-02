@@ -12,7 +12,7 @@ from mailferret.aliases.match import UNPRINTABLE_CATEGORIES
 
 DEFAULT_HEADER_PRIORITY: Final = ("Delivered-To", "X-Original-To", "To", "Cc")
 # RFC 5322 ftext minus the IMAP atom-specials ( ) { % * " \ ]: names are spliced into FETCH.
-_FIELD_NAME: Final = re.compile(r"[!#$&'+-9;-\[^-z|-~]{1,64}")
+_FIELD_NAME: Final = re.compile(r"[!#$&'+,\-./0-9;<=>?@A-Z\[^_`a-z|}~]{1,64}")
 _SEPARATOR: Final = re.compile(r"[!-?A-~]{1,8}")
 
 
