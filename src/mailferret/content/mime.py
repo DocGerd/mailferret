@@ -339,7 +339,8 @@ def parse_bodystructure(structure: object, limits: Limits = _DEFAULT_LIMITS) -> 
             else:
                 part = _leaf(node, leaf_section, depth, limits, alternative, notes, nested)
                 parts.append(part)
-                if part.content_type == _MESSAGE and part.encoding in _IDENTITY_ENCODINGS:
+                identity = isinstance(node[5], bytes | str) and part.encoding in _IDENTITY_ENCODINGS
+                if part.content_type == _MESSAGE and identity:
                     body = node[8] if len(node) > 8 else None
                     if isinstance(body, tuple | list) and body:
                         stack.append((body, depth + 1, leaf_section, None, True, True))

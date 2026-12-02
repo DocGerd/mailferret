@@ -214,6 +214,13 @@ def test_a_transfer_encoded_forwarded_message_stays_a_leaf(encoding: str) -> Non
         assert tree.notes == ()
 
 
+@pytest.mark.parametrize("encoding", [None, 7, (b"7bit",)])
+def test_a_forward_without_a_readable_encoding_stays_a_leaf(encoding: object) -> None:
+    node = (*_CONTAINER[:5], encoding, 9, (None,) * 10, text_leaf(), 1)
+    tree = parse_bodystructure(multipart([text_leaf(), node]))
+    assert _sections(tree.parts) == ["1", "2"]
+
+
 def test_an_identity_encoding_is_read_in_any_case() -> None:
     for encoding in ("7BIT", " 8bit ", "Binary"):
         node = (*_CONTAINER[:5], encoding.encode(), 9, (None,) * 10, text_leaf(), 1)
