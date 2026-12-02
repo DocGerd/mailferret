@@ -25,6 +25,7 @@ from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
     CHECK_INTERVAL,
+    INHERITED,
     UNKNOWN,
     WHITE,
     Backdrop,
@@ -277,7 +278,7 @@ def _camouflaged(color: ColorValue, background: ColorValue) -> bool:
     """
     if isinstance(color, frozenset):
         return any(_camouflaged(c, background) for c in color)
-    if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN):
+    if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN, INHERITED):
         return True
     text = _BLACK if color is None else color
     if not isinstance(text, tuple):
@@ -453,10 +454,10 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     background = _resolve_backdrop(style.background, inherited.background)
-    color = inherited.color if style.color is None else style.color
+    color = inherited.color if style.color in (None, INHERITED) else style.color
     if tag == "a" and "href" in attrs and style.color is None:
         color = _link_color(color, walk.link_colors)
-    fill = inherited.fill if style.fill is None else style.fill
+    fill = inherited.fill if style.fill in (None, INHERITED) else style.fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
     svg = in_svg and tag != "foreignobject"

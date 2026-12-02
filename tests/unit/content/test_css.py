@@ -8,6 +8,7 @@ from mailferret.content import css as css_module
 from mailferret.content.css import (
     ALL_NAMES,
     CURRENT,
+    INHERITED,
     UNKNOWN,
     WHITE,
     Backdrop,
@@ -819,16 +820,67 @@ def test_an_unevaluated_color_is_unknown_never_undeclared(value: str) -> None:
     assert _backdrop(value, "background-color") == UNKNOWN
 
 
-@pytest.mark.parametrize("value", ["inherit", "initial", "unset", "revert", "revert-layer"])
-def test_reset_keywords_leave_the_text_colour_undeclared_and_clear_a_backdrop(value: str) -> None:
-    assert _text_color(value) is None
-    assert _backdrop(value, "background-color") == "transparent"
+@pytest.mark.parametrize(
+    ("value", "text", "backdrop"),
+    [
+        ("inherit", INHERITED, "transparent"),
+        ("unset", INHERITED, "transparent"),
+        ("initial", (0, 0, 0), "transparent"),
+        ("revert", UNKNOWN, "transparent"),
+        ("revert-layer", UNKNOWN, UNKNOWN),
+    ],
+)
+def test_css_wide_keywords_are_declared_values(
+    value: str, text: ColorValue, backdrop: ColorValue
+) -> None:
+    assert _text_color(value) == text
+    assert _backdrop(value, "background-color") == backdrop
+    assert _backdrop(value) == backdrop
 
 
-def test_currentcolor_is_the_text_colour_for_text_and_camouflage_for_a_backdrop() -> None:
-    assert _text_color("currentcolor") is None
+def test_currentcolor_is_the_inherited_text_colour_and_camouflage_for_a_backdrop() -> None:
+    assert _text_color("currentcolor") == INHERITED
     assert _backdrop("currentcolor") == CURRENT
     assert _backdrop("currentcolor", "background-color") == CURRENT
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "#000 initial",
+        "initial #000",
+        "url(x.png) inherit",
+        "inherit, #000",
+        "none, unset",
+        "revert-layer",
+        "initial, revert-layer",
+    ],
+)
+def test_a_wide_keyword_beside_anything_in_a_background_is_unknown(value: str) -> None:
+    assert _backdrop(value) == UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("initial", None),
+        ("unset", None),
+        ("inherit", None),
+        ("revert", None),
+        ("none, initial", UNKNOWN),
+    ],
+)
+def test_a_background_image_keyword_is_known_only_as_the_whole_value(
+    value: str, expected: ColorValue
+) -> None:
+    assert _backdrop(value, "background-image") == expected
+
+
+def test_a_keyword_that_comes_from_a_fallback_is_not_a_css_wide_keyword() -> None:
+    for name in ("color", "background", "background-color", "-webkit-text-fill-color"):
+        for word in ("initial", "inherit", "unset"):
+            found = evaluate(parse_declarations(f"{name}:var(--x, {word})")[0], Scope.root())
+            assert UNKNOWN in (found.color, found.background, found.fill), (name, word)
 
 
 @pytest.mark.parametrize(
@@ -1425,8 +1477,12 @@ def test_background_image_and_clip_fail_closed() -> None:
         ("transparent", "transparent"),
         ("oklch(1 0 0)", UNKNOWN),
         ("var(--c)", UNKNOWN),
-        ("currentcolor", None),
-        ("inherit", None),
+        ("currentcolor", CURRENT),
+        ("inherit", INHERITED),
+        ("unset", INHERITED),
+        ("initial", CURRENT),
+        ("revert", UNKNOWN),
+        ("revert-layer", UNKNOWN),
     ],
 )
 def test_text_fill_colour_is_modelled_or_unknown(value: str, expected: ColorValue) -> None:
@@ -1844,7 +1900,12 @@ def test_fill_opacity_and_filter(css: str, hides: bool) -> None:
         ("none", UNKNOWN),
         ("transparent", "transparent"),
         ("url(#grad)", UNKNOWN),
-        ("currentcolor", None),
+        ("currentcolor", CURRENT),
+        ("inherit", INHERITED),
+        ("unset", INHERITED),
+        ("initial", (0, 0, 0)),
+        ("revert", UNKNOWN),
+        ("revert-layer", UNKNOWN),
     ],
 )
 def test_the_svg_fill_colours_the_text(value: str, expected: ColorValue) -> None:
