@@ -73,6 +73,8 @@ class Command:
 
 Handler = Callable[[Command], Sequence[Part]]
 _REFUSED = object()
+STOP_JOIN_TIMEOUT = 5.0
+_HOLD_TIMEOUT = STOP_JOIN_TIMEOUT - 2
 
 
 class _Conn:
@@ -142,7 +144,12 @@ class FakeImapServer:
         literal_plus: bool = True,
         advertise_starttls: bool = True,
     ) -> None:
-        self.capabilities = capabilities if capabilities is not None else ["IMAP4rev1"]
+        caps = capabilities if capabilities is not None else ["IMAP4rev1"]
+        if literal_plus:
+            caps = [*caps, "LITERAL+"] if "LITERAL+" not in caps else caps
+        else:
+            caps = [c for c in caps if c != "LITERAL+"]
+        self.capabilities = caps
         self.advertise_starttls = advertise_starttls
         self.greeting = greeting
         self.literals = literals
@@ -200,7 +207,7 @@ class FakeImapServer:
         with contextlib.suppress(OSError):
             socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
         if self._accept_thread.is_alive():
-            self._accept_thread.join(5)
+            self._accept_thread.join(STOP_JOIN_TIMEOUT)
         self._listener.close()
         with self._cond:
             conns = list(self._conns)
@@ -209,7 +216,7 @@ class FakeImapServer:
             conn.close()
         for thread in threads:
             if thread.is_alive():
-                thread.join(5)
+                thread.join(STOP_JOIN_TIMEOUT)
 
     def on(self, key: str, reply: Sequence[Part] | Handler, *, once: bool = False) -> None:
         """Script `key` ("FETCH" or "UID FETCH"; the more specific wins); `{tag}` is substituted."""
@@ -258,7 +265,7 @@ class FakeImapServer:
                 self._upgrade(conn)
             conn.sock.sendall(self.greeting)
             self._loop(conn)
-        except (OSError, ssl.SSLError) as exc:
+        except (OSError, ssl.SSLError, AttributeError) as exc:
             self._event(f"error:{type(exc).__name__}")
         finally:
             conn.close()
@@ -383,7 +390,7 @@ class FakeImapServer:
         pipelined = self._log_pre_tls(conn)
         if self.starttls_hold is not None:
             self._event("starttls-held")
-            self.starttls_hold.wait(10)
+            self.starttls_hold.wait(_HOLD_TIMEOUT)
         if self.starttls_late:
             conn.sock.sendall(self.starttls_late)
         if self._plaintext_follows(conn):
