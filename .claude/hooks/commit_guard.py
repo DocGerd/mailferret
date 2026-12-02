@@ -85,7 +85,7 @@ class Commit:
     all_worktrees: bool = False  # the target directory cannot be known: scan every worktree
     prefixed: bool = False  # an env assignment precedes a command: it may carry git config or editors
     replay: bool = False
-    foreign: bool = False  # a segment other than cd or a read-only git command: it may set config or env for a replay
+    foreign: bool = False  # a redirection or a segment other than cd or a replay: it may set config or env for a replay
     pull: bool = False  # a plain `git pull` skips the tests unless the config makes it rebase interactively
     new_content: bool = False  # the command may commit content that no existing commit holds
     opaque: bool = False  # rm/mv, merge-like commits: the committed paths are not visible beforehand
@@ -106,8 +106,8 @@ def expands(token: str) -> bool:
     return "$" in token or "`" in token
 
 
-def segments(text: str) -> tuple[list[list[str]], bool] | None:
-    """Command words split at shell operators, redirections dropped; plus whether a subshell occurs."""
+def segments(text: str) -> tuple[list[list[str]], bool, bool] | None:
+    """Command words split at shell operators, redirections dropped; plus whether a subshell and a redirection occur."""
     lex = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
     lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
     try:
@@ -115,19 +115,19 @@ def segments(text: str) -> tuple[list[list[str]], bool] | None:
     except ValueError:
         return None
     out: list[list[str]] = [[]]
-    skip = subshell = False
+    skip = subshell = redirected = False
     for tok in tokens:
         if skip:
             skip = False
         elif tok and all(c in PUNCT for c in tok):
             if ("<" in tok or ">" in tok) and "(" not in tok:  # `<(`/`>(` open a process substitution
-                skip = True  # redirection target
+                skip = redirected = True  # redirection target
             else:
                 subshell = subshell or "(" in tok or ")" in tok
                 out.append([])
         else:
             out[-1].append(tok)
-    return [s for s in out if s], subshell
+    return [s for s in out if s], subshell, redirected
 
 
 def _strip_wrappers(tokens: list[str], result: Commit) -> list[str]:
@@ -223,7 +223,7 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
             for spec in specs or ["."]:
                 bad = expands(spec) or spec.startswith(":") or any(t.startswith("--pathspec-from-file") for t in rest)
                 result.force_paths.append(target if bad else target / spec)
-    if sub == "config" or (sub not in NON_COMMITTING and sub not in REPLAY) or expands(sub):
+    if sub not in REPLAY or expands(sub):
         result.foreign = True
     if sub in NON_COMMITTING and not expands(sub):
         return
@@ -260,12 +260,12 @@ def analyse(command: str, cwd: Path) -> Commit:
             result.detected = result.ambiguous = result.all_worktrees = True
             result.dirs.append(cwd)
     else:
-        segs, subshell = parsed
+        segs, subshell, redirected = parsed
+        result.foreign = result.foreign or redirected
         cur, visited = cwd, [cwd]
         for raw in segs:
             tokens = _strip_wrappers(list(raw), result)
             if not tokens:
-                result.foreign = True
                 continue
             head = tokens[0]
             if head in ("cd", "pushd", "popd"):
@@ -300,6 +300,8 @@ def analyse(command: str, cwd: Path) -> Commit:
                 result.messages.append(command)  # piped message: the command text is all we can see
     if result.ambiguous:
         result.worktree = result.adds = True
+    if result.replay and re.search(r"\$\(|`|<\(|>\(", command):
+        result.foreign = True
     if result.replay and result.foreign:
         result.new_content = True
     return result
