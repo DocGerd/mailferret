@@ -25,6 +25,7 @@ from mailferret.content.headers import (
 )
 from mailferret.content.truncate import truncate_chars
 from mailferret.limits import (
+    CHECK_INTERVAL,
     MAX_PARAMETER_PAIRS,
     MIME_BOUNDARY_CHARS,
     MIME_ENCODING_CHARS,
@@ -51,7 +52,6 @@ _HEX: Final = b"0123456789abcdefABCDEF"
 _IDENTITY_ENCODINGS: Final = frozenset({"7bit", "8bit", "binary", ""})
 _BODY_TYPES: Final = ("text/plain", "text/html")
 _MESSAGE: Final = "message/rfc822"
-_EXPIRY_EVERY: Final = 16
 
 NoteKind = Literal[
     "limit_exceeded",
@@ -416,7 +416,7 @@ def _split_multipart(
     spans: list[tuple[int, int]] = []
     child: int | None = None
     for count, match in enumerate(pattern.finditer(raw, body_start, end), 1):
-        if expired is not None and count % _EXPIRY_EVERY == 0 and expired():
+        if expired is not None and count % CHECK_INTERVAL == 0 and expired():
             return spans, False, True
         if child is not None:
             stop = match.start()

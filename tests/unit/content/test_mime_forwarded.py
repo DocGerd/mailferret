@@ -21,7 +21,7 @@ from mailferret.content.mime import (
     select_body,
     walk_message,
 )
-from mailferret.limits import Limits
+from mailferret.limits import CHECK_INTERVAL, Limits
 from tests.fixtures.mime_generators import (
     NESTED_CANARY,
     WRAPPED,
@@ -469,12 +469,15 @@ def test_a_deadline_that_never_expires_changes_nothing() -> None:
 
 
 def test_the_delimiter_scan_checks_the_deadline() -> None:
-    raw = _mixed(*[_PLAIN] * 100)
-    spans, closed, stopped = mime._split_multipart(raw, 0, len(raw), b"b", 1000, lambda: True)
+    count = CHECK_INTERVAL + 50
+    raw = _mixed(*[_PLAIN] * count)
+    spans, closed, stopped = mime._split_multipart(raw, 0, len(raw), b"b", 10 * count, lambda: True)
     assert stopped and not closed
-    assert len(spans) < 100
-    spans, closed, stopped = mime._split_multipart(raw, 0, len(raw), b"b", 1000, lambda: False)
-    assert not stopped and closed and len(spans) == 100
+    assert len(spans) < CHECK_INTERVAL
+    spans, closed, stopped = mime._split_multipart(
+        raw, 0, len(raw), b"b", 10 * count, lambda: False
+    )
+    assert not stopped and closed and len(spans) == count
     calls = itertools.count()
     tree = walk_message(raw, expired=lambda: next(calls) >= 1)
     assert tree.parts == () and Note("limit_exceeded", "L-13") in tree.notes
