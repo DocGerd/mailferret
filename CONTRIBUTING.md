@@ -36,7 +36,7 @@ Integration tests start and remove their own GreenMail container (own compose pr
 - Hypothesis property and fuzz tests cover MIME, charset and alias parsing; the strategies live in `tests/strategies`.
 - Timing and DoS tests use the helpers in `tests/unit/content/timing.py`.
 - Integration tests run against GreenMail.
-- Statement coverage is measured in CI (shown in the job summary) and locally with `uv run pytest -q --cov=mailferret`.
+- Statement coverage is measured in CI (shown in the job summary) and locally with `uv run pytest -q --cov=mailferret`. CI fails below 92%.
 - CodeQL static analysis runs on every pull request and weekly (`.github/workflows/codeql.yml`).
 
 ## Pull requests
