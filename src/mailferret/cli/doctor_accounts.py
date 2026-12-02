@@ -28,7 +28,7 @@ from mailferret.credentials import (
 )
 from mailferret.credentials.errors import Cause
 from mailferret.credentials.recipe import GPG_OPTS, gpg_opts_allowed, is_pass_recipe
-from mailferret.credentials.registry import BackendSelectionError
+from mailferret.credentials.registry import BackendSelectionError, read_only
 from mailferret.imap import ConnectError, ConnectHandle, ReadOnlySession, TlsMode, connect
 from mailferret.limits import Limits
 from mailferret.providers import BackendFactory, ProviderError, resolve_account
@@ -242,7 +242,7 @@ def check_account(
         return
     _check_command(report, name, account)
     try:
-        backend = factory(account_id, account, data_dir, limits)
+        backend = read_only(factory(account_id, account, data_dir, limits))
     except BackendSelectionError as exc:
         report.fail(f"{name}: credential backend: {printable(exc)}")
         return

@@ -22,11 +22,22 @@ class KeyringBackend:
         *,
         environ: Mapping[str, str] | None = None,
         argv: Sequence[str] = PROBE_ARGV,
+        create_data_dir: bool = True,
     ) -> None:
+        self._create = create_data_dir
         self._data_dir = data_dir
         self._limits = limits or Limits()
         self._environ = environ
         self._argv = argv
+
+    def read_only(self) -> KeyringBackend:
+        return KeyringBackend(
+            self._data_dir,
+            self._limits,
+            environ=self._environ,
+            argv=self._argv,
+            create_data_dir=False,
+        )
 
     def _run(self, op: str, key: EntryKey | None, secret: Secret | None = None) -> bytes:
         outcome = run_probe(
@@ -37,6 +48,7 @@ class KeyringBackend:
             environ=self._environ,
             secret=secret,
             argv=self._argv,
+            create_data_dir=self._create,
         )
         outcome.raise_for_status()
         return outcome.stdout
@@ -60,6 +72,7 @@ class KeyringBackend:
             limits=self._limits,
             environ=environ,
             argv=self._argv,
+            create_data_dir=self._create,
         )
         backend, secure = parse_description(outcome.stdout)
         return BackendDescription(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import socket
 import sys
 import threading
@@ -587,3 +588,32 @@ def test_a_backend_name_past_its_cap_is_dropped(monkeypatch: pytest.MonkeyPatch)
     assert parse_description(stdout) == ("abcdef", True)
     monkeypatch.setattr(probe_module, "BACKEND_NAME_CHARS", 5)
     assert parse_description(stdout) == (None, True)
+
+
+def test_a_read_only_backend_never_creates_the_data_dir_and_runs_from_the_root(
+    tmp_path: Path, bus: str
+) -> None:
+    code = "import os, sys; sys.stdout.write(os.getcwd() if sys.argv[1] == 'get' else '{}')"
+    ro = backend(tmp_path, bus, code, create_data_dir=False)
+    ro.describe()
+    ro_cwd = run_probe(
+        "get",
+        KEY,
+        data_dir=tmp_path / "data",
+        limits=Limits(),
+        environ=env_for(tmp_path, bus),
+        argv=py(code),
+        create_data_dir=False,
+    )
+    assert ro_cwd.stdout.decode() == os.path.abspath(os.sep)
+    assert not (tmp_path / "data").exists()
+
+
+def test_a_read_only_backend_refuses_to_write(tmp_path: Path, bus: str) -> None:
+    ro = backend(tmp_path, bus).read_only()
+    with pytest.raises(CredentialBackendError):
+        ro.set(KEY, Secret(SECRET))
+    assert not (tmp_path / "data").exists()
+    backend(tmp_path, bus).set(KEY, Secret(SECRET))
+    assert (tmp_path / "data").is_dir()
+    assert ro.get(KEY).reveal() == SECRET

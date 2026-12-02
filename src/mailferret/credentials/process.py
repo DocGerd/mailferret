@@ -91,3 +91,19 @@ def run_bounded(
         pass
     # Raised outside the handler: the cause chain must not keep the OSError (it names argv[0]).
     raise CredentialBackendError(_start_cause(argv)) from None
+
+
+def process_cwd(data_dir: Path, *, create: bool) -> Path:
+    """The cwd of a credential process; with ``create`` off nothing is made and an absent
+    ``data_dir`` gives the filesystem root, which no user or mail input can influence."""
+    if not create:
+        return data_dir if data_dir.is_dir() else Path(os.path.abspath(os.sep))
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        made = False
+    else:
+        made = True
+    if not made:  # raised outside the handler: no OSError (it names the path) in the context
+        raise CredentialBackendError(Cause.DATA_DIR) from None
+    return data_dir

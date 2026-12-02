@@ -892,3 +892,27 @@ def test_a_binding_file_past_its_cap_is_no_binding(
     assert check_binding(tmp_path / "data", KEY)
     monkeypatch.setattr(bindings, "BINDING_MAX_BYTES", 10)
     assert not check_binding(tmp_path / "data", KEY)
+
+
+@posix_only
+def test_a_read_only_backend_leaves_the_data_dir_absent_and_never_writes(tmp_path: Path) -> None:
+    get, set_ = store_commands(tmp_path / "store")
+    ro = backend(tmp_path, get, set_).read_only()
+    with pytest.raises(CredentialNotFound):
+        ro.get(KEY)
+    ro.describe()
+    with pytest.raises(CredentialBackendUnavailable):
+        ro.set(KEY, Secret(SECRET))
+    assert not (tmp_path / "data").exists()
+    backend(tmp_path, get, set_).set(KEY, Secret(SECRET))
+    assert (tmp_path / "data").is_dir()
+
+
+@posix_only
+def test_a_read_only_backend_uses_the_data_dir_when_present_else_the_root(tmp_path: Path) -> None:
+    get = py("import os, sys; sys.stdout.write(os.getcwd())")
+    ro = backend(tmp_path, get).read_only()
+    assert ro._run(get, {}, None).stdout.decode() == os.path.abspath(os.sep)
+    assert not (tmp_path / "data").exists()
+    bind(tmp_path)
+    assert ro._run(get, {}, None).stdout.decode() == str((tmp_path / "data").resolve())
