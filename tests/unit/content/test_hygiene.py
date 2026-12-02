@@ -10,7 +10,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from mailferret.content.headers import (
-    MAX_PARAMETER_PAIRS,
     Parameters,
     decode_parameters,
     parse_header_parameters,
@@ -18,7 +17,7 @@ from mailferret.content.headers import (
 from mailferret.content.mime import PartInfo, parse_bodystructure, select_body, walk_message
 from mailferret.content.precut import PreCut, precut
 from mailferret.content.truncate import Truncated, truncate_text_bytes
-from mailferret.limits import Limits
+from mailferret.limits import MAX_PARAMETER_PAIRS, Limits
 
 
 def _part(encoding: str = "7bit") -> PartInfo:

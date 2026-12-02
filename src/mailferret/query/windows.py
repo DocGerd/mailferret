@@ -10,9 +10,11 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Final
 
-from mailferret.limits import LINE_FRAMING_BYTES, UID_BYTES, Limits
+from mailferret.limits import Limits
 from mailferret.query.errors import QueryError
 
+UID_BYTES: Final = 11  # a space and ten digits
+LINE_FRAMING_BYTES: Final = 16  # "* SEARCH" / "* SORT" with room to spare
 MAX_UID: Final = 2**32 - 1
 
 

@@ -155,7 +155,7 @@ The ceiling is a hard bound: user config (`[limits]`, key below) may lower it bu
 | L-60 | Characters of one `doctor` finding line before it is cut, with its length noted (T-11) | — | 600 chars | — |
 | L-61 | Loop turns between two looks at the `L-13` deadline in the CSS and HTML walks | — | 256 turns | — |
 | L-62 | Nesting depth of a CSS math expression; a deeper one fails closed, so its text is hidden (T-04) | — | 24 | — |
-| L-63 | Characters of a CSS colour value read; the rest is dropped | — | 128 chars | — |
+| L-63 | Characters of an HTML legacy colour attribute (`bgcolor`, `color`, `text`) read; the rest is dropped | — | 128 chars | — |
 | L-64 | Characters of a link URL kept; a longer one is dropped | — | 1024 chars | — |
 | L-65 | Characters of an image's alt text kept | — | 200 chars | — |
 | L-66 | Characters of an inline style or SVG presentation value read; a longer one hides its text (T-04) | — | 8192 chars | — |
@@ -163,18 +163,20 @@ The ceiling is a hard bound: user config (`[limits]`, key below) may lower it bu
 | L-68 | Parameters of one header value kept; the rest are dropped | — | 64 | — |
 | L-69 | Digits of an RFC 2231 parameter continuation index | — | 6 digits | — |
 | L-70 | PDF page-tree nodes allowed, as a multiple of the page ceiling (T-06) | — | 20 | — |
-| L-71 | PDF page-tree entries allowed per node, as a multiple of the node bound (T-06) | — | 16 | — |
+| L-71 | PDF page-dictionary entries copied in all while flattening the page tree, as a multiple of the `L-70` bound (one shared counter, not per node) (T-06) | — | 16 | — |
 | L-72 | PDF page-tree nesting depth (T-06) | — | 32 | — |
-| L-73 | Attempts to claim an auth marker generation (T-16) | — | 16 | — |
-| L-74 | Highest auth marker generation read or written (T-16) | — | 10^12 | — |
+| L-73 | Attempts to claim an auth marker generation; past it the attempt is paused (fails closed) (T-16) | — | 16 | — |
+| L-74 | Auth marker generations stay below this; the highest valid one is 10^12 - 1 (T-16) | — | 10^12 | — |
 | L-75 | Symlink hops `doctor` follows when resolving a path | — | 16 | — |
 | L-76 | Seconds between looks at the `L-13` deadline while waiting for the per-account lock | — | 0.25 s | — |
 | L-77 | Message ids per search when walking a thread | — | 3 | — |
-| L-78 | Bytes one UID is charged when sizing a search window (`L-20`) | — | 11 bytes | — |
-| L-79 | Bytes of a `* SEARCH` line's framing charged when sizing a search window (`L-20`) | — | 16 bytes | — |
-| L-80 | Numbered backup names `register` tries before it gives up | — | 1000 | — |
-| L-81 | Codepoints a text cut is backed off to keep a combining sequence whole | — | 32 | — |
-| L-82 | Characters a search term needs to serve as an alias prefilter | — | 3 chars | — |
+| L-78 | Numbered backup names `register` tries before it gives up | — | 1000 | — |
+| L-79 | Codepoints a text cut is backed off to keep a combining sequence whole | — | 32 | — |
+| L-80 | Minimum characters of the longest literal run of a wildcard alias pattern for it to serve as a prefilter; an exact pattern is used as is | — | min 3 chars | — |
+| L-81 | Characters of a MIME type or subtype token parsed; a longer one is not a type | — | 64 chars | — |
+| L-82 | Digits accepted in an announced IMAP literal length; more is refused | — | 10 digits | — |
+| L-83 | Latest timestamp accepted in an auth marker, in seconds since the epoch (the year 3000); a later one is refused (T-16) | — | 32503680000 | — |
+| L-84 | Digits accepted in a numeric argument of the PDF worker; more is refused (T-06) | — | 12 digits | — |
 
 Results on breach, defined here only. A server response that breaches an on-read cap is hostile: a literal over its command's literal cap (`L-01`, `L-02`, `L-05`, `L-08` on read), a line over `L-20`, a response over its command's total (`L-26`) or its lines past their total (`L-32`) aborts the read with a typed breach error, discards the session and fails the call with `limit_exceeded` naming the limit, with no reconnect (A§2.2). Not a breach: a single message whose total cannot fit under `L-26` is not fetched, and the result carries a `limit_exceeded` note naming L-26 (A§2.2). The call also fails with `limit_exceeded`, keeping the session, for credential stdout (`L-22`) and the input bounds (`L-23`, `L-24`). `L-28` and `L-29` only bound what the classifier keeps. Past `L-34`, `L-35` or `L-36` a `var()` is unresolvable, and past `L-46` a backdrop is unknown, so its text is hidden and noted. The timeouts (`L-11` to `L-14`, `L-27`) behave as A§2.1 and A§2.2 state: a credential timeout returns `timeout`; an IMAP connect or read timeout (`L-11`, `L-12`) discards the session and fails the call with `timeout`, with no reconnect; only a dropped connection is re-opened, once per call and never in the login phase; a session idle for `L-44` is closed, not an error (the idle timer first sends a LOGOUT bounded by `L-12` and `L-13`; a call that finds the session idle closes its socket without one): the next call is a fresh connect and vet; at `L-13` plus a fixed grace the server answers `timeout` and stops waiting for the worker: a worker thread cannot be cancelled, so work past the deadline (parsing, say) keeps running and holds the account lock until it ends, calls for that account meanwhile fail fast with `timeout` (account busy), and the late worker's result and session are discarded; residual: the HTML conversion checks the deadline (below) but the native lxml parse cannot be interrupted and is bounded only by `L-02`, and the walk looks only every few hundred nodes, so a part can keep its thread of the default executor, shared by all accounts, and hold the account busy a little past the deadline, and loop shutdown waits for it; the PDF worker has its own wall time (`L-10`); a search scan stops short of `L-13` with `truncated: true` (A§2.6); `get_message` and `list_attachments` check it before their follow-up fetch (the body, the structure), and then return the headers, or an empty truncated list, with a `limit_exceeded` note naming `L-13`; the conversion of an HTML part looks at it every few hundred nodes and while it reads style sheets: past it the text so far is returned `truncated` (none if the style sheets were not all read, as a later rule may hide text), with that note. A result over `L-19` degrades per item (A§2.3) with a note naming it and the message uid, and a folder name over `L-41` is listed cut and not selectable with a note naming `L-41`. Every other cap that triggers sets `truncated: true` or adds a `limit_exceeded` note naming the limit ID. Each limit has a test that crosses it.
 

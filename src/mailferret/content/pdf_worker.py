@@ -19,7 +19,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from mailferret.content.truncate import truncate_chars
-from mailferret.limits import CEILINGS, PAGE_ENTRY_FACTOR, PAGE_TREE_DEPTH, PAGE_TREE_FACTOR
+from mailferret.limits import (
+    CEILINGS,
+    PAGE_ENTRY_FACTOR,
+    PAGE_TREE_DEPTH,
+    PAGE_TREE_FACTOR,
+    PDF_ARG_DIGITS,
+)
 
 if TYPE_CHECKING:
     from pypdf import Configuration
@@ -228,7 +234,7 @@ def parse_arguments(argv: Sequence[str]) -> WorkerLimits | None:
         return None
     values: dict[str, int] = {}
     for name, flag, raw in zip(_OPTIONS, argv[0::2], argv[1::2], strict=True):
-        if flag != f"--{name}" or not raw.isdecimal() or len(raw) > 12 or int(raw) < 1:
+        if flag != f"--{name}" or not raw.isdecimal() or len(raw) > PDF_ARG_DIGITS or int(raw) < 1:
             return None
         values[name] = int(raw)
     return WorkerLimits(

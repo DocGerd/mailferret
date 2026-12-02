@@ -37,14 +37,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Literal
 
 from mailferret.auth.errors import AttemptNotRecorded, AuthFailed, LoginPaused
 from mailferret.credentials import EntryKey
-from mailferret.limits import CLAIM_ROUNDS, FLOORS, MARKER_MAX_BYTES, MAX_GENERATION
+from mailferret.limits import CLAIM_ROUNDS, FLOORS, MARKER_MAX_BYTES, MAX_GENERATION, MAX_STAMP
 
 MarkerKind = Literal["rejected", "indeterminate"]
-_MAX_STAMP: Final = 32_503_680_000.0  # the year 3000
 
 Held = Literal["free", "held", "untrusted"]
 Claim = Literal["won", "exists", "failed"]
@@ -280,7 +279,7 @@ class AuthMarkers:
         at = body.get("at")
         if isinstance(at, bool) or not isinstance(at, int | float):
             return "untrusted"
-        if not math.isfinite(at) or not 0 <= at <= _MAX_STAMP:
+        if not math.isfinite(at) or not 0 <= at <= MAX_STAMP:
             return "untrusted"
         return "held" if self._clock() - at < self._pause else "free"
 

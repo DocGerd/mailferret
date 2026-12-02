@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from mailferret.imap.errors import ReadOnlyViolation
+from mailferret.limits import MAX_ANNOUNCED_DIGITS
 
 ALLOWED_VERBS: Final = frozenset(
     {
@@ -41,7 +42,6 @@ CRLF: Final = b"\r\n"
 _ILLEGAL = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f-\xff]")
 _ANNOUNCEMENT = re.compile(rb"\{([0-9]+)(\+?)\}\Z")
 _PENDING = re.compile(rb"\{[0-9]*\+?\}?")
-_MAX_ANNOUNCED_DIGITS = 10
 _VERB = re.compile(rb"(?:(UID) )?([A-Za-z]+)(?= |\Z)", re.IGNORECASE)
 
 _FIELD = rb"""(?:[A-Za-z0-9!#$&'+\-./;<=>?@^_`|~]+|"(?:[^"\\\x00-\x1f\x7f-\xff]|\\["\\])*")"""
@@ -98,7 +98,7 @@ def announcement(tail: bytes) -> int | None:
     if match.group(2):
         raise ReadOnlyViolation("literal_plus_refused")
     digits = match.group(1).lstrip(b"0") or b"0"
-    if len(digits) > _MAX_ANNOUNCED_DIGITS:
+    if len(digits) > MAX_ANNOUNCED_DIGITS:
         raise ReadOnlyViolation("literal_length_mismatch")
     return int(digits)
 

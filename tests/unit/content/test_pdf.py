@@ -24,16 +24,20 @@ from mailferret.content.extractors import DEFAULT_EXTRACTORS, extract_text
 from mailferret.content.mime import PartInfo
 from mailferret.content.pdf_host import extract_pdf, parse_result, run_bounded, worker_argv
 from mailferret.content.pdf_worker import (
-    PAGE_ENTRY_FACTOR,
-    PAGE_TREE_DEPTH,
-    PAGE_TREE_FACTOR,
     WorkerLimits,
     extract,
     free_threaded_build,
     hardened_overrides,
     hardening_gaps,
 )
-from mailferret.limits import CEILINGS, MIB, Limits
+from mailferret.limits import (
+    CEILINGS,
+    MIB,
+    PAGE_ENTRY_FACTOR,
+    PAGE_TREE_DEPTH,
+    PAGE_TREE_FACTOR,
+    Limits,
+)
 from tests.fixtures import generators
 
 LIMITS = Limits()

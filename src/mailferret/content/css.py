@@ -2279,7 +2279,6 @@ def parse_stylesheet(
 
 __all__ = [
     "CANVAS_TEXT",
-    "CHECK_INTERVAL",
     "CURRENT",
     "INHERITED",
     "LINK_DEFAULT",

@@ -36,7 +36,7 @@ from mailferret.content.html import (
 )
 from mailferret.content.html_notes import HTML_NOTES
 from mailferret.content.mime import PartInfo
-from mailferret.limits import MAX_BACKDROP_COLOURS
+from mailferret.limits import CHECK_INTERVAL, MAX_BACKDROP_COLOURS
 from mailferret.query.message_text import Notes, render_part
 from tests.unit.content.timing import assert_costs_at_most, cpu_budget
 
@@ -300,7 +300,7 @@ def test_a_deadline_that_passes_during_the_walk_keeps_the_text_so_far() -> None:
 def test_the_walk_asks_about_the_deadline_periodically() -> None:
     expired, seen = _after(10**9)
     html_to_text(PARAGRAPHS, expired=expired)
-    assert seen[0] > 2 + 4000 // css.CHECK_INTERVAL
+    assert seen[0] > 2 + 4000 // CHECK_INTERVAL
 
 
 def test_a_deadline_before_the_parse_stops_before_the_parse(

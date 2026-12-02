@@ -153,6 +153,14 @@ def test_the_thread_is_cut_at_l16_and_names_it(run_headers: Run) -> None:
     assert any(n.kind == "limit_exceeded" and n.limit == "L-16" for n in got.notes)
 
 
+def test_l77_a_search_names_at_most_three_ids(run_headers: Run) -> None:
+    ids = [f"<r{n}@example.com>" for n in range(8)]
+    box = build_thread_box(mail(1, A, refs=" ".join(ids)))
+    run_headers(box, 1)
+    counts = [line.count("HEADER") for line in box.searches]
+    assert len(counts) >= 3 and max(counts) == 3 * 3
+
+
 def test_a_lowered_l16_is_honoured(run_headers: Run) -> None:
     box = build_thread_box(
         mail(1, A), *[mail(u, f"<m{u}@example.com>", refs=A) for u in range(2, 9)]

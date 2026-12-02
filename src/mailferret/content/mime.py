@@ -28,13 +28,16 @@ from mailferret.limits import (
     MAX_PARAMETER_PAIRS,
     MIME_BOUNDARY_CHARS,
     MIME_ENCODING_CHARS,
+    MIME_TOKEN_CHARS,
     SCAN_FACTOR,
     Limits,
 )
 
 _DEFAULT_LIMITS: Final = Limits()
-_TOKEN: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}")
-_TYPE: Final = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}/[a-z0-9!#$&^_.+-]{1,64}")
+_TOKEN: Final = re.compile(rf"[a-z0-9!#$&^_.+-]{{1,{MIME_TOKEN_CHARS}}}")
+_TYPE: Final = re.compile(
+    rf"[a-z0-9!#$&^_.+-]{{1,{MIME_TOKEN_CHARS}}}/[a-z0-9!#$&^_.+-]{{1,{MIME_TOKEN_CHARS}}}"
+)
 _PADDING: Final = re.compile(rb"=+")
 _HEADERS: Final = frozenset(
     {b"content-type", b"content-transfer-encoding", b"content-disposition", b"content-id"}
