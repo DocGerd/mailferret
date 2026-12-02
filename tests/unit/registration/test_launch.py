@@ -249,10 +249,13 @@ def test_windows_binaries_under_the_wsl_mount_are_not_found(tmp_path: Path) -> N
 
 
 @posix_only
-def test_an_identical_constraints_file_that_is_group_writable_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [0o660, 0o606])
+def test_an_identical_constraints_file_that_is_group_or_other_writable_is_refused(
+    tmp_path: Path, mode: int
+) -> None:
     target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
     assert install_constraints(target) is None
-    target.chmod(0o660)
+    target.chmod(mode)
     with pytest.raises(RegistrationError, match="not private"):
         install_constraints(target)
     assert target.read_text("utf-8") == packaged_constraints()

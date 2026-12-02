@@ -120,12 +120,13 @@ def _install_new(tmp: Path, path: Path, text: str, mode: int) -> None:
     appeared = ConcurrentModificationError(f"{path.name} appeared during update")
     try:
         os.link(tmp, path)
-        _fsync_dir(path.parent)
-        return
     except FileExistsError:
         raise appeared from None
     except OSError:
         pass
+    else:
+        _fsync_dir(path.parent)
+        return
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     except FileExistsError:
