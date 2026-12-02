@@ -33,7 +33,8 @@ def test_the_build_runs_off_the_loop_while_the_loop_serves_other_work(
 
     def build(*args: Any, **kwargs: Any) -> Any:
         build_thread.append(threading.get_ident())
-        # Blocks until the loop runs a callback: a build on the loop thread never sees it set.
+        # list_accounts has no IMAP wait, so a build on the loop thread never sees this set;
+        # for list_folders the timer may fire earlier and the thread check is what discriminates.
         waited.append(loop_ran.wait(timeout=2))
         return real(*args, **kwargs)
 
