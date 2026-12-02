@@ -61,7 +61,10 @@ def check_bus_address(
             continue
         if "path" in params:
             path = _decode(params["path"])
-            if not path or "\0" in path or not exists(path):
+            if not path or "\0" in path or not os.path.isabs(path):
+                refused = True
+                continue
+            if not exists(path):
                 missing = True
                 continue
         elif "abstract" in params:
