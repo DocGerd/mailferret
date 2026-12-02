@@ -26,7 +26,6 @@ from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
     CANVAS_TEXT,
-    CHECK_INTERVAL,
     CURRENT,
     INHERITED,
     LINK_DEFAULT,
@@ -60,6 +59,7 @@ from mailferret.content.css import (
 from mailferret.content.invisible import clean_text, strip_invisible
 from mailferret.content.truncate import truncate_chars, truncate_text_bytes
 from mailferret.limits import (
+    CHECK_INTERVAL,
     HTML_ALT_CHARS,
     HTML_BUDGET_FACTOR,
     HTML_STYLE_CHARS,

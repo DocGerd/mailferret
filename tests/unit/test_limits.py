@@ -231,11 +231,13 @@ MOVED_CAPS = {
     "MAX_LINK_HOPS": 16,
     "BUSY_SLICE_SECONDS": 0.25,
     "IDS_PER_SEARCH": 3,
-    "UID_BYTES": 11,
-    "LINE_FRAMING_BYTES": 16,
     "BACKUP_ATTEMPTS": 1000,
     "MAX_BACKOFF": 32,
     "MIN_PREFILTER_CHARS": 3,
+    "MIME_TOKEN_CHARS": 64,
+    "MAX_ANNOUNCED_DIGITS": 10,
+    "MAX_STAMP": 32_503_680_000.0,
+    "PDF_ARG_DIGITS": 12,
 }
 
 
@@ -276,6 +278,7 @@ MOVED_FROM = [
     ("content/html.py", "_MAX_ALT_CHARS", "HTML_ALT_CHARS"),
     ("content/html.py", "_MAX_STYLE_CHARS", "HTML_STYLE_CHARS"),
     ("content/html.py", "_BUDGET_FACTOR", "HTML_BUDGET_FACTOR"),
+    ("content/html.py", None, "CHECK_INTERVAL"),
     ("content/headers.py", "MAX_PARAMETER_PAIRS", "MAX_PARAMETER_PAIRS"),
     ("content/mime.py", "MAX_PARAMETER_PAIRS", "MAX_PARAMETER_PAIRS"),
     ("content/headers.py", "_MAX_INDEX_DIGITS", "PARAM_INDEX_DIGITS"),
@@ -287,11 +290,13 @@ MOVED_FROM = [
     ("cli/doctor_report.py", "_MAX_LINK_HOPS", "MAX_LINK_HOPS"),
     ("imap/lifecycle.py", "_BUSY_SLICE_SECONDS", "BUSY_SLICE_SECONDS"),
     ("query/thread.py", "_IDS_PER_SEARCH", "IDS_PER_SEARCH"),
-    ("query/windows.py", "UID_BYTES", "UID_BYTES"),
-    ("query/windows.py", "LINE_FRAMING_BYTES", "LINE_FRAMING_BYTES"),
     ("registration/files.py", "_BACKUP_ATTEMPTS", "BACKUP_ATTEMPTS"),
     ("server/result.py", "_MAX_BACKOFF", "MAX_BACKOFF"),
     ("aliases/match.py", "MIN_PREFILTER_CHARS", "MIN_PREFILTER_CHARS"),
+    ("content/mime.py", None, "MIME_TOKEN_CHARS"),
+    ("imap/grammar.py", "_MAX_ANNOUNCED_DIGITS", "MAX_ANNOUNCED_DIGITS"),
+    ("auth/markers.py", "_MAX_STAMP", "MAX_STAMP"),
+    ("content/pdf_worker.py", None, "PDF_ARG_DIGITS"),
 ]
 
 
