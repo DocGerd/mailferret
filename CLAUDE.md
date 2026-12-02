@@ -11,6 +11,10 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Examples use `example.com`, `user@example.com`, `<user>`.
 - User- or machine-specific values come from user config or runtime detection.
 
+## Product scope
+- Output is for agents only: formatting just good enough to understand, never insecure. Security is the only merge bar for content work; display polish is a future-feature issue.
+- Platforms: Linux and Windows. macOS CI runs on cron/dispatch only; don't fix macOS-only failures (file or defer them).
+
 ## Architecture (A§1–2)
 - One package `src/mailferret`: the `mailferret` CLI and `mailferret serve` (async MCP SDK v2; sync `imapclient` in worker threads, one lock per account).
 - Flow: `server/` → `query/` → `imap/` (ReadOnlySession + command guard) → TLS → IMAP; `auth/` ← `credentials/`.
@@ -37,10 +41,13 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Each task works in its own worktree and touches only its module, tests and fixtures.
 - Dependencies: only the vetted table in `docs/research/library-survey.md`, including every transitive package that lands in `uv.lock` (runtime vs dev-only row). Runtime licenses permissive (MIT/BSD/Apache/PSF); dev-only tools may be MPL-2.0/LGPL (Hypothesis) if healthy. A new dependency needs vetting first.
 - Parallel tasks that each add dependencies conflict on `pyproject.toml`/`uv.lock`: merge one, then rebuild the other as a fresh PR (new branch from main, cherry-pick, `uv lock`) and have the same reviewers confirm it with `git range-diff`.
-- A PR whose CI failed because of a bug since fixed on main needs that same fresh branch; re-running CI reuses the old merge ref.
+- A PR whose CI failed because of a bug since fixed on main needs a fresh merge ref: close+reopen or push a new commit; re-running CI reuses the old one.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
-- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound.
+- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1`; the normal matrix jobs enforce them.
+- Monkeypatched stubs must match the real signature, and the test must assert the code path ran (e.g. no parse-failed note); otherwise it passes vacuously.
+- `pii-check` runs `tests/tooling` under plain unittest: no top-level `pytest` import there or in helpers it reaches.
+- libxml2 differs by platform (the Windows wheels ship an older one): the hoisting replay models one version (`LIBXML2_MODELLED`) and fails closed elsewhere; tests that depend on it use the `replay` skipif.
 - Tests never touch a real mailbox. Integration tests use GreenMail; `/smoke-test` (manual, the user's own account) never runs in CI.
 
 ## Security rules (R§9, SECURITY.md)
