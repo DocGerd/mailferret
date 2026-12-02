@@ -17,6 +17,7 @@ from click.testing import Result
 from mailferret.auth import AuthMarkers
 from mailferret.cli import main
 from mailferret.cli.context import Deps
+from mailferret.cli.doctor_report import shown
 from mailferret.credentials import (
     BackendDescription,
     CredentialBackend,
@@ -232,8 +233,10 @@ def test_ca_file_and_the_credential_argv_are_reported(env: Env, server: FakeImap
         ca=env.config.parent / "ca.pem",
     )
     result = run(env)
-    assert f"ca_file {env.config.parent / 'ca.pem'}" in result.output
-    assert f"credential command get: {shlex.join([str(tool), 'show', 'it'])}" in result.output
+    assert f"ca_file {shown(env.config.parent / 'ca.pem')}" in result.output
+    assert f"credential command get: {shown(shlex.join([str(tool), 'show', 'it']))}" in (
+        result.output
+    )
     assert "executable is missing" in result.output
     assert result.exit_code != 0
 
