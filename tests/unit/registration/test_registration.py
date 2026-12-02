@@ -446,3 +446,74 @@ def test_a_deeply_nested_config_is_a_registration_error_and_stays_unchanged(
         merge_server(cfg, "mailferret", ENTRY)
     assert cfg.read_text() == deep
     assert _backups(cfg) == []
+
+
+def test_an_entry_with_an_env_key_is_refused_by_merge_and_preflight(tmp_path: Path) -> None:
+    entry = {**ENTRY, "env": {"TOKEN": "x"}}
+    existing = tmp_path / "a.json"
+    _write(existing, {"mcpServers": {}})
+    before = existing.read_text()
+    for path in (existing, tmp_path / "new.json"):
+        with pytest.raises(RegistrationError, match="env"):
+            merge_server(path, "mailferret", entry)
+        with pytest.raises(RegistrationError, match="env"):
+            files.preflight_server(path, "mailferret", entry)
+    assert existing.read_text() == before
+    assert not (tmp_path / "new.json").exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"mcpServers": {}, "mcpServers": {"a": {}}}',
+        '{"mcpServers": {"a": {"command": "x", "command": "y"}}}',
+        '{"other": [{"k": 1, "k": 2}], "mcpServers": {}}',
+    ],
+)
+def test_duplicate_json_keys_at_any_depth_are_refused_and_the_file_kept(
+    tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "a.json"
+    path.write_text(text)
+    with pytest.raises(RegistrationError, match="duplicate key"):
+        merge_server(path, "mailferret", ENTRY, replace=True)
+    assert path.read_text() == text
+    assert not _backups(path)
+
+
+@posix_only
+def test_the_parent_directory_is_fsynced_after_replace_and_exclusive_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dirs: list[int] = []
+    real = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            dirs.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    target = tmp_path / "x.json"
+    atomic_write_text(target, "1", exclusive=True)
+    assert len(dirs) == 1
+    atomic_write_text(target, "2")
+    assert len(dirs) == 2
+
+
+@posix_only
+def test_a_directory_fsync_failure_does_not_fail_a_completed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.fsync
+
+    def failing(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("no")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", failing)
+    target = tmp_path / "x.json"
+    atomic_write_text(target, "1", exclusive=True)
+    atomic_write_text(target, "2")
+    assert target.read_text() == "2"

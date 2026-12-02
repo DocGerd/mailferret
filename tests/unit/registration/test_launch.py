@@ -15,6 +15,7 @@ from mailferret.registration import RegistrationError
 from mailferret.registration.launch import (
     PYTHON_RANGE,
     LaunchError,
+    constraints_target,
     install_constraints,
     packaged_constraints,
     prepare_data_dir,
@@ -245,3 +246,37 @@ def test_windows_binaries_under_the_wsl_mount_are_not_found(tmp_path: Path) -> N
     assert find_tool(wsl, "claude") is None
     assert find_tool(services(tmp_path, which=lambda _n, path=None: outside), "claude") == outside
     assert find_tool(services(tmp_path, which=lambda _n, path=None: None), "claude") is None
+
+
+@posix_only
+def test_an_identical_constraints_file_that_is_group_writable_is_refused(tmp_path: Path) -> None:
+    target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
+    assert install_constraints(target) is None
+    target.chmod(0o660)
+    with pytest.raises(RegistrationError, match="not private"):
+        install_constraints(target)
+    assert target.read_text("utf-8") == packaged_constraints()
+    assert not list(target.parent.glob("*.bak"))
+
+
+@posix_only
+def test_an_identical_constraints_file_owned_by_someone_else_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = prepare_data_dir(tmp_path / "data") / f"constraints-{VERSION}.txt"
+    assert install_constraints(target) is None
+    monkeypatch.setattr("mailferret.registration.launch.euid", lambda: os.geteuid() + 1)
+    with pytest.raises(RegistrationError, match="not private"):
+        install_constraints(target)
+    assert not list(target.parent.glob("*.bak"))
+
+
+@posix_only
+def test_a_symlinked_data_dir_is_resolved_once(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert prepare_data_dir(link) == real.resolve()
+    s = services(tmp_path, data_dir=link)
+    assert constraints_target(s) == real.resolve() / f"constraints-{VERSION}.txt"

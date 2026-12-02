@@ -33,7 +33,7 @@ class Launch:
 
 
 def constraints_target(s: Services) -> Path:
-    return Path(os.path.abspath(s.data_dir)) / f"constraints-{s.version}.txt"
+    return Path(os.path.realpath(s.data_dir)) / f"constraints-{s.version}.txt"
 
 
 def uvx_args(constraints: Path, version: str) -> tuple[str, ...]:
@@ -71,7 +71,7 @@ def select_launch(s: Services, *, print_only: bool) -> Launch:
 
 def prepare_data_dir(path: Path) -> Path:
     """Create the data dir 0700; refuse an existing one others can write to."""
-    path = Path(os.path.abspath(path))
+    path = Path(os.path.realpath(path))
     if os.name == "posix" and path.exists():
         info = path.stat()
         if info.st_uid != euid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
@@ -103,6 +103,10 @@ def install_constraints(target: Path) -> Path | None:
     if before is None:
         atomic_write_text(target, text, mode=_PRIVATE_FILE, exclusive=True)
         return None
+    if os.name == "posix" and (
+        before.st_uid != euid() or before.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        raise RegistrationError(f"{target.name} is not private to this user; not trusting it")
     if current == text:
         return None
     backup = backup_file(target)
