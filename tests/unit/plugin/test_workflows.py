@@ -58,6 +58,8 @@ def run_scripts(text: str) -> list[str]:
         found.append("\n".join(body))
     return found
 
+ALL_WORKFLOWS = sorted(p.name for p in WORKFLOWS.glob("*.yml"))
+
 
 def needs(job: list[str]) -> set[str]:
     for line in job:
@@ -71,7 +73,7 @@ def project_uv() -> str:
     return str(required["required-version"]).removeprefix("==")
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml", "plugin-evals.yml"])
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
 def test_every_action_is_pinned_by_sha_with_a_version_comment(name: str) -> None:
     uses = [
         line
@@ -82,13 +84,13 @@ def test_every_action_is_pinned_by_sha_with_a_version_comment(name: str) -> None
     assert [line for line in uses if not PINNED.fullmatch(line)] == []
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml", "plugin-evals.yml"])
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
 def test_no_expression_is_interpolated_into_a_script(name: str) -> None:
     for script in run_scripts((WORKFLOWS / name).read_text("utf-8")):
         assert "${{" not in script, script
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml", "plugin-evals.yml"])
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
 def test_checkouts_keep_no_credentials(name: str) -> None:
     lines = (WORKFLOWS / name).read_text("utf-8").splitlines()
     checkouts = [i for i, line in enumerate(lines) if "actions/checkout@" in line]
