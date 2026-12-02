@@ -111,7 +111,7 @@ def _scrub_extras(record: logging.LogRecord) -> None:
     for key, value in list(record.__dict__.items()):
         if key in _STANDARD_ATTRS:
             continue
-        if not isinstance(key, str) or not _SAFE_VALUE.fullmatch(key) or _COMMAND_LINE.search(key):
+        if type(key) is not str or not _SAFE_VALUE.fullmatch(key) or _COMMAND_LINE.search(key):
             del record.__dict__[key]
         elif pending:
             record.__dict__[key] = REDACTED
