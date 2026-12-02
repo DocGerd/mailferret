@@ -114,18 +114,24 @@ def test_hostile_intenum_cannot_choose_text(capture):
     assert type(mflog._plain(Hostile.A)) is int
 
 
-def test_plain_int_subclass_and_str_enum_stay_class_name():
-    class MyInt(int):
+class MyInt(int):
+    pass
+
+
+class MyStr(str):
+    pass
+
+
+def test_plain_int_subclass_and_str_subclass_stay_class_name():
+    assert mflog._plain(MyInt(4)) == "MyInt"
+    assert mflog._plain(MyStr("x")) == "MyStr"
+
+
+def test_local_class_name_is_not_a_plain_token():
+    class Local(int):
         pass
 
-    class S(str):
-        pass
-
-    assert (
-        mflog._plain(MyInt(4))
-        == "test_plain_int_subclass_and_str_enum_stay_class_name.<locals>.MyInt"
-    )
-    assert mflog._plain(S("x")).endswith("S")
+    assert mflog._plain(Local(4)) == "[object]"
 
 
 _GIL_MSG = (
