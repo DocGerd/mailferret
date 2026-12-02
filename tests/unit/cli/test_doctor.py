@@ -33,6 +33,7 @@ from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.errors import Cause
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.imap import ConnectError
+from mailferret.limits import Limits
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.cli.conftest import LOGIN, PASSWORD, Env
 from tests.unit.cli.test_serve import BREAKS
@@ -569,6 +570,49 @@ def test_an_available_job_object_is_not_reported(env: Env, monkeypatch: pytest.M
     env.config.write_text("schema_version = 1\n", encoding="utf-8")
     monkeypatch.setattr(doctor_module, "job_memory_cap_unavailable", lambda _bytes: False)
     assert "memory cap cannot be applied" not in run(env).output
+
+
+def _probed_bytes(env: Env, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    probed: list[int] = []
+    monkeypatch.setattr(
+        doctor_module, "job_memory_cap_unavailable", lambda size: probed.append(size) or False
+    )
+    run(env)
+    return probed
+
+
+def test_the_job_object_is_probed_with_the_configured_memory_cap(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.config.write_text(
+        "schema_version = 1\n[limits]\npdf_worker_memory_bytes = 134217728\n", encoding="utf-8"
+    )
+    assert _probed_bytes(env, monkeypatch) == [134217728]
+
+
+def test_the_job_object_is_probed_with_the_default_without_a_valid_config(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default = Limits().pdf_worker_memory_bytes
+    env.config.write_text("schema_version = 1\n[limits\n", encoding="utf-8")
+    assert _probed_bytes(env, monkeypatch) == [default]
+    env.config.write_text(
+        "schema_version = 1\n[limits]\npdf_worker_memory_bytes = 1000000000000000\n",
+        encoding="utf-8",
+    )
+    assert _probed_bytes(env, monkeypatch) == [default]
+
+
+def test_the_interpreter_findings_stay_ahead_of_the_config_failures(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.config.write_text("schema_version = 1\n[limits\n", encoding="utf-8")
+    monkeypatch.setattr(doctor_module, "job_memory_cap_unavailable", lambda _bytes: True)
+    lines = run(env).output.splitlines()
+    cap = next(i for i, line in enumerate(lines) if "memory cap cannot be applied" in line)
+    hooks = next(i for i, line in enumerate(lines) if "imaplib hook self-check" in line)
+    assert cap < hooks
+    assert any(line.startswith("[FAIL]") for line in lines[hooks:])
 
 
 @posix_only
