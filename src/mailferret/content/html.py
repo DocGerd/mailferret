@@ -276,27 +276,34 @@ _VISITED_TEXT: Final = VISITED_DEFAULT
 
 
 def _camouflaged(
-    color: ColorValue, background: ColorValue, dark: bool = False, canvas_dark: bool = False
+    color: ColorValue,
+    background: ColorValue,
+    dark: bool = False,
+    canvas_dark: bool = False,
+    canvas_may_be_dark: bool = False,
 ) -> bool:
     """Text colour equal to the background, an unset text colour being black and an unset
     background white.
 
     Under dark an unset colour (and a link's default) is ``UNKNOWN`` over a declared backdrop, and
     over none unless the element shares the document's dark canvas (``canvas_dark``); a system
-    colour is ``UNKNOWN`` over any. Over no backdrop on a dark canvas, which is not white, every
-    other colour is ``UNKNOWN`` too. Fails closed: a colour
+    colour is ``UNKNOWN`` over any. Over no backdrop where the canvas may be dark
+    (``canvas_may_be_dark``), which is not white, every other colour is ``UNKNOWN`` too. Fails
+    closed: a colour
     declared but not evaluated, a backdrop that is ``currentcolor``, an image without a fallback or
     otherwise not evaluated, and translucent text over anything but a plain colour. Over several
     colours (gradient stops, a fallback) the text must differ from all.
     """
     if isinstance(color, frozenset):
-        return any(_camouflaged(c, background, dark, canvas_dark) for c in color)
+        return any(
+            _camouflaged(c, background, dark, canvas_dark, canvas_may_be_dark) for c in color
+        )
     if dark and (color is None or color in (LINK_DEFAULT, VISITED_DEFAULT)):
         return background is not None or not canvas_dark
     if dark and is_system_text(color):
         return True
     color = light_text(color)
-    if canvas_dark and background is None:
+    if background is None and (canvas_dark or canvas_may_be_dark):
         return True
     if isinstance(background, (str, Backdrop)) or color in ("transparent", UNKNOWN, INHERITED):
         return True
@@ -324,9 +331,12 @@ class _State:
     text_fill: ColorValue = None  # -webkit-text-fill-color
     dark: bool = False  # a colour scheme that admits dark is declared here or above
     canvas_dark: bool = False  # the root's scheme is dark and no element since declared its own
+    canvas_may_be_dark: bool = False  # a <meta>, the root or a rule not modelled may make it dark
 
     def _camouflaged(self, color: ColorValue) -> bool:
-        return _camouflaged(color, self.background, self.dark, self.canvas_dark)
+        return _camouflaged(
+            color, self.background, self.dark, self.canvas_dark, self.canvas_may_be_dark
+        )
 
     @property
     def soft_hidden(self) -> bool:
@@ -395,7 +405,9 @@ def _resolve(declared: Flag | None, inherited: bool) -> bool:
     return declared is Flag.ON
 
 
-def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue:
+def _resolve_backdrop(
+    declared: ColorValue, inherited: ColorValue, canvas_may_be_dark: bool = False
+) -> ColorValue:
     """The backdrop an element paints given the one behind it. What a gradient stop, a transparent
     layer or a translucent colour leaves open is that backdrop (an image is read as white only
     where it is painted); when it is not a plain colour or colours, the result is unknown."""
@@ -407,6 +419,8 @@ def _resolve_backdrop(declared: ColorValue, inherited: ColorValue) -> ColorValue
         return declared
     colours = set(declared.opaque)
     if declared.overlays or declared.clear:
+        if inherited is None and canvas_may_be_dark:
+            return UNKNOWN  # what it leaves open is the user agent's canvas, not white
         if inherited is None:
             behind: set[tuple[int, ...]] = {WHITE}
         elif isinstance(inherited, tuple) and len(inherited) == 3:
@@ -487,7 +501,10 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
         canvas_dark = style.dark and not style.scheme_light and not walk.sheet.scheme
     else:
         canvas_dark = inherited.canvas_dark and not style.scheme_set
-    background = _resolve_backdrop(style.background, inherited.background)
+    may_be_dark = inherited.canvas_may_be_dark or (el.getparent() is None and style.dark)
+    background = _resolve_backdrop(style.background, inherited.background, may_be_dark)
+    if may_be_dark and inherited.background is None and style.bare_image:
+        background = UNKNOWN  # an unfetched image shows the canvas
     if dark and style.scheme_bg:
         background = UNKNOWN
     color = inherited.color if style.color in (None, INHERITED) else style.color
@@ -514,6 +531,7 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
             text_fill,
             dark,
             canvas_dark,
+            may_be_dark,
         ),
     )
 
@@ -737,7 +755,9 @@ def _walk(
     walk = _Walk(sheet, _Writer(budget), _Flags(), links)
     dark = sheet.dark or any(_meta_admits_dark(meta) for meta in root.iter("meta"))
     canvas_dark = not sheet.scheme and any(_meta_admits_dark(meta) for meta in root.iter("meta"))
-    first = _State(scope=Scope.root(blocked), dark=dark, canvas_dark=canvas_dark)
+    first = _State(
+        scope=Scope.root(blocked), dark=dark, canvas_dark=canvas_dark, canvas_may_be_dark=dark
+    )
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0
     while stack and not walk.writer.full:

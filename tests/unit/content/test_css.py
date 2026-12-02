@@ -2051,3 +2051,20 @@ def test_a_colour_scheme_in_an_unmodelled_rule_is_noted_whatever_it_says() -> No
         assert sheet.scheme and not sheet.dark, css
     assert not parse_stylesheet("html{color-scheme:light}").scheme
     assert parse_stylesheet("html{color-scheme:light}").style_for("html", [], None).scheme_set
+
+
+@pytest.mark.parametrize(
+    ("declaration", "bare"),
+    [
+        ("background-image:url(x)", True),
+        ("background:url(x) no-repeat", True),
+        ("background:transparent url(x)", True),
+        ("background:#fff url(x)", False),
+        ("background:url(x),#fff", False),
+        ("background:#fff", False),
+        ("background:linear-gradient(#fff,#000)", False),
+        ("background:url(x);background:#fff", False),
+    ],
+)
+def test_an_image_with_no_opaque_colour_under_it_is_bare(declaration: str, bare: bool) -> None:
+    assert evaluate(parse_declarations(declaration)[0]).bare_image is bare

@@ -300,6 +300,7 @@ class Props:
     text_fill: ColorValue = None  # -webkit-text-fill-color, which paints text over ``color``
     dark: bool = False  # a ``color-scheme`` that admits dark
     scheme_bg: bool = False  # ``background`` names a system colour, which dark reads differently
+    bare_image: bool = False  # a ``url()`` image with no opaque colour under it
     scheme_set: bool = False  # some ``color-scheme`` is declared
     scheme_light: bool = False  # a declared ``color-scheme`` does not admit dark
 
@@ -314,6 +315,7 @@ class Props:
             self.text_fill if later.text_fill is None else later.text_fill,
             self.dark or later.dark,
             self.scheme_bg if later.background is None else later.scheme_bg,
+            self.bare_image if later.background is None else later.bare_image,
             self.scheme_set or later.scheme_set,
             self.scheme_light or later.scheme_light,
         )
@@ -372,6 +374,14 @@ class Style:
     @property
     def dark(self) -> bool:
         return self.normal.dark or self.important.dark
+
+    @property
+    def bare_image(self) -> bool:
+        return (
+            self.normal.bare_image
+            if self.important.background is None
+            else self.important.bare_image
+        )
 
     @property
     def scheme_set(self) -> bool:
@@ -1715,6 +1725,8 @@ def _props(declarations: Declarations) -> Props:
             clip_text = True  # the text is painted with the background
     background = UNKNOWN if clip_text else _flatten(layer, images)
     scheme_bg = (layer_named or images_named) and background is not None
+    solid = isinstance(layer, frozenset) or (isinstance(layer, tuple) and len(layer) == 3)
+    bare_image = isinstance(images, list) and None in images and not solid
     return Props(
         tiny,
         invisible,
@@ -1725,6 +1737,7 @@ def _props(declarations: Declarations) -> Props:
         text_fill,
         dark,
         scheme_bg,
+        bare_image,
         scheme_set,
         scheme_light,
     )
@@ -2028,7 +2041,14 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
         singles.append(("color", Props(color=props.color)))
     if props.background is not None:
         singles.append(
-            ("background", Props(background=props.background, scheme_bg=props.scheme_bg))
+            (
+                "background",
+                Props(
+                    background=props.background,
+                    scheme_bg=props.scheme_bg,
+                    bare_image=props.bare_image,
+                ),
+            )
         )
     if props.image:
         singles.append(("image", Props(image=True)))

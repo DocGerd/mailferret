@@ -3154,3 +3154,79 @@ PLAIN_UNDER_ROOT_DARK = [
 @pytest.mark.parametrize("html", PLAIN_UNDER_ROOT_DARK)
 def test_plain_text_under_a_dark_root_with_no_element_override_is_kept(html: str) -> None:
     assert _shown(html)
+
+
+CANVAS_MAY_SHOW_THROUGH = {
+    "meta_dark_light_subtree": META.format("dark")
+    + '<div style="color-scheme:light"><p style="color:#000">{c}</p></div>',
+    "meta_dark_dark_subtree": META.format("dark")
+    + '<div style="color-scheme:dark"><p style="color:#000">{c}</p></div>',
+    "meta_dark_sheet_light_subtree": META.format("dark")
+    + '<style>.x{color-scheme:light}</style><div class="x"><p style="color:#000">{c}</p></div>',
+    "root_dark_unmodelled_scheme_rule": '<html style="color-scheme:dark"><head><style>'
+    "@media print{.z{color-scheme:light}}</style></head>"
+    '<body><p style="color:#000">{c}</p>',
+    "unmodelled_dark_rule": "<style>div p{color-scheme:dark}</style>"
+    '<div><p style="color:#000">{c}</p></div>',
+    "light_root_over_meta_dark": '<html style="color-scheme:light"><head>'
+    + META.format("dark")
+    + '</head><body><p style="color:#000">{c}</p>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(CANVAS_MAY_SHOW_THROUGH))
+def test_an_explicit_colour_over_no_backdrop_fails_closed_wherever_the_canvas_may_be_dark(
+    name: str,
+) -> None:
+    html = CANVAS_MAY_SHOW_THROUGH[name]
+    assert not _shown(html)
+    assert _shown(html.replace('<p style="color:#000">', '<p style="color:#000;background:#fff">'))
+
+
+def test_the_roots_scheme_is_not_trusted_beside_a_rule_that_may_change_it() -> None:
+    html = (
+        '<html style="color-scheme:dark"><head><style>@media print{.z{color-scheme:light}}'
+        '</style></head><body><div class="z">{c}</div>'
+    )
+    assert not _shown(html)
+    assert _shown(html.replace('style="color-scheme:dark"', "").replace("@media print", "@x"))
+
+
+MAY_BE_DARK = META.format("dark")
+OPEN_BACKDROPS = {
+    "faint_white_overlay": "background:rgba(255,255,255,.01);color:#141414",
+    "faint_black_gradient": "background:linear-gradient(rgba(0,0,0,.01),rgba(0,0,0,.01));"
+    "color:#121212",
+    "transparent_gradient": "background:linear-gradient(transparent,transparent);color:#121212",
+    "image": "background-image:url(x);color:#121212",
+    "image_shorthand": "background:url(x) no-repeat;color:#121212",
+    "image_over_transparent": "background:transparent url(x);color:#121212",
+}
+
+
+@pytest.mark.parametrize("name", sorted(OPEN_BACKDROPS))
+def test_a_backdrop_that_leaves_the_canvas_open_is_unknown_where_it_may_be_dark(name: str) -> None:
+    div = f'<div style="{OPEN_BACKDROPS[name]}">{{c}}</div>'
+    assert not _shown(MAY_BE_DARK + div)
+    assert not _shown('<html style="color-scheme:dark"><body>' + div)
+    assert _shown(div)
+    assert _shown(f'<div style="color-scheme:light">{div}</div>')
+
+
+@pytest.mark.parametrize(
+    "div",
+    [
+        '<div style="background:#fff;color:#141414">{c}</div>',
+        '<div style="background:#fff url(x);color:#141414">{c}</div>',
+        '<div style="background:url(x),#fff;color:#141414">{c}</div>',
+        '<div style="background:#fff linear-gradient(rgba(0,0,0,.01),rgba(0,0,0,.01));'
+        'color:#141414">{c}</div>',
+        '<div style="background:#fff"><p style="background:rgba(255,255,255,.01);color:#141414">'
+        "{c}</p></div>",
+        '<div style="background:#fff"><p style="background-image:url(x);color:#141414">{c}</p>'
+        "</div>",
+    ],
+)
+def test_a_backdrop_over_an_opaque_colour_is_kept_where_the_canvas_may_be_dark(div: str) -> None:
+    assert _shown(MAY_BE_DARK + div)
+    assert _shown(div)
