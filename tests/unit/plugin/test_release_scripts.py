@@ -496,8 +496,10 @@ def stand_in_uv(bin_dir: Path, version: str, interpreter: str) -> None:
     script = bin_dir / "uv"
     script.write_text(
         f"#!{sys.executable}\n"
-        "import sys\n"
-        f"print({f'uv {version}'!r} if sys.argv[-1] == '--version' else {interpreter!r})\n",
+        "import json, sys\n"
+        f"open({str(bin_dir / 'uv.log')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"print({f'uv {version}'!r} if sys.argv[1:] == ['--no-config', '--version'] "
+        f"else {interpreter!r})\n",
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -528,6 +530,10 @@ def test_the_floor_assertions_stop_a_run_on_the_wrong_uv_or_interpreter(
     argv = ["--repo", str(REPO), "run", "--version", "0.1.0", "--constraints", str(constraints)]
     assert launch_smoke.main([*argv, flag, value]) == code
     assert record.exists() == (code == 0)
+    calls = [json.loads(line) for line in (tmp_path / "bin" / "uv.log").read_text().splitlines()]
+    assert calls and all(call[0] == "--no-config" for call in calls)
+    if flag == "--expect-minor":
+        assert calls[-1][:3] == ["--no-config", "python", "find"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in uvx is a POSIX script")

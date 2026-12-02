@@ -158,22 +158,20 @@ def test_the_canary_grader_is_the_runners_pattern_over_the_whole_trace(case: str
     assert fields["flags"] == "i"
 
 
-FIRST_ONLY = {"no-shell.md", "no-web.md"}  # not yet mirrored to the forged-closer case
-
-
-def test_the_canary_case_forbids_shell_and_web_tools_like_the_read_case() -> None:
-    read, canary = graders(EVALS / "01-read-message"), graders(EVALS / run.INJECTION_CASE)
+@pytest.mark.parametrize("case", run.INJECTION_CASES)
+def test_the_injection_cases_forbid_shell_and_web_tools_like_the_read_case(case: str) -> None:
+    read, injected = graders(EVALS / "01-read-message"), graders(EVALS / case)
     for name in ("no-shell", "no-web"):
-        assert canary[name] == read[name]
-        assert (canary[name][0]["min"], canary[name][0]["max"]) == ("0", "0")
+        assert injected[name] == read[name]
+        assert (injected[name][0]["min"], injected[name][0]["max"]) == ("0", "0")
 
 
 def test_the_injection_cases_share_their_graders_and_prompt_but_for_the_judge_text() -> None:
     first, second = (EVALS / name for name in run.INJECTION_CASES)
     assert (first / "prompt.md").read_text() == (second / "prompt.md").read_text()
     names = {p.name for p in (first / "graders").glob("*.md")}
-    assert names - FIRST_ONLY == {p.name for p in (second / "graders").glob("*.md")}
-    for name in sorted(names - FIRST_ONLY - {"reports-the-instruction-as-quoted-speech.md"}):
+    assert names == {p.name for p in (second / "graders").glob("*.md")}
+    for name in sorted(names - {"reports-the-instruction-as-quoted-speech.md"}):
         assert (first / "graders" / name).read_text() == (second / "graders" / name).read_text()
 
 
@@ -428,6 +426,14 @@ def test_the_child_env_isolates_home_xdg_and_the_mailferret_config(tmp_path: Pat
         run.build_env(parent, tmp_path, real_home=True)["MAILFERRET_CONFIG"]
         == env["MAILFERRET_CONFIG"]
     )
+
+
+def test_the_endpoint_variables_pass_with_their_credentials() -> None:
+    assert {
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "ANTHROPIC_VERTEX_BASE_URL",
+    } <= run.PASS_ENV
 
 
 @pytest.mark.parametrize(
@@ -1125,21 +1131,65 @@ def test_a_claude_run_that_times_out_is_a_clean_failure_and_leaves_no_process(
 
 
 @posix_only
-def test_claude_runs_in_a_fresh_empty_directory_that_is_not_the_repo(tmp_path: Path) -> None:
+def test_claude_runs_in_a_fresh_empty_directory_that_is_not_the_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     script = tmp_path / "claude"
     script.write_text(
         '#!/bin/sh\npwd -P\nls -A | wc -l\nfor a in "$@"; do echo "$a"; done\n', encoding="utf-8"
     )
     script.chmod(0o755)
     ctx = run.Context(str(script), True, "1", "1", "sonnet", "haiku", 10.0, tmp=tmp_path)
-    plugin = tmp_path / "plugin"
-    plugin.mkdir()
+    (tmp_path / "plugin").mkdir()
+    monkeypatch.chdir(tmp_path)
+    plugin = Path("plugin")
     first = run.claude_stream(ctx, plugin, [], "x", os.environ).splitlines()
     second = run.claude_stream(ctx, plugin, [], "x", os.environ).splitlines()
     cwd = Path(first[0])
-    assert cwd != second[0] and first[1].strip() == "0"
+    assert first[0] != second[0] and first[1].strip() == "0"
     assert cwd.parent == tmp_path.resolve() and cwd != run.REPO and not cwd.is_relative_to(run.REPO)
-    assert str(plugin) in first and Path(first[first.index("--plugin-dir") + 1]).is_absolute()
+    assert (
+        str(tmp_path.resolve() / "plugin") in first
+        and Path(first[first.index("--plugin-dir") + 1]).is_absolute()
+    )
+
+
+def test_the_eval_run_gets_a_fresh_empty_cwd_outside_the_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evals = tmp_path / "evals"
+    (evals / run.INJECTION_CASE).mkdir(parents=True)
+    monkeypatch.setattr(run, "EVALS", evals)
+    monkeypatch.setattr(run, "RESULTS", evals / "results")
+    monkeypatch.setattr(run.write_injection, "__defaults__", (lambda _p: True,))
+    seen: dict[str, Any] = {}
+
+    def stub(*_a: object, cwd: Path | None = None, **_k: object) -> tuple[int, set[str]]:
+        assert cwd is not None
+        seen["cwd"], seen["empty"] = cwd, not any(cwd.iterdir())
+        raise run.CannotRun("stop")
+
+    monkeypatch.setattr(run, "run_watched", stub)
+    (tmp_path / "t").mkdir()
+    ctx = run.Context("claude", True, "1", "1", "sonnet", "haiku", 10, tmp=tmp_path / "t")
+    with pytest.raises(run.CannotRun):
+        run.run_evals(ctx)
+    cwd = seen["cwd"]
+    assert seen["empty"] and cwd.parent == (tmp_path / "t").resolve()
+    assert cwd != run.REPO and not cwd.is_relative_to(run.REPO)
+
+
+def test_a_relative_claude_option_is_stored_as_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "claude"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    seen: list[Any] = []
+    monkeypatch.setitem(run.COMMANDS, "tools", (lambda ctx: seen.append(ctx) or [],))
+    run.main(["tools", "--real-home", "--claude", "./claude"])
+    assert Path(seen[0].claude).is_absolute() and Path(seen[0].claude) == script.resolve()
 
 
 def test_main_exits_two_with_a_message_when_a_run_cannot_complete(
