@@ -54,7 +54,6 @@ REPLAY = {"pull", "merge", "rebase", "cherry-pick", "revert", "stash"}
 REPLAY_OPTS = {"-q", "--quiet", "-v", "--verbose", "--ff", "--ff-only", "--no-edit", "--no-rebase", "--rebase",
                "--autostash", "--no-autostash", "--abort", "--quit", "--skip", "-u", "--include-untracked",
                "-k", "--keep-index"}
-RUNS_COMMANDS = re.compile(r"--exec\b.*|--edit-todo|--interactive|--rebase=interactive|-[A-Za-z]*[ix][A-Za-z]*")
 # Known not to create commits. Anything else (an alias, a plugin) is ambiguous.
 NON_COMMITTING = {
     "log", "show", "diff", "status", "grep", "blame", "shortlog", "rev-list", "rev-parse", "describe",
@@ -84,6 +83,8 @@ class Commit:
     worktree: bool = False  # -a/--all/pathspecs/--include/--only: unstaged changes get committed
     adds: bool = False  # git add/rm/mv in the same command
     all_worktrees: bool = False  # the target directory cannot be known: scan every worktree
+    prefixed: bool = False  # an env assignment precedes a command: it may carry git config or editors
+    pull: bool = False  # a plain `git pull` skips the tests unless the config makes it rebase interactively
     new_content: bool = False  # the command may commit content that no existing commit holds
     opaque: bool = False  # rm/mv, merge-like commits: the committed paths are not visible beforehand
     dirs: list[Path] = field(default_factory=list)
@@ -93,7 +94,7 @@ class Commit:
     message_files: list[Path] = field(default_factory=list)
 
     def merge(self, other: Commit) -> None:
-        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content"):
+        for name in ("detected", "ambiguous", "worktree", "adds", "all_worktrees", "opaque", "new_content", "prefixed", "pull"):
             setattr(self, name, getattr(self, name) or getattr(other, name))
         for name in ("dirs", "maybe_dirs", "force_paths", "messages", "message_files"):
             getattr(self, name).extend(getattr(other, name))
@@ -129,6 +130,7 @@ def segments(text: str) -> tuple[list[list[str]], bool] | None:
 
 def _strip_wrappers(tokens: list[str], result: Commit) -> list[str]:
     while tokens and (re.fullmatch(r"\w+=.*", tokens[0]) or tokens[0] in WRAPPERS):
+        result.prefixed = result.prefixed or re.fullmatch(r"\w+=.*", tokens[0]) is not None
         if tokens[0].startswith(("GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_COMMON_DIR=")):
             result.all_worktrees = result.ambiguous = True
         tokens.pop(0)
@@ -191,9 +193,10 @@ def _commit_args(rest: list[str], target: Path, result: Commit, sub: str) -> Non
 def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
     if any(expands(t) for t in tokens):
         result.ambiguous = True
-    i, cdir = 1, Path()
+    i, cdir, extra = 1, Path(), False
     while i < len(tokens) and tokens[i].startswith("-"):
         name, eq, value = tokens[i].partition("=")
+        extra = extra or name != "-C"
         if name in ("--git-dir", "--work-tree"):
             result.all_worktrees = True
         if name in GIT_OPTS_WITH_VALUE and not eq:
@@ -228,8 +231,8 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit) -> None:
     result.new_content = result.new_content or sub in NEW_CONTENT
     if sub in REPLAY:
         opts = [t for t in rest if t.startswith("-")]
-        result.ambiguous = result.ambiguous or any(RUNS_COMMANDS.fullmatch(t) for t in opts)
-        result.new_content = result.new_content or any(t not in REPLAY_OPTS for t in opts)
+        result.new_content = result.new_content or result.prefixed or extra or any(t not in REPLAY_OPTS for t in opts)
+        result.pull = result.pull or sub == "pull"
     if sub != "commit":
         result.worktree = result.opaque = True
     if sub in ("commit", "merge"):
@@ -410,8 +413,23 @@ def changed_paths(root: Path, commit: Commit) -> list[str]:
     return paths
 
 
+def pull_is_plain(root: Path) -> bool:
+    """True when no pull/branch rebase setting is anything but true/false; a failed read is not plain."""
+    try:
+        res = subprocess.run([*GIT, "config", "--get-regexp", r"^(pull|branch\..*)\.rebase$"], cwd=root,
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=remaining(15))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if res.returncode == 1:  # no match
+        return True
+    values = [line.partition(" ")[2].strip().lower() for line in res.stdout.splitlines()]
+    return res.returncode == 0 and all(v in ("true", "false") for v in values)
+
+
 def run_tests(root: Path, commit: Commit) -> None:
-    if not (root / "pyproject.toml").is_file() or not (commit.new_content or commit.ambiguous):
+    if not (root / "pyproject.toml").is_file():
+        return
+    if not (commit.new_content or commit.ambiguous or (commit.pull and not pull_is_plain(root))):
         return
     paths = targets(changed_paths(root, commit), root / "tests" / "unit")
     if paths is None:
