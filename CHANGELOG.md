@@ -21,19 +21,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `mailferret doctor` wording, echo limits and backend-selection errors are clearer; echoed file values are bounded (#244).
 - Logging scrubs extra key names, renders `IntEnum` arguments as values and silences the `lxml` GIL warning (#238).
 - Tool results are built off the event loop and under the L-13 deadline (#240, #249).
-- Internal: review gate, hooks, merge guard, over-removal diff script and eval-runner hardening (#221-#229, #237).
+- Internal: review gate, hooks (including replay test-skip hardening), merge guard, over-removal diff script, docs fixes and eval-runner hardening (#221-#229, #237, #243, #247).
 
 ### Fixed
 
-- HTML text hidden by an unknown or dark backdrop, link colours and CSS-wide keywords is now read correctly (#233, #248).
-- Invisible filler characters (U+2800, U+FFFC, stray U+FE0F) are stripped from HTML, attachment text and folder names (#234).
-- Config validation rejects invisible characters and no longer echoes user-chosen keys or environment names in errors (#230).
-- Secret residue is cleared from session and command-backend frames (#236).
-- `mailferret doctor` lookup no longer creates the data directory (#251).
-- Read-only mode refuses every write, and the credential fallback working directory is fixed (#251).
+- `mailferret doctor`'s credential lookup is read-only: it no longer creates the data directory and refuses credential writes (#251).
 
 ### Security
 
+- Hidden-text fixes: text under an unknown or dark backdrop, link colours and CSS-wide keywords is read correctly, and invisible fillers (U+2800, U+FFFC, stray U+FE0F) are stripped from HTML, attachment text and folder names (#233, #234, #248).
+- Secret residue is cleared from session and command-backend frames (#236).
+- Config validation rejects invisible characters and no longer echoes user-chosen keys or environment names in errors (#230).
 - New limits L-59 and L-60 cap the file-derived values and finding lines `doctor` echoes (#244).
 
 ## [0.1.1] - 2026-12-01
@@ -57,21 +55,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `mailferret` command-line scaffold (`click`), packaged for Python 3.13 and newer.
-- Configuration schema and loading with strict validation, provider presets and user presets.
+- `mailferret serve`: a read-only IMAP MCP server over stdio with the read tools `list_accounts`, `list_folders`, `search`, `get_message`, `get_thread`, `list_attachments`, `get_attachment_text` and `list_aliases`.
+- Mail content is wrapped as untrusted data in delimiters, and hidden HTML content is removed.
+- `mailferret setup`, `register` for Claude Code and Claude Desktop, `auth set` and `auth retry`, and `accounts list`.
+- `mailferret doctor`: checks the config and its permissions, each account's credential backend and lookup, the TLS connection (no login is sent) and every visible client registration, with its launcher, constraints file and, for a `wsl.exe` Desktop entry, its launcher script. It exits non-zero on a failure and never prints a secret.
+- Release workflow publishing to PyPI by trusted publishing, with build provenance attestations.
+- Configuration schema and loading with strict validation, provider presets and user presets; interface-only write and SMTP protocols that the schema rejects enabling.
 - Stderr logging with secret redaction.
-- Interface-only write and SMTP protocols; the config schema rejects enabling them.
 - Read-only IMAP layer: TLS connect with STARTTLS probe, a command-verb and FETCH-item guard (`EXAMINE` and `BODY.PEEK` only), read caps and response limits, and fail-closed checks on the `imaplib` hooks.
 - Authentication with persistent auth-failed markers; a failed login is never retried.
 - Credential backends: keyring (bounded probe) and external command (with a `pass` recipe).
 - Content handling: charset fallback, RFC 2047/2231 headers, codepoint-safe truncation, bounded MIME walk with part selection, and a memory-capped PDF extraction worker.
-- Address alias resolver.
-- Client-config discovery, backup and atomic merge for registration.
-- Project documentation: requirements, architecture, security model, plan and status in `docs/`.
-- `mailferret doctor`: checks the config and its permissions, each account's credential backend and lookup, the TLS connection (no login is sent) and every visible client registration, with its launcher, constraints file and, for a `wsl.exe` Desktop entry, its launcher script. It exits non-zero on a failure and never prints a secret.
-- Community files: security policy, contributing guide, code of conduct, issue and pull request templates.
-- CI on Linux, Windows and macOS, a PII scan, and Dependabot for `uv`, GitHub Actions and the integration compose file.
+- Address alias resolver and client-config discovery, backup and atomic merge for registration.
 - Plugin `mail-reader` agent (the server's read tools only, no Skill or Agent, a turn cap) and `doctor` skill (is the server in the session, is `uvx` found, timed plugin launch, `mailferret doctor`), with a CI parity test between the agent's tools and the server's.
+- Project documentation, community files (security policy, contributing guide, code of conduct, templates), CI on Linux, Windows and macOS, a PII scan, and Dependabot for `uv`, GitHub Actions and the integration compose file.
 
 ### Changed
 
