@@ -23,7 +23,6 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from functools import cache
 from typing import Any, Final
 
 from lxml import etree
@@ -63,6 +62,9 @@ from mailferret.content.css import (
     parse_stylesheet,
     svg_transform,
 )
+from mailferret.content.hoisting import BENIGN_CLOSE as _BENIGN_CLOSE
+from mailferret.content.hoisting import KNOWN_TAGS as _KNOWN_TAGS
+from mailferret.content.hoisting import early_closes, libxml2_closes
 from mailferret.content.invisible import clean_text, strip_invisible
 from mailferret.content.truncate import truncate_chars, truncate_text_bytes
 from mailferret.limits import MAX_BACKDROP_COLOURS, Limits
@@ -161,84 +163,8 @@ _BLOCK: Final = frozenset(
 )
 _PARAGRAPH: Final = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "table", "pre", "hr"})
 
-# libxml2 closes an open element when one of these starts. A pair is benign where HTML5 closes it
-# too; any other pair that the running libxml2 closes is carried (see ``_hoisting``).
-_HEADINGS: Final = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
-_TABLE_PARTS: Final = frozenset(
-    {"caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"}
-)
-_CLOSE_P: Final = frozenset(
-    {
-        *_HEADINGS,
-        "address",
-        "article",
-        "aside",
-        "blockquote",
-        "center",
-        "dd",
-        "details",
-        "dialog",
-        "dir",
-        "div",
-        "dl",
-        "dt",
-        "fieldset",
-        "figcaption",
-        "figure",
-        "footer",
-        "form",
-        "header",
-        "hgroup",
-        "hr",
-        "li",
-        "listing",
-        "main",
-        "menu",
-        "nav",
-        "ol",
-        "p",
-        "plaintext",
-        "pre",
-        "section",
-        "summary",
-        "table",  # in quirks mode a table nests in the paragraph; mail is mostly not in it
-        "ul",
-        "xmp",
-    }
-)
-_BENIGN_CLOSE: Final = {
-    "p": _CLOSE_P,
-    "li": frozenset({"li"}),
-    "dd": frozenset({"dd", "dt"}),
-    "dt": frozenset({"dd", "dt"}),
-    "option": frozenset({"option", "optgroup"}),
-    "optgroup": frozenset({"optgroup"}),
-    "a": frozenset({"a"}),
-    **dict.fromkeys(_HEADINGS, _HEADINGS),
-    **dict.fromkeys(_TABLE_PARTS, _TABLE_PARTS),
-}
-# The tags worth asking libxml2 about; a name outside it is never closed or closing.
-_KNOWN_TAGS: Final = frozenset(
-    """a abbr acronym address article aside audio b bdi bdo big blink blockquote button caption
-center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em fieldset
-figcaption figure font footer form h1 h2 h3 h4 h5 h6 header hgroup hr i ins kbd label legend li
-listing main mark marquee menu meter nav nobr noscript ol optgroup option output p pre progress q
-rp rt ruby s samp section select small span strike strong sub summary sup table tbody td textarea
-tfoot th thead time tr tt u ul var video xmp applet area base basefont br canvas embed frame
-frameset iframe img input isindex link map menuitem meta noembed noframes object param picture
-script slot source style template title track wbr svg math""".split()  # noqa: SIM905
-)
-# Holding no children in any parser: raw text and void elements.
-_CHILDLESS: Final = frozenset(
-    """area base basefont br col embed frame hr img input isindex link meta param source track wbr
-script style title textarea xmp iframe noembed noframes""".split()  # noqa: SIM905
-)
-_PROBE_CONTEXT: Final = {
-    "td": "<table><tbody><tr>",
-    "th": "<table><tbody><tr>",
-    "tr": "<table><tbody>",
-    **dict.fromkeys(("caption", "colgroup", "tbody", "tfoot", "thead"), "<table>"),
-}
+_MAX_CHAIN: Final = 256  # libxml2 does not nest deeper
+_MAX_CONTEXTS: Final = 4  # contexts one element is judged in at once, beyond them it is hidden
 
 _SPACES: Final = " \t\r\n\f\v" + "".join(
     map(chr, (0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000))
@@ -423,6 +349,7 @@ class _State:
     dark_only: bool = False  # ... one that admits no light
     canvas_dark: bool = False  # the root admits no light and no element since declared a scheme
     canvas_may_be_dark: bool = False  # a <meta>, the root or a rule not modelled admits no light
+    alt: tuple[_State, ...] = ()  # other contexts this element may sit in; hidden in any is hidden
 
     def _camouflaged(self, color: ColorValue) -> bool:
         return _camouflaged(
@@ -436,6 +363,10 @@ class _State:
 
     @property
     def soft_hidden(self) -> bool:
+        return self._soft or any(other._soft for other in self.alt)
+
+    @property
+    def _soft(self) -> bool:
         return (
             self.tiny
             or self.invisible
@@ -456,7 +387,8 @@ class _Flags:
 
 @dataclass(frozen=True, slots=True)
 class _Carry:
-    """What a sibling under the same parent inherits from an element libxml2 closed early."""
+    """The context a sibling under the same parent may sit in, if libxml2 closed an element early
+    that a browser keeps open."""
 
     state: _State
     hidden: bool  # the element's whole subtree is hidden, and so is all that follows it
@@ -473,6 +405,11 @@ class _Walk:
     rows: list[list[int | None]] = field(default_factory=list)
     links: list[tuple[str | None, int, int]] = field(default_factory=list)
     carries: dict[Any, _Carry] = field(default_factory=dict)
+    pending: dict[Any, _State] = field(default_factory=dict)  # may be hoisted at its end
+    source: str = ""
+    root: Any = None
+    early: dict[Any, list[Any]] | None = None  # closed early per the source; None: not known
+    early_read: bool = False
 
     def text(self, raw: str, soft: bool) -> None:
         if not raw:
@@ -554,7 +491,20 @@ def _link_color(inherited: ColorValue, body_links: tuple[ColorValue, ...]) -> Co
 
 
 def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _State]:
-    """Return (structural, subtree hidden, the element's own state)."""
+    """Return (structural, subtree hidden, the element's own state), judged in every context the
+    parent may be in."""
+    structural, hidden, state = _classify_in(el, walk, inherited)
+    if structural or not inherited.alt:
+        return structural, hidden, state
+    others = []
+    for context in inherited.alt:
+        _, other_hidden, other = _classify_in(el, walk, context)
+        hidden = hidden or other_hidden
+        others.append(other)
+    return False, hidden, replace(state, alt=tuple(others))
+
+
+def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _State]:
     tag: str = el.tag
     if tag in _STRUCTURAL:
         return True, False, inherited
@@ -756,41 +706,59 @@ def _collapse_select(el: Any, flags: _Flags) -> None:
         el.append(keep)
 
 
-@cache
-def _closes(parent: str, child: str) -> bool:
-    """Whether the running libxml2 ends an open ``parent`` when ``child`` starts; true if unsure."""
-    context = _PROBE_CONTEXT.get(parent, "")
-    probe = f"<html><body>{context}<{parent}>x<{child}>y".encode()
-    try:
-        root = etree.fromstring(probe, etree.HTMLParser(recover=True, no_network=True))
-        outer = next(root.iter(parent))
-        inner = list(root.iter(child))[-1]
-        return not any(ancestor is outer for ancestor in inner.iterancestors())
-    except Exception:  # an unexpected tree shape: assume the element was closed
-        return True
-
-
-def _hoisting(el: Any) -> bool:
-    """Whether libxml2 closed ``el`` early, where an HTML5 parser keeps what follows inside it.
+def _hoisted_chain(el: Any) -> list[Any] | None:
+    """The open elements, from ``el`` down, that libxml2 closed early where an HTML5 parser keeps
+    what follows inside: ``el`` and the last children below it, down to the innermost one that
+    libxml2 closes for the sibling after ``el`` and HTML5 does not; None if there is none.
 
     The tree shows no difference between an element closed by the next tag and one closed by its
     own end tag, except that nothing, not even a comment or a space, can sit between ``el`` and
-    a sibling that closed it. Fails closed: both are read as the early close.
+    a sibling that closed it, or after a last child inside it. Fails closed: both are read as
+    the early close.
     """
-    tag: str = el.tag
     following = el.getnext()
-    if tag not in _KNOWN_TAGS or tag in _CHILDLESS or el.tail or following is None:
-        return False
+    if el.tail or following is None or following.tag not in _KNOWN_TAGS:
+        return None
     other = following.tag
-    if other not in _KNOWN_TAGS or other in _BENIGN_CLOSE.get(tag, ()):
-        return False
-    return _closes(tag, other)
+    chain = [el]
+    node = el
+    while len(chain) < _MAX_CHAIN and len(node):
+        last = node[-1]
+        if not isinstance(last.tag, str) or last.tail:
+            break
+        chain.append(last)
+        node = last
+    closing = 0  # libxml2 ends every element above the one it closes first, so they all close
+    while closing < len(chain) and libxml2_closes(chain[closing].tag, other):
+        closing += 1
+    kept = 0  # HTML5 closes an element it closes for, and with it every element inside
+    while kept < closing and other not in _BENIGN_CLOSE.get(chain[kept].tag, ()):
+        kept += 1
+    return chain[:kept] or None
+
+
+def _chain(el: Any, walk: _Walk) -> list[Any] | None:
+    """The elements libxml2 closed early under ``el``, that a browser keeps open: by the source
+    where its tags agree with the tree, else by the tree alone."""
+    chain = _hoisted_chain(el)
+    if chain is None:
+        return None
+    if not walk.early_read:
+        walk.early, walk.early_read = early_closes(walk.source, walk.root), True
+    return chain if walk.early is None else walk.early.get(el)
 
 
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
     carry = walk.carries.get(el.getparent()) if walk.carries else None
     if carry is not None:
-        inherited = replace(carry.state, invisible=True) if carry.hidden else carry.state
+        contexts = (*inherited.alt, replace(carry.state, alt=()), *carry.state.alt)
+        unique = tuple(dict.fromkeys(contexts))
+        if len(unique) > _MAX_CONTEXTS:
+            carry = _Carry(carry.state, True)  # more than can be followed: as if hidden
+        else:
+            inherited = replace(inherited, alt=unique)
+        if carry.hidden:
+            inherited = replace(inherited, invisible=True, alt=())
     stack.append((_TAIL, el, inherited))
     if not isinstance(el.tag, str):
         return
@@ -798,8 +766,12 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.flags.hidden = True
         return
     structural, hidden, state = _classify(el, walk, inherited)
-    if not structural and _hoisting(el):
-        walk.carries[el.getparent()] = _Carry(state, hidden)
+    if not structural:
+        if hidden:
+            if _chain(el, walk) is not None:
+                walk.carries[el.getparent()] = _Carry(state, True)
+        elif el.getnext() is not None and not el.tail:
+            walk.pending[el] = state
     if structural or hidden:
         if structural:
             walk.flags.structure = True
@@ -855,11 +827,29 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         stack.append((_ENTER, child, state))
 
 
+def _carry_on(el: Any, walk: _Walk, state: _State) -> None:
+    """Judge what libxml2 closed early under ``el`` as a browser would have it still open: the
+    state of the innermost such element, hidden if it or any element above it is."""
+    chain = _chain(el, walk)
+    if chain is None:
+        return
+    hidden = False
+    for node in chain[1:]:
+        structural, hidden, inner = _classify(node, walk, state)
+        if hidden:
+            break
+        state = state if structural else inner
+    walk.carries[el.getparent()] = _Carry(state, hidden)
+
+
 def _exit(el: Any, walk: _Walk) -> None:
     tag: str = el.tag
     writer = walk.writer
     if walk.carries:
         walk.carries.pop(el, None)
+    state = walk.pending.pop(el, None)
+    if state is not None:
+        _carry_on(el, walk, state)
     if tag in _PARAGRAPH:
         writer.block(2)
     elif tag in _BLOCK:
@@ -894,6 +884,7 @@ def _walk(
     blocked: frozenset[str],
     budget: int,
     expired: Callable[[], bool] | None = None,
+    source: str = "",
 ) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
@@ -905,7 +896,7 @@ def _walk(
         if body is not None
         else ()
     )
-    walk = _Walk(sheet, _Writer(budget), _Flags(), links)
+    walk = _Walk(sheet, _Writer(budget), _Flags(), links, source=source, root=root)
     schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
     first = _State(
@@ -1056,6 +1047,6 @@ def _extract(
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
     sheet = _collect_sheet(root, declared, expired)
-    text, flags, full = _walk(root, sheet, in_sheets, budget, expired)
+    text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source)
     flags.nesting = limited
     return text, flags, full
