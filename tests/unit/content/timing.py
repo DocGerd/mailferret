@@ -3,8 +3,9 @@
 ``time.thread_time`` counts only the measuring thread's CPU time, so a loaded machine does not
 stretch it the way it stretches wall-clock time. Linearity is checked against a baseline measured
 in the same run: a quadratic algorithm takes about ``factor`` times longer than a linear one for
-the same growth, on any runner. Absolute budgets (``cpu_budget``) are multiplied by the
-``MAILFERRET_CPU_BUDGET_SCALE`` environment variable (at least 1) for runs under a tracer.
+the same growth, on any runner. Absolute budgets (``cpu_budget``) and cost ratios
+(``assert_costs_at_most``) are skipped when ``MAILFERRET_SKIP_TIMING_ASSERTIONS`` is ``1``, as
+under a coverage tracer.
 """
 
 from __future__ import annotations
@@ -14,21 +15,20 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+import pytest
+
 _FLOOR = 0.05  # seconds: below this the baseline is mostly noise
 
 
-def _budget_scale() -> float:
-    raw = os.environ.get("MAILFERRET_CPU_BUDGET_SCALE", "1")
-    scale = float(raw)
-    if not scale >= 1:
-        raise ValueError(f"MAILFERRET_CPU_BUDGET_SCALE must be a number >= 1, got {raw!r}")
-    return scale
+def _skip_if_traced() -> None:
+    if os.environ.get("MAILFERRET_SKIP_TIMING_ASSERTIONS") == "1":
+        pytest.skip("absolute CPU timing is not meaningful under a tracer")
 
 
 @contextmanager
 def cpu_budget(limit: float, label: object = "") -> Iterator[None]:
     """Fail if the body uses more than ``limit`` seconds of this thread's CPU time."""
-    limit *= _budget_scale()
+    _skip_if_traced()
     started = time.thread_time()
     yield
     used = time.thread_time() - started
@@ -59,6 +59,7 @@ def assert_costs_at_most(
 ) -> None:
     """Fail if ``work`` takes more than ``factor`` times as long as ``reference``, which does one
     linear pass over the same input."""
+    _skip_if_traced()
     baseline = _best(reference)
     elapsed = _best(work)
     assert elapsed < factor * max(baseline, _FLOOR), (factor, baseline, elapsed)

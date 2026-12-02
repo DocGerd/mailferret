@@ -150,7 +150,7 @@ jobs:
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
       - env:
-          MAILFERRET_CPU_BUDGET_SCALE: "3" # the tracer slows absolute CPU budgets
+          MAILFERRET_SKIP_TIMING_ASSERTIONS: "1" # the tracer slows absolute CPU budgets and cost ratios
         run: uv run pytest -q -n auto --dist loadgroup --cov=mailferret --cov-fail-under=92 --cov-report=term --cov-report=json:$RUNNER_TEMP/cov.json
       - name: summary
         if: ${{ !cancelled() }}

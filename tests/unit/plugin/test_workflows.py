@@ -58,6 +58,7 @@ def run_scripts(text: str) -> list[str]:
         found.append("\n".join(body))
     return found
 
+
 ALL_WORKFLOWS = sorted(p.name for p in WORKFLOWS.glob("*.yml"))
 
 
