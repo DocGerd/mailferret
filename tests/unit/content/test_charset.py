@@ -387,3 +387,12 @@ def test_an_unlabelled_partial_ascii_prefix_with_a_lone_lead_byte_is_flagged() -
     assert cut.fallback
     assert not decode_text(b"abc", None, partial=True).fallback
     assert not decode_text("Grü".encode() + b"\xc3", None, partial=True).fallback
+
+
+@pytest.mark.parametrize(
+    ("data", "text"), [(b"abc\xc3", "abc"), (b"\xc3", ""), (b"abc\xe3\x81", "abc")]
+)
+def test_a_utf8_label_vouches_for_a_cut_tail(data: bytes, text: str) -> None:
+    result = decode_text(data, "utf-8", partial=True)
+    assert result.text == text
+    assert not result.fallback

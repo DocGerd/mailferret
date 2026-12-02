@@ -410,14 +410,13 @@ def _raw_leaf(
 ) -> PartInfo:
     ctype = parse_header_parameters(headers.get(b"content-type", b""), limits)
     dispo = parse_header_parameters(headers.get(b"content-disposition", b""), limits)
-    encoding = headers.get(b"content-transfer-encoding", b"").decode("latin-1")
     cid = headers.get(b"content-id")
     filename, name_stripped = _filename(dispo.parameters, ctype.parameters)
     content_id, id_stripped = _content_id(cid, limits)
     return PartInfo(
         section=section,
         content_type=content_type,
-        encoding=encoding.strip().lower()[:MIME_ENCODING_CHARS],
+        encoding=_encoding(headers.get(b"content-transfer-encoding", b"")),
         size=body[1] - body[0],
         depth=depth,
         charset=ctype.parameters.values.get("charset"),
