@@ -4105,12 +4105,15 @@ def test_page_end_tags_in_a_value_or_a_text_element_are_not_renamed(html: str) -
 def test_the_text_and_links_of_a_mail_quoting_a_page_end_tag_are_unchanged() -> None:
     text = _text(
         '<p><img alt="a</body>b" src="https://example.com/i.png">'
-        '<a href="https://example.com/q?x=</html>">link</a></p>'
-        "<textarea>c</body>d</textarea></body></html>"
+        '<a href="https://example.com/q?x=</html>">link</a></p></body></html>'
     )
     assert "[image: a</body>b]" in text
     assert "https://example.com/q?x=</html>" in text
-    assert "c</body>d" in text
+
+
+@replay
+def test_the_text_of_a_textarea_quoting_a_page_end_tag_is_unchanged() -> None:
+    assert "c</body>d" in _text("<textarea>c</body>d</textarea></body></html>")
 
 
 @pytest.mark.parametrize(
