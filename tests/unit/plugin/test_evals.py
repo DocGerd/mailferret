@@ -1179,6 +1179,7 @@ def test_the_eval_run_gets_a_fresh_empty_cwd_outside_the_repo(
     assert cwd != run.REPO and not cwd.is_relative_to(run.REPO)
 
 
+@posix_only
 def test_a_relative_claude_option_is_stored_as_an_absolute_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
