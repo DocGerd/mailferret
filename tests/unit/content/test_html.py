@@ -3946,3 +3946,123 @@ def test_the_scan_is_trusted_only_where_it_read_the_tree_libxml2_built(
     read: str, parsed: str, agree: bool
 ) -> None:
     assert _agrees(read, parsed) is agree
+
+
+PAGE_ENDS = [
+    "</body>",
+    "</BODY>",
+    "</Body >",
+    "</body\n>",
+    '</body class="a>b">',
+    "</body/>",
+    "</html>",
+    "</HTML foo>",
+    "</html\t>",
+    "</body></html>",
+    "</html></body>",
+]
+HIDING = [
+    '<b style="display:none">x{e}SECRET',
+    '<div style="display:none">x{e}<p>SECRET</p></div>',
+    '<div style="display:none">x{e}<body>SECRET',
+    '<div style="display:none">x{e}<html><body><p>SECRET</p>',
+    '<span style="color:#fff">x{e}SECRET',
+    '<div style="font-size:0">x{e}<p>SECRET</p>',
+    '<div style="display:none"><p>x{e}<div>SECRET</div></p>',
+    '<a href="https://example.com/" style="display:none">x<table><tr><td>y</td></tr></table>'
+    "{e}SECRET",
+    '<font style="display:none">x<center>y{e}SECRET',
+    '<ul style="display:none"><li>x{e}<li>SECRET',
+]
+
+
+@pytest.mark.parametrize("end", PAGE_ENDS)
+@pytest.mark.parametrize("shape", HIDING)
+def test_a_page_end_tag_does_not_leave_a_hidden_element(shape: str, end: str) -> None:
+    result = html_to_text(shape.format(e=end))
+    assert "SECRET" not in result.text
+    assert NOTE_HIDDEN in result.notes
+
+
+@pytest.mark.parametrize("end", PAGE_ENDS)
+@pytest.mark.parametrize("shape", HIDING)
+def test_the_page_end_tags_are_renamed_before_libxml2_reads_them(
+    shape: str, end: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "_drop_after_body", lambda root: False)
+    assert "SECRET" not in _text(shape.format(e=end))
+
+
+@pytest.mark.parametrize("end", PAGE_ENDS)
+@pytest.mark.parametrize("shape", HIDING)
+def test_what_libxml2_puts_after_the_body_is_dropped_where_the_tags_were_not_renamed(
+    shape: str, end: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "_unend", lambda source: source)
+    assert "SECRET" not in _text(shape.format(e=end))
+
+
+def test_a_hidden_element_closed_by_its_own_tag_does_not_hide_what_follows() -> None:
+    assert _text('<div style="display:none">x</div></body>SECRET</html>') == "SECRET"
+    assert _text('<table><tr><td style="display:none">x</body><td>SECRET</table>') == "SECRET"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><body><p>Hello</p></body></html>",
+        "<html><body><p>Hello</p></body>\n</html>\n",
+        "<html><head><title>t</title></head><BODY><p>Hello</p></BODY></HTML>",
+        "<p>Hello</p></body></html>",
+        "<html><body><p>Hello</p></body><!-- end --></html>",
+    ],
+)
+def test_ordinary_mail_with_its_page_end_tags_is_unchanged(html: str) -> None:
+    result = html_to_text(html)
+    assert result.text == "Hello"
+    assert NOTE_HIDDEN not in result.notes
+
+
+def test_text_after_a_page_end_tag_is_kept_where_nothing_hides_it() -> None:
+    assert _text("<body><p>Hello</p></body>\n<p>after</p></html>") == "Hello\n\nafter"
+    assert _text("<p>Hello</p></html>after") == "Hello\n\nafter"
+
+
+def test_text_a_page_end_tag_hides_with_nothing_to_drop_is_not_noted() -> None:
+    assert NOTE_HIDDEN not in html_to_text("<body>a</body></html>").notes
+
+
+PAGE_PARTS = st.sampled_from(
+    [
+        "<",
+        "/",
+        "</",
+        "</b",
+        "</body",
+        "</html",
+        "ody",
+        "tml",
+        ">",
+        " ",
+        "x",
+        "<p>",
+        "<div>",
+        "<body>",
+    ]
+)
+
+
+@FUZZ
+@given(st.lists(PAGE_PARTS, max_size=40))
+def test_no_page_end_tag_survives_the_renaming(parts: list[str]) -> None:
+    assert not re.search(r"</(?:body|html)", html_module._unend("".join(parts)), re.IGNORECASE)
+
+
+@FUZZ
+@given(st.lists(PAGE_PARTS, max_size=40))
+def test_nothing_is_left_after_the_body_once_the_page_end_tags_are_renamed(
+    parts: list[str],
+) -> None:
+    root, _ = html_module._parse(html_module._unend("".join(parts)))
+    if root is not None:
+        assert html_module._drop_after_body(root) is False
