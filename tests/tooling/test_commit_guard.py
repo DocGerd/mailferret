@@ -277,7 +277,10 @@ class Selection(Guard):
                         "git rebase -q\\\ni HEAD~2", "git pull --rebase\\\n=interactive",
                         "git rebase -q\\\nx make main", "git pull $\\\n(true)",
                         "git rebase {-i,HEAD~2}", "git rebase {-qi,} HEAD~2", "git pull {--rebase=interactive,}",
-                        "git rebase {-x,make} main", "git rebase [-]i HEAD~2"):
+                        "git rebase {-x,make} main", "git rebase [-]i HEAD~2",
+                        "! git pull", "git pull !x", 'git rebase "-i"', "git pull '--rebase=interactive'",
+                        "git rebase ~root", "git pull @{; git rebase {-i,HEAD~2}",
+                        'git pull "@{"; git pull {--rebase=interactive,}', "git pull # x"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
