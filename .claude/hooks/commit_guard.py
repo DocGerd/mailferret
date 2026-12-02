@@ -95,7 +95,9 @@ LITERAL_TAIL = re.compile(r"\n[ \t\n]*\)\"")
 NOT_CLEAN = re.compile(r"\$['{]")
 PLACEHOLDER = re.compile(r"\$\x00(\d+)\x00")
 LITERAL_REF = re.compile(r"\$\x00b(\d+)\x00")
-LITERAL_PREFIX = re.compile(r"(?:^|[\s;&|(])git\b[^;&|\n()`$]*(?:\s-[A-Za-z]*m[ \t]*|\s--message(?:=|[ \t]+))$")
+LITERAL_PREFIX = re.compile(
+    r"(?:^|[;&|(\n])[ \t]*(?:\w+=\S*[ \t]+)*(?:\S*/)?git\b[^;&|\n()`$]*?\scommit\b[^;&|\n()`$]*"
+    r"(?:\s-[A-Za-z]*m[ \t]*|\s--message(?:=|[ \t]+))$")
 ANSI_ESCAPED_QUOTE = re.compile(r"\$'(?:[^'\\]|\\[^'])*\\'")
 OBFUSCATED_HEAD = re.compile(r"(?:^|[;&|(\n])[ \t]*(?:\w+=\S*[ \t]+)*[\w./-]*\$'")
 
@@ -384,7 +386,9 @@ def _git_segment(tokens: list[str], cur: Path, result: Commit, env_risky: bool =
             value = tokens[i + 1] if i + 1 < len(tokens) else ""
             i += 1
         if name == "-c":  # a config value can name a program that even a read-only subcommand runs
-            risky = risky or not BENIGN_CONFIG.fullmatch(value.partition("=")[0].lower())
+            key, _, setting = value.partition("=")
+            risky = risky or not (
+                BENIGN_CONFIG.fullmatch(key.lower()) or (key.lower() == "core.pager" and setting == "cat"))
         elif name in ("--config-env", "--exec-path", "--git-dir", "--work-tree"):
             risky = True
         if name == "-C":
@@ -464,8 +468,14 @@ def _earlier_ok(text: str) -> bool:
     """The lines before the operator's own: quotes and parentheses closed, comments allowed."""
     if "$'" in text or text.count("`") % 2:
         return False
+    # Only a whole-line comment without quote characters is dropped (it cannot change quote parity);
+    # `#` inside a word is no comment to bash, so any other difference between the lexes is unsure.
+    kept = "\n".join(
+        line for line in text.split("\n") if not (re.match(r"\s*#", line) and not re.search(r"['\"`$\\]", line)))
     try:
-        tokens = _lex(text, "#")
+        tokens = _lex(kept, "")
+        if tokens != _lex(kept, "#"):
+            return False
     except ValueError:
         return False
     level = sum(t.count("(") - t.count(")") for t in tokens if t and set(t) <= set(PUNCT))
@@ -638,12 +648,13 @@ def _analyse(command: str, cwd: Path, depth: int, git_hint: bool) -> Commit:
             h and not (len(h) == 1 and i + 1 < len(segs) and segs[i + 1][0][:1] == ["{"])  # `f() {`
             and (expands(h[0]) or Path(h[0]).name not in DATA_SINKS | HARMLESS_HEADS)
             for i, h in enumerate(heads))
+        line_runs = exec_stdin or redirected or "|" in extracted
         for raw, redirects in segs:
             for tok in [*raw, *(target for _, target in redirects)]:
                 for index in PLACEHOLDER.findall(tok):
                     result.merge(analyse(subs[int(index)], cur, depth + 1, mentions_git))
             tokens = _strip_wrappers(list(raw), result)
-            if not tokens or Path(tokens[0]).name not in DATA_SINKS:
+            if not tokens or Path(tokens[0]).name not in DATA_SINKS or line_runs:
                 for tok in raw:  # a literal heredoc text that is no message is a word of this command
                     for index in LITERAL_REF.findall(tok):
                         result.merge(analyse(bodies[int(index)][0], cur, depth + 1, mentions_git))
