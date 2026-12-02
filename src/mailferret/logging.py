@@ -1,6 +1,7 @@
 """stderr-only logging with secret redaction (T-03) and no mail-derived text (T-21)."""
 
 import base64
+import json
 import logging
 import re
 import sys
@@ -26,14 +27,44 @@ _auth_depth = 0
 _handler: logging.Handler | None = None
 
 
+def _escaped(text: str, quote: str, *, ascii_only: bool) -> str:
+    """Inner text of ``repr``/``ascii`` as if Python had picked ``quote`` for the literal."""
+    show = ascii if ascii_only else repr
+    return "".join("\\" + ch if ch in (quote, "\\") else show(ch)[1:-1] for ch in text)
+
+
+def _escaped_bytes(text: str, quote: str) -> str:
+    data = text.encode("utf-8", "surrogatepass")
+    return "".join(
+        "\\" + chr(byte) if chr(byte) in (quote, "\\") else repr(bytes([byte]))[2:-1]
+        for byte in data
+    )
+
+
+def _rendered(text: str) -> set[str]:
+    """Inner text of the ways Python formatting and serialisation render ``text``."""
+    forms = {json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    for quote in ("'", '"'):
+        forms.add(_escaped(text, quote, ascii_only=False))
+        forms.add(_escaped(text, quote, ascii_only=True))
+        forms.add(_escaped_bytes(text, quote))
+    return forms
+
+
 def _forms(secret: str, login: str) -> set[str]:
     quoted = secret.replace("\\", "\\\\").replace('"', '\\"')
     blob = base64.b64encode(f"\0{login}\0{secret}".encode()).decode("ascii")
-    return {secret, quoted, blob}
+    forms = {secret, quoted, blob}
+    for base in (secret, quoted):
+        once = _rendered(base)
+        forms |= once
+        for inner in once:
+            forms |= _rendered(inner)
+    return forms
 
 
 def register_secret(secret: str, login: str) -> None:
-    """Add the raw, IMAP-quoted and SASL PLAIN base64 forms of a secret for the process."""
+    """Add the secret's raw, IMAP-quoted, SASL PLAIN base64 and repr/ascii/bytes/JSON forms."""
     if not secret:
         return
     with _lock:
@@ -77,6 +108,21 @@ _STANDARD_ATTRS = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict
 _PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
 
 
+_QUALNAME = type.__dict__["__qualname__"]
+_OPAQUE = "[object]"
+
+
+def _type_name(value: Any) -> str:
+    """The class name, read past any override and kept only if it is a plain, unredacted token."""
+    try:
+        name = _QUALNAME.__get__(type(value))
+    except Exception:
+        return _OPAQUE
+    if type(name) is not str or not _SAFE_VALUE.fullmatch(name) or _COMMAND_LINE.search(name):
+        return _OPAQUE
+    return name if redact(name) == name else _OPAQUE
+
+
 def _plain(value: Any) -> Any:
     """Keep exact scalars; anything else may render server text (T-21): keep its class name.
 
@@ -84,7 +130,7 @@ def _plain(value: Any) -> Any:
     """
     if isinstance(value, IntEnum):
         return int.__add__(value, 0)
-    return value if type(value) in _PLAIN_TYPES else type(value).__qualname__
+    return value if type(value) in _PLAIN_TYPES else _type_name(value)
 
 
 def _message(record: logging.LogRecord) -> str:
@@ -104,6 +150,19 @@ def _message(record: logging.LogRecord) -> str:
         return _UNFORMATTABLE
 
 
+_NUMBER_REPRS = {int: int.__repr__, float: float.__repr__, bool: bool.__repr__}
+
+
+def _number_is_redacted(value: Any) -> bool:
+    if value is None:
+        return False
+    render = _NUMBER_REPRS.get(type(value))
+    if render is None:
+        return True
+    text = render(value)
+    return redact(text) != text
+
+
 def _scrub_extras(record: logging.LogRecord) -> None:
     """Fail closed on ``extra=`` attributes: scalars and plain identifiers stay, the rest goes."""
     with _lock:
@@ -111,7 +170,12 @@ def _scrub_extras(record: logging.LogRecord) -> None:
     for key, value in list(record.__dict__.items()):
         if key in _STANDARD_ATTRS:
             continue
-        if type(key) is not str or not _SAFE_VALUE.fullmatch(key) or _COMMAND_LINE.search(key):
+        if (
+            type(key) is not str
+            or not _SAFE_VALUE.fullmatch(key)
+            or _COMMAND_LINE.search(key)
+            or redact(key) != key
+        ):
             del record.__dict__[key]
         elif pending:
             record.__dict__[key] = REDACTED
@@ -119,7 +183,7 @@ def _scrub_extras(record: logging.LogRecord) -> None:
             plain = str.__str__(value)
             ok = _SAFE_VALUE.fullmatch(plain) and not _COMMAND_LINE.search(plain)
             record.__dict__[key] = redact(plain) if ok else REDACTED
-        elif type(value) not in _PLAIN_TYPES:
+        elif type(value) not in _PLAIN_TYPES or _number_is_redacted(value):
             record.__dict__[key] = REDACTED
 
 
@@ -171,8 +235,23 @@ def _install_extra_scrubber() -> None:
     logging.Logger.makeRecord = make_record  # type: ignore[method-assign]
 
 
+def _install_handle_scrubber() -> None:
+    """Backstop for a ``Logger`` whose ``makeRecord`` skips the factory and the scrub above."""
+    previous = logging.Handler.handle
+    if getattr(previous, _factory_marker, False):
+        return
+
+    def handle(self: logging.Handler, record: logging.LogRecord) -> Any:
+        RedactionFilter().filter(record)
+        return previous(self, record)
+
+    setattr(handle, _factory_marker, True)
+    logging.Handler.handle = handle  # type: ignore[method-assign]
+
+
 _install_record_factory()
 _install_extra_scrubber()
+_install_handle_scrubber()
 
 _LXML_GIL_WARNING = (
     r"The global interpreter lock \(GIL\) has been enabled to load module 'lxml\.etree', "
