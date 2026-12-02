@@ -230,7 +230,10 @@ class ReadOnlySession:
             raise
         if not self._keeps(failure):
             self.close()
-        raise failure
+        try:
+            raise failure
+        finally:
+            del failure
 
     @staticmethod
     def _keeps(failure: SessionError) -> bool:

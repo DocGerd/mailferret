@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.secret import Secret, accept_registered
 from mailferret.limits import Limits
 from tests.unit.credentials.helpers import py
-from tests.unit.imap.support import frames_under, holds_secret
+from tests.unit.imap.support import frames_under, holds_secret, live_run_frames_holding
 
 KEY = EntryKey("work", "user", "imap.example.com")
 SECRET = "pw-CANARY-7f3a"  # noqa: S105  # pii-check: ignore
@@ -142,3 +143,24 @@ def test_a_failing_command_leaves_its_stdout_in_no_frame(
         assert not leaked, (frame.f_code.co_name, leaked)
     assert err.value.__cause__ is None
     assert err.value.__context__ is None
+
+
+@pytest.mark.parametrize("op", ["get", "set"])
+def test_a_failing_command_leaves_no_run_frame_alive_without_a_gc_pass(
+    tmp_path: Path, op: str
+) -> None:
+    backend = _failing_command(tmp_path, "sys.exit(3)", Limits(credential_command_seconds=10))
+    canary = "pw-NEW-canary-1" if op == "set" else SECRET
+    gc.collect()
+    gc.disable()
+    try:
+        try:
+            if op == "get":
+                backend.get(KEY)
+            else:
+                backend.set(KEY, Secret(canary))
+        except CredentialError:
+            pass
+        assert live_run_frames_holding("command_backend", canary, KEY.login) == []
+    finally:
+        gc.enable()

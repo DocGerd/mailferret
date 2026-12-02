@@ -105,7 +105,10 @@ class CommandBackend:
             return result
         # Raised with no `result` in the frame: its stdout may be the secret.
         del result
-        raise failure from None
+        try:
+            raise failure from None
+        finally:
+            del failure  # else frame -> failure -> traceback -> frame outlives the caller
 
     def get(self, key: EntryKey) -> Secret:
         if not check_binding(self._data_dir, key):
