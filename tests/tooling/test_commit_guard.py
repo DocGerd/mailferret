@@ -232,7 +232,7 @@ class Selection(Guard):
         for command in ("git pull -q --ff-only", "git rebase main", "git stash", "git stash pop", "git merge feature",
                         "git cherry-pick abc", "git revert abc", "git pull --rebase -q", "git merge --abort",
                         f"git -C {self.repo} pull", f"cd {self.repo} && git pull",
-                        "bash -c 'git pull'"):
+                        "bash -c 'git pull'", 'sh -c "git pull"'):
             with self.subTest(command=command):
                 self.assertIsNone(self.argv(command))
 
@@ -280,9 +280,18 @@ class Selection(Guard):
                         "git rebase {-x,make} main", "git rebase [-]i HEAD~2",
                         "! git pull", "git pull !x", 'git rebase "-i"', "git pull '--rebase=interactive'",
                         "git rebase ~root", "git pull @{; git rebase {-i,HEAD~2}",
-                        'git pull "@{"; git pull {--rebase=interactive,}', "git pull # x"):
+                        'git pull "@{"; git pull {--rebase=interactive,}', "git pull # x",
+                        "bash -c 'cd \"$(git config pull.rebase interactive)\"'; git pull",
+                        "bash -c 'cd \"`git config pull.rebase interactive`\"'; git pull",
+                        "bash -c 'cd \"$(git commit -qam x)\"'; git pull",
+                        "bash -c 'git rebase -q\\\ni HEAD~2'",
+                        "bash -c -e 'git rebase -i HEAD~2'", "bash -c -- 'git rebase -i HEAD~2'",
+                        "sh -c +x 'git rebase -i HEAD~2'", "bash -c -e 'git commit -qam x'"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
+
+    def test_unresolvable_cd_before_a_replay_is_blocked(self) -> None:
+        self.assertEqual(self.guard("cd @{; git rebase {-i,HEAD~2}"), 2)
 
     def test_pii_scan_still_runs_for_pull(self) -> None:
         self.stage_hit(self.repo)
