@@ -16,11 +16,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from mailferret.content import hoisting
 from tests.tooling.support import ENV, REPO, git
 
 SCRIPT = REPO / "scripts" / "over_removal_diff.py"
 FIXTURES = REPO / "tests" / "fixtures"
 SNIPPETS = FIXTURES / "ordinary_snippets"
+# Their text follows a hidden or coloured element with its own end tag: kept only where the
+# source replay applies; on another libxml2 the tree-only reading hides it (fail closed).
+REPLAY_ONLY = {"link_table.html", "preheader.html"}
+REPLAYED = hoisting.etree.LIBXML_VERSION[:2] == hoisting.LIBXML2_MODELLED
 
 spec = importlib.util.spec_from_file_location("over_removal_diff", SCRIPT)
 assert spec and spec.loader
@@ -108,6 +113,8 @@ class Corpus(unittest.TestCase):
     def test_ordinary_snippets_keep_all_their_words(self) -> None:
         shown = ord_diff._emit_side(REPO / "src", FIXTURES)
         for path in sorted(SNIPPETS.iterdir()):
+            if path.name in REPLAY_ONLY and not REPLAYED:
+                continue
             source = path.read_text(encoding="utf-8")
             if path.suffix == ".html":
                 source = re.sub(r"(?s)<(style|title)\b.*?</\1>|<[^>]*>", " ", source)
