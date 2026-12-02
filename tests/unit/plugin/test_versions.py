@@ -811,3 +811,19 @@ def test_a_json_escaped_space_separated_range_passes_and_retargets(case: Case) -
     release_2(case)
     assert case.script("generate", None, "--version", "0.2.0").returncode == 0
     assert "<3.17" in case.path(SKILL).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        '--python \\\\\\">=3.13,<3.15\\\\\\"',
+        '--python \\\\">=3.12,<3.16\\\\"',
+        '--python\\">=3.12,<3.16\\"',
+        "--python\\>=3.12",
+    ],
+)
+def test_json_encoded_launch_forms_with_a_wrong_or_unclosed_range_fail_closed(
+    case: Case, form: str
+) -> None:
+    case.edit(SKILL, LAUNCH, form)
+    case.assert_fails(f"{SKILL}: --python range")
