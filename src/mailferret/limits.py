@@ -131,7 +131,9 @@ PAGE_ENTRY_FACTOR: Final = 16
 PAGE_TREE_DEPTH: Final = 32
 # L-73: attempts to claim an auth marker generation.
 CLAIM_ROUNDS: Final = 16
-# L-74: generations read from or written to an auth marker stay below this.
+# L-74: auth marker generations read stay below this (the highest valid one is 10^12 - 1). A
+# marker at or above it makes the account's markers untrusted, so the attempt is refused (blocked)
+# and no login is sent. A claim that reaches it is paused (fails closed) (T-16).
 MAX_GENERATION: Final = 10**12
 # L-75: symlink hops `doctor` follows when resolving a path.
 MAX_LINK_HOPS: Final = 16

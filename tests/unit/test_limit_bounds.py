@@ -1,4 +1,4 @@
-"""Each L-61..L-84 bound is crossed once: the answer at the bound differs from the one past it."""
+"""For the L-nn bounds tested here, the answer at the bound differs from the one past it."""
 
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def test_l62_a_math_expression_nested_past_the_bound_fails_closed() -> None:
     def nested(depth: int) -> float | None:
         return css._math_value("calc(" + "(" * depth + "1px" + ")" * depth + ")")
 
-    assert nested(2) == 1.0
-    assert nested(MAX_MATH_DEPTH + 5) == float("-inf")
+    assert nested(MAX_MATH_DEPTH - 1) == 1.0
+    assert nested(MAX_MATH_DEPTH) == float("-inf")
 
 
 def test_l63_a_legacy_colour_ignores_what_follows_its_bound() -> None:
@@ -106,7 +106,7 @@ def test_l75_more_symlink_hops_than_the_bound_are_reported_incomplete(tmp_path: 
         return previous
 
     assert resolve_links(chain(MAX_LINK_HOPS)).complete
-    assert not resolve_links(chain(MAX_LINK_HOPS + 2)).complete
+    assert not resolve_links(chain(MAX_LINK_HOPS + 1)).complete
 
 
 @pytest.mark.parametrize(
@@ -143,7 +143,7 @@ def test_l83_a_stamp_past_the_bound_is_untrusted_and_the_bound_is_held(tmp_path:
     markers = AuthMarkers(data)
     path = attempt_path(data, key_for(), 1)
     data.mkdir()
-    for at, state in ((MAX_STAMP, "held"), (MAX_STAMP * 2, "untrusted")):
+    for at, state in ((MAX_STAMP, "held"), (MAX_STAMP + 1, "untrusted")):
         path.write_text(f'{{"username": "{key_for().username}", "nonce": "n", "at": {at}}}')
         assert markers._top(key_for())[1] == state
 

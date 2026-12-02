@@ -166,7 +166,7 @@ The ceiling is a hard bound: user config (`[limits]`, key below) may lower it bu
 | L-71 | PDF page-dictionary entries copied in all while flattening the page tree, as a multiple of the `L-70` bound (one shared counter, not per node) (T-06) | — | 16 | — |
 | L-72 | PDF page-tree nesting depth (T-06) | — | 32 | — |
 | L-73 | Attempts to claim an auth marker generation; past it the attempt is paused (fails closed) (T-16) | — | 16 | — |
-| L-74 | Auth marker generations stay below this; the highest valid one is 10^12 - 1 (T-16) | — | 10^12 | — |
+| L-74 | Auth marker generations read stay below this (the highest valid one is 10^12 - 1). A marker at or above it makes the account's markers untrusted, so the attempt is refused (blocked) and no login is sent. A claim that reaches it is paused (fails closed) (T-16) | — | 10^12 | — |
 | L-75 | Symlink hops `doctor` follows when resolving a path | — | 16 | — |
 | L-76 | Seconds between looks at the `L-13` deadline while waiting for the per-account lock | — | 0.25 s | — |
 | L-77 | Message ids per search when walking a thread | — | 3 | — |
