@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import imaplib
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -10,6 +11,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,7 @@ from tests.fixtures.corpus import Fixture, committed
 from tests.support.imap_fake import OpensslUnavailable, make_tls_material
 
 COMPOSE_FILE = Path(__file__).parent / "docker-compose.yml"
-HOST = "localhost"
+HOST = "127.0.0.1"
 KEYSTORE_PASSWORD = "throwaway-keystore"  # noqa: S105  # pii-check: ignore
 ACCOUNTS = {"alice@example.com": "pw-a", "bob@example.com": "pw-b"}
 READY_TIMEOUT = 90.0
@@ -74,8 +76,54 @@ class Greenmail:
         return conn
 
 
+PROJECT_RE = re.compile(r"mailferret-it-[0-9a-f]{8}")
+HARNESS_LABEL = "io.mailferret.harness=integration"
+STALE_AFTER = timedelta(hours=1)
+
+
 def project_name() -> str:
     return f"mailferret-it-{uuid.uuid4().hex[:8]}"
+
+
+def stale_projects(listing: str, now: datetime) -> set[str]:
+    """Harness projects from `<project> <RFC 3339 created>` lines older than STALE_AFTER."""
+    stale: set[str] = set()
+    for line in listing.splitlines():
+        project, _, created = line.partition(" ")
+        if not PROJECT_RE.fullmatch(project):
+            continue
+        try:
+            when = datetime.fromisoformat(created.strip()[:19]).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        if now - when > STALE_AFTER:
+            stale.add(project)
+    return stale
+
+
+def _docker(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["docker", *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def _remove_stale_projects(env: dict[str, str]) -> None:
+    """A killed run never reaches `down`: sweep old containers carrying the harness label."""
+    ids = _docker("ps", "-aq", "--filter", f"label={HARNESS_LABEL}").stdout.split()
+    if not ids:
+        return
+    listing = _docker(
+        "inspect",
+        "-f",
+        '{{index .Config.Labels "com.docker.compose.project"}} {{.Created}}',
+        *ids,
+    ).stdout
+    for project in sorted(stale_projects(listing, datetime.now(UTC))):
+        _compose(project, env, "down", "-v")
 
 
 def parse_published_port(output: str) -> int:
@@ -176,6 +224,7 @@ def greenmail(
 
     env = {**os.environ, "CERTS_DIR": str(certs), "KEYSTORE_PASSWORD": KEYSTORE_PASSWORD}
     project = project_name()
+    _remove_stale_projects(env)
     try:
         up = _compose(project, env, "up", "-d")
         if up.returncode != 0:

@@ -2,6 +2,8 @@
 name: mailferret-it
 services:
   greenmail:
+    labels:
+      io.mailferret.harness: integration
     # Version vetted in docs/research/v2-greenmail.md; the digest pins the exact image.
     image: greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f
     environment:

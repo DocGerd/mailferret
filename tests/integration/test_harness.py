@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from tests.integration.conftest import parse_published_port, project_name
+from tests.integration.conftest import (
+    STALE_AFTER,
+    parse_published_port,
+    project_name,
+    stale_projects,
+)
 
 
 @pytest.mark.parametrize(
@@ -29,3 +36,20 @@ def test_project_names_differ_per_call() -> None:
     first, second = project_name(), project_name()
     assert first != second
     assert first.startswith("mailferret-it-")
+
+
+def test_stale_projects_keeps_only_old_harness_named_ones() -> None:
+    now = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
+    old = (now - STALE_AFTER - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+    fresh = (now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+    listing = "\n".join(
+        [
+            f"mailferret-it-0123abcd {old}",
+            f"mailferret-it-4567abcd {fresh}",
+            f"mailferret-it-0123abcd-extra {old}",
+            f"other-project {old}",
+            "mailferret-it-89abcdef not-a-date",
+            "",
+        ]
+    )
+    assert stale_projects(listing, now) == {"mailferret-it-0123abcd"}
