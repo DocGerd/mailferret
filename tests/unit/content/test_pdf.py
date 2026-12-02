@@ -162,7 +162,8 @@ def test_a_configured_program_is_reported_as_a_gap() -> None:
     for name in program_fields():
         configured = dataclasses.replace(Configuration(), **{name: "/usr/bin/prog"})
         assert name in hardening_gaps(configured, stream_bytes=STREAM)
-        assert name not in hardening_gaps(Configuration(), stream_bytes=STREAM)
+        cleared = dataclasses.replace(Configuration(), **{name: None})
+        assert name not in hardening_gaps(cleared, stream_bytes=STREAM)
 
 
 def test_page_tree_fields_derive_from_the_l09_ceiling_and_a_fixed_depth() -> None:
