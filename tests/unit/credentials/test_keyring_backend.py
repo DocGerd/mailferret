@@ -436,11 +436,11 @@ def test_mute_bus_repro_with_the_real_keyring(tmp_path: Path, mute_bus: str, for
 
 @pytest.fixture
 def clean_redaction() -> Iterator[None]:
-    from mailferret.logging import clear_secrets
+    from mailferret.logging import _clear_secrets
 
-    clear_secrets()
+    _clear_secrets()
     yield
-    clear_secrets()
+    _clear_secrets()
 
 
 def _forms(secret: str, login: str) -> list[str]:
@@ -459,9 +459,9 @@ def test_secret_forms_are_registered_for_redaction(tmp_path: Path, bus: str, via
     kb = backend(tmp_path, bus)
     if via == "get":
         kb.set(KEY, Secret(SECRET))
-        from mailferret.logging import clear_secrets
+        from mailferret.logging import _clear_secrets
 
-        clear_secrets()
+        _clear_secrets()
         assert redact(SECRET) == SECRET
         kb.get(KEY)
     else:

@@ -18,7 +18,7 @@ from mailferret.auth import AuthFailed
 from mailferret.credentials import CredentialRejected
 from mailferret.imap import DeadlineExceeded, ReadOnlySession, SessionTimeout, TlsMode
 from mailferret.limits import Limits
-from mailferret.logging import clear_secrets, configure_logging, redact
+from mailferret.logging import _clear_secrets, configure_logging, redact
 from tests.support.imap_fake import (
     Close,
     Command,
@@ -48,7 +48,7 @@ PLAIN_OFFERED = [*BASE, "AUTH=PLAIN"]
 @pytest.fixture(autouse=True)
 def _clean_redaction_set() -> Iterator[None]:
     yield
-    clear_secrets()
+    _clear_secrets()
     logging.getLogger("mailferret").handlers.clear()
     mflog._handler = None
 
@@ -362,7 +362,7 @@ def _leaks_nowhere(
     outcome: str,
     secret: str,
 ) -> None:
-    clear_secrets()
+    _clear_secrets()
     capfd.readouterr()
     caplog.clear()
     with (

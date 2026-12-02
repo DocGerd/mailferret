@@ -40,7 +40,7 @@ def register_secret(secret: str, login: str) -> None:
         _secret_forms.update(_forms(secret, login))
 
 
-def clear_secrets() -> None:
+def _clear_secrets() -> None:
     with _lock:
         _secret_forms.clear()
 

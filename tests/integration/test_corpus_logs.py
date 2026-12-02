@@ -36,9 +36,9 @@ def seeded(greenmail: Greenmail) -> Greenmail:
 
 @pytest.fixture(autouse=True)
 def _reset_logging() -> Iterator[None]:
-    mflog.clear_secrets()
+    mflog._clear_secrets()
     yield
-    mflog.clear_secrets()
+    mflog._clear_secrets()
     logging.getLogger("mailferret").handlers.clear()
     mflog._handler = None
 
