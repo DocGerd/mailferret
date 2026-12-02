@@ -261,6 +261,7 @@ LABELS: Final[dict[str, str]] = {
     "cseucpkdfmtjapanese": "euc_jp",
     "euc-jp": "euc_jp",
     "eucjp": "euc_jp",
+    "extended-unix-code-packed-format-for-japanese": "euc_jp",
     "x-euc-jp": "euc_jp",
     "csgb18030": "gb18030",
     "gb18030": "gb18030",
