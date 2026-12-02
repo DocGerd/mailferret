@@ -6,7 +6,6 @@ import click
 
 from mailferret.cli.context import config_option, require_existing_config
 from mailferret.config import ConfigError
-from mailferret.credentials.registry import BackendSelectionError
 
 
 @click.command()
@@ -19,5 +18,5 @@ def serve(config_path: Path | None) -> None:
     require_existing_config(config_path)
     try:
         run(config_path)
-    except (ConfigError, ServeRefused, BackendSelectionError) as exc:
+    except (ConfigError, ServeRefused) as exc:
         raise click.ClickException(str(exc)) from None

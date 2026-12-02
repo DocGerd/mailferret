@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final
 
 from mailferret.auth import AuthMarkers
-from mailferret.cli.doctor_report import Report, shown
+from mailferret.cli.doctor_report import Report, printable
 from mailferret.config import Account, Config
 from mailferret.credentials import (
     BackendDescription,
@@ -98,7 +98,7 @@ def _check_command(report: Report, name: str, account: Account) -> None:
     for kind, argv in (("get", command.get), ("set", command.set)):
         if argv is None:
             continue
-        report.info(f"{name}: credential command {kind}: {shown(shlex.join(argv))}")
+        report.info(f"{name}: credential command {kind}: {printable(shlex.join(argv))}")
         exe = Path(argv[0])
         if not exe.is_absolute():
             report.fail(f"{name}: the {kind} command's executable is not an absolute path")
@@ -111,7 +111,7 @@ def _check_command(report: Report, name: str, account: Account) -> None:
         )
     if command.env:
         report.info(
-            f"{name}: credential command env names: {shown(', '.join(sorted(command.env)))}"
+            f"{name}: credential command env names: {printable(', '.join(sorted(command.env)))}"
         )
     if is_pass_recipe(command.get):
         report.ok(f"{name}: the `pass` recipe applies (locked store detected, no pinentry)")
@@ -231,10 +231,10 @@ def check_account(
     account, host, port, tls = found.account, found.host, found.port, found.tls
     ca_file = Path(account.ca_file).expanduser() if account.ca_file else None
     report.info(
-        f"{name}: {host}:{port}, tls {tls}" + (f", ca_file {shown(ca_file)}" if ca_file else "")
+        f"{name}: {host}:{port}, tls {tls}" + (f", ca_file {printable(ca_file)}" if ca_file else "")
     )
     if ca_file is not None and not os.access(ca_file, os.R_OK):
-        report.fail(f"{name}: ca_file {shown(ca_file)} is not readable")
+        report.fail(f"{name}: ca_file is not readable: {printable(ca_file)}")
     try:
         key = EntryKey(account_id, account.login, host)
     except CredentialError:
@@ -244,7 +244,7 @@ def check_account(
     try:
         backend = factory(account_id, account, data_dir, limits)
     except BackendSelectionError as exc:
-        report.fail(f"{name}: credential backend: {shown(exc)}")
+        report.fail(f"{name}: credential backend: {printable(exc)}")
         return
     description = _describe(report, name, backend)
     if description is not None and description.status != "unavailable":

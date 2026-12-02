@@ -211,9 +211,8 @@ def bind_existing(backend: CredentialBackend, data_dir: Path, info: Resolved) ->
         raise click.ClickException(str(exc)) from None
 
 
-def clear_markers(markers: AuthMarkers, info: Resolved, *, stored: bool = False) -> None:
-    """``stored``: the secret was just saved, so only the marker clear is pending."""
-    saved = "the secret was stored; " if stored else ""
+def clear_markers(markers: AuthMarkers, info: Resolved, *, saved: str = "") -> None:
+    """``saved``: what already happened, so only the marker clear is pending."""
     try:
         markers.clear(info.key)
         remaining = markers.blocked(info.key)
@@ -275,7 +274,11 @@ def set_secret(ctx: click.Context, account: str, use_stdin: bool, config_path: P
             )
         secret = read_stdin(limit) if use_stdin else prompt_secret(limit)
         store_secret(backend, data_dir, info, secret, command)
-    clear_markers(AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds), info, stored=True)
+    clear_markers(
+        AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds),
+        info,
+        saved="the credential was bound; " if get_only else "the secret was stored; ",
+    )
     click.echo(f"{'Bound' if get_only else 'Stored'} the credential for {account}.")
 
 

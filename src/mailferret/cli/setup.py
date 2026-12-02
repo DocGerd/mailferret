@@ -30,7 +30,6 @@ from mailferret.cli.auth import (
 )
 from mailferret.cli.context import (
     Resolved,
-    backend_error,
     config_option,
     deps_of,
     load_config,
@@ -41,7 +40,6 @@ from mailferret.config import Account, Config, ConfigError, write
 from mailferret.config.schema import ACCOUNT_ID_PATTERN, ACCOUNT_ID_RULE, DEFAULT_PORTS
 from mailferret.credentials import CredentialBackend, CredentialError
 from mailferret.credentials.recipe import GPG_OPTS, is_pass_recipe
-from mailferret.credentials.registry import BackendSelectionError
 from mailferret.credentials.wsl import is_wsl
 from mailferret.imap import ConnectError, SessionError
 from mailferret.providers import BackendFactory, ProviderError, resolve_presets
@@ -220,10 +218,7 @@ def _account(
 
 
 def _test(config: Config, data_dir: Path, factory: BackendFactory, account_id: str) -> None:
-    try:
-        runtime = build_runtime(config, data_dir=data_dir, backend_factory=factory)
-    except BackendSelectionError as exc:
-        raise backend_error(account_id, exc) from None
+    runtime = build_runtime(config, data_dir=data_dir, backend_factory=factory)
     try:
         runtime.resolve(account_id).session.call(lambda session: session.examine("INBOX"))
     except (AuthError, ConnectError, SessionError, CredentialError, ToolFailure) as exc:

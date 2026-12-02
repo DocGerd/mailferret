@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import shlex
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -17,7 +16,6 @@ from click.testing import Result
 from mailferret.auth import AuthMarkers
 from mailferret.cli import main
 from mailferret.cli.context import Deps
-from mailferret.cli.doctor_report import shown
 from mailferret.credentials import (
     BackendDescription,
     CredentialBackend,
@@ -233,12 +231,41 @@ def test_ca_file_and_the_credential_argv_are_reported(env: Env, server: FakeImap
         ca=env.config.parent / "ca.pem",
     )
     result = run(env)
-    assert f"ca_file {shown(env.config.parent / 'ca.pem')}" in result.output
-    assert f"credential command get: {shown(shlex.join([str(tool), 'show', 'it']))}" in (
-        result.output
-    )
+    root = str(env.config.parent)
+    assert f", ca_file {root}/ca.pem" in result.output
+    assert f"credential command get: {root}/tool show it" in result.output
     assert "executable is missing" in result.output
     assert result.exit_code != 0
+
+
+def test_a_long_credential_argv_and_ca_file_are_reported_whole(
+    env: Env, server: FakeImapServer
+) -> None:
+    pad = "p" * 150
+    tail = "--LD_PRELOAD_TAIL"
+    write_config(
+        env,
+        server,
+        extra=(
+            'credential_backend = "command"\n[accounts.work.credential_command]\n'
+            f'get = ["/usr/bin/gpg", "--decrypt", "{pad}", "{tail}"]\n'
+        ),
+        ca=env.config.parent / ("c" * 150 + ".pem"),
+    )
+    result = run(env)
+    out = result.output.replace("\n", "")
+    assert f"credential command get: /usr/bin/gpg --decrypt {pad} {tail}" in out
+    assert f"/{'c' * 150}.pem" in out
+    assert "(cut" not in out
+
+
+def test_an_unreadable_ca_file_keeps_its_reason_before_a_long_path(
+    env: Env, server: FakeImapServer
+) -> None:
+    write_config(env, server, ca=env.config.parent / ("c" * 2000 + ".pem"))
+    result = run(env)
+    assert "ca_file is not readable: " in result.output
+    assert "(cut, " in result.output
 
 
 def test_a_relative_credential_executable_fails(env: Env, server: FakeImapServer) -> None:

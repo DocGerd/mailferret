@@ -69,13 +69,8 @@ Run steps 1 to 3 in a Windows terminal (PowerShell), not WSL.
    > uvx mailferret doctor
    ```
 
-<<<<<<< HEAD
-   For a plugin install the `MSIX ... pass --desktop-config` WARN and `no mailferret registration was found` are expected and harmless (issue #204).
-4. Ask Claude to list the mail folders. If Desktop was already running before uv was installed, no server was running to reload: fully quit it from the tray icon (closing the window is not enough) and start it once. Otherwise the running server picks up the first account on the next call.
-=======
    For a plugin install the MSIX WARN (`not needed if you installed the plugin`) and `no mailferret registration was found in any client config; a plugin install is not visible to doctor, and that is fine` are expected and harmless (issue #204).
-4. Fully quit Desktop (tray icon, Quit; closing the window is not enough), start it again, and in a new conversation ask Claude to list the mail folders.
->>>>>>> 42d079a (fix(cli): doctor wording and echo limits, backend selection errors, auth set marker message)
+4. Ask Claude to list the mail folders. If Desktop was already running before uv was installed, no server was running to reload: fully quit it from the tray icon (closing the window is not enough) and start it once. Otherwise the running server picks up the first account on the next call.
 
 If Claude reports no account, see [troubleshooting](troubleshooting.md#claude-desktop).
 The plugin's `setup` skill walks through the same steps.

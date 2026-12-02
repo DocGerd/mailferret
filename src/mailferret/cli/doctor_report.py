@@ -16,10 +16,18 @@ VALUE_CAP = 120
 LINE_CAP = 600
 
 
+def printable(value: object) -> str:
+    """A value from a config or registration file with control and format characters escaped.
+
+    Never cut: for the T-11 values the user must read whole. Put such a value last in its line.
+    """
+    return plain(str(value))
+
+
 def shown(value: object, cap: int = VALUE_CAP) -> str:
-    """A value from a config or registration file made printable and cut to ``cap`` characters."""
-    text = plain(str(value))
-    return text if len(text) <= cap else text[: cap - 1] + "…"
+    """``printable``, cut to ``cap`` characters and saying so, for values that only name a place."""
+    text = printable(value)
+    return text if len(text) <= cap else f"{text[:cap]} (cut, {len(text)} chars)"
 
 
 Level = Literal["ok", "info", "warn", "fail"]

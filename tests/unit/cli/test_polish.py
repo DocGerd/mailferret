@@ -12,11 +12,12 @@ from click.testing import Result
 from mailferret.auth import AuthMarkers
 from mailferret.cli import main
 from mailferret.cli.context import Deps
-from mailferret.cli.doctor_report import LINE_CAP, VALUE_CAP, Report, shown
+from mailferret.cli.doctor_report import LINE_CAP, VALUE_CAP, Report, printable, shown
 from mailferret.credentials import EntryKey
 from mailferret.credentials.registry import BackendSelectionError, select_backend
 from mailferret.limits import Limits
 from tests.unit.cli.conftest import HOST, LOGIN, Env
+from tests.unit.cli.test_auth import _command_config
 from tests.unit.cli.test_doctor import DoctorEnv, _no_process
 from tests.unit.registration.support import services
 
@@ -106,16 +107,18 @@ def test_auth_retry_does_not_claim_a_stored_secret(env: Env, tty: Tty) -> None:
 def test_shown_makes_values_printable_and_bounded() -> None:
     text = shown("a\x1b[31mb​c\x00" + "x" * 1000)
     assert text.isprintable()
-    assert len(text) == VALUE_CAP
-    assert text.endswith("…")
+    assert text.endswith(f"{'x' * 100} (cut, 1010 chars)")
+    assert text.startswith("a?[31mb?c?")
     assert shown("plain") == "plain"
+    assert printable("a\x00" + "x" * 1000) == "a?" + "x" * 1000
 
 
 def test_a_report_line_is_bounded_and_printable() -> None:
     report = Report()
     report.warn("y\x07" * 5000)
     (line,) = report.lines()
-    assert len(line) <= LINE_CAP + len("[WARN] ")
+    assert len(line) <= LINE_CAP + len("[WARN]  (cut, 10000 chars)")
+    assert line.endswith("(cut, 10000 chars)")
     assert line.isprintable()
 
 
@@ -155,3 +158,62 @@ def test_the_plugin_hints_are_in_the_doctor_wording(env: Env) -> None:
     assert "not needed if you installed the plugin" in result.output
     assert "a plugin install is not visible to doctor, and that is fine" in result.output
     assert HOST not in result.output
+
+
+def _doctor(env: Env, root: Path) -> Result:
+    obj = DoctorEnv(Deps(env.data_dir, lambda *_: env.backend), services(root, run=_no_process))
+    return env.runner.invoke(
+        main, ["doctor", "--config", str(env.config)], obj=obj, catch_exceptions=False
+    )
+
+
+def test_a_very_long_project_key_keeps_the_finding_of_its_line(env: Env) -> None:
+    root = env.config.parent
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    entry = {"mcpServers": {"mailferret": {"type": "stdio", "command": "/no/such/uvx"}}}
+    claude_json = root / "home" / ".claude.json"
+    claude_json.parent.mkdir(parents=True, exist_ok=True)
+    project = "/" + "q" * 2000
+    claude_json.write_text(json.dumps({"projects": {project: entry}}), encoding="utf-8")
+    result = _doctor(env, root)
+    (line,) = [x for x in result.output.splitlines() if x.startswith("[FAIL] Claude Code local")]
+    assert "q" * (VALUE_CAP + 1) not in line
+    assert f"{'q' * (VALUE_CAP - 1)} (cut, 2001 chars): launcher" in line
+
+
+def test_the_plugin_line_values_are_bounded_and_printable(env: Env) -> None:
+    root = env.config.parent
+    env.config.write_text("schema_version = 1\n", encoding="utf-8")
+    record = root / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    scope = "s\x1b[2J" + "s" * 2000
+    record.write_text(
+        json.dumps(
+            {
+                "plugins": {
+                    "mailferret@mailferret": [
+                        {"scope": scope, "projectPath": "/" + "p" * 2000, "enabled": True}
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _doctor(env, root)
+    (line,) = [x for x in result.output.splitlines() if x.startswith("[info] plugin ")]
+    assert "\x1b" not in line
+    assert "plugin mailferret@mailferret scope=s?[2J" in line
+    assert "(cut, 2005 chars) projectPath=/" in line
+    assert "(cut, 2001 chars) enabled here=yes" in line
+
+
+def test_a_get_only_bind_with_an_attempt_in_flight_says_the_credential_was_bound(
+    env: Env, tty: Tty
+) -> None:
+    tty(True)
+    env.config.write_text(_command_config("print('x')", None), encoding="utf-8")
+    _attempt_in_flight(env)
+    result = env.run("auth", "set", "work", input="y\n", memory=False)
+    assert result.exit_code != 0
+    assert "the credential was bound; a login attempt" in result.output
+    assert "stored" not in result.output
