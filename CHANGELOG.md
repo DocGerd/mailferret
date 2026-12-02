@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-02
+
+### Security
+
+- Hidden-text fixes: a dark colour-scheme root that admits no light is read as unknown (#252), styling of an element libxml2 closes early now carries to what follows (#281), and a premature `</body>` or `</html>` no longer lets a hidden element's following text show (#284).
+- The early-close replay models libxml2 2.14; elsewhere (for example Windows wheels) more ordinary text may be hidden (fail closed) (#281).
+- Delimiter runs are judged on the normalized view (compatibility forms of `<`, invisible characters between them); names, addresses and folder names strip the same invisible set; a stray U+FE0F after ASCII symbols is dropped (#265).
+- Charset labels resolve only to an allowlist of text codecs, a partial tail is no longer misread, and dropped BODYSTRUCTURE parameters are noted (#268).
+- Logging redacts the repr, ascii, bytes and JSON forms of the secret; logger class names, extras and handlers are hardened (#263).
+- PDF worker hardening: config checked before parsing, fail closed on unknown fields, no `PATH` in the worker environment, Windows child started suspended into its job object, `doctor` probes with the configured cap (#267).
+- Secret residue is cleared on failure paths, an unknown credential backend type fails closed, a relative `unix:path=` bus address is refused, and a locked Secret Service is reported (#269).
+- `register` refuses an `env` key and duplicate JSON keys, fsyncs the directory, checks the constraints file's owner and mode, and resolves the data directory with `realpath` (#270).
+
+### Added
+
+- Attachments inside forwarded `message/rfc822` parts are listed and readable (#274).
+
+### Changed
+
+- Charset labels resolve through an owned table: the same decoding on every supported Python, real-mail labels kept, a few labels now decode via cp1252, cp949, gbk or cp932 (#273, #275).
+- Terminal hints name the `uvx mailferret ...` form, and a TLS verification failure has its own text (#258, #272).
+- The remaining resource bounds moved to `limits.py` as L-61 to L-84, values unchanged (#259).
+- Internal: commit guard hardening and over-detection fixes, docs, CI, hooks, hygiene, CodeQL, coverage gate, plugin and uv pins, `.gitignore` coverage artefacts, workflow rules for every workflow, timing assertions skipped under coverage (#255-#257, #260, #271, #277, #278, #282, #285, #286).
+
 ## [0.1.2] - 2026-12-02
 
 ### Added
