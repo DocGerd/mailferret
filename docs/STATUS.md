@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.1.2 released to PyPI (modules, CLI, plugin, evals, docs and the release workflow are all merged).
+Phase: 0.1.3 release prepared (the tag and PyPI publish follow the merge of its PR; 0.1.2 is on PyPI; modules, CLI, plugin, evals, docs and the release workflow are all merged).
 
 ## Done
 
@@ -12,12 +12,14 @@ Phase: 0.1.2 released to PyPI (modules, CLI, plugin, evals, docs and the release
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
 - Releases 0.1.0 to 0.1.2 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
+- Hardening since 0.1.2: hidden-text fail-opens, secret redaction, PDF worker, registration and charset resolution (`CHANGELOG.md`).
 
 ## Next
 
-1. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-2. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips.
-3. Manual checks only a user can run (see Open and ARCHITECTURE §10).
+1. Tag `v0.1.3` after the release PR merges and main CI is green (release flow in `CLAUDE.md`).
+2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
+3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips.
+4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
 
 ## Open
 
