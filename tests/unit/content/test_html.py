@@ -953,7 +953,9 @@ INHERITED_HIDDEN_VECTORS = {
 
 @pytest.mark.parametrize("name", sorted({**HIDDEN_VECTORS, **INHERITED_HIDDEN_VECTORS}))
 def test_hidden_vector_is_removed(name: str) -> None:
-    result = html_to_text(f"<html><body><p>before</p>{_vector(name)}<p>after</p></body></html>")
+    # In a <div>: a vector ending in <b> and followed by <p> is the hoisting case, tested apart.
+    html = f"<html><body><p>before</p><div>{_vector(name)}</div><p>after</p></body></html>"
+    result = html_to_text(html)
     assert CANARY not in result.text
     assert result.text == "before\n\nafter"
     assert set(result.notes) & {NOTE_HIDDEN, NOTE_STRUCTURE, NOTE_COMMENTS}
@@ -3405,3 +3407,171 @@ def test_a_root_rule_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: st
     assert not _shown(html)
     assert _shown(html.replace('content="dark"', 'content="light dark"'))
     assert _shown(html.replace(f":root{{color-scheme:{reset}}}", ":root{color-scheme:light}"))
+
+
+# --- content libxml2 hoists out of an element that a browser keeps it in (#245) ---------------
+
+_LINK = '<a href="https://example.com/"'
+HOISTED = [
+    (parent, child)
+    for parent in sorted(html_module._KNOWN_TAGS - html_module._CHILDLESS)
+    for child in sorted(html_module._KNOWN_TAGS)
+    if html_module._closes(parent, child) and child not in html_module._BENIGN_CLOSE.get(parent, ())
+]
+BENIGN = [
+    (parent, child)
+    for parent, children in sorted(html_module._BENIGN_CLOSE.items())
+    for child in sorted(children)
+    if html_module._closes(parent, child)
+]
+
+
+def _closed_early(parent: str, child: str, style: str, tail: str = "") -> str:
+    context = html_module._PROBE_CONTEXT.get(parent, "")
+    return f'{context}<{parent} style="{style}">lead<{child}>{{c}}</{child}>{tail}</{parent}>'
+
+
+def test_the_pairs_libxml2_closes_that_html5_nests_are_found() -> None:
+    assert {("a", "table"), ("b", "p"), ("font", "center"), ("ul", "form"), ("h1", "table")} <= set(
+        HOISTED
+    )
+    assert ("p", "table") not in HOISTED
+    assert ("td", "table") not in HOISTED  # a nested table, in libxml2 too
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f'{_LINK} style="display:none"><table><tr><td>{{c}}</td></tr></table></a>',
+        f'{_LINK} style="display:none"><table><tr><td>x</td></tr></table>{{c}}</a>',
+        f'{_LINK} style="display:none"><table><tr><td>x</td></tr></table><p>{{c}}</p></a>',
+        f'{_LINK} style="display:none"><p>x<table><tr><td>{{c}}</td></tr></table>',
+        f'{_LINK} style="visibility:hidden"><table><tr><td>{{c}}</td></tr></table></a>',
+        f'{_LINK} style="font-size:0"><table><tr><td>{{c}}</td></tr></table></a>',
+        f'{_LINK} style="color:#fff;display:none"><table><tr><td style="color:#000">{{c}}'
+        "</td></tr></table></a>",
+        '<div><a href="https://example.com/" hidden><table><tr><td>{c}</td></tr></table></a>',
+        f'<div>{_LINK} style="opacity:0"><table><tr><td>{{c}}</td></tr></table></a></div>',
+    ],
+)
+def test_content_hoisted_out_of_a_hidden_link_is_hidden(html: str) -> None:
+    result = html_to_text(html.replace("{c}", CANARY))
+    assert CANARY not in result.text
+    assert NOTE_HIDDEN in result.notes
+
+
+@pytest.mark.parametrize(
+    ("backdrop", "readable"),
+    [
+        ('style="background:#0000ee"', 'style="background:#0000ee;color:#ffffff"'),
+        ('bgcolor="#0000ee"', 'bgcolor="#0000ee" style="color:#ffffff"'),
+        ('style="background:rgb(0,0,238)"', 'style="background:rgb(0,0,238);color:#ffffff"'),
+    ],
+)
+def test_a_table_cell_under_a_link_is_judged_with_the_link_colour(
+    backdrop: str, readable: str
+) -> None:
+    def link(cell: str) -> str:
+        return f"{_LINK}><table><tr><td {cell}>{{c}}</td></tr></table></a>"
+
+    assert not _shown(link(backdrop))
+    assert _shown(link(readable))
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        f'{_LINK} style="text-decoration:none"><table><tr><td>{{c}}</td></tr></table></a>',
+        f'{_LINK}><table style="background:#f4f4f4"><tr><td style="color:#333">{{c}}</td></tr>'
+        "</table></a>",
+        f"{_LINK}><table><tr><td>x</td></tr></table>{{c}}</a>",
+        f'{_LINK}><img src="https://example.com/a.png" alt=a></a><table><tr><td>{{c}}</td>'
+        "</tr></table>",
+        '<a name="top"></a><table><tr><td>{c}</td></tr></table>',
+        f'{_LINK} style="color:#fff;background:#1a73e8">Go</a>'
+        "<table><tr><td>{c}</td></tr></table>",
+        f'{_LINK} style="display:none">x</a> <table><tr><td>{{c}}</td></tr></table>',
+        f'{_LINK} style="display:none">x</a><!-- c --><table><tr><td>{{c}}</td></tr></table>',
+        f'<div>{_LINK} style="display:none">x</a></div><table><tr><td>{{c}}</td></tr></table>',
+        f'<div><div>{_LINK} style="display:none"><table><tr><td>x</td></tr></table></a></div>'
+        "{c}</div>",
+    ],
+)
+def test_ordinary_links_and_tables_keep_their_text(html: str) -> None:
+    result = html_to_text(html.replace("{c}", CANARY))
+    assert CANARY in result.text
+
+
+def test_the_text_after_a_hoisted_link_stays_outside_the_link_parent() -> None:
+    html = f'<div>{_LINK} style="display:none"><table><tr><td>x</td></tr></table></a></div>{{c}}'
+    assert _shown(html)
+
+
+@pytest.mark.parametrize(("parent", "child"), HOISTED)
+def test_every_hoisting_pair_hides_a_hidden_parents_content(parent: str, child: str) -> None:
+    result = html_to_text(_closed_early(parent, child, "display:none").replace("{c}", CANARY))
+    assert CANARY not in result.text
+    assert NOTE_HIDDEN in result.notes
+
+
+@pytest.mark.parametrize(
+    ("parent", "child"),
+    [(p, c) for p, c in HOISTED if c not in html_module._STRUCTURAL | html_module._NEVER_SHOWN],
+)
+def test_every_hoisting_pair_carries_the_parents_text_colour(parent: str, child: str) -> None:
+    html = _closed_early(parent, child, "color:{colour}")
+    assert not _shown(html.replace("{colour}", "#ffffff"))
+    assert _shown(html.replace("{colour}", "#000000"))
+
+
+@pytest.mark.parametrize(("parent", "child"), BENIGN)
+def test_a_pair_html5_closes_too_does_not_carry(parent: str, child: str) -> None:
+    context = html_module._PROBE_CONTEXT.get(parent, "")
+    html = f'{context}<{parent} style="display:none">x</{parent}><{child}>{CANARY}</{child}>'
+    assert CANARY in _text(html)
+
+
+def test_a_hidden_element_closed_by_a_listed_tag_hides_every_later_sibling() -> None:
+    html = '<div><b style="display:none">x</b><p>one</p><span>two</span></div><p>{c}</p>'
+    assert _text(html.replace("{c}", CANARY)) == CANARY
+    assert not any(word in _text(html) for word in ("one", "two"))
+
+
+def test_a_comment_or_text_between_the_two_proves_an_explicit_close() -> None:
+    for gap in ("<!-- c -->", " ", "text"):
+        html = f'<b style="display:none">x</b>{gap}<p>{{c}}</p>'
+        assert _shown(html), gap
+    assert not _shown('<b style="display:none">x</b><p>{c}</p>')
+
+
+def test_an_unlisted_or_unknown_sibling_is_not_carried_to() -> None:
+    assert _shown('<a style="display:none" href="https://example.com/">x</a><x-y>{c}</x-y>')
+    assert _shown('<x-y style="display:none">x</x-y><p>{c}</p>')
+    assert _shown('<img style="display:none" src="https://example.com/a.png"><table>{c}</table>')
+
+
+def test_the_carried_state_does_not_leak_into_a_sibling_subtree_of_the_parent() -> None:
+    html = '<table><tr><td><b style="display:none">x</b><p>y</p></td><td>{c}</td></tr></table>'
+    assert _shown(html)
+
+
+def test_a_link_is_not_emitted_for_a_hoisted_hidden_link() -> None:
+    html = '<a href="https://example.com/x" style="display:none"><table><tr><td>t</td></tr></table>'
+    html += '<a href="https://example.com/y">y</a>'
+    assert "example.com/y" not in _text(html)
+
+
+def test_hoisting_checks_are_linear_in_the_siblings() -> None:
+    def convert(n: int) -> None:
+        html_to_text("<div>" + "<b>x</b><p>y</p>" * n + "</div>")
+        html_to_text(
+            "<a href='https://example.com/' style='display:none'>x</a>" + "<table></table>" * n
+        )
+
+    assert_scales_linearly(convert, 2000, 8000)
+
+
+def test_the_probe_runs_only_for_known_tags() -> None:
+    before = html_module._closes.cache_info().currsize
+    html_to_text("".join(f"<a{n} style='display:none'>x</a{n}><table></table>" for n in range(500)))
+    assert html_module._closes.cache_info().currsize == before
