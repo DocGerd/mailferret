@@ -48,3 +48,15 @@ def test_an_unknown_name_still_raises() -> None:
     result = _run("import mailferret.query as q\nq.nope")
     assert result.returncode != 0
     assert "AttributeError" in result.stderr
+
+
+def test_the_attachment_names_list_before_first_use_without_loading_the_pdf_host() -> None:
+    extra = (
+        "import mailferret.query as q\n"
+        "names = {'AttachmentList', 'AttachmentText', 'get_attachment_text', 'list_attachments'}\n"
+        "assert names <= set(dir(q))\n"
+        "assert 'mailferret.query.attachments' not in sys.modules\n"
+        "assert 'mailferret.content.pdf_host' not in sys.modules"
+    )
+    result = _run(extra)
+    assert result.returncode == 0, result.stderr
