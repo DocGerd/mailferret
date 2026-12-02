@@ -44,7 +44,7 @@ class DependabotTest(unittest.TestCase):
 
     def test_commit_message_prefixes_are_conventional(self) -> None:
         found = re.findall(
-            r"^  - package-ecosystem: (\S+)\n(?:    .*\n|      .*\n)*?    commit-message:\n      prefix: (\S+)$",
+            r"^  - package-ecosystem: (\S+)\n(?:    .*\n)*?    commit-message:\n      prefix: (\S+)$",
             TEXT,
             re.M,
         )
