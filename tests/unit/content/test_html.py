@@ -1648,6 +1648,39 @@ def test_braille_blank_and_object_replacement_are_stripped(code: int) -> None:
     assert clean_text(f"a{char}b") == ("ab", True)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u2764\ufe0f",
+        "\U0001f4c1\ufe0f",
+        "1\ufe0f\u20e3",
+        "#\ufe0f\u20e3",
+        "\u2139\ufe0f",
+        "\u203c\ufe0f",
+    ],
+)
+def test_an_emoji_presentation_selector_after_a_symbol_is_kept(text: str) -> None:
+    assert strip_invisible(f"a {text} b") == (f"a {text} b", False)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("INBOX\ufe0f", "INBOX"),
+        ("Ar\ufe0fchive", "Archive"),
+        ("1\ufe0f", "1"),
+        ("a \ufe0fb", "a b"),
+        ("\ufe0fa", "a"),
+        ("e\u0301\ufe0f", "e\u0301"),
+        ("a\ufe0f\ufe0e", "a"),
+        ("\u2764\ufe0f\ufe0f", "\u2764"),
+    ],
+)
+def test_a_selector_that_does_not_follow_a_symbol_is_stripped(text: str, expected: str) -> None:
+    assert strip_invisible(text) == (expected, True)
+    assert _text(f"<p>{text}</p>") == expected
+
+
 def test_cf_in_style_cannot_defeat_detection() -> None:
     zero = f"display:no{ZWSP}ne"
     assert CANARY not in _text(f'<span style="{zero}">{CANARY}</span>')
