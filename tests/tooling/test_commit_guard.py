@@ -231,7 +231,7 @@ class Selection(Guard):
     def test_replay_only_commands_skip_the_tests(self) -> None:
         for command in ("git pull -q --ff-only", "git rebase main", "git stash", "git stash pop", "git merge feature",
                         "git cherry-pick abc", "git revert abc", "git pull --rebase -q", "git merge --abort",
-                        f"git -C {self.repo} pull", f"cd {self.repo} && git pull", "git status && git pull",
+                        f"git -C {self.repo} pull", f"cd {self.repo} && git pull",
                         "bash -c 'git pull'"):
             with self.subTest(command=command):
                 self.assertIsNone(self.argv(command))
@@ -255,7 +255,16 @@ class Selection(Guard):
                         "printf '[pull]\\n\\trebase = interactive\\n' >> .git/config && git pull",
                         "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pull.rebase GIT_CONFIG_VALUE_0=interactive; git pull",
                         "export GIT_CONFIG_GLOBAL=/x; git pull", "export GIT_EDITOR=x; git revert abc",
-                        "declare -x GIT_CONFIG_PARAMETERS=y; git pull", "FOO=1; git pull", "git pull | cat"):
+                        "declare -x GIT_CONFIG_PARAMETERS=y; git pull", "FOO=1; git pull", "git pull | cat",
+                        "git diff --output=x && git pull", "git remote add x y && git pull",
+                        "git status && git pull", "git pull > out", "git pull >> out", "git pull &> out",
+                        "git pull 2> out", "make && bash -c 'git pull'",
+                        'cd "$(git config pull.rebase i; echo .)" && git pull',
+                        'pushd "`git config pull.rebase i`" && git pull',
+                        'git pull > "$(git config pull.rebase i; echo /dev/null)"',
+                        'git pull 2> "$(git config pull.rebase i)"',
+                        'git status > "$(git config pull.rebase i; echo /dev/null)" && git pull',
+                        "git pull < <(git config pull.rebase i)", "git pull > >(git config pull.rebase i)"):
             with self.subTest(command=command):
                 self.assertEqual(self.argv(command), self.CMD + FULL[0])
 
