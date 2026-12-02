@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from mailferret.credentials import process
-from mailferret.credentials.errors import CredentialBackendError
+from mailferret.credentials.errors import Cause, CredentialBackendError
 from mailferret.credentials.process import (
     BoundedResult,
     job_memory_cap_unavailable,
@@ -313,3 +313,35 @@ def test_a_probe_job_object_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     _as_windows(monkeypatch, job)
     assert not job_memory_cap_unavailable(1 << 20)
     assert job.closed == 1
+
+
+def test_no_create_cwd_is_the_existing_dir_else_a_fixed_root(tmp_path: Path) -> None:
+    assert process.process_cwd(tmp_path, create=False) == tmp_path
+    absent = tmp_path / "absent"
+    cwd = process.process_cwd(absent, create=False)
+    assert cwd.is_absolute()
+    assert cwd != absent
+    assert not absent.exists()
+
+
+def test_no_create_cwd_never_leaks_an_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deny(*_: object, **__: object) -> None:
+        raise PermissionError(13, "denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", deny)
+        cwd = process.process_cwd(tmp_path / "x", create=False)
+    assert cwd.is_absolute()
+
+
+def test_no_create_cwd_fails_closed_without_a_system_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(process.sys, "platform", "win32")
+    monkeypatch.delenv("SYSTEMROOT", raising=False)
+    with pytest.raises(CredentialBackendError) as info:
+        process.process_cwd(tmp_path / "x", create=False)
+    assert info.value.cause_text == Cause.DATA_DIR.value
+    assert info.value.__context__ is None

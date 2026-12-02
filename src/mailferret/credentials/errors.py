@@ -15,6 +15,7 @@ class Cause(Enum):
     COMMAND_NOT_ABSOLUTE = "the command is not an absolute path"
     COMMAND_ENV_REFUSED = "the configured command environment is not allowed"
     DATA_DIR = "the data directory cannot be created"
+    READ_ONLY = "the backend is read-only"
     COMMAND_FAILED = "the command failed"
     EXIT_STATUS = "the command exited with status {status}"
     SIGNAL = "the command was killed by signal {status}"

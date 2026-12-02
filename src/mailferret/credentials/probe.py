@@ -91,6 +91,9 @@ def probe_env(environ: Mapping[str, str], bus_address: str | None) -> dict[str, 
     return env
 
 
+_READ_OPS = frozenset({"get", "describe"})
+
+
 def run_probe(
     op: str,
     key: EntryKey | None,
@@ -103,11 +106,11 @@ def run_probe(
     platform: str | None = None,
     create_data_dir: bool = True,
 ) -> ProbeOutcome:
+    if not create_data_dir and op not in _READ_OPS:
+        raise CredentialBackendError(Cause.READ_ONLY) from None
     env_in = os.environ if environ is None else environ
     stdin_data: bytes | None = None
     if op == "set":
-        if not create_data_dir:
-            raise CredentialBackendError(Cause.DATA_DIR) from None
         if secret is None:
             raise CredentialBackendError from None
         stdin_data = (

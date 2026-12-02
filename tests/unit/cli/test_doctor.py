@@ -734,8 +734,15 @@ def test_a_symlink_chain_over_the_hop_cap_is_a_warning(env: Env, tmp_path: Path)
 
 @posix_only
 def test_doctor_leaves_an_absent_data_dir_absent(
-    env: Env, server: FakeImapServer, tls_material: TlsMaterial
+    env: Env,
+    server: FakeImapServer,
+    tls_material: TlsMaterial,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    bus = tmp_path / "bus"
+    bus.write_text("")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={bus}")
     write_config(env, server, ca=tls_material.cert_file)
     assert not env.data_dir.exists()
     run(env, factory=Deps().backend_factory)

@@ -901,8 +901,11 @@ def test_a_read_only_backend_leaves_the_data_dir_absent_and_never_writes(tmp_pat
     with pytest.raises(CredentialNotFound):
         ro.get(KEY)
     ro.describe()
-    with pytest.raises(CredentialBackendUnavailable):
-        ro.set(KEY, Secret(SECRET))
+    for refused in (lambda: ro.set(KEY, Secret(SECRET)), lambda: ro.delete(KEY)):
+        with pytest.raises(CredentialBackendError) as info:
+            refused()
+        assert info.value.cause_text == "the backend is read-only"
+    assert not (tmp_path / "store").exists()
     assert not (tmp_path / "data").exists()
     backend(tmp_path, get, set_).set(KEY, Secret(SECRET))
     assert (tmp_path / "data").is_dir()

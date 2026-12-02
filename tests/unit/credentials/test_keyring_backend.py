@@ -611,9 +611,32 @@ def test_a_read_only_backend_never_creates_the_data_dir_and_runs_from_the_root(
 
 def test_a_read_only_backend_refuses_to_write(tmp_path: Path, bus: str) -> None:
     ro = backend(tmp_path, bus).read_only()
-    with pytest.raises(CredentialBackendError):
-        ro.set(KEY, Secret(SECRET))
+    for refused in (lambda: ro.set(KEY, Secret(SECRET)), lambda: ro.delete(KEY)):
+        with pytest.raises(CredentialBackendError) as info:
+            refused()
+        assert info.value.cause_text == "the backend is read-only"
+    assert not list((tmp_path / "store").iterdir())
     assert not (tmp_path / "data").exists()
     backend(tmp_path, bus).set(KEY, Secret(SECRET))
     assert (tmp_path / "data").is_dir()
     assert ro.get(KEY).reveal() == SECRET
+
+
+@pytest.mark.parametrize("op", ["set", "delete", "other"])
+def test_a_read_only_probe_spawns_nothing_but_reads(
+    tmp_path: Path, bus: str, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    def refuse(*_: object, **__: object) -> None:
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(probe_module, "run_bounded", refuse)
+    with pytest.raises(CredentialBackendError):
+        run_probe(
+            op,
+            KEY,
+            data_dir=tmp_path / "data",
+            limits=Limits(),
+            environ=env_for(tmp_path, bus),
+            secret=Secret(SECRET),
+            create_data_dir=False,
+        )

@@ -73,6 +73,7 @@ def test_no_cause_keeps_the_fixed_texts() -> None:
         (Cause.COMMAND_NOT_ABSOLUTE, "the command is not an absolute path"),
         (Cause.COMMAND_ENV_REFUSED, "the configured command environment is not allowed"),
         (Cause.DATA_DIR, "the data directory cannot be created"),
+        (Cause.READ_ONLY, "the backend is read-only"),
         (Cause.COMMAND_FAILED, "the command failed"),
         (Cause.BUS_UNSET, "DBUS_SESSION_BUS_ADDRESS is unset"),
         (Cause.BUS_NO_UNIX_ENTRY, "DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry"),
