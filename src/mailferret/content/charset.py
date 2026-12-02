@@ -13,18 +13,49 @@ _UTF8: Final = "utf-8"
 _CP1252: Final = "cp1252"
 _LATIN1: Final = "iso8859-1"
 _LATIN_FAMILY: Final = frozenset({"ascii", _LATIN1, _CP1252})
-# Codecs that transform rather than label a charset (UTF-7 can smuggle markup).
-_DENIED: Final = frozenset(
+# Canonical Python names (``codecs.lookup(label).name``) of IANA-registered charsets that mail
+# really uses. IANA names and aliases reach them through Python's alias table; any label whose
+# codec is not listed, however it is spelt, is unusable (T-19: UTF-7 smuggles markup, and the
+# non-text codecs transform instead of label).
+ALLOWED_CODECS: Final = frozenset(
     {
-        "utf-7",
-        "idna",
-        "punycode",
-        "unicode-escape",
-        "raw-unicode-escape",
-        "undefined",
-        "mbcs",
-        "oem",
-        "charmap",
+        "utf-8",
+        "ascii",
+        "utf-16",
+        "utf-16-be",
+        "utf-16-le",
+        "utf-32",
+        "utf-32-be",
+        "utf-32-le",
+        *(f"iso8859-{n}" for n in (*range(1, 12), *range(13, 17))),
+        *(f"cp125{n}" for n in range(9)),
+        "koi8-r",
+        "koi8-u",
+        "tis-620",
+        "cp874",
+        "mac-roman",
+        "cp437",
+        "cp775",
+        "cp850",
+        "cp852",
+        "cp855",
+        "cp857",
+        "cp858",
+        *(f"cp86{n}" for n in range(7)),
+        "cp869",
+        "gb2312",
+        "gbk",
+        "gb18030",
+        "big5",
+        "big5hkscs",
+        "euc_jp",
+        "shift_jis",
+        "cp932",
+        "iso2022_jp",
+        "iso2022_jp_2",
+        "euc_kr",
+        "cp949",
+        "iso2022_kr",
     }
 )
 
@@ -47,10 +78,8 @@ def resolve_charset(label: str | bytes | None) -> str | None:
         if not text or len(text) > CHARSET_LABEL_CHARS or not text.isascii():
             return None
         name = codecs.lookup(text).name
-        if name in _DENIED:
+        if name not in ALLOWED_CODECS:
             return None
-        b"".decode(name)
-        "".encode(name)
     except Exception:  # CPython codecs can raise outside the documented errors
         return None
     return name
