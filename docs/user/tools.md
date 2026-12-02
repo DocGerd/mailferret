@@ -27,6 +27,7 @@ Each tool's schema describes its arguments in full; this is the overview.
 
 `search`, `get_thread` and `get_message` return an opaque `message_ref`; copy it unchanged into `get_message`, `get_thread`, `list_attachments` and `get_attachment_text`.
 `get_attachment_text` also takes the `section` that `list_attachments` shows.
+Parts of a forwarded message are listed as attachments with a dotted section such as `2.1`; a forward that was sent transfer-encoded is listed as one part.
 `get_message` and `get_attachment_text` take an optional `max_chars`.
 
 ## Untrusted content
