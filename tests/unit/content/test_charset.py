@@ -234,14 +234,14 @@ CODEC_SAMPLES = [
 ]
 
 
-# Allowed, but no label reaches them: their labels read as a superset codec.
-UNREACHED = {"ascii", "euc_kr", "gb2312", "iso8859-1", "shift_jis"}
+# The latin1 fallback codec is allowed although no label resolves to it.
+FALLBACK_ONLY = {"iso8859-1"}
 
 
 def test_sweep_reaches_exactly_the_codecs_the_label_table_targets() -> None:
     assert set(ACCEPTED) == set(charset.LABELS.values())
-    assert set(ACCEPTED) | UNREACHED == set(charset.ALLOWED_CODECS)
-    assert not set(ACCEPTED) & UNREACHED
+    assert set(ACCEPTED) | FALLBACK_ONLY == set(charset.ALLOWED_CODECS)
+    assert not set(ACCEPTED) & FALLBACK_ONLY
     assert "iso2022_jp_2" in ACCEPTED
 
 
@@ -583,11 +583,15 @@ NOT_STRICT_SUPERSETS = {("iso8859-1", "cp1252")}
 SOME_TEXT_DIFFERS = {("shift_jis", "cp932"), ("gb2312", "gbk")}
 
 
+# Codecs labels read as before the remap; no longer allowed, still the reference for the audit.
+REMAPPED_FROM = {"ascii", "euc_kr", "gb2312", "shift_jis"}
+
+
 def _remaps() -> list[tuple[str, str]]:
     pairs = set()
     for label, new in charset.LABELS.items():
         old = _canonical(label)
-        if old in charset.ALLOWED_CODECS and old != new:
+        if old in charset.ALLOWED_CODECS | REMAPPED_FROM and old != new:
             pairs.add((old, new))
     return sorted((o, n) for o, n in pairs if o is not None)
 
@@ -621,3 +625,43 @@ def test_a_remapped_label_still_decodes_every_sequence_its_own_codec_decoded(
         assert changed <= 16
     elif pair not in NOT_STRICT_SUPERSETS:
         assert changed == 0
+
+
+@pytest.mark.parametrize(
+    ("label", "codec"),
+    [
+        ("cp65001", "utf-8"),
+        ("u8", "utf-8"),
+        ("utf", "utf-8"),
+        ("macroman", "mac-roman"),
+        ("x-mac-roman", "mac-roman"),
+        ("ujis", "euc_jp"),
+        ("u_jis", "euc_jp"),
+        ("eucjp", "euc_jp"),
+        *((str(n), f"cp{n}") for n in range(1250, 1259)),
+        ("932", "cp932"),
+        ("936", "gbk"),
+        ("949", "cp949"),
+        ("874", "cp874"),
+        ("ks_x_1001", "cp949"),
+        ("s_jis", "cp932"),
+        ("ibm858", "cp858"),
+        ("cp858", "cp858"),
+        ("ccsid00858", "cp858"),
+    ],
+)
+def test_labels_seen_in_real_mail_resolve(label: str, codec: str) -> None:
+    assert resolve_charset(label) == codec
+
+
+def test_a_pruned_codec_is_unreachable_and_its_labels_read_as_their_superset() -> None:
+    for codec in REMAPPED_FROM:
+        assert codec not in charset.ALLOWED_CODECS
+    for label, codec in [
+        ("ascii", "cp1252"),
+        ("shift_jis", "cp932"),
+        ("euc_kr", "cp949"),
+        ("gb2312", "gbk"),
+    ]:
+        assert resolve_charset(label) == codec
+        assert not decode_text(b"abc", label).fallback
