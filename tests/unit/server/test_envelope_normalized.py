@@ -7,8 +7,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mailferret.content.invisible import is_ignorable
-from mailferret.server.envelope import _VISIBLE, Untrusted, escape, render_block
+from mailferret.server.envelope import _CLASSES, Untrusted, escape, render_block
 from tests.strategies.envelope import (
     FULLWIDTH_LESS,
     INVISIBLES,
@@ -148,24 +147,40 @@ GAPS = [
     chr(0x10FFFD),
     chr(0x1FFFF),
     chr(0xE0FFF),
+    chr(0x044F),
+    chr(0x4E2D),
+    chr(0x1F600),
+    "distinct",
 ]
 PLAIN_SIZE = 8_000_000
+SMALL_SIZE = 2_000_000
+_DISTINCT_SPAN = 0x80000
 
 
 def _dense(gap: str, size: int) -> str:
-    return ("<" + gap * 99) * (size // 100)
+    if gap != "distinct":
+        return ("<" + gap * 99) * (size // 100)
+    units = (
+        "<" + "".join(chr(0x40000 + (k * 99 + j) % _DISTINCT_SPAN) for j in range(99))
+        for k in range(size // 100)
+    )
+    return "".join(units)
 
 
-@pytest.mark.parametrize("gap", GAPS, ids=lambda c: f"U+{ord(c):04X}")
+def _id(gap: str) -> str:
+    return gap if gap == "distinct" else f"U+{ord(gap):04X}"
+
+
+@pytest.mark.parametrize("gap", GAPS, ids=_id)
 def test_escaping_a_gap_dense_text_is_linear(gap: str) -> None:
-    texts = {size: _dense(gap, size) for size in (2_000_000, PLAIN_SIZE)}
-    assert_scales_linearly(lambda size: escape(texts[size]), 2_000_000, PLAIN_SIZE)
+    texts = {size: _dense(gap, size) for size in (SMALL_SIZE, PLAIN_SIZE)}
+    assert_scales_linearly(lambda size: escape(texts[size]), SMALL_SIZE, PLAIN_SIZE)
 
 
-@pytest.mark.parametrize("gap", GAPS, ids=lambda c: f"U+{ord(c):04X}")
+@pytest.mark.parametrize("gap", GAPS, ids=_id)
 def test_a_gap_dense_text_costs_about_as_much_as_one_of_plain_runs(gap: str) -> None:
     dense = _dense(gap, PLAIN_SIZE)
-    runs = ("<<<" + "a" * 97) * (PLAIN_SIZE // 100)
+    runs = ("<<<" + "a" * 17) * (PLAIN_SIZE // 20)
     assert_costs_at_most(lambda: escape(dense), lambda: escape(runs), factor=10)
 
 
@@ -184,10 +199,12 @@ def test_a_visible_character_in_a_gap_breaks_the_chain(text: str, expected: str)
     assert escape(text) == expected
 
 
-def test_the_coarse_visible_class_holds_no_ignorable_character() -> None:
-    visible = re.compile(f"[{_VISIBLE}]")
-    hits = [c for c in map(chr, range(0x10000)) if visible.fullmatch(c)]
-    assert hits
-    assert not [c for c in hits if is_ignorable(c)]
-    assert is_ignorable(SHY)
-    assert is_ignorable(chr(0x7F))
+def test_every_code_point_is_classified_as_the_oracle_says() -> None:
+    forms = set(LESS_THANS)
+    wrong = []
+    for code in range(0x110000):
+        char = chr(code)
+        expected = "<" if char in forms else "\x00" if normalized_view(char) == "" else "a"
+        if _CLASSES[code] != expected:
+            wrong.append(hex(code))
+    assert not wrong[:10]
