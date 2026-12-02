@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -22,12 +23,21 @@ def _costly() -> None:
     assert_costs_at_most(lambda: _busy(0.1), lambda: None, 1.0)
 
 
+def _fails_without_skipping(run: Callable[[], None]) -> None:
+    """``Skipped`` is a BaseException: turn it into a failure where no skip is expected."""
+    try:
+        run()
+    except pytest.skip.Exception:
+        pytest.fail("skipped where the assertion should have run")
+    except AssertionError:
+        return
+    pytest.fail("the over-budget body did not fail")
+
+
 def test_an_overrun_fails_when_the_skip_variable_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(VAR, raising=False)
-    with pytest.raises(AssertionError):
-        _overrun()
-    with pytest.raises(AssertionError):
-        _costly()
+    _fails_without_skipping(_overrun)
+    _fails_without_skipping(_costly)
 
 
 def test_the_variable_set_to_1_skips_before_the_body_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,8 +53,8 @@ def test_the_variable_set_to_1_skips_before_the_body_runs(monkeypatch: pytest.Mo
 @pytest.mark.parametrize("value", ["0", "true", "", "2"])
 def test_other_values_do_not_skip(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv(VAR, value)
-    with pytest.raises(AssertionError):
-        _overrun()
+    _fails_without_skipping(_overrun)
+    _fails_without_skipping(_costly)
 
 
 def test_linearity_still_runs_when_timing_assertions_are_skipped(
