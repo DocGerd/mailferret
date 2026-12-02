@@ -985,6 +985,36 @@ def _parse(source: str) -> tuple[Any, bool]:
 
 
 _NEWLINES: Final = re.compile(r"\n{3,}")
+_PAGE_END: Final = re.compile(r"</(?=body|html)", re.IGNORECASE | re.ASCII)
+
+
+def _unend(source: str) -> str:
+    """Rename every ``</body`` and ``</html`` end tag, so libxml2 ignores it.
+
+    libxml2 honours them wherever they stand: it closes every open element and moves what follows
+    out of them, where a browser ignores them for the open elements and keeps a hidden one
+    hidden. Ending the page at its end changes nothing, and the renamed tags cannot join with
+    their neighbours into an end tag again.
+    """
+    return _PAGE_END.sub("</x-", source)
+
+
+def _drop_after_body(root: Any) -> bool:
+    """Remove what libxml2 put after ``<body>``, where a browser may keep it inside a hidden
+    element; True if something was there. Nothing is once ``_unend`` has run, so this is the
+    net for an end tag form a libxml2 reads that it does not."""
+    body = next(root.iter("body"), None)
+    if body is None:
+        return False
+    found = bool((body.tail or "").strip())
+    body.tail = None
+    node = body.getnext()
+    while node is not None:
+        following = node.getnext()
+        found = found or isinstance(node.tag, str)
+        node.getparent().remove(node)
+        node = following
+    return found
 
 
 def _tidy(text: str) -> str:
@@ -1025,6 +1055,7 @@ def html_to_text(
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
         original = source
         source, removed = clean_text(source)
+        source, original = _unend(source), _unend(original)
         if removed:
             notes.append(NOTE_FORMAT)
         if "<!--" in source:
@@ -1067,10 +1098,12 @@ def _extract(
         return "", _Flags(nesting=limited), False
     if expired is not None and expired():
         raise Expired
+    stray = _drop_after_body(root)
     in_sheets, declared = _custom_names(root)
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
     sheet = _collect_sheet(root, declared, expired)
     text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source, original)
     flags.nesting = limited
+    flags.hidden = flags.hidden or stray
     return text, flags, full
