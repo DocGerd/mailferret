@@ -3815,7 +3815,11 @@ def test_a_blank_after_an_end_tag_name_closes_the_element() -> None:
         '<b style="display:none" a=">x</b><p>{c}</p>',
         '<b style="display:none" a=x"y>x<p>{c}</p>',
         '<b style="display:none" a=/>x<p>{c}</p>',
-        '<b style="display:none">x<script><!--<script></script></b>y</script><p>{c}</p>',
+        # libxml2 2.11 ends a script at the first </script>, as HTML5 does not after "<!--<script>"
+        pytest.param(
+            '<b style="display:none">x<script><!--<script></script></b>y</script><p>{c}</p>',
+            marks=replay,
+        ),
         '<b style="display:none">x<style><!-- </b> --></style><p>{c}</p>',
         '<b style="display:none">x<textarea><!--</b>--></textarea><p>{c}</p>',
         '<b style="display:none">x<bé></b><p>{c}</p>',
