@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-03
+
+### Security
+
+- PLACEHOLDER (#299, fail-closed hidden-content round): fill in or delete before merge.
+- Keyring credentials are read only from known-good backends (macOS Keychain, Windows Credential Locker, Secret Service, libsecret, KWallet); any other backend is refused with a hint to use the `command` credential source. Behaviour change: setups on another keyring backend must switch to `command` (#296).
+- Alias matching handles internationalised domains: U-label and A-label spellings are compared in one canonical form, and anything that cannot be converted exactly stays as written (fail closed). A wildcard pattern without `@` now prefilters only on its literal run before the first wildcard (#297).
+- Server hardening: the zero-account config reload runs under the L-13 deadline, and the many-notes dedupe is linear (#292); a session is closed when classifying a failure itself raises, and secret residue is cleared across the whole exception chain of a failed `set` (#291).
+- `register` refuses a dangling symlink as the data directory and fsyncs the backup; `doctor` skips the credential lookup of a locked store (#294).
+
+### Changed
+
+- `mailferret doctor` reports a Claude Desktop MSIX install as `info` instead of a warning (#298).
+- Internal: tests, tooling and content hygiene, docs sync, plugin pin to 0.1.3 (#290, #293, #295, #300).
+
 ## [0.1.3] - 2026-12-02
 
 ### Security
