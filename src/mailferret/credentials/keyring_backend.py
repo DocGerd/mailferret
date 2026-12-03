@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
-import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from mailferret.credentials.frames import clear_chain_frames
 from mailferret.credentials.probe import PROBE_ARGV, parse_description, parse_reason, run_probe
 from mailferret.credentials.protocol import BackendDescription, EntryKey
 from mailferret.credentials.secret import Secret, accept_registered
@@ -63,7 +63,7 @@ class KeyringBackend:
             self._run("set", key, secret)
         except BaseException as exc:
             del secret
-            traceback.clear_frames(exc.__traceback__)
+            clear_chain_frames(exc)
             raise
 
     def delete(self, key: EntryKey) -> None:

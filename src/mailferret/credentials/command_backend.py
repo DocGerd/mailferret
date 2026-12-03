@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sys
-import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from mailferret.credentials.errors import (
     CredentialTimeout,
     CredentialWriteTimeout,
 )
+from mailferret.credentials.frames import clear_chain_frames
 from mailferret.credentials.process import BoundedResult, minimal_env, process_cwd, run_bounded
 from mailferret.credentials.protocol import BackendDescription, EntryKey
 from mailferret.credentials.secret import Secret, accept_registered, validate_new_secret
@@ -145,7 +145,7 @@ class CommandBackend:
             # The finished frames below still hold the new secret and its encoding.
             del secret
             accepted = None
-            traceback.clear_frames(exc.__traceback__)
+            clear_chain_frames(exc)
             raise
 
     def delete(self, key: EntryKey) -> None:
