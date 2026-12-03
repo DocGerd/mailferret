@@ -16,11 +16,13 @@ from mailferret.cli import main
 from mailferret.cli.context import Deps
 from mailferret.cli.doctor_report import Report
 from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
+from mailferret.registration.plugin import PluginInstall
 from tests.unit.cli.conftest import Env
 from tests.unit.cli.test_doctor import DoctorEnv, _no_process, snapshot
 from tests.unit.registration.support import posix_only, script, services
 
 registrations = importlib.import_module("mailferret.cli.doctor_registrations")
+Found = registrations.Found
 WSL_EXE = "C:\\Windows\\System32\\wsl.exe"
 
 
@@ -416,3 +418,74 @@ def test_l42_l43_a_file_far_past_the_cap_is_read_only_one_byte_past_it(
     big.write_bytes(b" " * (DOCTOR_SCRIPT_MAX_BYTES + 100))
     registrations._check_script_body(services(root), Report(), "entry", big)
     assert reads == [(DOCTOR_SCRIPT_MAX_BYTES + 1, DOCTOR_SCRIPT_MAX_BYTES + 1)]
+
+
+def _entries(report: Report, level: str) -> list[str]:
+    return [text for lvl, text in report.entries if lvl == level]
+
+
+def test_the_plugin_ids_are_printable_cut_and_listed_once(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = "mailferret@evil\x1b[31m" + "x" * 200
+    other = "mailferret@a"
+    installs = [
+        PluginInstall(pid, "user"),
+        PluginInstall(pid, "project", "/p/\x1b[0m"),
+        PluginInstall(other, "user"),
+    ]
+    seen: list[tuple[str | None, object]] = []
+
+    def detect(claude: str | None, s: object) -> list[PluginInstall]:
+        seen.append((claude, s))
+        return installs
+
+    monkeypatch.setattr(registrations, "detect_plugins", detect)
+    report = Report()
+    manual = Found("manual", "user", {})
+    s = services(root)
+    registrations.check_registrations(s, report, ())
+    assert len(seen) == 1
+    registrations._check_duplicates(report, installs, [manual], root)
+    info = _entries(report, "info")
+    assert all("\x1b" not in text for text in info)
+    assert any("?[31m" in text and "(cut, " in text for text in info)
+    (warning,) = _entries(report, "warn")
+    ids = warning.split("(", 1)[1].split("): ", 1)[0]
+    assert "\x1b" not in warning
+    assert ids.count("mailferret@a") == 1
+    assert "(cut, " in ids
+    assert ids.count("evil") == 1
+
+
+@pytest.mark.parametrize(
+    ("where", "expected"),
+    [
+        ("", "`claude mcp remove mailferret -s local`"),
+        ("/p q/x", "`claude mcp remove mailferret -s local` (run it in '/p q/x')"),
+        ("/p/\x1b[0m", "(run it in '/p/?[0m')"),
+    ],
+)
+def test_the_remove_hint_names_where_to_run_it(where: str, expected: str) -> None:
+    hint = registrations._remove_hint(Found("l", "local", {}, where))
+    assert hint.startswith("`claude mcp remove mailferret -s local`")
+    assert expected in hint
+    assert ("run it in" in hint) == bool(where)
+
+
+def test_a_long_remove_hint_location_is_cut() -> None:
+    hint = registrations._remove_hint(Found("l", "local", {}, "/" + "d" * 300))
+    assert "(cut, " in hint
+    assert "d" * 300 not in hint
+
+
+def test_the_msix_path_is_escaped_but_never_cut(root: Path) -> None:
+    packages = root / "mnt" / "c" / "Users" / "u" / "AppData" / "Local" / "Packages"
+    package = packages / ("Claude_" + "p" * 200 + "\x1b[31m")
+    package.mkdir(parents=True)
+    report = Report()
+    registrations._desktop(services(root, env={"WSL_DISTRO_NAME": "d"}), report, ())
+    (text,) = _entries(report, "warn")
+    assert text.endswith("p" * 200 + "?[31m")
+    assert "(cut, " not in text
+    assert "\x1b" not in text
