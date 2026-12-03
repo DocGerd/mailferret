@@ -1382,6 +1382,23 @@ def test_outlook_personal_compose_style_is_visible() -> None:
 
 
 @pytest.mark.parametrize(
+    "html",
+    [
+        '<p>a</p><span aria-hidden="true">{c}</span><p>b</p>',
+        '<div aria-hidden="true" class="x" id="y">{c}</div>',
+        "<span aria-hidden=true style='color:#000'>{c}</span>",
+        '<div role="presentation" aria-hidden="TRUE" lang="en"><b>{c}</b></div>',
+    ],
+)
+def test_aria_hidden_content_is_kept_and_not_noted(html: str) -> None:
+    """T-04 lists no aria-hidden: assistive-technology hiding still shows to sighted readers."""
+    result = html_to_text(html.replace("{c}", CANARY))
+    assert CANARY in result.text
+    assert NOTE_HIDDEN not in result.notes
+    assert result.notes == ()
+
+
+@pytest.mark.parametrize(
     "style",
     [
         "color:rgb(1e308%,0,0)",
