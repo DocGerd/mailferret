@@ -5,19 +5,19 @@ allowed-tools:
   - Read
   - Bash(git status *)
   - Bash(git log *)
-  - Bash(git config --list --local)
+  - Bash(git rev-parse --git-path hooks)
   - Bash(gh pr list *)
 ---
 
 Report the project state in at most 10 lines. Do not change anything.
 
 1. Read `docs/STATUS.md`.
-2. Run `git status -sb`, `git log --oneline -5`, `git config --list --local` (read `core.hookspath` from it; the guard hook blocks any command naming that key), and `gh pr list --state open --limit 10` (skip if `gh` fails).
+2. Run `git status -sb`, `git log --oneline -5`, `git rev-parse --git-path hooks`, and `gh pr list --state open --limit 10` (skip if `gh` fails).
 3. Output:
    - Phase: <from STATUS>
    - Next: <the exact next step from STATUS>
    - Open: <open items, open PRs, uncommitted or unpushed work>
    - Branch: <branch and tracking state from the first line of `git status -sb`>
-   - Hooks: `WARNING: git hooks off, terminal commits unscanned` unless the hooksPath is `.githooks` or an absolute path that resolves to this repo's `.githooks` directory (compare against `git rev-parse --show-toplevel`)
+   - Hooks: `WARNING: git hooks off, terminal commits unscanned` unless the `git rev-parse --git-path hooks` output is `.githooks` or an absolute path ending in this repo's `.githooks`
 
 No other prose.
