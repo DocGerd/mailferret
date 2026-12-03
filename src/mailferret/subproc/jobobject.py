@@ -111,3 +111,17 @@ class JobObject:
         if sys.platform == "win32" and self._handle:
             _kernel32().CloseHandle(self._handle)
             self._handle = None
+
+
+def job_memory_cap_unavailable(memory_bytes: int) -> bool:
+    """On Windows, whether no job object with this memory limit could be made; never elsewhere."""
+    if sys.platform != "win32":
+        return False
+    try:
+        job = JobObject.create(memory_bytes)
+    except OSError:
+        return True
+    if job is None:
+        return True
+    job.close()
+    return False

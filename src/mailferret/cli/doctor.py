@@ -22,12 +22,12 @@ from mailferret.cli.doctor_registrations import check_registrations
 from mailferret.cli.doctor_report import Report, permission_problems, posix, resolve_links
 from mailferret.config import Config, ConfigError, load, resolve_location
 from mailferret.content.pdf_worker import cap_unenforced_here, free_threaded_build
-from mailferret.credentials.process import job_memory_cap_unavailable
 from mailferret.imap import ConnectError
 from mailferret.imap.selfcheck import check_hooks
 from mailferret.limits import Limits
 from mailferret.registration.launch import PYTHON_RANGE
 from mailferret.registration.runtime import Services, euid
+from mailferret.subproc import job_memory_cap_unavailable
 
 
 @dataclass
