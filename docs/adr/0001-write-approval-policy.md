@@ -1,6 +1,7 @@
 # ADR 0001: Approval policy for non-read-only actions
 
-Status: Proposed
+Status: Accepted
+Date: 2026-12-03
 Refs: #217
 Research: docs/research/approval-policy.md
 
@@ -20,7 +21,6 @@ Adopt the design recommended in the research note, section 4.
    - One out-of-band human step: elicitation at commit if the client declared `elicitation`, otherwise a separate-process CLI approval (`mailferret approve <id>`).
    - Decline, cancel or timeout of the elicitation refuses the commit. A refused elicitation does not switch to the CLI path or to propose/commit alone (fail closed). The CLI path is used only when the client did not declare `elicitation`.
    - If neither step is available, the commit is refused (fail closed). Propose/commit alone is never enough.
-   - The elicitation-first ordering is provisional until OQ1 is decided.
 2. The approval preview is built by the server from IMAP data and tool arguments. Mail text in it is wrapped as untrusted (A§2.4), truncated and sanitised. The user approves ids, folders and counts, not sender prose.
 3. Never auto-approve: no remember-this, no wildcard targets, no bulk beyond L-XX. Delete/expunge and send are separate tools with their own approval.
 4. The approval record is server state keyed by proposal id. An approval never carries to another proposal.
@@ -32,7 +32,7 @@ Correction: a model-settable argument is not an approval. Superseded by this dec
 - A§2.5: the interface idea `confirm: Literal[True]`, the future-design line "Every write tool takes `confirm: Literal[True]`", and the "separately confirmed `send_draft`" wording.
 - docs/REQUIREMENTS.md R§4: "Every call needs an explicit `confirm` parameter".
 
-Neither is edited by this ADR; R§4 and A§2.5 are aligned when the ADR is accepted.
+R§4 and A§2.5 now point to this ADR.
 
 ## Consequences
 Positive:
@@ -57,13 +57,15 @@ Threats to add to docs/SECURITY.md (numbers assigned by the main session):
 - T-XX: capability downgrade.
 - T-XX: out-of-band state file permissions.
 
-Limits to add (L-XX): bulk count cap, proposal TTL, proposals per minute, audit log bounds.
+Limits to add (L-XX; numbers assigned at implementation): bulk count cap, proposal TTL (5 minutes), proposals per minute (at most 10 writes per minute), audit log bounds.
 
-## Open questions
-- OQ1: Is the CLI approval the baseline for all clients, with elicitation as a convenience, or should elicitation be the primary path where declared?
-- OQ2: If a client lacks elicitation and the user has no CLI access (Desktop only), refuse writes (recommended) or allow propose/commit alone?
-- OQ3: Typed short code in the elicitation form, or a single accept click (the code resists reflexive accept; more friction)?
-- OQ4: Scope of the first write release: flag, mark-read, move and create-folder only, with delete and send deferred?
-- OQ5: Proposal TTL and per-minute caps (L-XX values assigned by the main session).
-- OQ6: Should the plugin ship a PreToolUse or `permissions.ask` snippet for write tools, or only document it?
-- OQ7: Re-verify Desktop/claude.ai elicitation and annotation handling by hand before depending on it (UNVERIFIED; needs a run in those clients).
+## Decisions on the open questions
+Maintainer decision, issue #217.
+
+- OQ1: the client approval form (elicitation) where the client declares it, otherwise `mailferret approve <id>` in a terminal.
+- OQ2: no human step possible: writes are refused (fail closed).
+- OQ3: a single Accept click, no typed code.
+- OQ4: the first write release is flag, move and create folder; delete, rename/remove folders and drafts come later, send stays deferred.
+- OQ5: proposal TTL 5 minutes (L-XX), at most 10 writes per minute (L-XX).
+- OQ6: the plugin ships a `permissions.ask` rule for write tools.
+- OQ7: Claude Desktop and claude.ai count as clients without approval forms until verified, so they use the CLI path or refuse per OQ2; verifying them by hand stays an open task.

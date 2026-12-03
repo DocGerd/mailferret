@@ -119,7 +119,7 @@ A folder name is the round-trip key, so it has a display form: the name without 
 
 R§4 alignment: the interfaces, the config-schema position and the module locations exist now; no implementation does.
 
-- Interfaces (types only): `mailferret/write/api.py` defines the `WriteOps` protocol (move, set flags, mark read, create folder, each taking `confirm: Literal[True]`); `mailferret/smtp/api.py` defines `DraftSender` (`create_draft`, `send_draft`).
+- Interfaces (types only): `mailferret/write/api.py` defines the `WriteOps` protocol (move, set flags, mark read, create folder; writes are approved per ADR 0001: propose/commit with one out-of-band human step); `mailferret/smtp/api.py` defines `DraftSender` (`create_draft`, `send_draft`).
 - Config position: `[accounts.<id>.write] enabled` and `[smtp] enabled` are parsed; only `false` validates in this version.
 - Implementation locations: `mailferret/write/imap_ops.py` and `mailferret/smtp/client.py`, loaded only through `server/write_tools.py`. None of these three files exists in this version.
 
@@ -130,7 +130,7 @@ They stay unreachable because:
 3. The command guard (§6) denies every mutating verb, whatever any future module does.
 4. The tool registry test asserts the exact set of registered tool names, and that all of them carry `read_only_hint=True`.
 
-Future design (out of scope now, R§4): `mailferret.write` builds a separate `WriteSession` from its own guard allowlist, and is imported only by `server/write_tools.py`, which is loaded only when an account has `write.enabled = true`. Every write tool takes `confirm: Literal[True]`, sets `read_only_hint=False` and `destructive_hint` per operation, and requires UIDPLUS for move/expunge (`UID EXPUNGE` only, never session-wide EXPUNGE). `mailferret.smtp` is draft-first: `create_draft` returns a draft id and only a separately confirmed `send_draft` sends.
+Future design (out of scope now, R§4): `mailferret.write` builds a separate `WriteSession` from its own guard allowlist, and is imported only by `server/write_tools.py`, which is loaded only when an account has `write.enabled = true`. Write tools follow the propose/commit approval flow of ADR 0001 (no model-settable confirm argument), set `read_only_hint=False` and `destructive_hint` per operation, and requires UIDPLUS for move/expunge (`UID EXPUNGE` only, never session-wide EXPUNGE). `mailferret.smtp` is draft-first: `create_draft` returns a draft id and only a separately approved `send_draft` sends (ADR 0001).
 
 ### 2.6 Search post-filters
 
