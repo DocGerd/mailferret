@@ -259,7 +259,14 @@ def test_html_nesting_over_the_limit_is_noted() -> None:
 def test_html_parse_failure_yields_no_text_and_a_failed_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def boom(source: str, budget: int, nul: bool = False) -> object:
+    def boom(
+        source: str,
+        budget: int,
+        nul: bool = False,
+        expired: object = None,
+        original: object = None,
+        attributes: object = None,
+    ) -> object:
         raise RuntimeError("parser")
 
     monkeypatch.setattr("mailferret.content.html._extract", boom)
