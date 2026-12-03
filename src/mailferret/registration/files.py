@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -11,7 +12,7 @@ import tempfile
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Final
 
 from mailferret.limits import BACKUP_ATTEMPTS, REGISTER_ERROR_CHARS
 
@@ -176,11 +177,26 @@ def atomic_write_text(
         tmp.unlink(missing_ok=True)
 
 
+_ESCAPE_UNIT: Final = re.compile(r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|.)|.", re.DOTALL)
+
+
+def _cut_repr(text: str) -> str:
+    """`repr(text)` cut to REGISTER_ERROR_CHARS escaped characters, between escape units."""
+    shown = repr(text)
+    quote, body = shown[0], shown[1:-1]
+    cut = ""
+    for unit in _ESCAPE_UNIT.findall(body):
+        if len(cut) + len(unit) > REGISTER_ERROR_CHARS:
+            break
+        cut += unit
+    return f"{quote}{cut}{quote}"
+
+
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise RegistrationError(f"duplicate key {key[:REGISTER_ERROR_CHARS]!r}")
+            raise RegistrationError(f"duplicate key {_cut_repr(key)}")
         result[key] = value
     return result
 

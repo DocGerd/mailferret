@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
@@ -553,6 +554,35 @@ def test_a_duplicate_key_in_the_error_is_cut(tmp_path: Path) -> None:
     assert "duplicate key" in message
     assert "k" * REGISTER_ERROR_CHARS in message
     assert "k" * (REGISTER_ERROR_CHARS + 1) not in message
+
+
+def _duplicate_key_message(tmp_path: Path, key: str) -> str:
+    path = tmp_path / "a.json"
+    path.write_text(f'{{"{key}": 1, "{key}": 2}}')
+    with pytest.raises(RegistrationError) as caught:
+        merge_server(path, "mailferret", ENTRY, replace=True)
+    return str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("unit", "pattern"),
+    [
+        ("\\u0000", r"(?:\\x00)*"),
+        ("\\u200b", r"(?:\\u200b)*"),
+        ("\\u202e", r"(?:\\u202e)*"),
+        ("\\\\", r"(?:\\\\)*"),
+    ],
+)
+def test_an_escaped_duplicate_key_is_cut_after_escaping_between_units(
+    tmp_path: Path, unit: str, pattern: str
+) -> None:
+    key = "a" + unit * REGISTER_ERROR_CHARS
+    message = _duplicate_key_message(tmp_path, key)
+    assert message.startswith("a.json: duplicate key '")
+    shown = message.removeprefix("a.json: duplicate key '").removesuffix("'")
+    assert len(shown) <= REGISTER_ERROR_CHARS
+    assert re.fullmatch("a" + pattern, shown)
+    assert len(shown) > REGISTER_ERROR_CHARS - 8
 
 
 @posix_only
