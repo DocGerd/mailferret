@@ -501,3 +501,16 @@ def test_the_msix_path_is_escaped_but_never_cut(
     assert text.endswith("p" * 200 + "?[31m")
     assert "(cut, " not in text
     assert "\x1b" not in text
+
+
+def test_a_plugin_id_installed_several_times_is_named_once(root: Path) -> None:
+    installs = [
+        PluginInstall("mailferret@a", "user"),
+        PluginInstall("mailferret@a", "project"),
+        PluginInstall("mailferret@a", "local"),
+        PluginInstall("mailferret@b", "user"),
+    ]
+    report = Report()
+    registrations._check_duplicates(report, installs, [Found("manual", "user", {})], root)
+    (warning,) = _entries(report, "warn")
+    assert "(mailferret@a, mailferret@b)" in warning
