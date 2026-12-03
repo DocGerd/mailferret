@@ -181,9 +181,9 @@ class RuntimeHolder:
                 if found is not None and found.accounts:
                     self._current = found
                 elif found is not None and found.ids():
-                    for account in found.ids():
-                        event(_LOG, logging.WARNING, "reload_unusable", account=account)
-                    raise ToolFailure(
+                    failure = ToolFailure(
                         "not_configured", " ".join(broken_account(i) for i in found.ids())
                     )
+                    event(_LOG, logging.WARNING, "reload_unusable", count=len(found.ids()))
+                    raise failure
             return self._current

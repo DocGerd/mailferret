@@ -361,7 +361,17 @@ def test_a_reload_with_only_unusable_accounts_keeps_the_runtime_and_names_them(
         holder.refresh()
     assert holder.current is previous
     assert raised.value.code == "not_configured" and raised.value.text == broken_account("bad")
-    assert "reload_unusable" in caplog.text and "bad" in caplog.text
+    assert "reload_unusable count=1" in caplog.text
+
+
+def test_an_account_id_the_log_refuses_still_gets_the_not_configured_answer(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, no_secrets: None
+) -> None:
+    holder = RuntimeHolder(_runtime(tmp_path, {}), lambda: _only_broken("work-login"))
+    with caplog.at_level(logging.WARNING), pytest.raises(ToolFailure) as raised:
+        holder.refresh()
+    assert raised.value.code == "not_configured" and "work-login" in raised.value.text
+    assert "reload_unusable count=1" in caplog.text
 
 
 def test_the_call_after_an_all_unusable_reload_answers_with_the_broken_account_text(
