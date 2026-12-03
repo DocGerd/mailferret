@@ -71,6 +71,9 @@ def select_launch(s: Services, *, print_only: bool) -> Launch:
 
 def prepare_data_dir(path: Path) -> Path:
     """Create the data dir 0700; refuse an existing one others can write to."""
+    for part in (path, *path.parents):
+        if part.is_symlink() and not part.exists():
+            raise RegistrationError(f"{part.name} is a dangling symlink; not writing there")
     path = Path(os.path.realpath(path))
     if os.name == "posix" and path.exists():
         info = path.stat()

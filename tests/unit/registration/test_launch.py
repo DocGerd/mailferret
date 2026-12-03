@@ -283,3 +283,16 @@ def test_a_symlinked_data_dir_is_resolved_once(tmp_path: Path) -> None:
     assert prepare_data_dir(link) == real.resolve()
     s = services(tmp_path, data_dir=link)
     assert constraints_target(s) == real.resolve() / f"constraints-{VERSION}.txt"
+
+
+@posix_only
+@pytest.mark.parametrize("depth", [0, 1])
+def test_a_dangling_symlinked_data_dir_is_refused_and_its_target_not_created(
+    tmp_path: Path, depth: int
+) -> None:
+    missing = tmp_path / "missing"
+    link = tmp_path / "link"
+    link.symlink_to(missing)
+    with pytest.raises(RegistrationError, match="dangling symlink"):
+        prepare_data_dir(link if depth == 0 else link / "data")
+    assert not missing.exists()
