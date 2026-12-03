@@ -16,13 +16,21 @@ from mailferret.content import html as html_module
 from mailferret.content.extractors import extract_text
 from mailferret.content.headers import decode_header_value, parse_header_parameters
 from mailferret.content.html import html_to_text
-from mailferret.content.mime import decode_part, decode_transfer, part_bytes, walk_message
+from mailferret.content.mime import (
+    PartInfo,
+    decode_part,
+    decode_transfer,
+    part_bytes,
+    walk_message,
+)
 from mailferret.content.pdf_host import extract_pdf, worker_argv
 from mailferret.limits import Limits
 from tests.fixtures import corpus, generators
 
 MODULE_CALLS = ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "create_connection")
 SOCKET_CALLS = ("connect", "connect_ex", "bind", "listen", "send", "sendall", "sendto", "sendmsg")
+SNIPPETS = Path(__file__).resolve().parents[2] / "fixtures" / "ordinary_snippets"
+SNIPPET_TYPES = {".html": "text/html", ".txt": "text/plain"}
 PDFS = {
     "plain": generators.plain_pdf,
     "injection": generators.injection_pdf,
@@ -71,6 +79,31 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
 
     monkeypatch.setattr(html_module.etree, "HTMLParser", spy)
     seen = {"parts": 0, "html": 0, "plain": 0, "headers": 0, "parameters": 0, "pdf": 0}
+
+    observed = 0  # parsers built inside the two calls that parse HTML
+
+    def exercise(part: PartInfo, data: bytes) -> None:
+        nonlocal observed
+        decode_part(part, data)
+        built = len(parsers)
+        extract_text(part, data)
+        extracted = len(parsers) - built
+        seen["parts"] += 1
+        if part.content_type == "text/html":
+            body = decode_transfer(data, part.encoding)
+            assert body is not None
+            built = len(parsers)
+            html_to_text(body, part.charset)
+            assert len(parsers) - built == 1
+            assert extracted >= 1
+            observed += extracted + 1
+            seen["html"] += 1
+        elif part.content_type == "text/plain":
+            assert extracted == 0
+            seen["plain"] += 1
+        elif part.content_type == "application/pdf":
+            seen["pdf"] += 1
+
     for fixture in [*corpus.committed(), *corpus.charset_cases()]:
         for _, value in message_from_bytes(fixture.raw).raw_items():
             decode_header_value(value)
@@ -79,25 +112,20 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
             for value in message_from_bytes(fixture.raw).get_all(name, []):
                 parse_header_parameters(str(value))
                 seen["parameters"] += 1
-        tree = walk_message(fixture.raw)
-        for part in tree.parts:
-            data = part_bytes(fixture.raw, part)
-            decode_part(part, data)
-            extract_text(part, data)
-            seen["parts"] += 1
-            if part.content_type == "text/html":
-                body = decode_transfer(data, part.encoding)
-                assert body is not None
-                html_to_text(body, part.charset)
-                seen["html"] += 1
-            elif part.content_type == "text/plain":
-                seen["plain"] += 1
-            elif part.content_type == "application/pdf":
-                seen["pdf"] += 1
+        for part in walk_message(fixture.raw).parts:
+            exercise(part, part_bytes(fixture.raw, part))
+    before = dict(seen)
+    for path, content_type in SNIPPET_TYPES.items():
+        files = sorted(SNIPPETS.glob(f"*{path}"))
+        assert files
+        for file in files:
+            exercise(PartInfo("1", content_type, "8bit", None, 1, "utf-8"), file.read_bytes())
+    assert seen["html"] - before["html"] == len(list(SNIPPETS.glob("*.html")))
+    assert seen["plain"] - before["plain"] == len(list(SNIPPETS.glob("*.txt")))
     assert network_calls == []
     assert seen["html"] >= 2 and seen["plain"] >= 10 and seen["headers"] >= 50
     assert seen["parts"] >= seen["html"] + seen["plain"] and seen["parameters"] >= 10
-    assert len(parsers) == 2 * seen["html"]  # the registry parses each part once more
+    assert len(parsers) == observed  # no other call builds a parser
     assert all(options["no_network"] is True for options in parsers)
 
 
@@ -138,3 +166,19 @@ def test_the_pdf_worker_opens_no_socket(name: str, tmp_path: Path) -> None:
     if name in EXPECTED_TEXT:
         assert result.text is not None
         assert EXPECTED_TEXT[name] in result.text
+
+
+def test_an_external_entity_and_dtd_are_neither_fetched_nor_expanded(
+    network_calls: list[str], tmp_path: Path
+) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("ENTITY_CANARY_7f3a")
+    html = (
+        '<!DOCTYPE html SYSTEM "http://example.com/x.dtd" '
+        f'[<!ENTITY x SYSTEM "{secret.as_uri()}">]>'
+        "<html><body><p>before &x; after</p></body></html>"
+    )
+    result = html_to_text(html)
+    assert network_calls == []
+    assert "before" in result.text and "after" in result.text
+    assert "ENTITY_CANARY_7f3a" not in result.text
