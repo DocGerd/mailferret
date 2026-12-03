@@ -102,7 +102,7 @@ DOCTOR_VALUE_CHARS: Final = 120
 # L-60: characters of one `doctor` finding line before it is cut. Not a [limits] key.
 DOCTOR_LINE_CHARS: Final = 600
 
-# L-61 to L-84. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
+# L-61 to L-88. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
 # L-61: loop turns between two looks at the caller's L-13 deadline in the CSS and HTML walks.
 CHECK_INTERVAL: Final = 256
 # L-62: nesting depth of a CSS math expression; past it the value fails closed.
@@ -156,6 +156,16 @@ MAX_ANNOUNCED_DIGITS: Final = 10
 MAX_STAMP: Final = 32_503_680_000.0
 # L-84: digits accepted in a PDF worker numeric argument.
 PDF_ARG_DIGITS: Final = 12
+# L-85: distinct runs of reopened formatting elements an HTML walk follows; past it all that follows
+# is hidden.
+MAX_REOPENED: Final = 4
+# L-86: formatting elements in one run of reopened ones; a longer run is read as one that hides.
+MAX_REOPEN_RUN: Final = 16
+# L-87: classifications of reopened elements allowed per element of the page; past the allowance
+# all that follows is hidden.
+REOPEN_WORK: Final = 6
+# L-88: classifications of reopened elements allowed on top of L-87, for a page of few elements.
+REOPEN_BASE: Final = 1000
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.

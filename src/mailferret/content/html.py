@@ -27,7 +27,7 @@ only makes the document dark.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from html import unescape
 from html.entities import html5
@@ -88,6 +88,10 @@ from mailferret.limits import (
     HTML_STYLE_CHARS,
     HTML_URL_CHARS,
     MAX_BACKDROP_COLOURS,
+    MAX_REOPEN_RUN,
+    MAX_REOPENED,
+    REOPEN_BASE,
+    REOPEN_WORK,
     Limits,
 )
 
@@ -183,13 +187,7 @@ _PARAGRAPH: Final = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "table",
 
 _MAX_CHAIN: Final = 256  # libxml2 does not nest deeper
 _MAX_CONTEXTS: Final = 4  # contexts one element is judged in at once, beyond them it is hidden
-_MAX_REOPENED: Final = 4  # distinct runs of reopened formatting elements, beyond them all is hidden
-_MAX_RUN: Final = 16  # formatting elements in one run; the rest is read as one that hides
 _CLONE_CACHE: Final = 4096
-# Classifications for reopened elements per element of the page, and in all; past them all that
-# follows is hidden, so a page cannot make each element cost a multiple of its own.
-_REOPEN_WORK: Final = 6
-_REOPEN_BASE: Final = 1000
 _OVERFLOW: Final = object()
 # A browser opens no reopened formatting element inside a table or its cells, nor around them.
 _NO_REOPEN: Final = MARKERS | frozenset(
@@ -464,6 +462,7 @@ class _Walk:
     early: dict[Any, list[Any]] | None = None  # closed early per the source; None: not known
     early_read: bool = False
     reopen_map: dict[Any, list[Any]] | None = None  # closed without an end tag; None: not known
+    closed: frozenset[Any] | None = None  # formatting elements the source closes, if read
     reopened: _Reopened = field(default_factory=_Reopened)
     shelved: dict[Any, _Reopened] = field(default_factory=dict)  # per open table cell and the like
     pending_reopen: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
@@ -841,7 +840,7 @@ def _dangling(el: Any, walk: _Walk) -> tuple[Any, ...]:
     """The formatting elements below ``el`` that the tree shows open at its end, outermost first:
     those on its last-child chain with nothing after them, down to a table cell or the like: the
     ones a browser may open again, if the replay says they had no end tag. A run past
-    ``_MAX_RUN`` ends in ``_OVERFLOW``."""
+    ``MAX_REOPEN_RUN`` ends in ``_OVERFLOW``."""
     if el.tag in MARKERS or not len(el):
         return ()
     memo = walk.dangling
@@ -863,10 +862,10 @@ def _dangling(el: Any, walk: _Walk) -> tuple[Any, ...]:
         last, below = path[index + 1], memo[path[index + 1]]
         if last.tag not in FORMATTING:
             memo[path[index]] = below
-        elif len(below) < _MAX_RUN:
+        elif len(below) < MAX_REOPEN_RUN:
             memo[path[index]] = (last, *below)
         else:
-            memo[path[index]] = (last, *below[: _MAX_RUN - 1], _OVERFLOW)
+            memo[path[index]] = (last, *below[: MAX_REOPEN_RUN - 1], _OVERFLOW)
     return memo[el]
 
 
@@ -882,6 +881,70 @@ def _inert(el: Any, walk: _Walk) -> bool:
     return walk.sheet.style_for(el.tag, classes, ident.lower() if ident else None) == Style()
 
 
+def _closed_elements(
+    source: str, root: Any, expired: Callable[[], bool] | None = None
+) -> frozenset[Any]:
+    """The formatting elements of the tree that the tags of ``source`` close with their own end
+    tag, with nothing but formatting elements left open inside them. Only these are shown not to
+    be opened again by a browser at the end of their parent; the replay says the same where it is
+    trusted. A name whose start tags and tree elements do not pair up reads as closing none."""
+    elements: dict[str, list[Any]] = {}
+    for el in root.iter():
+        if isinstance(el.tag, str) and el.tag in FORMATTING:
+            elements.setdefault(el.tag, []).append(el)
+    seen: dict[str, int] = {}
+    closed: set[tuple[str, int]] = set()
+    stack: list[tuple[str, int]] = []  # open elements; the number is -1 but for formatting ones
+    open_at: dict[str, list[int]] = {}
+    for _, _, name, ending, closing in _pieces(source, expired):
+        if not name:
+            continue
+        if not ending:
+            number = -1
+            if name in FORMATTING:
+                number = seen.get(name, 0)
+                seen[name] = number + 1
+            if closing == _SELF_CLOSING:
+                if number >= 0:
+                    closed.add((name, number))
+            elif name not in VOID:
+                open_at.setdefault(name, []).append(len(stack))
+                stack.append((name, number))
+            continue
+        positions = open_at.get(name)
+        if not positions:
+            continue
+        index = positions[-1]
+        above = stack[index + 1 :]
+        if name in FORMATTING and all(other in FORMATTING for other, _ in above):
+            closed.add(stack[index])
+        for other, _ in stack[index:]:
+            open_at[other].pop()
+        del stack[index:]
+    return frozenset(
+        el
+        for name, found in elements.items()
+        if len(found) == seen.get(name, 0)
+        for number, el in enumerate(found)
+        if (name, number) in closed
+    )
+
+
+def _unclosed(walk: _Walk, candidates: Iterable[Any]) -> tuple[Any, ...]:
+    """Of formatting elements a browser may open again, those the source does not show closed;
+    all of them where it cannot be read."""
+    if walk.closed is None:
+        try:
+            walk.closed = _closed_elements(
+                walk.source if walk.original is None else walk.original, walk.root, walk.expired
+            )
+        except Expired:
+            raise
+        except Exception:
+            walk.closed = frozenset()
+    return tuple(e for e in candidates if e not in walk.closed)
+
+
 def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
     """``el`` has ended: the formatting elements in it that a browser closed without their end
     tag are opened again at the next text, in every context but a table cell. Only the source
@@ -891,7 +954,7 @@ def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
         walk.reopened.full = True
         return
     if walk.reopen_map is None:
-        _register(walk, candidates)
+        _register(walk, _unclosed(walk, candidates))
         return
     _register(walk, tuple(e for e in walk.reopen_map.get(el, ()) if e in candidates))
 
@@ -904,7 +967,7 @@ def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
     reopened = walk.reopened
     if any(key == other for other, _ in reopened.runs):
         return
-    if len(reopened.runs) >= _MAX_REOPENED:
+    if len(reopened.runs) >= MAX_REOPENED:
         reopened.full = True
         return
     reopened.runs.append((key, run))
@@ -930,11 +993,15 @@ def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[
     return hidden, inside
 
 
+def _over_budget(walk: _Walk) -> bool:
+    return walk.reopen_work > REOPEN_WORK * walk.entered + REOPEN_BASE
+
+
 def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool]:
     """The contexts the reopened elements put an element in, besides its parent's: inside each run
     alone and inside all of them, as a later end tag may close any. True if one of them hides."""
     reopened = walk.reopened
-    if walk.reopen_work > _REOPEN_WORK * walk.entered + _REOPEN_BASE:
+    if _over_budget(walk):
         reopened.full = True
     if reopened.full:
         return (), True
@@ -959,7 +1026,22 @@ def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool]:
     return result
 
 
+def _release(el: Any, walk: _Walk) -> None:
+    """``el`` and what it holds are skipped: the formatting elements in it that libxml2 closed
+    early, and a browser keeps open until ``el`` ends, are opened again after it."""
+    if el.tag in MARKERS or not len(el):
+        return
+    _read_early(walk)
+    if walk.reopen_map is not None:
+        if closed := walk.reopen_map.get(el):
+            _register(walk, tuple(dict.fromkeys(closed)))
+    elif found := [e for e in el.iterdescendants(*FORMATTING)]:
+        _register(walk, _unclosed(walk, found))
+
+
 def _schedule(el: Any, walk: _Walk, skipped: bool) -> None:
+    if skipped:
+        _release(el, walk)
     candidates = _dangling(el, walk)
     if not candidates:
         return
@@ -1112,8 +1194,9 @@ def _exit(el: Any, walk: _Walk) -> None:
     if walk.hoisted and el in walk.hoisted:  # kept open by a browser, closed with el
         held = walk.hoisted.pop(el)
         if tag not in MARKERS:
-            closed = held if walk.reopen_map is None else walk.reopen_map.get(el)
-            if closed:
+            if walk.reopen_map is None:
+                _register(walk, _unclosed(walk, dict.fromkeys(held)))
+            elif closed := walk.reopen_map.get(el):
                 _register(walk, tuple(dict.fromkeys(closed)))
     if tag in _PARAGRAPH:
         writer.block(2)
@@ -1275,7 +1358,6 @@ def _names(text: str) -> frozenset[str]:
 
 
 _OPEN, _SELF_CLOSING, _DOUBTFUL = range(3)
-_SLASH_RUN: Final = "/\t\n\f\r "
 _FOREIGN_ROOTS: Final = frozenset({"svg", "math"})
 # Elements of svg and math whose children are HTML again.
 _INTEGRATION: Final = frozenset(
@@ -1295,21 +1377,28 @@ def _rename(text: str) -> str:
     return _PAGE_END.sub("</x-", text)
 
 
-def _tag_end(source: str, position: int) -> tuple[int, int]:
+def _tag_span(source: str, position: int) -> tuple[int, int, int]:
     """The index after the ``>`` of the tag whose name ends at ``position`` (the end of ``source``
-    if it has none), read in the HTML5 states, and how it ends: a ``/`` right before the ``>``
-    that no value holds closes the element itself; a ``/`` and blanks before it might, in a
-    reading that differs from that of a browser."""
+    if it has none), read in the HTML5 states, how it ends, and where the blanks and slashes
+    before the ``>`` begin: a ``/`` right before the ``>`` that no value holds closes the element
+    itself; a ``/`` and blanks before it might, in a reading that differs from that of a
+    browser."""
     while True:
         step = _TAG_STEP.match(source, position)
         if step is None or step.end() == position:
-            return len(source), _OPEN
+            return len(source), _OPEN, len(source)
+        before = position
         position = step.end()
         if step.group(2):
             leading = step.group(1)
             if leading.endswith("/"):
-                return position, _SELF_CLOSING
-            return position, _DOUBTFUL if _SLASH_THEN_BLANKS.search(leading) else _OPEN
+                return position, _SELF_CLOSING, before
+            return position, _DOUBTFUL if _SLASH_THEN_BLANKS.search(leading) else _OPEN, before
+
+
+def _tag_end(source: str, position: int) -> tuple[int, int]:
+    end, closing, _ = _tag_span(source, position)
+    return end, closing
 
 
 def _pieces(
@@ -1376,6 +1465,15 @@ def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     )
 
 
+def _without_slash(tag: str) -> str:
+    """A start tag without the slashes and blanks that no attribute holds before its ``>``."""
+    name = _TAG_NAME.match(tag, 1)
+    if name is None:
+        return tag
+    _, closing, leading = _tag_span(tag, name.end())
+    return tag[:leading] + ">" if closing == _SELF_CLOSING else tag
+
+
 class _Foreign:
     """Where a start tag sits in a browser: in svg or math, or in HTML. A doubt reads as HTML."""
 
@@ -1390,7 +1488,9 @@ class _Foreign:
         self.stack.clear()
         self.count.clear()
 
-    def end(self, name: str) -> None:
+    def end(self, name: str, *, reset_on_doubt: bool = True) -> None:
+        """An end tag. One that matches no open foreign element ends foreign content where the
+        reading errs toward HTML; a reading that errs toward doubt keeps it open."""
         if name in _BREAKOUT_ENDS:
             self.clear()
         elif self.count.get(name):
@@ -1399,7 +1499,7 @@ class _Foreign:
                 self.count[popped] -= 1
                 if popped == name:
                     break
-        else:  # it ends an HTML element below the foreign content, or is a doubt
+        elif reset_on_doubt:  # it ends an HTML element below the foreign content, or is a doubt
             self.clear()
 
     def start(self, name: str, self_closing: bool) -> bool:
@@ -1436,7 +1536,7 @@ def _html5_tags(source: str, expired: Callable[[], bool] | None = None) -> str:
             self_closing = closing == _SELF_CLOSING
             html = foreign.start(name, self_closing)
             strip = self_closing and html and name not in _VOID_HTML5 and name not in _FOREIGN_ROOTS
-            out.append(text[:-1].rstrip(_SLASH_RUN) + ">" if strip else text)
+            out.append(_without_slash(text) if strip else text)
     return "".join(out)
 
 
@@ -1535,7 +1635,7 @@ def _adopt_attributes(root: Any, source: str, expired: Callable[[], bool] | None
     template = select = 0
     for text, _, name, ending, closing in _pieces(source, expired):
         if ending:
-            foreign.end(name)
+            foreign.end(name, reset_on_doubt=False)
             template = max(template - (name == "template"), 0)
             select = max(select - (name == "select"), 0)
             continue
