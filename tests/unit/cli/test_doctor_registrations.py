@@ -187,7 +187,8 @@ def test_an_msix_install_asks_for_its_config_path(env: Env, root: Path) -> None:
     package.mkdir(parents=True)
     result = run(env, root, environ={"WSL_DISTRO_NAME": "d"})
     assert "MSIX install" in result.output
-    assert "[warn] Claude Desktop MSIX" not in result.output
+    assert "[WARN] Claude Desktop MSIX" not in result.output
+    assert "[info] Claude Desktop MSIX install" in result.output
     assert "--desktop-config" in result.output
     assert result.exit_code == 0
 
