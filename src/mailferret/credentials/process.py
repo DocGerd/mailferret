@@ -99,7 +99,7 @@ def _fixed_root() -> Path:
         root = os.environ.get("SYSTEMROOT", "")
         if Path(root).is_absolute() and os.path.isdir(root):
             return Path(root)
-        raise CredentialBackendError(Cause.DATA_DIR) from None
+        raise CredentialBackendError(Cause.COMMAND_NOT_STARTED) from None
     return Path("/")
 
 
