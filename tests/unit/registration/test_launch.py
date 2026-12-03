@@ -296,3 +296,16 @@ def test_a_dangling_symlinked_data_dir_is_refused_and_its_target_not_created(
     with pytest.raises(RegistrationError, match="dangling symlink"):
         prepare_data_dir(link if depth == 0 else link / "data")
     assert not missing.exists()
+
+
+@posix_only
+def test_a_dangling_symlink_name_is_escaped_in_the_error(tmp_path: Path) -> None:
+    link = tmp_path / "bad\x1b[31m‮name"
+    link.symlink_to(tmp_path / "missing")
+    with pytest.raises(RegistrationError) as caught:
+        prepare_data_dir(link)
+    message = str(caught.value)
+    assert "dangling symlink" in message
+    assert "bad?[31m?name" in message
+    assert "\x1b" not in message
+    assert "‮" not in message
