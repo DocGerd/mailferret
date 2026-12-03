@@ -347,7 +347,9 @@ def test_injection_text_is_inert_data(pattern: str, rejected: bool) -> None:
         ("shop@example.com", "shop@example.com"),
         ("shop-*@example.com", "@example.com"),
         ("s*p*@e?.c?", None),
-        ("*abc*", "abc"),
+        ("*abc*", None),
+        ("abc*", "abc"),
+        ("ab?c*", None),
         ("*ab*", None),
     ],
 )
