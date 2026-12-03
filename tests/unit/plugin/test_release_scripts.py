@@ -44,6 +44,11 @@ class Repo:
         (self.path / "pyproject.toml").write_text(
             f'[project]\nname = "mailferret"\nversion = "{version}"\n', encoding="utf-8"
         )
+        (self.path / "CHANGELOG.md").write_text(
+            f"## [Unreleased]\n\n## [{version}] - 2026-01-01\n\n### Added\n\n- A (#1).\n\n"
+            f"[Unreleased]: https://example.com/r/compare/v{version}...HEAD\n",
+            encoding="utf-8",
+        )
         self.commit()
 
     def git(self, *args: str) -> str:
@@ -83,6 +88,38 @@ def test_a_tag_on_main_with_the_pyproject_version_passes(repo: Repo) -> None:
 
 def test_tag_must_equal_the_pyproject_version(repo: Repo) -> None:
     assert any("!= pyproject version" in e for e in repo.errors("v1.2.4"))
+
+
+def test_the_tag_needs_a_changelog_section(repo: Repo) -> None:
+    (repo.path / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [1.2.4] - 2026-01-01\n\n- A\n")
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md has no section [{VERSION}]"]
+
+
+def test_an_empty_changelog_section_is_refused(repo: Repo) -> None:
+    (repo.path / "CHANGELOG.md").write_text(
+        f"## [Unreleased]\n\n## [{VERSION}] - 2026-01-01\n\n## [1.0.0] - 2026-01-01\n\n- A\n"
+    )
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md section [{VERSION}] is empty"]
+    (repo.path / "CHANGELOG.md").write_text(
+        f"## [{VERSION}] - 2026-01-01\n\n[Unreleased]: https://example.com/x\n"
+    )
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md section [{VERSION}] is empty"]
+
+
+def test_a_missing_changelog_cannot_be_checked(repo: Repo) -> None:
+    (repo.path / "CHANGELOG.md").unlink()
+    with pytest.raises(release_check.CannotCheck, match=r"CHANGELOG\.md"):
+        repo.errors(f"v{VERSION}")
+
+
+def test_pending_fragments_are_refused_but_the_readme_is_not(repo: Repo) -> None:
+    fragments = repo.path / "changelog.d"
+    fragments.mkdir()
+    (fragments / "README.md").write_text("readme\n")
+    assert repo.errors(f"v{VERSION}") == []
+    (fragments / "7.fixed.md").write_text("Fix (#7).\n")
+    errors = repo.errors(f"v{VERSION}")
+    assert len(errors) == 1 and "changelog.d/7.fixed.md is pending" in errors[0]
 
 
 @pytest.mark.parametrize(
