@@ -313,8 +313,24 @@ def test_wildcard_without_at_prefilter_covers_both_spellings(pattern: str, addre
     assert fragment is None or fragment in address
 
 
-@pytest.mark.parametrize("codepoint", [0xD800, 0xDFFF, 0xE000, 0xF8FF, 0x0378, 0x10FFFF])
+@pytest.mark.parametrize("codepoint", [0xD800, 0xDFFF, 0xE000, 0xF8FF, 0xFDD0, 0x10FFFF])
 def test_surrogate_private_use_and_unassigned_codepoints_stay_unconverted(codepoint: int) -> None:
     domain = f"b{chr(codepoint)}cher.example"
     assert unicodedata.category(chr(codepoint)) in {"Cs", "Co", "Cn"}
     assert to_ascii(domain) == domain
+
+
+@pytest.mark.parametrize("codepoint", [0xD800, 0xE000, 0xFDD0])
+def test_pattern_and_domain_refuse_surrogate_private_use_and_unassigned(codepoint: int) -> None:
+    text = f"b{chr(codepoint)}x@example.com"
+    with pytest.raises(ValueError) as pattern_error:
+        compile_pattern(text)
+    with pytest.raises(ValueError) as domain_error:
+        AliasRules.create([f"b{chr(codepoint)}x.example"])
+    for error in (pattern_error, domain_error):
+        assert chr(codepoint) not in str(error.value)
+
+
+def test_an_ace_label_decoding_to_private_use_is_left_as_written() -> None:
+    label = "xn--" + (chr(0xE000)).encode("punycode").decode("ascii")
+    assert to_unicode(f"{label}.example") == f"{label}.example"
