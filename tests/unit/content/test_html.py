@@ -953,13 +953,19 @@ INHERITED_HIDDEN_VECTORS = {
 }
 
 
+def _replay_trusted() -> bool:
+    return hoisting.etree.LIBXML_VERSION[:2] == hoisting.LIBXML2_MODELLED
+
+
 @pytest.mark.parametrize("name", sorted({**HIDDEN_VECTORS, **INHERITED_HIDDEN_VECTORS}))
 def test_hidden_vector_is_removed(name: str) -> None:
     # In a <div>: a vector ending in <b> and followed by <p> is the hoisting case, tested apart.
     html = f"<html><body><p>before</p><div>{_vector(name)}</div><p>after</p></body></html>"
     result = html_to_text(html)
     assert CANARY not in result.text
-    assert result.text == "before\n\nafter"
+    # Without the replay what follows an element that ends its parent may be hidden too.
+    shown = ("before\n\nafter",) if _replay_trusted() else ("before\n\nafter", "before")
+    assert result.text in shown
     assert set(result.notes) & {NOTE_HIDDEN, NOTE_STRUCTURE, NOTE_COMMENTS}
 
 
@@ -3520,8 +3526,11 @@ def test_a_table_cell_under_a_link_is_judged_with_the_link_colour(
         f'{_LINK} style="display:none">x</a> <table><tr><td>{{c}}</td></tr></table>',
         f'{_LINK} style="display:none">x</a><!-- c --><table><tr><td>{{c}}</td></tr></table>',
         f'<div>{_LINK} style="display:none">x</a></div><table><tr><td>{{c}}</td></tr></table>',
-        f'<div><div>{_LINK} style="display:none"><table><tr><td>x</td></tr></table></a></div>'
-        "{c}</div>",
+        pytest.param(
+            f'<div><div>{_LINK} style="display:none"><table><tr><td>x</td></tr></table></a></div>'
+            "{c}</div>",
+            marks=replay,
+        ),
     ],
 )
 def test_ordinary_links_and_tables_keep_their_text(html: str) -> None:
@@ -3529,6 +3538,7 @@ def test_ordinary_links_and_tables_keep_their_text(html: str) -> None:
     assert CANARY in result.text
 
 
+@replay
 def test_the_text_after_a_hoisted_link_stays_outside_the_link_parent() -> None:
     html = f'<div>{_LINK} style="display:none"><table><tr><td>x</td></tr></table></a></div>{{c}}'
     assert _shown(html)
@@ -3561,10 +3571,8 @@ def test_a_pair_html5_closes_too_does_not_carry(parent: str, child: str) -> None
 def test_a_hidden_element_closed_by_a_listed_tag_hides_every_later_sibling() -> None:
     html = '<div><b style="display:none">x<p>one</p><span>two</span></div><p>{c}</p>'
     text = _text(html.replace("{c}", CANARY))
-    assert not any(word in text for word in ("one", "two"))
-    # A browser opens the element again where the end of the div closed it; the tree alone cannot
-    # tell that from its own end tag.
-    assert (CANARY in text) is (hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED)
+    # A browser opens the element again where the end of the div closed it.
+    assert not any(word in text for word in ("one", "two", CANARY))
 
 
 EXPLICIT = [
@@ -3739,13 +3747,15 @@ def test_content_libxml2_hoists_out_of_a_chain_of_last_children_is_judged_inside
 @pytest.mark.parametrize(
     "html",
     [
-        '<div><b style="display:none">x</b></div><p>{c}</p>',
-        '<div><i style="color:#fff">x</i></div><p>{c}</p>',
+        pytest.param('<div><b style="display:none">x</b></div><p>{c}</p>', marks=replay),
+        pytest.param('<div><i style="color:#fff">x</i></div><p>{c}</p>', marks=replay),
         '<b><i style="display:none">x</i> </b><p>{c}</p>',
         '<b><i style="display:none">x</i>text</b><p>{c}</p>',
         "<b><i>x</i><!-- c --></b><p>{c}</p>",
         '<div><a><b style="display:none">x</b><table><tr><td>{c}</td></tr></table></a></div>',
-        '<ul><li><a style="display:none">x</a></li><form>{c}</form></ul>',
+        pytest.param(
+            '<ul><li><a style="display:none">x</a></li><form>{c}</form></ul>', marks=replay
+        ),
     ],
 )
 def test_a_parent_libxml2_did_not_close_early_hides_nothing_after_it(html: str) -> None:
@@ -3764,7 +3774,7 @@ def test_the_chain_of_last_children_followed_is_bounded() -> None:
     [
         '<table><tr><td><font style="display:none">x</font></td><td>{c}</td></tr></table>',
         '<table><tr><td><span style="display:none">x</span></td><th>{c}</th></tr></table>',
-        '<ul><li><b style="display:none">x</b></li><li>{c}</li></ul>',
+        pytest.param('<ul><li><b style="display:none">x</b></li><li>{c}</li></ul>', marks=replay),
     ],
 )
 def test_what_an_ancestor_html5_closes_closes_the_elements_inside_it_too(html: str) -> None:

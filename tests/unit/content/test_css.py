@@ -869,7 +869,7 @@ def test_a_wide_keyword_beside_anything_in_a_background_is_unknown(value: str) -
     [
         ("initial", None),
         ("unset", None),
-        ("inherit", None),
+        ("inherit", UNKNOWN),
         ("revert", None),
         ("none, initial", UNKNOWN),
     ],
