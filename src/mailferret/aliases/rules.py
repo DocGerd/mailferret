@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Protocol, Self
 
-from mailferret.aliases.match import UNPRINTABLE_CATEGORIES
+from mailferret.aliases.idn import UNPRINTABLE_CATEGORIES, to_ascii
 
 DEFAULT_HEADER_PRIORITY: Final = ("Delivered-To", "X-Original-To", "To", "Cc")
 # RFC 5322 ftext minus the IMAP atom-specials ( ) { % * " \ ]: names are spliced into FETCH.
@@ -59,6 +59,10 @@ class AliasRules:
     domains: frozenset[str]
     plus_separator: str | None
     header_priority: tuple[str, ...]
+    canonical_domains: frozenset[str] = field(init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "canonical_domains", frozenset(map(to_ascii, self.domains)))
 
     @classmethod
     def create(
