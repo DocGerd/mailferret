@@ -261,6 +261,8 @@ def _scan(source: str, expired: Callable[[], bool] | None) -> _Scan | None:
             if ending:
                 return None
             continue  # a "<" that is character data
+        # Unreachable while _tag holds its contract (the name is greedy, so a non-blank, non-"/>"
+        # follower fails _ATTRIBUTE): a fail-closed backstop, kept in case either regex changes.
         read = _tag(source, name.end())
         if read is None or source[name.end()] not in _BLANKS + "/>":
             return None
