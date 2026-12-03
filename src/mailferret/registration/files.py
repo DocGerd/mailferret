@@ -17,6 +17,9 @@ from typing import Any, Final
 from mailferret.limits import BACKUP_ATTEMPTS, REGISTER_ERROR_CHARS
 
 _PRIVATE_MODE = 0o600
+BACKUPS_KEPT: Final = 3
+_STAMP_FORMAT: Final = "%Y%m%dT%H%M%S%fZ"
+_STAMP: Final = r"(\d{8}T\d{12}Z)(?:\.(\d+))?"
 
 
 class RegistrationError(Exception):
@@ -78,7 +81,7 @@ def _create_backup(path: Path, stamp: str) -> tuple[Path, int]:
 
 def backup_file(path: Path, *, now: datetime | None = None) -> Path:
     """Copy `path` to a timestamped sibling with mode 0600 (POSIX)."""
-    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = (now or datetime.now(UTC)).strftime(_STAMP_FORMAT)
     target: Path | None = None
     try:
         with path.open("rb") as src:
@@ -94,7 +97,30 @@ def backup_file(path: Path, *, now: datetime | None = None) -> Path:
         if target is not None:
             target.unlink(missing_ok=True)
         raise RegistrationError(f"cannot back up {path.name}: {type(exc).__name__}") from None
+    _prune_backups(path, keep=target)
     return target
+
+
+def _prune_backups(path: Path, *, keep: Path) -> None:
+    """Delete the oldest backups of `path` beyond BACKUPS_KEPT; never `keep`, never on doubt."""
+    pattern = re.compile(rf"{re.escape(path.name)}\.{_STAMP}\.bak")
+    found: list[tuple[str, int, Path]] = []
+    try:
+        for entry in path.parent.iterdir():
+            match = pattern.fullmatch(entry.name)
+            if match is None or entry == keep:
+                continue
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            found.append((match.group(1), int(match.group(2) or 0), entry))
+    except OSError:
+        return
+    found.sort()
+    for _, _, stale in found[: max(0, len(found) - (BACKUPS_KEPT - 1))]:
+        try:
+            stale.unlink()
+        except OSError:
+            continue
 
 
 def _fsync_dir(directory: Path) -> None:
