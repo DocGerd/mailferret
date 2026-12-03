@@ -44,7 +44,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - A PR whose CI failed because of a bug since fixed on main needs a fresh merge ref: close+reopen or push a new commit; re-running CI reuses the old one.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
-- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1`: the bodies still run, only the budget and ratio comparisons are skipped. Exception: deadline tests asserting that a timeout fires keep a wall-clock bound.
+- Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1`: the bodies still run, only the `cpu_budget` and `assert_costs_at_most` comparisons are skipped (`assert_scales_linearly` still asserts). Exception: deadline tests asserting that a timeout fires keep a wall-clock bound.
 - Monkeypatched stubs must match the real signature, and the test must assert the code path ran (e.g. no parse-failed note); otherwise it passes vacuously.
 - `pii-check` runs `tests/tooling` under plain unittest: no top-level `pytest` import there or in helpers it reaches.
 - The lxml wheels bundle different libxml2 versions per platform: the hoisting replay models one (`LIBXML2_MODELLED`) and fails closed elsewhere; content tests that depend on it use the `replay` skipif. Patching `LIBXML2_MODELLED` only distrusts the replay, it does not reproduce another libxml2's tree: model one with a stubbed `_parse`.
@@ -83,7 +83,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
 
 ## Review gate (PLAN §4)
-- Every PR gets a fresh-agent review once CI is green: `/review-module <task> <PR>` runs `mf-reviewer` always and `mf-security-reviewer` unless docs-only; the skill owns tiering, re-verification and the 2-round cap. A fail-open regression found after the cap gets one more round by main-session decision; another one after that ships the release without the PR.
+- Every PR gets a fresh-agent review once CI is green: `/review-module <task> <PR>` runs `mf-reviewer` always and `mf-security-reviewer` unless docs-only; the skill owns tiering, re-verification and the 2-round cap. When the skill hands a post-cap fail-open regression to the user, the default is one more round; another fail-open after it drops the PR from the current release.
 - One review thread per finding. Every finding is fixed or answered before the next dependent task starts. Merge needs CI green and every required reviewer's approve on the head, or on an earlier SHA with only a docs-only delta since (PLAN §4.5).
 - Reviewers read via `git show origin/<branch>:<path>` or their own worktree, never by checking out in the main tree.
 - Reviews are posted as event COMMENT with the verdict (approve/request-changes) on the first body line; GitHub rejects APPROVE from the author account.

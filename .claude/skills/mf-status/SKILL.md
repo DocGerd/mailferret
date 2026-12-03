@@ -6,6 +6,7 @@ allowed-tools:
   - Bash(git status *)
   - Bash(git log *)
   - Bash(git rev-parse --git-path hooks)
+  - Bash(git rev-parse --show-toplevel)
   - Bash(gh pr list *)
 ---
 
@@ -18,6 +19,6 @@ Report the project state in at most 10 lines. Do not change anything.
    - Next: <the exact next step from STATUS>
    - Open: <open items, open PRs, uncommitted or unpushed work>
    - Branch: <branch and tracking state from the first line of `git status -sb`>
-   - Hooks: `WARNING: git hooks off, terminal commits unscanned` unless the `git rev-parse --git-path hooks` output is `.githooks` or an absolute path ending in this repo's `.githooks`
+   - Hooks: `WARNING: git hooks off, terminal commits unscanned` unless the `git rev-parse --git-path hooks` output is `.githooks` or exactly `<git rev-parse --show-toplevel>/.githooks`
 
 No other prose.
