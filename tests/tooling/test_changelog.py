@@ -1,0 +1,368 @@
+"""scripts/changelog.py: fragment and CHANGELOG checks, release folding, release notes."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from .support import REPO
+
+SCRIPT = REPO / "scripts" / "changelog.py"
+BASE = "https://example.com/org/repo"
+
+CHANGELOG = f"""# Changelog
+
+Intro.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-02-01
+
+### Security
+
+- Old security line (#3).
+
+### Added
+
+- Old added line (#2).
+
+## [0.1.0] - 2026-01-01
+
+### Added
+
+- First (#1).
+
+[Unreleased]: {BASE}/compare/v0.2.0...HEAD
+[0.2.0]: {BASE}/compare/v0.1.0...v0.2.0
+[0.1.0]: {BASE}/releases/tag/v0.1.0
+"""
+
+
+class Case(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="mf-changelog-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "changelog.d").mkdir()
+        (self.root / "changelog.d" / "README.md").write_text("readme\n")
+        self.changelog(CHANGELOG)
+
+    def changelog(self, text: str) -> None:
+        (self.root / "CHANGELOG.md").write_text(text)
+
+    def fragment(self, name: str, body: str) -> Path:
+        path = self.root / "changelog.d" / name
+        path.write_text(body)
+        return path
+
+    def run_script(self, *args: str, root: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["python3", "-I", str(SCRIPT), "--root", str(root or self.root), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    def text(self) -> str:
+        return (self.root / "CHANGELOG.md").read_text()
+
+    def fragments(self) -> list[str]:
+        return sorted(p.name for p in (self.root / "changelog.d").iterdir())
+
+
+class Check(Case):
+    def refused(self, *needles: str) -> None:
+        res = self.run_script("--check")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        for needle in needles:
+            self.assertIn(needle, res.stderr)
+
+    def test_a_clean_tree_passes(self) -> None:
+        self.fragment("12.fixed.md", "Fixes it (#12).\n")
+        self.fragment("12-2.added.md", "Adds it (#12).")
+        res = self.run_script("--check")
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+
+    def test_a_missing_fragment_dir_passes(self) -> None:
+        shutil.rmtree(self.root / "changelog.d")
+        self.assertEqual(self.run_script("--check").returncode, 0)
+
+    def test_bad_fragment_names(self) -> None:
+        for name in (
+            "fix.fixed.md",
+            "12.bogus.md",
+            "12.Fixed.md",
+            "12.fixed.txt",
+            "12-.fixed.md",
+            ".gitkeep",
+        ):
+            with self.subTest(name=name):
+                path = self.fragment(name, "Text (#12).\n")
+                self.refused(name)
+                path.unlink()
+
+    def test_bad_fragment_bodies(self) -> None:
+        bodies = {
+            "": "empty",
+            "\n": "empty",
+            "- Text (#12).\n": "list marker",
+            "# Text (#12).\n": "list marker",
+            "One (#12).\nTwo (#12).\n": "one line",
+            "No reference.\n": "reference",
+            "Trailing space (#12). \n": "surrounding space",
+            " Leading (#12).\n": "surrounding space",
+            "Not at the end (#12) more\n": "reference",
+        }
+        for body, needle in bodies.items():
+            with self.subTest(body=body):
+                path = self.fragment("12.fixed.md", body)
+                self.refused("12.fixed.md", needle)
+                path.unlink()
+
+    def test_reference_forms_pass(self) -> None:
+        for body in ("A (#1).", "A (#1)", "A (#273, #275).", "A (#255-#257, #260)."):
+            with self.subTest(body=body):
+                path = self.fragment("12.fixed.md", body)
+                self.assertEqual(self.run_script("--check").returncode, 0)
+                path.unlink()
+
+    def test_unreleased_is_required_and_first(self) -> None:
+        self.changelog(CHANGELOG.replace("## [Unreleased]\n\n", ""))
+        self.refused("first section must be [Unreleased]")
+
+    def test_duplicate_category_heading(self) -> None:
+        self.changelog(CHANGELOG.replace("### Security", "### Added"))
+        self.refused("[0.2.0] has more than one ### Added")
+
+    def test_unknown_category_heading(self) -> None:
+        self.changelog(CHANGELOG.replace("### Security", "### Misc"))
+        self.refused("unknown category ### Misc")
+
+    def test_old_sections_may_use_any_category_order(self) -> None:
+        self.assertLess(CHANGELOG.index("### Security"), CHANGELOG.index("### Added"))
+        self.assertEqual(self.run_script("--check").returncode, 0)
+
+    def test_version_headings(self) -> None:
+        for old, new, needle in (
+            ("[0.2.0] - 2026-02-01", "[0.2.0]", "valid ` - YYYY-MM-DD` date"),
+            ("[0.2.0] - 2026-02-01", "[0.2.0] - 2026-13-01", "valid ` - YYYY-MM-DD` date"),
+            ("[0.2.0] - 2026-02-01", "[v0.2.0] - 2026-02-01", "is not X.Y.Z"),
+            ("[Unreleased]\n\n##", "[Unreleased] - 2026-02-01\n\n##", "takes no date"),
+        ):
+            with self.subTest(new=new):
+                self.changelog(CHANGELOG.replace(old, new, 1))
+                self.refused(needle)
+
+    def test_versions_must_descend(self) -> None:
+        self.changelog(
+            CHANGELOG.replace("[0.1.0] - 2026", "[0.3.0] - 2026").replace("v0.1.0", "v0.3.0")
+        )
+        self.refused("newest first")
+
+    def test_missing_extra_and_wrong_links(self) -> None:
+        cases = (
+            (f"[0.1.0]: {BASE}/releases/tag/v0.1.0\n", "", "no link definition for [0.1.0]"),
+            ("", "[9.9.9]: https://example.com/x\n", "link definition [9.9.9] has no section"),
+            (f"compare/v0.2.0...HEAD", "compare/v0.1.0...HEAD", "[Unreleased] link is"),
+            (f"compare/v0.1.0...v0.2.0", "compare/v0.0.9...v0.2.0", "[0.2.0] link is"),
+            (f"releases/tag/v0.1.0", "compare/v0.0.1...v0.1.0", "[0.1.0] link is"),
+        )
+        for old, new, needle in cases:
+            with self.subTest(needle=needle):
+                text = CHANGELOG.replace(old, new) if old else CHANGELOG + new
+                self.changelog(text)
+                self.refused(needle)
+
+    def test_duplicate_link_definition(self) -> None:
+        self.changelog(CHANGELOG + f"[0.1.0]: {BASE}/releases/tag/v0.1.0\n")
+        self.refused("duplicate link definition [0.1.0]")
+
+    def test_unreadable_changelog(self) -> None:
+        (self.root / "CHANGELOG.md").unlink()
+        self.refused("CHANGELOG.md")
+
+    def test_the_repository_changelog_passes(self) -> None:
+        res = self.run_script("--check", root=REPO)
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+
+
+class Release(Case):
+    def release(
+        self, version: str = "0.3.0", date: str = "2026-03-01"
+    ) -> subprocess.CompletedProcess[str]:
+        return self.run_script("--release", version, "--date", date)
+
+    def test_folds_in_category_order_with_links_and_deletes_fragments(self) -> None:
+        self.fragment("20.security.md", "Sec (#20).\n")
+        self.fragment("21.fixed.md", "Fix (#21).\n")
+        self.fragment("5.added.md", "Add five (#5).\n")
+        self.fragment("5-2.added.md", "Add five b (#5).\n")
+        self.fragment("22.removed.md", "Rem (#22).\n")
+        res = self.release()
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+        new = f"""\
+## [Unreleased]
+
+## [0.3.0] - 2026-03-01
+
+### Added
+
+- Add five (#5).
+- Add five b (#5).
+
+### Removed
+
+- Rem (#22).
+
+### Fixed
+
+- Fix (#21).
+
+### Security
+
+- Sec (#20).
+
+## [0.2.0] - 2026-02-01
+"""
+        self.assertIn(new, self.text())
+        self.assertTrue(
+            self.text().endswith(
+                CHANGELOG[CHANGELOG.index("[Unreleased]: ") :]
+                .replace(f"compare/v0.2.0...HEAD", "compare/v0.3.0...HEAD")
+                .replace(f"[0.2.0]:", f"[0.3.0]: {BASE}/compare/v0.2.0...v0.3.0\n[0.2.0]:")
+            )
+        )
+        self.assertEqual(self.fragments(), ["README.md"])
+        self.assertEqual(self.run_script("--check").returncode, 0)
+
+    def test_older_sections_are_kept_verbatim(self) -> None:
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        self.assertEqual(self.release().returncode, 0)
+        self.assertIn(
+            CHANGELOG[CHANGELOG.index("## [0.2.0]") : CHANGELOG.index("[Unreleased]: ")],
+            self.text(),
+        )
+
+    def test_merges_hand_written_unreleased_bullets_first(self) -> None:
+        self.changelog(
+            CHANGELOG.replace(
+                "## [Unreleased]\n",
+                "## [Unreleased]\n\n### Fixed\n\n- Hand written\n  continued (#9).\n\n### Added\n\n- Hand added (#8).\n",
+            )
+        )
+        self.fragment("20.fixed.md", "Fragment fix (#20).\n")
+        self.assertEqual(self.release().returncode, 0)
+        text = self.text()
+        self.assertIn(
+            "### Added\n\n- Hand added (#8).\n\n### Fixed\n\n- Hand written\n  continued (#9).\n- Fragment fix (#20).\n\n",
+            text,
+        )
+        self.assertTrue(text.index("## [Unreleased]\n\n## [0.3.0]") >= 0)
+
+    def test_unreleased_only_release(self) -> None:
+        self.changelog(
+            CHANGELOG.replace(
+                "## [Unreleased]\n", "## [Unreleased]\n\n### Changed\n\n- Only (#9).\n"
+            )
+        )
+        self.assertEqual(self.release().returncode, 0)
+        self.assertIn("## [0.3.0] - 2026-03-01\n\n### Changed\n\n- Only (#9).\n", self.text())
+
+    def test_an_underivable_repository_url_is_refused(self) -> None:
+        self.changelog(
+            f"# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A (#1).\n\n[Unreleased]: {BASE}\n"
+        )
+        res = self.release("0.1.0")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("compare/vX.Y.Z...HEAD", res.stderr)
+        self.assertIn("- A (#1).", self.text())
+
+    def test_default_date_is_today(self) -> None:
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        res = self.run_script("--release", "0.3.0")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertRegex(self.text(), r"## \[0\.3\.0\] - \d{4}-\d{2}-\d{2}\n")
+
+    def refused(self, needle: str, version: str = "0.3.0", date: str = "2026-03-01") -> None:
+        before = self.text()
+        res = self.release(version, date)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn(needle, res.stderr)
+        self.assertEqual(self.text(), before)
+        self.assertIn("20.fixed.md", self.fragments())
+
+    def test_refusals_change_nothing(self) -> None:
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        self.refused("not X.Y.Z", version="v0.3.0")
+        self.refused("not X.Y.Z", version="0.3")
+        self.refused("not YYYY-MM-DD", date="2026-02-30")
+        self.refused("not newer", version="0.2.0")
+        self.refused("not newer", version="0.1.5")
+
+    def test_an_invalid_fragment_blocks_the_release(self) -> None:
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        self.fragment("21.fixed.md", "no reference\n")
+        before = self.text()
+        res = self.release()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("21.fixed.md", res.stderr)
+        self.assertEqual(self.text(), before)
+        self.assertIn("20.fixed.md", self.fragments())
+
+    def test_nothing_to_release(self) -> None:
+        res = self.release()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("nothing to release", res.stderr)
+
+    def test_unparsable_unreleased_content_is_refused(self) -> None:
+        self.changelog(CHANGELOG.replace("## [Unreleased]\n", "## [Unreleased]\n\nstray text\n"))
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        res = self.release()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("unparsable", res.stderr)
+        self.assertIn("20.fixed.md", self.fragments())
+
+    def test_date_needs_release(self) -> None:
+        res = self.run_script("--check", "--date", "2026-03-01")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("--date only goes with --release", res.stderr)
+
+
+class Notes(Case):
+    def test_prints_the_section_body(self) -> None:
+        res = self.run_script("--notes", "0.2.0")
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(
+            res.stdout,
+            "### Security\n\n- Old security line (#3).\n\n### Added\n\n- Old added line (#2).\n",
+        )
+
+    def test_the_last_section_excludes_the_link_block(self) -> None:
+        res = self.run_script("--notes", "0.1.0")
+        self.assertEqual(res.stdout, "### Added\n\n- First (#1).\n")
+
+    def test_missing_section(self) -> None:
+        for version in ("9.9.9", "Unreleased"):
+            with self.subTest(version=version):
+                res = self.run_script("--notes", version)
+                self.assertEqual((res.returncode, res.stdout), (1, ""))
+                self.assertIn("no section", res.stderr)
+
+    def test_empty_section(self) -> None:
+        self.changelog(CHANGELOG.replace("### Added\n\n- First (#1).\n", ""))
+        res = self.run_script("--notes", "0.1.0")
+        self.assertEqual((res.returncode, res.stdout), (1, ""))
+        self.assertIn("is empty", res.stderr)
+
+    def test_the_repository_changelog_has_notes_for_0_1_4(self) -> None:
+        res = self.run_script("--notes", "0.1.4", root=REPO)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.strip())
+        self.assertNotIn("## [", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
