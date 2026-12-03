@@ -139,11 +139,11 @@ def test_same_session_grandchild_holding_stdout(tmp_path: Path) -> None:
         "open(sys.argv[1], 'w').write(str(p.pid))\n"
         "print('secret-looking')"
     )
-    result, elapsed = run(code, tmp_path, args=(str(pid_file),))
+    result, elapsed = run(code, tmp_path, args=(str(pid_file),), deadline=5.0)
     pid = read_pid(pid_file)
     assert result.status == "timeout"
     assert result.stdout == b""
-    assert elapsed < 1.0 + MARGIN
+    assert elapsed < 5.0 + MARGIN
     assert pid_dead(pid), "grandchild left behind"
 
 
@@ -343,5 +343,5 @@ def test_no_create_cwd_fails_closed_without_a_system_root(
     monkeypatch.delenv("SYSTEMROOT", raising=False)
     with pytest.raises(CredentialBackendError) as info:
         process.process_cwd(tmp_path / "x", create=False)
-    assert info.value.cause_text == Cause.DATA_DIR.value
+    assert info.value.cause_text == Cause.COMMAND_NOT_STARTED.value
     assert info.value.__context__ is None

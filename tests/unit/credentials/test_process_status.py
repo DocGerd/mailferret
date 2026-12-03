@@ -147,9 +147,9 @@ def test_same_session_leftover_is_killed_after_a_normal_exit(tmp_path: Path) -> 
     code = (
         "import os, sys, time\n"
         "if os.fork() == 0:\n"
+        "    open(sys.argv[1], 'w').write(str(os.getpid()))\n"
         "    os.close(1)\n"
         "    os.close(2)\n"
-        "    open(sys.argv[1], 'w').write(str(os.getpid()))\n"
         "    time.sleep(60)\n"
         "    os._exit(0)\n"
         "print('x')"

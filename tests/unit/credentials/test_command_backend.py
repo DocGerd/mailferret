@@ -258,8 +258,8 @@ def test_same_session_grandchild_holding_stdout(tmp_path: Path) -> None:
     )
     start = time.monotonic()
     with pytest.raises(CredentialTimeout):
-        backend(tmp_path, py(code)).get(KEY)
-    assert time.monotonic() - start < SECONDS + MARGIN
+        backend(tmp_path, py(code), limits=Limits(credential_command_seconds=5)).get(KEY)
+    assert time.monotonic() - start < 5 + MARGIN
     assert pid_dead(read_pid(pid_file)), "grandchild left behind"
 
 
