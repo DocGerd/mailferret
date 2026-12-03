@@ -70,10 +70,12 @@ def select_launch(s: Services, *, print_only: bool) -> Launch:
 
 
 def refuse_dangling_symlink(path: Path) -> None:
-    """Refuse a path with a dangling symlink in it; call before any `realpath` of it."""
+    """Refuse a path with a dangling symlink or junction in it; call before any `realpath`."""
     for part in (path, *path.parents):
-        if part.is_symlink() and not part.exists():
-            raise RegistrationError(f"{plain(part.name)} is a dangling symlink; not writing there")
+        if (part.is_symlink() or part.is_junction()) and not part.exists():
+            raise RegistrationError(
+                f"{plain(part.name)} is a dangling symlink or junction; not writing there"
+            )
 
 
 def prepare_data_dir(path: Path) -> Path:
