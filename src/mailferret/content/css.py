@@ -2,16 +2,19 @@
 
 Pure and linear in the input: comments, strings and escapes are scanned once with regexes whose
 alternatives cannot overlap, and no value is skipped for being long. Only what hides text is
-understood: ``display``, ``visibility``, ``opacity``, font size, text and background colour,
-clipping, zero-size boxes, offsets (``left``, ``margin``, ``inset``, ``translate``), ``transform``
-and ``zoom``, plus single tag, class, id or ``tag.class`` rules from stylesheets. Everything else
-is ignored.
+understood: ``display``, ``visibility``, ``opacity``, ``filter``, blend modes, font size, text
+and background colour, clipping, zero-size boxes, offsets (``left``, ``margin``, ``inset``,
+``translate``), ``transform`` and ``zoom``, plus single tag, class, id or ``tag.class`` rules from
+stylesheets. Everything else is ignored.
 
-Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale``, ``rotate`` and
-``zoom`` are an allowlist: a value is kept only when it is on a short list of benign forms (zero,
-a keyword, a length within a hundred pixels (a margin reaches further ahead), a relative length
-within its tier, one plain rotation, a scale between half and double); anything else, functions
-included, hides.
+Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale``, ``rotate``,
+``zoom``, ``filter``, ``backdrop-filter`` and the blend modes are an allowlist: a value is kept
+only when it is on a short list of benign forms (zero, a keyword, a length within a hundred pixels
+(a margin reaches further ahead), a relative length within its tier, one plain rotation, a scale
+between half and double; a filter of at most one each of ``opacity()``, a blur within a pixel and
+``drop-shadow()``; the blend mode ``normal``); anything else, functions included, hides. A colour
+filter (``brightness()``, ``grayscale()`` and the rest) changes text and backdrop apart, which is
+not modelled, so it hides too.
 Nothing estimates a box, a viewport or a composed transform.
 
 Cascade: for the inherited properties an ``!important`` declaration beats a normal one from any
@@ -19,9 +22,12 @@ origin, otherwise the later wins; ``display`` and the other subtree-hiding prope
 so a conflict hides. An unquoted ``url(`` is one token (CSS Syntax 4.3.6); a quote inside it, or an
 unclosed comment, or an escape inside a function name, makes the caller treat the element as
 hidden. Input is preprocessed first (CR, CRLF and FF become LF). A background is the set of opaque
-colours it paints (the fallback colour, every gradient stop); text must differ from all of them. A
-transparent or translucent stop, a translucent colour over an image and any colour not evaluated
-make the backdrop ``UNKNOWN``, which hides; an image without a fallback colour counts as white.
+colours it paints (the fallback colour, every gradient stop, translucent ones blended over what is
+behind). Text is hidden where its WCAG contrast with any of them is below ``_MIN_CONTRAST``, once
+its alpha and every group's ``opacity`` and ``filter: opacity()`` are composited over it; blends
+are exact, and a channel between two 8-bit steps may round either way. A translucent colour over
+an image and any colour not evaluated make the backdrop ``UNKNOWN``, which hides; an image without
+a fallback colour counts as white.
 
 Hiding states inherit through a ``Flag`` allowlist: only a recognised value (an absolute size above
 one point, a size keyword, ``visible``, ``initial``) clears an inherited state. Relative sizes,
@@ -60,12 +66,14 @@ size, colours); a value other than a CSS-wide keyword is read as ``revert-layer`
 
 from __future__ import annotations
 
+import bisect
 import enum
+import functools
 import math
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Final
 
@@ -361,6 +369,10 @@ class Fade:
     inherits: frozenset[str] = frozenset()
 
     def merge(self, later: Fade) -> Fade:
+        if later is NO_FADE:
+            return self
+        if self is NO_FADE:
+            return later
         return Fade(
             min(self.opacity, later.opacity),
             min(self.filter, later.filter),
@@ -382,6 +394,9 @@ class Fade:
         return self.opacity * self.filter
 
 
+NO_FADE: Final = Fade()
+
+
 @dataclass(frozen=True, slots=True)
 class Style:
     """What declarations say about visibility; an important value beats a normal one.
@@ -395,7 +410,7 @@ class Style:
     empty: bool = False  # a zero-size box
     normal: Props = Props()
     important: Props = Props()
-    fade: Fade = Fade()  # not inherited: the caller multiplies it down the tree
+    fade: Fade = NO_FADE  # not inherited: the caller multiplies it down the tree
 
     @property
     def hidden(self) -> bool:
@@ -634,16 +649,25 @@ def _tiny(number: float, unit: str) -> bool:
 WHITE: Final = (255, 255, 255)
 
 
-def _exact(value: Fraction) -> Exact:
-    return value.numerator if value.denominator == 1 else value
+def _ratio(numerator: int, denominator: int) -> Exact:
+    whole, rest = divmod(numerator, denominator)
+    return whole if rest == 0 else Fraction(numerator, denominator)
 
 
 def blend(top: tuple[int, ...], base: Shade) -> Shade:
     """A translucent colour (red, green, blue, alpha) over an opaque one, exactly: the rounding a
     browser does is left to ``faint``."""
     alpha = top[3]
+    rest = 255 - alpha
+    under_red, under_green, under_blue = base
+    if type(under_red) is int and type(under_green) is int and type(under_blue) is int:
+        return (
+            _ratio(top[0] * alpha + under_red * rest, 255),
+            _ratio(top[1] * alpha + under_green * rest, 255),
+            _ratio(top[2] * alpha + under_blue * rest, 255),
+        )
     red, green, blue = (
-        _exact(Fraction(t * alpha + b * (255 - alpha), 255))
+        _ratio(t * alpha * b.denominator + b.numerator * rest, 255 * b.denominator)
         for t, b in zip(top[:3], base, strict=True)
     )
     return red, green, blue
@@ -655,7 +679,7 @@ def blend(top: tuple[int, ...], base: Shade) -> Shade:
 # under it, #eee on white over it.
 _MIN_CONTRAST: Final = Fraction(9, 8)
 _LUMINANCE_SCALE: Final = 10**9
-_WEIGHTS: Final = (2126, 7152, 722)  # WCAG relative luminance, in ten-thousandths
+_WEIGHTS: Final = (2126, 7152, 722)  # WCAG relative luminance, in ten-thousandths; also inlined
 _FLARE: Final = 500 * _LUMINANCE_SCALE  # the 0.05 of the WCAG ratio, in the same units
 
 
@@ -675,23 +699,40 @@ def _channel(value: int) -> int:
 
 def _luminance_bounds(shade: Shade) -> tuple[int, int]:
     """The luminance of ``shade`` with every channel rounded down, and rounded up."""
-    if type(shade[0]) is int and type(shade[1]) is int and type(shade[2]) is int:
-        exact = sum(w * _channel(int(c)) for w, c in zip(_WEIGHTS, shade, strict=True))
+    red, green, blue = shade
+    if type(red) is int and type(green) is int and type(blue) is int:
+        exact = 2126 * _channel(red) + 7152 * _channel(green) + 722 * _channel(blue)
         return exact, exact
-    low = sum(w * _channel(math.floor(c)) for w, c in zip(_WEIGHTS, shade, strict=True))
-    high = sum(w * _channel(math.ceil(c)) for w, c in zip(_WEIGHTS, shade, strict=True))
+    low = high = 0
+    for weight, channel in zip(_WEIGHTS, shade, strict=True):
+        numerator, denominator = channel.numerator, channel.denominator
+        low += weight * _channel(numerator // denominator)
+        high += weight * _channel(-(-numerator // denominator))
     return low, high
+
+
+_ABOVE: Final = _MIN_CONTRAST.numerator
+_BELOW: Final = _MIN_CONTRAST.denominator
+
+
+def _span(low: int, high: int) -> tuple[int, int]:
+    """Text luminance bounds, in the units of ``_zone``."""
+    return _ABOVE * _BELOW * (low + _FLARE), _ABOVE * _BELOW * (high + _FLARE)
+
+
+def _zone(backdrop: Shade) -> tuple[int, int]:
+    """The open range, in the units of ``_span``, that text luminance is faint in on
+    ``backdrop``: under the ratio from below its darkest rounding to above its lightest."""
+    low, high = _luminance_bounds(backdrop)
+    return _BELOW * _BELOW * (low + _FLARE), _ABOVE * _ABOVE * (high + _FLARE)
 
 
 def faint(text: Shade, backdrop: Shade) -> bool:
     """Whether text painted ``text`` over ``backdrop`` is below the contrast that shows. Each
     channel may round either way; if any rounding is faint, so is the text."""
-    text_low, text_high = _luminance_bounds(text)
-    back_low, back_high = _luminance_bounds(backdrop)
-    if text_high >= back_low and back_high >= text_low:
-        return True
-    dark, light = (text_high, back_low) if text_high < back_low else (back_high, text_low)
-    return _MIN_CONTRAST.denominator * (light + _FLARE) < _MIN_CONTRAST.numerator * (dark + _FLARE)
+    low, high = _span(*_luminance_bounds(text))
+    start, end = _zone(backdrop)
+    return high > start and low < end
 
 
 def painted(text: Shade, alpha: Exact, under: Shade, seen: Shade) -> Shade:
@@ -700,8 +741,206 @@ def painted(text: Shade, alpha: Exact, under: Shade, seen: Shade) -> Shade:
     group fades a backdrop."""
     if alpha == 1 and under == seen:
         return text
-    red, green, blue = (s + alpha * (t - u) for t, u, s in zip(text, under, seen, strict=True))
+    share, whole = alpha.numerator, alpha.denominator
+    red, green, blue = (
+        _ratio(
+            s.numerator * whole * t.denominator * u.denominator
+            + share * (t.numerator * u.denominator - u.numerator * t.denominator) * s.denominator,
+            s.denominator * whole * t.denominator * u.denominator,
+        )
+        for t, u, s in zip(text, under, seen, strict=True)
+    )
     return red, green, blue
+
+
+_Layer = tuple[int, int, int, int, int, int, int]
+_Row = tuple[int, int, int, int, int, int, int]
+_UNITS: Final = _ABOVE * _BELOW
+_ALPHAS_KEPT: Final = 64  # text alphas a ``Backdrops`` keeps its rows for; a cache, not a limit
+
+
+def _layer(under: Shade, seen: Shade) -> _Layer:
+    """A colour as painted and as shown, as numerators over one denominator."""
+    denominator = math.lcm(*(channel.denominator for channel in (*under, *seen)))
+    shown_red, shown_green, shown_blue = _integers(seen, denominator)
+    under_red, under_green, under_blue = _integers(under, denominator)
+    return denominator, shown_red, shown_green, shown_blue, under_red, under_green, under_blue
+
+
+def _reduced(layer: _Layer) -> _Layer:
+    common = math.gcd(*layer)
+    if common == 1:
+        return layer
+    a, b, c, d, e, f, g = (value // common for value in layer)
+    return a, b, c, d, e, f, g
+
+
+@dataclass(frozen=True, eq=False)
+class Backdrops:
+    """Backdrop colours ready to judge text on, built once for all the text on them: each as
+    shown and as painted (see ``painted``) in integers over one denominator (``layers``), with
+    the zone in which text is faint on it. Where every colour is shown as painted, ``starts``
+    and ``ends`` are those zones merged and sorted."""
+
+    zones: tuple[tuple[int, int], ...]
+    starts: tuple[int, ...] | None = None
+    ends: tuple[int, ...] = ()
+    built: tuple[_Layer, ...] | None = None
+    colours: tuple[tuple[Shade, Shade], ...] = ()  # where not ``built``, as painted and as shown
+    _rows: dict[Exact, tuple[_Row, ...]] = field(default_factory=dict, init=False, repr=False)
+
+    @functools.cached_property
+    def layers(self) -> tuple[_Layer, ...]:
+        if self.built is not None:
+            return self.built
+        return tuple(_layer(under, seen) for under, seen in self.colours)
+
+    @property
+    def pairs(self) -> tuple[tuple[Shade, Shade], ...]:
+        """Each colour as painted and as shown."""
+        return tuple(
+            (
+                (_ratio(under_r, d), _ratio(under_g, d), _ratio(under_b, d)),
+                (_ratio(shown_r, d), _ratio(shown_g, d), _ratio(shown_b, d)),
+            )
+            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in self.layers
+        )
+
+    def under(self, layers: Iterable[tuple[Shade, int] | None], fade: Fraction) -> Backdrops:
+        """These colours once a layer painted inside translucent groups (``fade``) covers them:
+        each of its colours at an alpha in 255ths, or ``None`` where it leaves them. The groups
+        mix the layer with what is behind them, and the text with it."""
+        share, whole = fade.numerator, fade.denominator
+        built: dict[_Layer, None] = {}
+        for layer in layers:
+            if layer is None:
+                built.update(dict.fromkeys(self.layers))
+                continue
+            colour, alpha = layer
+            scale = math.lcm(*(channel.denominator for channel in colour))
+            red, green, blue = _integers(colour, scale)
+            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in self.layers:
+                # (c - u/d) as a fraction over scale * d, per channel
+                step_r = red * d - under_r * scale
+                step_g = green * d - under_g * scale
+                step_b = blue * d - under_b * scale
+                tint = alpha * share
+                built[
+                    _reduced(
+                        (
+                            255 * whole * scale * d,
+                            shown_r * scale * 255 * whole + tint * step_r,
+                            shown_g * scale * 255 * whole + tint * step_g,
+                            shown_b * scale * 255 * whole + tint * step_b,
+                            (under_r * scale * 255 + alpha * step_r) * whole,
+                            (under_g * scale * 255 + alpha * step_g) * whole,
+                            (under_b * scale * 255 + alpha * step_b) * whole,
+                        )
+                    )
+                ] = None
+        return _build(tuple(built))
+
+    def _at(self, alpha: Exact) -> tuple[_Row, ...]:
+        """Per colour, for text at ``alpha``: each painted channel is ``(offset + step * text) /
+        unit`` exactly, and the text is faint where its luminance bounds pass the last two."""
+        rows = self._rows.get(alpha)
+        if rows is not None:
+            return rows
+        share, whole = alpha.numerator, alpha.denominator
+        rows = tuple(
+            (
+                whole * shown_r - share * under_r,
+                whole * shown_g - share * under_g,
+                whole * shown_b - share * under_b,
+                share * d,
+                whole * d,
+                start // _UNITS - _FLARE,
+                -(-end // _UNITS) - _FLARE,
+            )
+            for (d, shown_r, shown_g, shown_b, under_r, under_g, under_b), (start, end) in zip(
+                self.layers, self.zones, strict=True
+            )
+        )
+        if len(self._rows) >= _ALPHAS_KEPT:
+            self._rows.clear()
+        self._rows[alpha] = rows
+        return rows
+
+    def faint(self, text: Shade, alpha: Exact) -> bool:
+        """``faint(painted(text, alpha, under, seen), seen)`` for any of the colours."""
+        if alpha == 1 and self.starts is not None:
+            low, high = _span(*_luminance_bounds(text))
+            index = bisect.bisect_left(self.starts, high)
+            return index > 0 and low < self.ends[index - 1]
+        red, green, blue = text
+        for for_red, for_green, for_blue, step, unit, start, end in self._at(alpha):
+            r, g, b = for_red + step * red, for_green + step * green, for_blue + step * blue
+            high = (
+                2126 * _channel(-(-r // unit))
+                + 7152 * _channel(-(-g // unit))
+                + 722 * _channel(-(-b // unit))
+            )
+            if high > start:
+                low = (
+                    2126 * _channel(r // unit)
+                    + 7152 * _channel(g // unit)
+                    + 722 * _channel(b // unit)
+                )
+                if low < end:
+                    return True
+        return False
+
+
+def _integers(shade: Shade, denominator: int) -> tuple[int, int, int]:
+    red, green, blue = (c.numerator * (denominator // c.denominator) for c in shade)
+    return red, green, blue
+
+
+def _plain_backdrops(
+    zones: tuple[tuple[int, int], ...],
+    built: tuple[_Layer, ...] | None = None,
+    colours: tuple[tuple[Shade, Shade], ...] = (),
+) -> Backdrops:
+    """``Backdrops`` whose colours are all shown as painted."""
+    starts: list[int] = []
+    ends: list[int] = []
+    for start, end in sorted(zones):
+        if ends and start < ends[-1]:
+            ends[-1] = max(ends[-1], end)
+        else:
+            starts.append(start)
+            ends.append(end)
+    return Backdrops(zones, tuple(starts), tuple(ends), built, colours)
+
+
+def _build(layers: tuple[_Layer, ...]) -> Backdrops:
+    zones = []
+    plain = True
+    for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in layers:
+        low = (
+            2126 * _channel(shown_r // d)
+            + 7152 * _channel(shown_g // d)
+            + 722 * _channel(shown_b // d)
+        )
+        high = (
+            2126 * _channel(-(-shown_r // d))
+            + 7152 * _channel(-(-shown_g // d))
+            + 722 * _channel(-(-shown_b // d))
+        )
+        zones.append((_BELOW * _BELOW * (low + _FLARE), _ABOVE * _ABOVE * (high + _FLARE)))
+        plain = plain and (shown_r, shown_g, shown_b) == (under_r, under_g, under_b)
+    if plain:
+        return _plain_backdrops(tuple(zones), built=layers)
+    return Backdrops(tuple(zones), built=layers)
+
+
+def backdrops(colours: Iterable[tuple[Shade, Shade]]) -> Backdrops:
+    """``Backdrops`` for colours as painted and as shown."""
+    pairs = tuple(colours)
+    zones = tuple(_zone(seen) for _, seen in pairs)
+    if any(under != seen for under, seen in pairs):
+        return Backdrops(zones, colours=pairs)
+    return _plain_backdrops(zones, colours=pairs)
 
 
 def _half_up(value: float) -> int:
@@ -1624,7 +1863,7 @@ def _filter_opacity(value: str) -> Fraction | None:
 
 def _own_fade(name: str, value: str) -> Fade:
     if value == "inherit":
-        return Fade(inherits=frozenset({name})) if name in ("opacity", "filter") else Fade()
+        return Fade(inherits=frozenset({name})) if name in ("opacity", "filter") else NO_FADE
     if name == "filter":
         return Fade(filter=_filter_opacity(value) or ONE)
     if name == "opacity":
@@ -2288,7 +2527,7 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         scope,
     )
     direct = clipped = empty = False
-    fade = Fade()
+    fade = NO_FADE
     for name, value, _ in declarations:
         if name in ("opacity", "filter", "fill-opacity") and value:
             fade = fade.merge(_own_fade(name, value))
@@ -2541,12 +2780,14 @@ __all__ = [
     "CURRENT",
     "INHERITED",
     "LINK_DEFAULT",
+    "NO_FADE",
     "ONE",
     "SYSTEM_PREFIX",
     "UNKNOWN",
     "VISITED_DEFAULT",
     "WHITE",
     "Backdrop",
+    "Backdrops",
     "Color",
     "ColorValue",
     "Declarations",
@@ -2561,6 +2802,7 @@ __all__ = [
     "Style",
     "admits_dark",
     "admits_only_dark",
+    "backdrops",
     "blend",
     "compose",
     "custom_properties",

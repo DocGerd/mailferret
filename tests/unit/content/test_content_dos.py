@@ -38,7 +38,7 @@ from mailferret.content.html_notes import HTML_NOTES
 from mailferret.content.mime import PartInfo
 from mailferret.limits import CHECK_INTERVAL, MAX_BACKDROP_COLOURS
 from mailferret.query.message_text import Notes, render_part
-from tests.unit.content.timing import assert_costs_at_most, cpu_budget
+from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly, cpu_budget
 
 CAP = MAX_BACKDROP_COLOURS
 CORNERS = [(r, g, b) for r in (0, 255) for g in (0, 255) for b in (0, 255)]
@@ -202,6 +202,66 @@ def test_a_backdrop_at_the_cap_costs_a_bounded_amount_per_node() -> None:
     with cpu_budget(4):
         result = html_to_text(source)
     assert result.text.count("x") > 0 or NOTE_HIDDEN in result.notes
+
+
+# --- judging text on many backdrop colours (#310) -------------------------------------------
+
+
+def _light(count: int) -> str:
+    return _gradient([f"rgb({192 + i % 64},{255 - i % 64},{224 + i % 32})" for i in range(count)])
+
+
+def _spans(count: int, colour: Callable[[int], str] | None = None) -> str:
+    paint = colour or (lambda i: f"#{i % 64:02x}{i // 64 % 64:02x}00")
+    return "".join(f'<span style="color:{paint(i)}">t</span>' for i in range(count))
+
+
+def _siblings(count: int, own: str) -> str:
+    return "".join(
+        f'<p style="{own.format(i % 9)}background:rgba(255,255,{i % 256},.3)">t</p>'
+        for i in range(count)
+    )
+
+
+def test_text_on_a_wide_gradient_costs_no_more_than_on_none() -> None:
+    plain = _spans(4000)
+    wide = f'<div style="background:{_light(CAP - 8)}">{plain}</div>'
+    assert html_to_text(wide).text.count("t") == 4000
+    assert_costs_at_most(lambda: html_to_text(wide), lambda: html_to_text(plain), 2)
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        '<div style="opacity:.99;background:rgba(255,250,255,.2)">{}</div>',
+        "{}",
+    ],
+)
+def test_faded_or_translucent_text_on_a_wide_gradient_costs_a_bounded_multiple(
+    wrap: str,
+) -> None:
+    def alpha(i: int) -> str:
+        return f"rgba(0,0,{i % 256},.{50 + i % 49})"
+
+    plain = _spans(4000)
+    text = plain if "opacity" in wrap else _spans(4000, alpha)
+    hostile = f'<div style="background:{_light(CAP // 2)}">' + wrap.format(text) + "</div>"
+    assert html_to_text(hostile).text.count("t") == 4000
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 4)
+
+
+@pytest.mark.parametrize("own", ["opacity:.9{};", ""])
+def test_layers_that_each_fade_or_tint_a_wide_gradient_cost_a_bounded_multiple(own: str) -> None:
+    hostile = f'<div style="background:{_light(CAP // 2)}">{_siblings(2000, own)}</div>'
+    plain = _siblings(2000, "")
+    assert html_to_text(hostile).text.count("t") == 2000
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 8)
+
+    def work(count: int) -> object:
+        backdrop = _light(CAP // 2)
+        return html_to_text(f'<div style="background:{backdrop}">{_siblings(count, own)}</div>')
+
+    assert_scales_linearly(work, 500, 2000)
 
 
 # --- numbers and blank runs -----------------------------------------------------------------

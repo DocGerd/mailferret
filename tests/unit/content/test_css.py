@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+import math
 import tracemalloc
 from fractions import Fraction
 
@@ -23,9 +25,11 @@ from mailferret.content.css import (
     Flag,
     Props,
     Scope,
+    Shade,
     Style,
     admits_dark,
     admits_only_dark,
+    backdrops,
     blend,
     compose,
     custom_name_sets,
@@ -2339,3 +2343,93 @@ def test_a_scheme_that_may_keep_light_is_tracked_from_a_style_sheet() -> None:
         .style_for("html", [], None)
         .keeps_light
     )
+
+
+# The integer judge against the formulas it stands for.
+
+_STEP = st.integers(0, 255).map(lambda n: Fraction(n, 255))
+_ALPHA = st.lists(st.integers(1, 255), min_size=1, max_size=3).map(
+    lambda steps: math.prod((Fraction(step, 255) for step in steps), start=Fraction(1))
+)
+_EXACT = st.one_of(
+    GREY,
+    st.builds(
+        lambda n, k: Fraction(n, 255**k), st.integers(0, 255 * 255**3), st.integers(1, 3)
+    ).map(lambda value: min(value, Fraction(255))),
+)
+_EXACT_SHADE = st.tuples(_EXACT, _EXACT, _EXACT)
+_PAIR = st.one_of(
+    _EXACT_SHADE.map(lambda shade: (shade, shade)), st.tuples(_EXACT_SHADE, _EXACT_SHADE)
+)
+
+
+def _contrast_faint(text: tuple[Fraction | int, ...], backdrop: tuple[Fraction | int, ...]) -> bool:
+    """The WCAG ratio over every rounding of every channel, in exact rationals."""
+
+    def luminance(shade: tuple[int, ...]) -> Fraction:
+        return sum(
+            (Fraction(w, 10_000) * Fraction(css_module._LINEAR[c], 10**9))
+            for w, c in zip((2126, 7152, 722), shade, strict=True)
+        )
+
+    def roundings(shade: tuple[Fraction | int, ...]) -> list[tuple[int, ...]]:
+        return list(itertools.product(*({math.floor(c), math.ceil(c)} for c in shade)))
+
+    flare = Fraction(1, 20)
+    for one in roundings(text):
+        for other in roundings(backdrop):
+            dark, light = sorted((luminance(one), luminance(other)))
+            if (light + flare) / (dark + flare) < Fraction(9, 8):
+                return True
+    return False
+
+
+@settings(max_examples=300, deadline=None)
+@given(_EXACT_SHADE, _EXACT_SHADE)
+def test_faint_is_the_wcag_ratio_under_any_rounding(text: Shade, backdrop: Shade) -> None:
+    assert faint(text, backdrop) is _contrast_faint(text, backdrop)
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(_PAIR, min_size=1, max_size=6), SHADE, st.one_of(st.just(Fraction(1)), _ALPHA))
+def test_backdrops_judge_as_the_painted_text_would(
+    pairs: list[tuple[Shade, Shade]], text: Color, alpha: Fraction
+) -> None:
+    expected = any(faint(painted(text, alpha, under, seen), seen) for under, seen in pairs)
+    assert backdrops(pairs).faint(text, alpha) is expected
+    assert backdrops(pairs).faint(text, _exact(alpha)) is expected
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    st.lists(_PAIR, min_size=1, max_size=4),
+    st.lists(st.one_of(st.none(), st.tuples(SHADE, st.integers(0, 255))), min_size=1, max_size=3),
+    _ALPHA,
+    SHADE,
+)
+def test_a_layer_in_a_faded_group_shows_as_painted_exactly(
+    pairs: list[tuple[Shade, Shade]],
+    layers: list[tuple[Color, int] | None],
+    fade: Fraction,
+    text: Color,
+) -> None:
+    expected: set[tuple[Shade, Shade]] = set()
+    for under, seen in pairs:
+        for layer in layers:
+            if layer is None:
+                expected.add((under, seen))
+                continue
+            colour, alpha = layer
+            share = Fraction(alpha, 255)
+            expected.add(
+                (painted(colour, share, under, under), painted(colour, share * fade, under, seen))
+            )
+    dimmed = backdrops(pairs).under(layers, fade)
+    assert set(dimmed.pairs) == expected
+    assert dimmed.faint(text, fade) is any(
+        faint(painted(text, fade, under, seen), seen) for under, seen in expected
+    )
+
+
+def _exact(value: Fraction) -> Fraction | int:
+    return value.numerator if value.denominator == 1 else value
