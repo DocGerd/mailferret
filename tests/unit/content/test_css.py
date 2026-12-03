@@ -827,7 +827,7 @@ def test_an_unevaluated_color_is_unknown_never_undeclared(value: str) -> None:
 @pytest.mark.parametrize(
     ("value", "text", "backdrop"),
     [
-        ("inherit", INHERITED, "transparent"),
+        ("inherit", INHERITED, INHERITED),
         ("unset", INHERITED, "transparent"),
         ("initial", CANVAS_TEXT, "transparent"),
         ("revert", UNKNOWN, "transparent"),
@@ -906,7 +906,7 @@ def test_a_keyword_that_comes_from_a_fallback_is_not_a_css_wide_keyword() -> Non
         ("none #000", (0, 0, 0)),
         ("none", "transparent"),
         ("initial", "transparent"),
-        ("inherit", "transparent"),
+        ("inherit", INHERITED),
         ("url(x.png)", (255, 255, 255)),
         ("transparent", "transparent"),
         ("oklch(0 0 0)", UNKNOWN),

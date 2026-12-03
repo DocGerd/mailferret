@@ -32,6 +32,7 @@ from mailferret.content.css import (
     ALL_NAMES,
     CANVAS_TEXT,
     CURRENT,
+    FILL_INITIAL,
     INHERITED,
     LINK_DEFAULT,
     UNKNOWN,
@@ -352,6 +353,7 @@ class _State:
     dark_only: bool = False  # ... one that admits no light
     canvas_dark: bool = False  # the root admits no light and no element since declared a scheme
     canvas_may_be_dark: bool = False  # a <meta>, the root or a rule not modelled admits no light
+    own_layer: ColorValue = None  # the background this element paints, which a child may inherit
     alt: tuple[_State, ...] = ()  # other contexts this element may sit in; hidden in any is hidden
 
     def _camouflaged(self, color: ColorValue) -> bool:
@@ -375,7 +377,10 @@ class _State:
             or self.invisible
             or (self.svg and not self.svg_text)
             or self._camouflaged(self.color)
-            or (self.fill is not None and self._camouflaged(self.fill))
+            or (  # SVG text without a fill is black
+                (self.svg_text or self.fill is not None)
+                and self._camouflaged(_BLACK if self.fill is None else self.fill)
+            )
             or (self.text_fill is not None and self._camouflaged(self.text_fill))
         )
 
@@ -486,6 +491,17 @@ def _resolve_backdrop(
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
 
 
+def _opaque_layer(layer: ColorValue) -> bool:
+    """Whether a background layer, painted a second time, shows what the first showed."""
+    if layer is None or layer == "transparent":
+        return True
+    if isinstance(layer, Backdrop):
+        return not layer.overlays and not layer.clear
+    if isinstance(layer, frozenset):
+        return all(isinstance(c, tuple) and len(c) == 3 for c in layer)
+    return isinstance(layer, tuple) and len(layer) == 3
+
+
 def _link_color(inherited: ColorValue, body_links: tuple[ColorValue, ...]) -> ColorValue:
     """The text colour of a link with none of its own: whichever of the body's link colours and
     the browser's defaults its state paints, or the inherited colour."""
@@ -568,7 +584,11 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     else:
         canvas_dark = inherited.canvas_dark and not style.scheme_set
         may_be_dark = inherited.canvas_may_be_dark
-    background = _resolve_backdrop(style.background, inherited.background, may_be_dark)
+    declared = inherited.own_layer if style.background == INHERITED else style.background
+    if style.background == INHERITED and _opaque_layer(declared):
+        background = inherited.background  # painting the same colour again shows the same
+    else:
+        background = _resolve_backdrop(declared, inherited.background, may_be_dark)
     if may_be_dark and inherited.background is None and style.bare_image:
         background = UNKNOWN  # an unfetched image shows the canvas
     if dark_only and style.scheme_bg:
@@ -577,6 +597,8 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     if tag == "a" and "href" in attrs and style.color is None:
         color = _link_color(color, walk.link_colors)
     fill = inherited.fill if style.fill in (None, INHERITED) else style.fill
+    if style.fill == FILL_INITIAL:
+        fill = _BLACK if in_svg else inherited.fill
     text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
@@ -599,6 +621,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             dark_only,
             canvas_dark,
             may_be_dark,
+            declared,
         ),
     )
 
