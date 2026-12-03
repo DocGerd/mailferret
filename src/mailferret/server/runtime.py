@@ -6,6 +6,7 @@ lists its tools and each call says what to fix (A§9.3).
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -18,8 +19,11 @@ from mailferret.config import Account, Config, default_data_dir
 from mailferret.credentials import CredentialRejected, EntryKey
 from mailferret.imap import AccountSession, ConnectHandle, ReadOnlySession, TlsMode, connect
 from mailferret.limits import Limits
+from mailferret.logging import event, get_logger
 from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 from mailferret.server.errors import NO_ACCOUNTS, ToolFailure, broken_account
+
+_LOG = get_logger("server")
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,12 +170,20 @@ class RuntimeHolder:
         return self._current
 
     def refresh(self) -> Runtime:
-        """Blocking. A failing ``reload`` raises and leaves the runtime as it was."""
+        """Blocking. A failing ``reload`` raises and leaves the runtime as it was, as does one
+        whose accounts are all unusable: that raises ``not_configured`` naming them, and the
+        next call reads the file again."""
         if self._current.ids() or self._reload is None:
             return self._current
         with self._lock:
             if not self._current.ids():
                 found = self._reload()
-                if found is not None and found.ids():
+                if found is not None and found.accounts:
                     self._current = found
+                elif found is not None and found.ids():
+                    for account in found.ids():
+                        event(_LOG, logging.WARNING, "reload_unusable", account=account)
+                    raise ToolFailure(
+                        "not_configured", " ".join(broken_account(i) for i in found.ids())
+                    )
             return self._current
