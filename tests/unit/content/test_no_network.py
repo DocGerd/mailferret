@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from mailferret.content import hoisting
 from mailferret.content import html as html_module
 from mailferret.content.extractors import extract_text
 from mailferret.content.headers import decode_header_value, parse_header_parameters
@@ -67,6 +68,13 @@ def test_the_forbidding_patch_catches_a_call(network_calls: list[str]) -> None:
     assert network_calls == ["getaddrinfo", "connect"]
 
 
+def test_every_ordinary_snippet_has_a_known_type() -> None:
+    files = [file for file in SNIPPETS.iterdir() if file.is_file()]
+    assert files
+    unknown = sorted(file.name for file in files if file.suffix not in SNIPPET_TYPES)
+    assert not unknown, unknown
+
+
 def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
     network_calls: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -93,8 +101,9 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
             body = decode_transfer(data, part.encoding)
             assert body is not None
             built = len(parsers)
+            misses = hoisting.closes.cache_info().misses
             html_to_text(body, part.charset)
-            assert len(parsers) - built == 1
+            assert len(parsers) - built == 1 + hoisting.closes.cache_info().misses - misses
             assert extracted >= 1
             observed += extracted + 1
             seen["html"] += 1

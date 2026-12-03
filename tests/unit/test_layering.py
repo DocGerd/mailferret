@@ -352,10 +352,27 @@ def test_every_external_owner_entry_is_used() -> None:
     assert not stale, _fail("owner entry without an import", stale)
 
 
-def test_the_dynamic_owner_exemption_covers_only_the_probe_and_no_static_import() -> None:
-    probe = "credentials/keyring_probe.py"
-    assert {("keyring", "credentials")} == DYNAMICALLY_OWNED
-    assert probe in DYNAMIC_IMPORT_FILES
+def test_the_dynamic_owner_exemption_covers_only_the_loaders_and_no_static_import() -> None:
+    loaders = {rel: (PKG / rel).read_text(encoding="utf-8") for rel in DYNAMIC_IMPORT_FILES}
+    unowned = [
+        rel
+        for rel in sorted(loaders)
+        if not any(
+            rel.startswith(f"{node}/") and f'load("{prefix}")' in loaders[rel]
+            for prefix, node in DYNAMICALLY_OWNED
+        )
+    ]
+    assert not unowned, _fail("dynamic import file outside every exemption", unowned)
+    unloaded = [
+        f"{prefix}: {node}"
+        for prefix, node in sorted(DYNAMICALLY_OWNED)
+        if node not in EXTERNAL_OWNERS.get(prefix, frozenset())
+        or not any(
+            rel.startswith(f"{node}/") and f'load("{prefix}")' in text
+            for rel, text in loaders.items()
+        )
+    ]
+    assert not unloaded, _fail("exemption without an owner entry or a loader", unloaded)
     static = [
         imp.where
         for imp in _all_imports()
@@ -363,7 +380,6 @@ def test_the_dynamic_owner_exemption_covers_only_the_probe_and_no_static_import(
         if (module := _external(imp)) is not None and _matches(module, prefix) and imp.node == node
     ]
     assert not static, _fail("static import of a dynamically owned module", static)
-    assert 'load("keyring")' in (PKG / probe).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
