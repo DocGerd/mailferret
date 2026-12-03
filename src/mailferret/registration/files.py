@@ -14,12 +14,11 @@ from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Final
 
-from mailferret.limits import BACKUP_ATTEMPTS, REGISTER_ERROR_CHARS
+from mailferret.limits import BACKUP_ATTEMPTS, BACKUPS_KEPT, REGISTER_ERROR_CHARS
 
 _PRIVATE_MODE = 0o600
-BACKUPS_KEPT: Final = 3
 _STAMP_FORMAT: Final = "%Y%m%dT%H%M%S%fZ"
-_STAMP: Final = r"(\d{8}T\d{12}Z)(?:\.(\d+))?"
+_STAMP: Final = r"([0-9]{8}T[0-9]{12}Z)(?:\.([1-9][0-9]*))?"
 
 
 class RegistrationError(Exception):
@@ -97,18 +96,23 @@ def backup_file(path: Path, *, now: datetime | None = None) -> Path:
         if target is not None:
             target.unlink(missing_ok=True)
         raise RegistrationError(f"cannot back up {path.name}: {type(exc).__name__}") from None
-    _prune_backups(path, keep=target)
     return target
 
 
-def _prune_backups(path: Path, *, keep: Path) -> None:
-    """Delete the oldest backups of `path` beyond BACKUPS_KEPT; never `keep`, never on doubt."""
-    pattern = re.compile(rf"{re.escape(path.name)}\.{_STAMP}\.bak")
+def prune_backups(path: Path, *, keep: Path) -> None:
+    """Delete the oldest backups of `path` beyond BACKUPS_KEPT; never `keep`, never on doubt.
+
+    Call it only once the write the backup guards has succeeded. Only names that
+    `_create_backup` writes are considered, and only regular files.
+    """
+    pattern = re.compile(rf"{re.escape(path.name)}\.{_STAMP}\.bak", re.ASCII)
     found: list[tuple[str, int, Path]] = []
     try:
         for entry in path.parent.iterdir():
             match = pattern.fullmatch(entry.name)
             if match is None or entry == keep:
+                continue
+            if match.group(2) is not None and int(match.group(2)) >= BACKUP_ATTEMPTS:
                 continue
             if entry.is_symlink() or not entry.is_file():
                 continue
@@ -326,4 +330,5 @@ def merge_server(
     backup = backup_file(path, now=now)
     atomic_write_text(path, text, mode=stat.S_IMODE(before.st_mode), expect=before)
     _verify(path, name, entry, backup)
+    prune_backups(path, keep=backup)
     return backup
