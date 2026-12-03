@@ -31,7 +31,7 @@ The command's own output, arguments and environment are never shown.
 | Cause | Fix |
 |---|---|
 | `DBUS_SESSION_BUS_ADDRESS is unset` | Export it in the environment that starts `mailferret`, for example `export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`; it needs a running session bus and a Secret Service provider. |
-| ``DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry`` | Use a `unix:path=...` or `unix:abstract=...` address, as in the example above. |
+| ``DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry`` | Use a `unix:path=...` or `unix:abstract=...` address, as in the example above; a `path` must be absolute. |
 | `the socket named in DBUS_SESSION_BUS_ADDRESS does not exist` | Start the session bus or correct the address. |
 | `no usable keyring backend is available` | Install and start a Secret Service provider (GNOME Keyring, KeePassXC). On WSL prefer a `pass` command backend ([credentials](credentials.md#wsl)). |
 | ``the active keyring backend is not on the supported list; use the `command` credential source (`credential_backend = "command"`)`` | Set `credential_backend = "command"` and use a `command` credential source ([credentials](credentials.md)). |
@@ -39,6 +39,7 @@ The command's own output, arguments and environment are never shown.
 | `the keyring probe timed out` | The Secret Service provider did not answer in time; check that it runs and is not waiting on a prompt. |
 | `the keyring probe failed` | Run `mailferret doctor`; the keyring raised an error it could not classify. |
 | `the command was not found` / `is not executable` / `could not be started` | Check the first word of the `get` or `set` command: an existing, executable file. |
+| `the command could not be started` on Windows, with no `SYSTEMROOT` or one that is not an existing absolute directory | Define `SYSTEMROOT` (normally `C:\Windows`) in the environment that starts `mailferret`. |
 | `the command is not an absolute path` | Give the full path (`mailferret setup` resolves it). |
 | `the configured command environment is not allowed` | `env` may hold only the allowed `PASSWORD_STORE_*` and `GNUPGHOME` names, without line breaks, and only the allowed `PASSWORD_STORE_GPG_OPTS` tokens ([credentials](credentials.md#command)). |
 | `the data directory cannot be created` | Check that the data directory's parent exists and is writable. |
