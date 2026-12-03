@@ -387,9 +387,8 @@ def _inner_frames_hold_nothing(group: BaseException) -> None:
         assert not holds_secret(dict(frame.f_locals), PASSWORD, USER)
 
 
-@pytest.mark.parametrize("base", [False, True])
 def test_the_frames_of_an_exception_group_members_are_cleared(
-    server: FakeImapServer, opener: Opener, base: bool
+    server: FakeImapServer, opener: Opener
 ) -> None:
     session = opener(server)
     caught: list[BaseException] = []
@@ -400,11 +399,10 @@ def test_the_frames_of_an_exception_group_members_are_cleared(
         return classify(exc, login=login, sent=sent)
 
     session._classify = record  # type: ignore[method-assign]
-    with pytest.raises((SessionError, BaseExceptionGroup)):
-        session._run(None, lambda _c: _raise_group(base))
-    if not base:
-        assert len(caught) == 1
-        _inner_frames_hold_nothing(caught[0])
+    with pytest.raises(SessionError):
+        session._run(None, lambda _c: _raise_group(False))
+    assert len(caught) == 1
+    _inner_frames_hold_nothing(caught[0])
 
 
 def test_the_members_of_a_base_exception_group_are_cleared_on_the_interrupt_path(
@@ -459,20 +457,7 @@ def _fail_interrupt(session: Any, server: FakeImapServer) -> None:
 
 
 def _fail_group(session: Any, server: FakeImapServer) -> None:
-    caught: list[BaseException] = []
-    classify = session._classify
-
-    def record(exc: Exception, *, login: bool, sent: bool) -> SessionError:
-        caught.append(exc)
-        return classify(exc, login=login, sent=sent)
-
-    session._classify = record
-    with contextlib.suppress(SessionError):
-        session._run(None, lambda _c: _raise_group(False))
-    session._classify = classify
-    assert len(caught) == 1
-    _inner_frames_hold_nothing(caught[0])
-    caught.clear()
+    session._run(None, lambda _c: _raise_group(False))
 
 
 def _fail_base_group(session: Any, server: FakeImapServer) -> None:
@@ -483,9 +468,25 @@ def test_a_timeout_raised_inside_the_call_takes_the_classify_path(
     server: FakeImapServer, opener: Opener
 ) -> None:
     session = opener(server)
-    with pytest.raises(SessionTimeout):
-        _fail_timeout(session, server)
+    caught: list[BaseException] = []
+    classify = session._classify
+
+    def record(exc: Exception, *, login: bool, sent: bool) -> SessionError:
+        caught.append(exc)
+        return classify(exc, login=login, sent=sent)
+
+    session._classify = record  # type: ignore[method-assign]
+    try:
+        with pytest.raises(SessionTimeout):
+            _fail_timeout(session, server)
+    finally:
+        session._classify = classify
     assert not session.usable
+    assert len(caught) == 1
+    frames = [f for f, _ in traceback.walk_tb(caught[0].__traceback__)]
+    assert "_timed_out" in {f.f_code.co_name for f in frames}
+    for frame in frames:
+        assert not holds_secret(dict(frame.f_locals), PASSWORD, USER)
 
 
 @pytest.mark.parametrize(
@@ -505,6 +506,5 @@ def test_no_run_frame_stays_alive_without_a_gc_pass_after_a_failure(
             fail(session, server)
         left = [f for f in live_run_frames("session.py") if all(f is not b for b in before)]
         assert left == []
-        assert live_run_frames_holding("session.py", PASSWORD, USER) == []
     finally:
         gc.enable()
