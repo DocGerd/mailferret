@@ -311,3 +311,10 @@ def test_wildcard_without_at_prefilter_covers_both_spellings(pattern: str, addre
     assert any(matches(compiled, s) for s in spellings)
     fragment = prefilter_fragment(compiled)
     assert fragment is None or fragment in address
+
+
+@pytest.mark.parametrize("codepoint", [0xD800, 0xDFFF, 0xE000, 0xF8FF, 0x0378, 0x10FFFF])
+def test_surrogate_private_use_and_unassigned_codepoints_stay_unconverted(codepoint: int) -> None:
+    domain = f"b{chr(codepoint)}cher.example"
+    assert unicodedata.category(chr(codepoint)) in {"Cs", "Co", "Cn"}
+    assert to_ascii(domain) == domain
