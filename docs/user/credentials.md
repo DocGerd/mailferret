@@ -33,7 +33,7 @@ The operating system store, through the `keyring` library:
 
 On Linux the session bus must be reachable.
 mailferret never discovers it: export `DBUS_SESSION_BUS_ADDRESS` in the environment that starts `mailferret`, for example `unix:path=/run/user/<uid>/bus`.
-Only `unix:` entries with exactly one of `path` or `abstract` are accepted.
+Only `unix:` entries with exactly one of `path` or `abstract` are accepted, and a `path` must be absolute.
 Clients launched from a desktop session normally inherit it; a bare SSH session or a service does not.
 `mailferret doctor` prints one line naming the problem and a fix when it is unset, malformed or points nowhere, for example:
 
