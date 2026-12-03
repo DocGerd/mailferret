@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from mailferret.registration.files import RegistrationError, atomic_write_text, backup_file
+from mailferret.registration.files import (
+    RegistrationError,
+    atomic_write_text,
+    backup_file,
+    prune_backups,
+)
 from mailferret.registration.runtime import Services, euid, lookup_tool, plain
 
 PYTHON_RANGE = ">=3.13,<3.16"
@@ -123,4 +128,5 @@ def install_constraints(target: Path) -> Path | None:
         return None
     backup = backup_file(target)
     atomic_write_text(target, text, mode=_PRIVATE_FILE, expect=before)
+    prune_backups(target, keep=backup)
     return backup

@@ -19,6 +19,7 @@ from mailferret.registration.files import (
     backup_file,
     merge_server,
     preflight_server,
+    prune_backups,
 )
 from mailferret.registration.launch import (
     Launch,
@@ -134,6 +135,8 @@ def write_launcher(path: Path, text: str) -> Path | None:
     else:
         atomic_write_text(path, text, mode=_SCRIPT_MODE, exclusive=True)
     _check_script(path, text)
+    if backup is not None:
+        prune_backups(path, keep=backup)
     return backup
 
 
