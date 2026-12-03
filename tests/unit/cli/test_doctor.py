@@ -811,6 +811,36 @@ def test_doctor_leaves_an_absent_data_dir_absent(
     assert not env.data_dir.exists()
 
 
+@pytest.mark.parametrize("status", ["error", "timeout"])
+@pytest.mark.parametrize("kind", ["keyring", "command"])
+def test_a_failed_or_timed_out_probe_is_not_looked_up(
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial, kind: str, status: str
+) -> None:
+    looked_up: list[EntryKey] = []
+    described: list[str] = []
+
+    class Failed(_Failing):
+        def get(self, key: EntryKey) -> Secret:
+            looked_up.append(key)
+            raise CredentialBackendError()
+
+        def describe(self) -> BackendDescription:
+            described.append(status)
+            return BackendDescription(kind, None, False, status)
+
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: Failed(CredentialBackendError()))
+    assert described
+    assert looked_up == []
+    assert (
+        f"keyring probe {'failed' if status == 'error' else 'timed out'}"
+        if kind == "keyring"
+        else status
+    ) in result.output
+    assert "a secret is stored" not in result.output
+    assert "unlock" not in result.output
+
+
 @pytest.mark.parametrize("kind", ["keyring", "command"])
 def test_a_locked_backend_is_not_looked_up(
     env: Env, server: FakeImapServer, tls_material: TlsMaterial, kind: str
