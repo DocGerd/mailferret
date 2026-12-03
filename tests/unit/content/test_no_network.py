@@ -103,9 +103,10 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
             built = len(parsers)
             misses = hoisting.closes.cache_info().misses
             html_to_text(body, part.charset)
-            assert len(parsers) - built == 1 + hoisting.closes.cache_info().misses - misses
+            html_built = len(parsers) - built
+            assert html_built == 1 + hoisting.closes.cache_info().misses - misses
             assert extracted >= 1
-            observed += extracted + 1
+            observed += extracted + html_built
             seen["html"] += 1
         elif part.content_type == "text/plain":
             assert extracted == 0
