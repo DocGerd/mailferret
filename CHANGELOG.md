@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
-- PLACEHOLDER (#299, fail-closed hidden-content round): fill in or delete before merge.
+- Hidden-text fail-closed round: the `all:` shorthand is read, `var()` fallback keywords fail closed for every modelled property, SVG default fill and `inherit` under a translucent parent are judged, and `<html>`/`<body>` tags after content, reopened formatting elements and self-closed non-void elements follow HTML5; new limits L-85 to L-88 bound the reopened-formatting walk and everything after a bound is hidden. Residual over-hiding (T-04): text after a styled formatting element that ends its parent is hidden when the mail holds markup the scanner cannot read (#299).
 - Keyring credentials are read only from known-good backends (macOS Keychain, Windows Credential Locker, Secret Service, libsecret, KWallet); any other backend is refused with a hint to use the `command` credential source. Behaviour change: setups on another keyring backend must switch to `command` (#296).
 - Alias matching handles internationalised domains: U-label and A-label spellings are compared in one canonical form, and anything that cannot be converted exactly stays as written (fail closed). A wildcard pattern without `@` now prefilters only on its literal run before the first wildcard (#297).
 - Server hardening: the zero-account config reload runs under the L-13 deadline, and the many-notes dedupe is linear (#292); a session is closed when classifying a failure itself raises, and the frames of the whole exception chain of a failed `set` are cleared of secret residue (best effort, T-02) (#291).
