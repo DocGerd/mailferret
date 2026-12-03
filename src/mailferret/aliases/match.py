@@ -6,10 +6,11 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
+from mailferret.aliases.idn import UNPRINTABLE_CATEGORIES, to_ascii, to_unicode
 from mailferret.limits import MIN_PREFILTER_CHARS, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
-UNPRINTABLE_CATEGORIES: Final = frozenset({"Cc", "Cf", "Zl", "Zp"})
+_ACE: Final = "xn--"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,21 +71,48 @@ def glob_match(pattern: str, text: str) -> bool:
     return p == len(pattern)
 
 
+def _spellings(address: str) -> tuple[str, ...]:
+    local, sep, domain = address.rpartition("@")
+    if not sep:
+        return (address,)
+    forms = (to_ascii(domain), to_unicode(domain), domain)
+    return tuple(dict.fromkeys(f"{local}@{form}" for form in forms))
+
+
 def matches(pattern: Pattern, address: str) -> bool:
-    """``address`` must already be lower-case (as ``Alias.address`` is)."""
+    """``address`` must already be lower-case (as ``Alias.address`` is).
+
+    The domain part matches in its A-label and U-label spelling alike; the pattern text itself
+    is never converted, so a wildcard cannot reach across spellings it does not name.
+    """
     if pattern.wildcard:
-        return glob_match(pattern.text, address)
-    return pattern.text == address
+        return any(glob_match(pattern.text, form) for form in _spellings(address))
+    return _spellings(pattern.text)[0] == _spellings(address)[0]
 
 
 def prefilter_fragment(pattern: Pattern) -> str | None:
     """The literal text for the server-side prefilter (A§2.6).
 
     An exact pattern is its own fragment. A wildcard yields its longest literal run when that
-    has at least ``MIN_PREFILTER_CHARS`` characters, else ``None`` (no prefilter).
+    has at least ``MIN_PREFILTER_CHARS`` characters, else ``None`` (no prefilter). The domain
+    part can differ between its A-label and U-label spelling, so when the pattern could match
+    either way (non-ASCII, ``xn--``, or a wildcard in the domain) only text up to the last
+    ``@`` is eligible.
     """
-    if not pattern.wildcard:
-        return pattern.text
-    runs = [run for chunk in pattern.text.split("*") for run in chunk.split("?")]
+    text = pattern.text
+    at = text.rfind("@")
+    if (
+        not text.isascii()
+        or _ACE in text
+        or (pattern.wildcard and at >= 0 and any(c in text[at + 1 :] for c in "*?"))
+    ):
+        if at < 0:
+            return None
+        text = text[: at + 1]
+        if not pattern.wildcard:
+            return text
+    elif not pattern.wildcard:
+        return text
+    runs = [run for chunk in text.split("*") for run in chunk.split("?")]
     best = max(runs, key=len, default="")
     return best if len(best) >= MIN_PREFILTER_CHARS else None

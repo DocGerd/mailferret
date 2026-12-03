@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from email.utils import getaddresses
 from typing import Final
 
+from mailferret.aliases.idn import to_ascii
 from mailferret.aliases.rules import AliasRules
 from mailferret.content.headers import format_address
 from mailferret.limits import Limits
@@ -141,7 +142,7 @@ def _qualify(address: str, header: str, rules: AliasRules) -> Alias | None:
         if sep and head and rest:
             base, tag = head, rest
     if rules.domains:
-        if domain not in rules.domains:
+        if to_ascii(domain) not in rules.canonical_domains:
             return None
     elif tag is None:
         return None
