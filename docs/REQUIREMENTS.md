@@ -24,7 +24,7 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 
 ## 4. Prepared for later (architecture only, disabled now)
 - **Write ops** (move, flag, mark read, create folder): a separate module, off by default, enabled per account via config. Every write needs a human approval per ADR 0001 (`docs/adr/0001-write-approval-policy.md`); a model-settable argument is not an approval.
-- **Send via SMTP**: a separate module, off by default, draft-first design.
+- **Send via SMTP**: a separate module, off by default, draft-first design; each draft and send needs its own human approval per ADR 0001.
 - **IMAP IDLE / new-mail notifications**: the connection layer must allow this later without a rewrite.
 - **OAuth2 / XOAUTH2**: a pluggable auth interface (for Gmail/M365 later). Password auth only for now.
 
