@@ -3560,8 +3560,11 @@ def test_a_pair_html5_closes_too_does_not_carry(parent: str, child: str) -> None
 
 def test_a_hidden_element_closed_by_a_listed_tag_hides_every_later_sibling() -> None:
     html = '<div><b style="display:none">x<p>one</p><span>two</span></div><p>{c}</p>'
-    assert _text(html.replace("{c}", CANARY)) == CANARY
-    assert not any(word in _text(html) for word in ("one", "two"))
+    text = _text(html.replace("{c}", CANARY))
+    assert not any(word in text for word in ("one", "two"))
+    # A browser opens the element again where the end of the div closed it; the tree alone cannot
+    # tell that from its own end tag.
+    assert (CANARY in text) is (hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED)
 
 
 EXPLICIT = [

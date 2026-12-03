@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mailferret.content import hoisting
 from mailferret.content import html as html_module
@@ -261,6 +261,10 @@ LATE_TAG_HIDDEN = {
         '<html style="color-scheme:dark"><p style="color:#000">{c}</p>'
     ),
     "html_background": '<p>x</p><html style="background:#000"><p style="color:#000">{c}</p>',
+    "html_named_reference_without_a_semicolon": (
+        "<p>x</p><html style='a:&quotb;display:none;c:&quotd;'><p>{c}</p>"
+    ),
+    "body_link": '<p>x</p><body link="#ffffff"><a href="https://example.com/">{c}</a>',
     "html_loose_ampersand": '<p>x</p><html style="color:red&amp"><p>{c}</p>',
     "body_display": '<p>x</p><body style="display:none">{c}',
     "body_hidden": "<p>x</p><body hidden>{c}",
@@ -285,6 +289,9 @@ LATE_TAG_KEPT = {
     "body_first_wins": '<body style="color:#333"><p>x</p><body style="display:none"><p>{c}</p>',
     "body_late_ordinary": '<p>x</p><body bgcolor="#ffffff" link="blue"><p>{c}</p>',
     "body_ordinary": '<html><body bgcolor="#ffffff" style="margin:0"><p>{c}</p></body></html>',
+    "html_complete_reference": (
+        '<p>x</p><html style="font-family:&quot;Arial&quot;;color:#333"><p>{c}</p>'
+    ),
     "html_in_a_comment": '<!-- <html style="display:none"> --><p>{c}</p>',
     "html_in_a_script": "<script>\"<html style='display:none'>\"</script><p>{c}</p>",
     "html_in_a_value": "<p title=\"<html style='display:none'>\">{c}</p>",
@@ -308,6 +315,8 @@ SELF_CLOSED_HIDDEN = {
     "td": '<table><tr><td style="display:none"/>{c}</td></tr></table>',
     "unknown": '<custom-tag style="display:none"/>{c}',
     "space": '<b style="display:none" />{c}',
+    "double_slash": '<b style="display:none"//>{c}',
+    "slash_blank_slash": '<b style="display:none" / />{c}',
     "newline": '<b style="display:none"\n/>{c}',
     "unquoted_then_space": '<b style="display:none" a=b />{c}',
     "upper": '<SPAN STYLE="display:none"/>{c}',
@@ -363,7 +372,10 @@ def test_a_void_or_foreign_self_closed_element_changes_nothing(name: str) -> Non
     ("source", "expected"),
     [
         ("<b/>", "<b>"),
-        ("<span a=b />", "<span a=b >"),
+        ("<span a=b />", "<span a=b>"),
+        ('<b style="x"//>', '<b style="x">'),
+        ("<b / />", "<b>"),
+        ("<b a=b//>", "<b a=b//>"),
         ('<div class="x"/>', '<div class="x">'),
         ("<br/>", "<br/>"),
         ("<img src=a/>", "<img src=a/>"),
@@ -397,25 +409,22 @@ def test_dropping_the_slash_gives_up_at_the_deadline() -> None:
 # --- formatting elements a browser opens again ------------------------------------------------
 
 
-@pytest.fixture(params=["replay", "tree"])
-def reading(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """The source replay where this libxml2 is modelled, and the tree-only reading."""
-    if request.param == "tree":
-        monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
-    elif hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+@pytest.fixture
+def reading() -> None:
+    """Reopened elements are read only where the source replay is trusted."""
+    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
         pytest.skip("the source replay models another libxml2")
-    yield request.param
 
 
-def test_the_tree_only_reading_is_the_one_in_use_when_the_replay_is_off(
+def test_without_the_replay_a_formatting_element_is_not_opened_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = '<p><b style="display:none">x</p><p>y</p>'
-    root, _ = html_module._parse(source)
-    if hoisting.etree.LIBXML_VERSION[:2] == hoisting.LIBXML2_MODELLED:
-        assert hoisting.early_closes(source, root) is not None
+    html = '<p><b style="display:none">x</p><p>{c}</p>'
+    source = html.replace("{c}", CANARY)
     monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+    root, _ = html_module._parse(source)
     assert hoisting.early_closes(source, root) is None
+    assert _kept(html)
 
 
 REOPENED_HIDDEN = {
@@ -445,13 +454,20 @@ REOPENED_HIDDEN = {
     "past_a_closed_cell": (
         '<p><b style="display:none">x</p><table><tr><td>one</td></tr></table><p>{c}</p>'
     ),
+    "block_with_a_colour_of_its_own": '<p><font color="#ffffff">x</p><p style="color:#000">{c}</p>',
+    "block_with_a_size_of_its_own": (
+        '<p><b style="font-size:0">x</p><p style="font-size:16px">{c}</p>'
+    ),
+    "block_with_visibility_of_its_own": (
+        '<p><i style="visibility:hidden">x</p><div style="visibility:visible">{c}</div>'
+    ),
     "second_of_two": '<p><b style="display:none">x</p><p><i style="color:#fff">y</p><p>{c}</p>',
 }
 
 
 @pytest.mark.parametrize("name", REOPENED_HIDDEN)
 def test_a_formatting_element_closed_without_its_end_tag_covers_what_follows(
-    name: str, reading: str
+    name: str, reading: None
 ) -> None:
     assert _is_hidden(REOPENED_HIDDEN[name])
 
@@ -479,7 +495,7 @@ REOPENED_KEPT = {
 
 @pytest.mark.parametrize("name", REOPENED_KEPT)
 def test_a_formatting_element_that_styles_nothing_or_ends_at_a_cell_covers_nothing(
-    name: str, reading: str
+    name: str, reading: None
 ) -> None:
     assert _kept(REOPENED_KEPT[name])
 
@@ -508,24 +524,73 @@ def test_the_replay_reads_a_page_whose_text_follows_an_element_with_children() -
     assert hoisting.early_closes(source, root) == {}
 
 
-def test_many_distinct_styled_runs_hide_what_follows(reading: str) -> None:
+def test_many_distinct_styled_runs_hide_what_follows(reading: None) -> None:
     runs = "".join(f'<p><b style="color:#00000{i}">x</p>' for i in range(10))
     assert _is_hidden(runs + "<p>{c}</p>")
 
 
-def test_a_long_run_of_open_formatting_elements_hides_what_follows(reading: str) -> None:
+def test_a_long_run_of_open_formatting_elements_hides_what_follows(reading: None) -> None:
     run = "<b>" * 20 + '<b style="color:#333">'
     assert _is_hidden(f"<p>{run}x</p><p>{{c}}</p>")
 
 
-def test_reopened_elements_are_judged_in_linear_time(reading: str) -> None:
+def test_reopened_elements_are_judged_in_linear_time(reading: None) -> None:
     def work(n: int) -> object:
         return html_to_text('<p><b style="color:#333">x</p>' * n + "<p>y</p>" * n)
 
     assert_scales_linearly(work, 1000, 4000)
 
 
-def test_the_most_runs_that_are_followed_cost_a_few_times_a_page_without_them(reading: str) -> None:
+def test_the_most_runs_that_are_followed_cost_a_few_times_a_page_without_them(
+    reading: None,
+) -> None:
     runs = "".join(f'<p><b style="color:#33333{i}">x</p>' for i in range(4))
     plain = "<p>y</p>" * 20000
     assert_costs_at_most(lambda: html_to_text(runs + plain), lambda: html_to_text(plain), 12.0)
+
+
+HOISTED_THEN_PARENT_END = [
+    '<div><b style="display:none">x<p>one</p></div>{c}',
+    '<div><b style="display:none">x<p>one</p></div><p>{c}</p>',
+    '<div><font style="font-size:0">x<center>one</center></div>{c}',
+    '<div><a href="https://example.com/" style="display:none"><table><tr><td>x</td></tr></table>'
+    "</div>{c}",
+    '<div><b style="display:none">x<p>one</p><i>two</i></div>{c}',
+]
+
+
+@pytest.mark.parametrize("html", HOISTED_THEN_PARENT_END)
+def test_a_hoisted_formatting_element_is_opened_again_where_its_parent_ends(html: str) -> None:
+    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+        pytest.skip("the tree does not tell the end of the parent from an end tag")
+    assert _is_hidden(html)
+
+
+HOISTED_AND_CLOSED = [
+    '<div><b style="display:none">x<p>one</p></b></div>{c}',
+    '<div><a href="https://example.com/" style="display:none"><table><tr><td>x</td></tr></table>'
+    "</a></div>{c}",
+    "<div><b>x<p>one</p></div>{c}",
+    '<table><tr><td><b style="display:none">x<p>one</p></td></tr></table>{c}',
+]
+
+
+@pytest.mark.parametrize("html", HOISTED_AND_CLOSED)
+def test_a_hoisted_formatting_element_with_its_end_tag_or_in_a_cell_is_not_opened_again(
+    html: str,
+) -> None:
+    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+        pytest.skip("the tree does not tell the end of the parent from an end tag")
+    assert _kept(html)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    st.lists(
+        st.sampled_from(["<", "b", "/", ">", " ", "=", '"', "x", "svg", "p", "<b ", "<svg>"]),
+        max_size=30,
+    )
+)
+def test_dropping_the_slash_twice_changes_nothing_more(parts: list[str]) -> None:
+    once = html_module._html5_tags("".join(parts))
+    assert html_module._html5_tags(once) == once
