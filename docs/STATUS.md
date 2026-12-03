@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.1.3 release prepared (the tag and PyPI publish follow the merge of its PR; 0.1.2 is on PyPI; modules, CLI, plugin, evals, docs and the release workflow are all merged).
+Phase: 0.1.3 is released on PyPI (tag `v0.1.3`); modules, CLI, plugin, evals, docs and the release workflow are merged. Next release: 0.1.4.
 
 ## Done
 
@@ -10,21 +10,24 @@ Phase: 0.1.3 release prepared (the tag and PyPI publish follow the merge of its 
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
-- Releases 0.1.0 to 0.1.2 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
+- Releases 0.1.0 to 0.1.3 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
-- Hardening since 0.1.2: hidden-text fail-opens, secret redaction, PDF worker, registration and charset resolution (`CHANGELOG.md`).
+- Hardening since 0.1.3: see `CHANGELOG.md`.
 
 ## Next
 
-1. Tag `v0.1.3` after the release PR merges and main CI is green (release flow in `CLAUDE.md`).
+1. Merge PR #299 (fail-closed hidden-content round, in flight), then release 0.1.4 (release flow in `CLAUDE.md`).
 2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips.
+3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
 
 ## Open
 
-- Decisions for the user: the OpenSSF maintainer answers on issue #50.
-- Issue #120 (release pipeline test) is still open; a TestPyPI run was skipped. Close it or keep it for that run.
+- Issue #50 (OpenSSF): the user submits the project at bestpractices.dev (ID 17229).
+- Issue #218 (usage skills): blocked on the eval secret above.
+- Write features, issues #206 to #216: blocked on issue #217 (explicit user approval for non-read-only actions).
+- Issue #213 (native setup window): issues only, no code.
+- Deferred: issue #279 (macOS doctor-registration test failures).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.
 - The Claude Code CLI pin (`plugin-validate`, `plugin-evals`) is bumped by hand; Dependabot does not cover it.

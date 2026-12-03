@@ -34,7 +34,7 @@ Tell the user to run these in PowerShell, not WSL.
 
 1. Install uv, then open a new terminal: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
 2. `uvx mailferret setup`. It asks for account id, preset, host, login, backend (`keyring` is the Windows Credential Locker) and the password at a hidden prompt. Providers with 2FA need an app password.
-3. `uvx mailferret doctor`. For a plugin install, the `MSIX ... pass --desktop-config` WARN and `no mailferret registration was found` are expected and harmless (issue #204).
+3. `uvx mailferret doctor`. For a plugin install, the `MSIX ... pass --desktop-config` info line and `no mailferret registration was found` are expected and harmless (issue #204).
 4. No restart is needed: the running server picks up the first account on the next tool call. Go to section 4.
 
 ### 3b. macOS and Linux
