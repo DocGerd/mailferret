@@ -793,3 +793,25 @@ def test_doctor_leaves_an_absent_data_dir_absent(
     assert not env.data_dir.exists()
     run(env, factory=Deps().backend_factory)
     assert not env.data_dir.exists()
+
+
+@pytest.mark.parametrize("kind", ["keyring", "command"])
+def test_a_locked_backend_is_not_looked_up(
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial, kind: str
+) -> None:
+    looked_up: list[EntryKey] = []
+
+    class Locked(_Failing):
+        def get(self, key: EntryKey) -> Secret:
+            looked_up.append(key)
+            raise CredentialLocked()
+
+        def describe(self) -> BackendDescription:
+            return BackendDescription(kind, None, False, "locked")  # type: ignore[arg-type]
+
+    write_config(env, server, ca=tls_material.cert_file)
+    result = run(env, factory=lambda *_: Locked(CredentialLocked()))
+    assert looked_up == []
+    assert "locked" in result.output
+    assert "a secret is stored" not in result.output
+    assert "the credential store is locked" not in result.output

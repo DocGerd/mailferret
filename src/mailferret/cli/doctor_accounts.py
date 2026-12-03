@@ -247,7 +247,7 @@ def check_account(
         report.fail(f"{name}: credential backend: {printable(exc)}")
         return
     description = _describe(report, name, backend)
-    if description is not None and description.status != "unavailable":
+    if description is not None and description.status not in ("unavailable", "locked"):
         _lookup(report, name, backend, key, account_id)
     marker = AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds).blocked(key)
     if marker == "rejected":
