@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 
 from mailferret.registration.files import RegistrationError, atomic_write_text, backup_file
-from mailferret.registration.runtime import Services, euid, lookup_tool
+from mailferret.registration.runtime import Services, euid, lookup_tool, plain
 
 PYTHON_RANGE = ">=3.13,<3.16"
 _PRIVATE_DIR = 0o700
@@ -73,7 +73,7 @@ def prepare_data_dir(path: Path) -> Path:
     """Create the data dir 0700; refuse an existing one others can write to."""
     for part in (path, *path.parents):
         if part.is_symlink() and not part.exists():
-            raise RegistrationError(f"{part.name} is a dangling symlink; not writing there")
+            raise RegistrationError(f"{plain(part.name)} is a dangling symlink; not writing there")
     path = Path(os.path.realpath(path))
     if os.name == "posix" and path.exists():
         info = path.stat()
