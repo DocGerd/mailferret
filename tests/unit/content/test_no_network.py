@@ -168,17 +168,32 @@ def test_the_pdf_worker_opens_no_socket(name: str, tmp_path: Path) -> None:
         assert EXPECTED_TEXT[name] in result.text
 
 
-def test_an_external_entity_and_dtd_are_neither_fetched_nor_expanded(
-    network_calls: list[str], tmp_path: Path
+def test_an_external_dtd_and_entity_are_not_loaded_and_the_parser_is_offline(
+    network_calls: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """libxml2 fetches in C, so the socket patch cannot see it: the parser option and the output
+    carry the proof."""
+    parsers: list[dict[str, Any]] = []
+    original = html_module.etree.HTMLParser
+
+    def spy(**kwargs: Any) -> Any:
+        parsers.append(kwargs)
+        return original(**kwargs)
+
+    monkeypatch.setattr(html_module.etree, "HTMLParser", spy)
     secret = tmp_path / "secret.txt"
     secret.write_text("ENTITY_CANARY_7f3a")
+    dtd = tmp_path / "x.dtd"
+    dtd.write_text('<!ENTITY y "DTD_CANARY_5c1e">')
     html = (
-        '<!DOCTYPE html SYSTEM "http://example.com/x.dtd" '
+        f'<!DOCTYPE html SYSTEM "{dtd.as_uri()}" '
         f'[<!ENTITY x SYSTEM "{secret.as_uri()}">]>'
-        "<html><body><p>before &x; after</p></body></html>"
+        "<html><body><p>before &x; &y; after</p></body></html>"
     )
     result = html_to_text(html)
-    assert network_calls == []
+    assert parsers
+    assert all(options["no_network"] is True for options in parsers)
     assert "before" in result.text and "after" in result.text
     assert "ENTITY_CANARY_7f3a" not in result.text
+    assert "DTD_CANARY_5c1e" not in result.text
+    assert network_calls == []
