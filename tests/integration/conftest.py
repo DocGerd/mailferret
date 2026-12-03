@@ -85,20 +85,38 @@ def project_name() -> str:
     return f"mailferret-it-{uuid.uuid4().hex[:8]}"
 
 
+_CREATED_RE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)")
+
+
+def _created(text: str) -> datetime | None:
+    m = _CREATED_RE.fullmatch(text.strip())
+    if m is None:
+        return None
+    try:
+        when = datetime.fromisoformat(m[1] + ("+00:00" if m[2] == "Z" else m[2]))
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
 def stale_projects(listing: str, now: datetime) -> set[str]:
-    """Harness projects from `<project> <RFC 3339 created>` lines older than STALE_AFTER."""
-    stale: set[str] = set()
+    """Harness projects whose every container is older than STALE_AFTER.
+
+    Input is `<project> <RFC 3339 created>` lines. A project with a fresh or unreadable
+    container may belong to a concurrent run and is kept.
+    """
+    old: set[str] = set()
+    keep: set[str] = set()
     for line in listing.splitlines():
         project, _, created = line.partition(" ")
         if not PROJECT_RE.fullmatch(project):
             continue
-        try:
-            when = datetime.fromisoformat(created.strip()[:19]).replace(tzinfo=UTC)
-        except ValueError:
-            continue
-        if now - when > STALE_AFTER:
-            stale.add(project)
-    return stale
+        when = _created(created)
+        if when is not None and now - when > STALE_AFTER:
+            old.add(project)
+        else:
+            keep.add(project)
+    return old - keep
 
 
 def _docker(*args: str) -> subprocess.CompletedProcess[str]:
