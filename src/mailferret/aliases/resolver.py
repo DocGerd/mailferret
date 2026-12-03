@@ -2,19 +2,29 @@
 
 Header values are untrusted. Addresses go through ``content.headers.format_address`` field
 by field; an address it had to rewrite, strip or cut is skipped, never repaired into a match.
+Each alias carries a ``trust`` label, decided by header position alone (A§2.6, T-XX1).
 """
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import getaddresses
-from typing import Final
+from typing import Final, Literal
 
-from mailferret.aliases.idn import to_ascii
+from mailferret.aliases.confusables import is_confusable
+from mailferret.aliases.idn import lower_adds_ascii, to_ascii
+from mailferret.aliases.received import received_by, received_for
 from mailferret.aliases.rules import AliasRules
 from mailferret.content.headers import format_address
-from mailferret.limits import Limits
+from mailferret.limits import MAX_RECEIVED, Limits
+
+Trust = Literal["trusted", "claimed"]
+HeaderValue = str | bytes
+# Field name and value in message order, newest first: only this form can earn ``trusted``.
+OrderedHeaders = Sequence[tuple[str, HeaderValue]]
+HeaderInput = Mapping[str, Sequence[HeaderValue]] | OrderedHeaders
 
 _DEFAULT_LIMITS: Final = Limits()
 
@@ -27,14 +37,26 @@ class Alias:
     base: str
     tag: str | None
     header: str
+    trust: Trust = "claimed"
+    confusable: bool = False
+
+
+def weaker(a: Trust, b: Trust) -> Trust:
+    return "trusted" if a == b == "trusted" else "claimed"
 
 
 @dataclass(frozen=True, slots=True)
 class Resolution:
-    """The alias, if any, and whether an input bound hid part of the headers read."""
+    """The alias, if any, and whether an input bound hid part of the headers read.
+
+    ``conflict``: a trusted and a claimed alias differ. ``received_cut``: no alias was found and
+    `L-90` dropped older ``Received`` fields that could have held one.
+    """
 
     alias: Alias | None
     truncated: bool = False
+    conflict: bool = False
+    received_cut: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,19 +128,24 @@ def _parse_value(text: str, cut: bool) -> list[str]:
 
 def _clean(raw: str, limits: Limits) -> str | None:
     local, sep, host = raw.rpartition("@")
-    if not sep:
+    if not sep or not unicodedata.is_normalized("NFC", local):
         return None
     formatted = format_address(_Parts(None, None, local, host), limits)
     if formatted is None or formatted.stripped or formatted.truncated or "?" in formatted.address:
         return None
+    if lower_adds_ascii(formatted.address):
+        return None
     return formatted.address.lower()
 
 
-def _header_addresses(values: Sequence[str | bytes], limits: Limits) -> tuple[list[str], bool]:
-    truncated = len(values) > limits.max_header_values
-    out: list[str] = []
+def _header_addresses(
+    items: Sequence[tuple[int, HeaderValue]], limits: Limits
+) -> tuple[list[tuple[int, str]], bool]:
+    """Cleaned addresses with the index of the field each came from."""
+    truncated = len(items) > limits.max_header_values
+    out: list[tuple[int, str]] = []
     seen = 0
-    for value in values[: limits.max_header_values]:
+    for index, value in items[: limits.max_header_values]:
         text, cut = _text(value, limits)
         truncated = truncated or cut
         for raw in _parse_value(text, cut):
@@ -127,11 +154,13 @@ def _header_addresses(values: Sequence[str | bytes], limits: Limits) -> tuple[li
             seen += 1
             address = _clean(raw, limits)
             if address is not None:
-                out.append(address)
+                out.append((index, address))
     return out, truncated
 
 
-def _qualify(address: str, header: str, rules: AliasRules) -> Alias | None:
+def _qualify(
+    address: str, header: str, rules: AliasRules, trust: Trust = "claimed"
+) -> Alias | None:
     local, _, domain = address.rpartition("@")
     if not local or not domain:
         return None
@@ -146,32 +175,110 @@ def _qualify(address: str, header: str, rules: AliasRules) -> Alias | None:
             return None
     elif tag is None:
         return None
-    return Alias(address, local, domain, base, tag, header)
+    return Alias(address, local, domain, base, tag, header, trust)
+
+
+def _fields(headers: HeaderInput) -> tuple[list[tuple[str, HeaderValue]], bool]:
+    """Name (lower case) and value of every field; whether their order is the message's."""
+    if isinstance(headers, Mapping):
+        return [(n.lower(), v) for n, vs in headers.items() for v in vs], False
+    return [(n.lower(), v) for n, v in headers], True
+
+
+def _boundary(
+    by_name: Mapping[str, list[tuple[int, HeaderValue]]], rules: AliasRules, limits: Limits
+) -> int | None:
+    """Index of the topmost ``Received`` when the account's own MTA added it, else ``None``.
+
+    A cut, unparsable or foreign topmost field gives ``None``: every alias is then ``claimed``.
+    """
+    if rules.own_mta is None:
+        return None
+    top = by_name.get("received")
+    if not top:
+        return None
+    index, value = top[0]
+    text, cut = _text(value, limits)
+    by = None if cut else received_by(text)
+    if by is None or lower_adds_ascii(by):
+        return None
+    return index if to_ascii(by.lower().rstrip(".")) == rules.own_mta else None
+
+
+def _from_received(
+    received: Sequence[tuple[int, HeaderValue]], rules: AliasRules, limits: Limits
+) -> Alias | None:
+    for _, value in received:
+        text, cut = _text(value, limits)
+        raw = None if cut else received_for(text)
+        address = None if raw is None else _clean(raw, limits)
+        alias = None if address is None else _qualify(address, "Received", rules)
+        if alias is not None:
+            return alias
+    return None
+
+
+_TRUSTED_HEADERS: Final = frozenset({"delivered-to", "x-original-to", "envelope-to"})
 
 
 def resolve_alias(
-    headers: Mapping[str, Sequence[str | bytes]],
+    headers: HeaderInput,
     rules: AliasRules,
     limits: Limits = _DEFAULT_LIMITS,
 ) -> Resolution:
     """First qualifying address of the first header, in ``rules.header_priority``, that has one.
 
-    ``headers`` maps field names (any case) to their raw values. With alias domains set, an
-    address qualifies by domain whatever the separator; with only a plus separator, by
-    carrying a non-empty tag. ``truncated`` is set when L-04, L-05, L-30 or L-31 hid input
-    from a header read before the result.
+    ``headers`` is the fields as ``(name, value)`` pairs in message order, or a mapping of field
+    names (any case) to raw values, which has no cross-field order and so never yields
+    ``trusted``. With alias domains set, an address qualifies by domain whatever the separator;
+    with only a plus separator, by carrying a non-empty tag. ``truncated`` is set when L-04,
+    L-05, L-30 or L-31 hid input from a header read before the result. When no configured
+    header has an alias, ``Received ... for`` is read as a last fallback (``claimed``, `L-90`).
+
+    An address of ``Delivered-To``, ``X-Original-To`` or ``Envelope-To`` is ``trusted`` only
+    when it sits above the topmost ``Received`` and that field's ``by`` is ``rules.own_mta``.
     """
     if not rules.enabled:
         return Resolution(None)
-    by_name: dict[str, list[str | bytes]] = {}
-    for name, values in headers.items():
-        by_name.setdefault(name.lower(), []).extend(values)
+    fields, ordered = _fields(headers)
+    by_name: dict[str, list[tuple[int, HeaderValue]]] = {}
+    for index, (name, value) in enumerate(fields):
+        by_name.setdefault(name, []).append((index, value))
+    boundary = _boundary(by_name, rules, limits) if ordered else None
     truncated = False
+    hit: Alias | None = None
+    trusted: set[str] = set()
+    claimed: set[str] = set()
     for header in rules.header_priority:
-        addresses, cut = _header_addresses(by_name.get(header.lower(), ()), limits)
-        truncated = truncated or cut
-        for address in addresses:
-            alias = _qualify(address, header, rules)
-            if alias is not None:
-                return Resolution(alias, truncated)
-    return Resolution(None, truncated)
+        key = header.lower()
+        addresses, cut = _header_addresses(by_name.get(key, ()), limits)
+        reading = hit is None
+        truncated = truncated or (reading and cut)
+        eligible = boundary is not None and key in _TRUSTED_HEADERS
+        first: dict[Trust, str] = {}
+        for index, address in addresses:
+            trust: Trust = "trusted" if eligible and index < (boundary or 0) else "claimed"
+            alias = _qualify(address, header, rules, trust)
+            if alias is None:
+                continue
+            if hit is None:
+                hit = alias
+            first.setdefault(trust, alias.address)
+            if boundary is None or len(first) == 2:
+                break
+        if boundary is None and hit is not None:
+            break
+        if "trusted" in first:
+            trusted.add(first["trusted"])
+        if "claimed" in first:
+            claimed.add(first["claimed"])
+    conflict = bool(trusted) and bool(claimed - trusted)
+    if hit is not None:
+        marked = replace(hit, confusable=is_confusable(hit.local, hit.domain))
+        return Resolution(marked, truncated, conflict)
+    received = by_name.get("received", [])
+    alias = _from_received(received[:MAX_RECEIVED], rules, limits)
+    if alias is not None:
+        marked = replace(alias, confusable=is_confusable(alias.local, alias.domain))
+        return Resolution(marked, truncated)
+    return Resolution(None, truncated, received_cut=len(received) > MAX_RECEIVED)

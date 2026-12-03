@@ -19,7 +19,7 @@ from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import fetch_batched
 from mailferret.query.folders import open_folder, resolve_folder
 from mailferret.query.guarded import guarded_resolve_alias
-from mailferret.query.postfilter import fields_block, header_item, parse_header_block
+from mailferret.query.postfilter import fields_block, header_item, parse_header_fields
 from mailferret.query.scan import Order, window_uids
 from mailferret.query.windows import window_below, window_span
 
@@ -70,12 +70,12 @@ def list_aliases(
     got = fetch_batched(
         session,
         wanted,
-        [header_item(rules.header_priority)],
+        [header_item(rules.fetch_headers)],
         LiteralItem.HEADER,
         limits,
         deadline,
     )
-    messages: list[tuple[int, dict[str, list[bytes]]]] = []
+    messages: list[tuple[int, list[tuple[str, bytes]]]] = []
     notes = [Note("unreadable", uid=u) for u in sorted(got.failed)]
     dropped = bool(got.skipped or got.failed)
     for uid in wanted:
@@ -86,7 +86,7 @@ def list_aliases(
             notes.append(Note("unreadable", uid=uid))
             dropped = True
         else:
-            messages.append((uid, parse_header_block(block)))
+            messages.append((uid, parse_header_fields(block)))
     try:
         aggregation = aggregate_aliases((m for _, m in messages), rules, limits)
     except Exception:  # a header value the parser cannot take costs only its own message

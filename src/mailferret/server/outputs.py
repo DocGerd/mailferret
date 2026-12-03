@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -222,6 +222,15 @@ class MessageOut(ToolResult):
     attachments_total: int
 
 
+def _alias(result: MessageResult) -> Untrusted | None:
+    """The alias block; its trust label is a server note on the block, never mail text."""
+    block = untrusted("address", result.alias)
+    if block is not None and result.alias_trust is not None:
+        trusted = result.alias_trust == "trusted"
+        block.notes.append(ResultNote(kind="alias_trusted" if trusted else "alias_claimed"))
+    return block
+
+
 def message_out(account: str, result: MessageResult) -> MessageOut:
     info, head = result.folder, result.headers
     body = untrusted("body", result.body)
@@ -242,7 +251,7 @@ def message_out(account: str, result: MessageResult) -> MessageOut:
         reply_to=untrusted_list("address", head.reply_to),
         sent=untrusted("header", head.date),
         message_id=untrusted("header", head.message_id),
-        alias=untrusted("address", result.alias),
+        alias=_alias(result),
         body=body,
         body_type=one_of(_BODY_TYPES, result.body_type),
         attachments=[attachment_info(a) for a in result.attachments],
@@ -357,6 +366,7 @@ class AliasInfo(BaseModel):
 
     address: Untrusted
     count: int
+    trust: Literal["trusted", "claimed"]
 
 
 class AliasList(ToolResult):
@@ -369,7 +379,9 @@ def alias_list(account: str, result: AliasListing) -> AliasList:
     return AliasList(
         account=account,
         aliases=[
-            AliasInfo(address=Untrusted(kind="address", text=a.address), count=a.count)
+            AliasInfo(
+                address=Untrusted(kind="address", text=a.address), count=a.count, trust=a.trust
+            )
             for a in result.aliases
         ],
         scanned=result.scanned,
