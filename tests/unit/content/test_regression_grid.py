@@ -175,7 +175,20 @@ SHOWING_DECLARATIONS = [
     "background:#000;color:#fff",
     "background:#fff;color:#000",
     "background-color:red;color:yellow",
+    "background:#fff;color:#eee",
+    "background:#000;color:#1a1a1a",
+    "opacity:0.06",
+]
+# Text the first release kept, too faint to read on its backdrop (#310).
+FAINT_DECLARATIONS = [
     "background:#fff;color:#fefefe",
+    "background:#fff;color:#f5f5f5",
+    "background:#000;color:#111",
+    "color:rgb(0 0 0 / 1%)",
+    "color:#0000000d",
+    "opacity:0.05",
+    "opacity:5%",
+    "filter:opacity(5%)",
 ]
 
 
@@ -189,6 +202,11 @@ def test_a_non_offset_hiding_declaration_the_first_release_hid_is_still_hidden(
 @pytest.mark.parametrize(("tag", "css"), list(itertools.product(TAGS, SHOWING_DECLARATIONS)))
 def test_the_near_miss_of_a_non_offset_hiding_declaration_is_shown(tag: str, css: str) -> None:
     assert not _gone(_styled(css, tag))
+
+
+@pytest.mark.parametrize(("tag", "css"), list(itertools.product(TAGS, FAINT_DECLARATIONS)))
+def test_text_too_faint_to_read_is_hidden(tag: str, css: str) -> None:
+    assert _gone(_styled(css, tag))
 
 
 @pytest.mark.parametrize("tag", TAGS)

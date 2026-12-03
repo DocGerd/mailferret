@@ -66,6 +66,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Final
 
 from mailferret.limits import (
@@ -79,7 +80,10 @@ from mailferret.limits import (
 )
 
 Color = tuple[int, int, int]
+Exact = Fraction | int
+Shade = tuple[Exact, Exact, Exact]  # a colour as painted, channels 0..255, never rounded
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
+ONE: Final = Fraction(1)
 # None: not declared. "transparent": fully transparent. A frozenset: a backdrop that is any of
 # several opaque colours (gradient stops, a fallback). UNKNOWN: declared but not evaluated, or an
 # image without a fallback colour, so it fails closed. CURRENT: ``currentcolor``. INHERITED: a
@@ -92,7 +96,7 @@ class Backdrop:
     """What a background paints, as alternatives: any of the ``opaque`` colours, any of the
     ``overlays`` over whatever is behind the element, or (``clear``) that backdrop itself."""
 
-    opaque: frozenset[Color] = frozenset()
+    opaque: frozenset[Shade] = frozenset()
     overlays: frozenset[Translucent] = frozenset()
     clear: bool = False
 
@@ -101,7 +105,7 @@ class Expired(Exception):
     """The caller's deadline passed while a long loop ran (L-13)."""
 
 
-ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
+ColorValue = Shade | Translucent | frozenset[Shade] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 INHERITED: Final = "inherited"
@@ -219,6 +223,13 @@ def admits_only_dark(value: str) -> bool:
     return admits_dark(value) and "light" not in value.split()
 
 
+def selects_dark(value: str) -> bool:
+    """Whether a ``color-scheme`` or ``<meta>`` value surely selects dark where dark is
+    preferred: it names dark and nothing but ``light`` and ``only`` beside it."""
+    words = set(value.split())
+    return "dark" in words and words <= {"light", "dark", "only"}
+
+
 def admits_dark(value: str) -> bool:
     """Whether a ``color-scheme`` or ``<meta>`` value may select dark: anything but the
     ``light``, ``normal`` and ``only`` words, so a ``var()`` or an odd spelling counts."""
@@ -315,6 +326,7 @@ class Props:
     scheme_light: bool = False  # a declared ``color-scheme`` admits light
     dark_only: bool = False  # a declared ``color-scheme`` admits dark and no light
     scheme_reset: bool = False  # a declared ``color-scheme`` is ``normal`` or a CSS-wide keyword
+    keeps_light: bool = False  # a declared ``color-scheme`` may keep light where dark is preferred
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -332,7 +344,42 @@ class Props:
             self.scheme_light or later.scheme_light,
             self.dark_only or later.dark_only,
             self.scheme_reset or later.scheme_reset,
+            self.keeps_light or later.keeps_light,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Fade:
+    """What an element's own declarations multiply its opacity by, per property, each read to an
+    8-bit step. Declarations that disagree take the lower; ``inherits`` names those declared
+    ``inherit``, which apply the parent's own value again. ``fill`` (``fill-opacity``) fades
+    the SVG fill only."""
+
+    opacity: Fraction = ONE
+    filter: Fraction = ONE
+    fill: Fraction = ONE
+    inherits: frozenset[str] = frozenset()
+
+    def merge(self, later: Fade) -> Fade:
+        return Fade(
+            min(self.opacity, later.opacity),
+            min(self.filter, later.filter),
+            min(self.fill, later.fill),
+            self.inherits | later.inherits,
+        )
+
+    def resolve(self, parent: Fade) -> Fade:
+        """This element's own fade, ``inherit`` read from the parent's own."""
+        if not self.inherits:
+            return self
+        opacity = min(self.opacity, parent.opacity) if "opacity" in self.inherits else self.opacity
+        filtered = min(self.filter, parent.filter) if "filter" in self.inherits else self.filter
+        return Fade(opacity, filtered, self.fill)
+
+    @property
+    def group(self) -> Fraction:
+        """What the element and all it paints are composited with."""
+        return self.opacity * self.filter
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +395,7 @@ class Style:
     empty: bool = False  # a zero-size box
     normal: Props = Props()
     important: Props = Props()
+    fade: Fade = Fade()  # not inherited: the caller multiplies it down the tree
 
     @property
     def hidden(self) -> bool:
@@ -361,6 +409,7 @@ class Style:
             self.empty or later.empty,
             self.normal.merge(later.normal),
             self.important.merge(later.important),
+            self.fade.merge(later.fade),
         )
 
     @property
@@ -421,6 +470,10 @@ class Style:
     @property
     def scheme_light(self) -> bool:
         return self.normal.scheme_light or self.important.scheme_light
+
+    @property
+    def keeps_light(self) -> bool:
+        return self.normal.keeps_light or self.important.keeps_light
 
     @property
     def scheme_bg(self) -> bool:
@@ -581,10 +634,73 @@ def _tiny(number: float, unit: str) -> bool:
 WHITE: Final = (255, 255, 255)
 
 
-def blend(top: tuple[int, ...], base: tuple[int, ...]) -> Color:
-    """A translucent colour (red, green, blue, alpha) over an opaque one."""
-    alpha = top[3] / 255
-    red, green, blue = (round(t * alpha + b * (1 - alpha)) for t, b in zip(top, base, strict=False))
+def _exact(value: Fraction) -> Exact:
+    return value.numerator if value.denominator == 1 else value
+
+
+def blend(top: tuple[int, ...], base: Shade) -> Shade:
+    """A translucent colour (red, green, blue, alpha) over an opaque one, exactly: the rounding a
+    browser does is left to ``faint``."""
+    alpha = top[3]
+    red, green, blue = (
+        _exact(Fraction(t * alpha + b * (255 - alpha), 255))
+        for t, b in zip(top[:3], base, strict=True)
+    )
+    return red, green, blue
+
+
+# --- contrast ------------------------------------------------------------------------------------
+
+# Text is hidden below this WCAG contrast ratio with its backdrop: black at 5% opacity on white is
+# under it, #eee on white over it.
+_MIN_CONTRAST: Final = Fraction(9, 8)
+_LUMINANCE_SCALE: Final = 10**9
+_WEIGHTS: Final = (2126, 7152, 722)  # WCAG relative luminance, in ten-thousandths
+_FLARE: Final = 500 * _LUMINANCE_SCALE  # the 0.05 of the WCAG ratio, in the same units
+
+
+def _linear(channel: int) -> int:
+    value = channel / 255
+    linear = value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+    return round(linear * _LUMINANCE_SCALE)
+
+
+# Integers, so a comparison is exact for the table: equal colours compare equal.
+_LINEAR: Final = tuple(_linear(channel) for channel in range(256))
+
+
+def _channel(value: int) -> int:
+    return _LINEAR[min(max(value, 0), 255)]
+
+
+def _luminance_bounds(shade: Shade) -> tuple[int, int]:
+    """The luminance of ``shade`` with every channel rounded down, and rounded up."""
+    if type(shade[0]) is int and type(shade[1]) is int and type(shade[2]) is int:
+        exact = sum(w * _channel(int(c)) for w, c in zip(_WEIGHTS, shade, strict=True))
+        return exact, exact
+    low = sum(w * _channel(math.floor(c)) for w, c in zip(_WEIGHTS, shade, strict=True))
+    high = sum(w * _channel(math.ceil(c)) for w, c in zip(_WEIGHTS, shade, strict=True))
+    return low, high
+
+
+def faint(text: Shade, backdrop: Shade) -> bool:
+    """Whether text painted ``text`` over ``backdrop`` is below the contrast that shows. Each
+    channel may round either way; if any rounding is faint, so is the text."""
+    text_low, text_high = _luminance_bounds(text)
+    back_low, back_high = _luminance_bounds(backdrop)
+    if text_high >= back_low and back_high >= text_low:
+        return True
+    dark, light = (text_high, back_low) if text_high < back_low else (back_high, text_low)
+    return _MIN_CONTRAST.denominator * (light + _FLARE) < _MIN_CONTRAST.numerator * (dark + _FLARE)
+
+
+def painted(text: Shade, alpha: Exact, under: Shade, seen: Shade) -> Shade:
+    """Text at ``alpha`` (its own times every group opacity above it) as shown over a backdrop
+    that a translucent group turned from ``under`` into ``seen``; ``under`` is ``seen`` where no
+    group fades a backdrop."""
+    if alpha == 1 and under == seen:
+        return text
+    red, green, blue = (s + alpha * (t - u) for t, u, s in zip(text, under, seen, strict=True))
     return red, green, blue
 
 
@@ -1422,6 +1538,104 @@ def _transparent(value: str) -> bool:
     return constant is not None and constant < _ALPHA_STEP
 
 
+def _alpha_step(amount: float) -> Fraction:
+    """An opacity as the 8-bit step a browser composites with."""
+    amount = 0.0 if math.isnan(amount) else min(max(amount, 0.0), 1.0)
+    return Fraction(_half_up(amount * 255), 255)
+
+
+def _opacity(value: str) -> Fraction:
+    """What an ``opacity`` or ``fill-opacity`` value multiplies by: a math function by its upper
+    bound, a keyword or garbage (which a browser ignores) by one."""
+    number = _number(value)
+    if number is not None:
+        return _alpha_step(number[0] / (100 if number[1] == "%" else 1))
+    constant = _math_value(value, 0.01)
+    return ONE if constant is None else _alpha_step(constant)
+
+
+_BLUR_PX: Final = 1.0  # a blur radius that leaves text readable
+
+
+def _blur_benign(argument: str) -> bool:
+    if not argument:
+        return True
+    number = _number(argument)
+    if number is None or not math.isfinite(number[0]) or number[0] < 0:
+        return False
+    radius, unit = number
+    if unit in _ABSOLUTE_UNITS:
+        return radius * _ABSOLUTE_UNITS[unit] <= _BLUR_PX
+    if unit in ("em", "rem"):
+        return radius * _EM_PX <= _BLUR_PX
+    return radius == 0
+
+
+def _shadow_benign(argument: str) -> bool:
+    """A ``drop-shadow()`` of two or three plain lengths and at most one colour: it paints a
+    shadow under the text and takes nothing away."""
+    lengths = colours = 0
+    for token in _tokens(argument):
+        number = _number(token)
+        if number is not None and math.isfinite(number[0]) and (number[1] or number[0] == 0):
+            lengths += 1
+            if lengths == 3 and number[0] < 0:
+                return False
+        elif _color(token) is not None:
+            colours += 1
+        else:
+            return False
+    return 2 <= lengths <= 3 and colours <= 1
+
+
+def _filter_opacity(value: str) -> Fraction | None:
+    """The opacity a ``filter`` composites with (0 under one alpha step), or ``None`` when it may
+    hide text another way. Read are ``none``, a CSS-wide keyword, and at most one each of
+    ``opacity()``, a ``blur()`` within a pixel and ``drop-shadow()``. A colour function
+    (``brightness()``, ``grayscale()``, ``hue-rotate()``...) changes the text and its backdrop
+    apart, which is not modelled, so it is ``None``, as are ``url()`` and the rest."""
+    if not value or value in _NO_EFFECT:
+        return ONE
+    fade = ONE
+    seen: set[str] = set()
+    for token in _tokens(value):
+        match = _FUNCTION.match(token)
+        if match is None or match.group(1):
+            return None
+        name = match.group(2)
+        arguments, end = _arguments(token, match.end())
+        if end != len(token) or name in seen or len(arguments) != 1:
+            return None
+        seen.add(name)
+        argument = arguments[0].strip()
+        if name == "opacity":
+            number = _number(argument) if argument else (1.0, "")
+            if number is None or number[1] not in ("", "%") or not number[0] >= 0:
+                return None
+            amount = number[0] / (100 if number[1] == "%" else 1)
+            fade = Fraction(0) if amount < _ALPHA_STEP else _alpha_step(amount)
+        elif not (
+            (name == "blur" and _blur_benign(argument))
+            or (name == "drop-shadow" and _shadow_benign(argument))
+        ):
+            return None
+    return fade
+
+
+def _own_fade(name: str, value: str) -> Fade:
+    if value == "inherit":
+        return Fade(inherits=frozenset({name})) if name in ("opacity", "filter") else Fade()
+    if name == "filter":
+        return Fade(filter=_filter_opacity(value) or ONE)
+    if name == "opacity":
+        return Fade(opacity=_opacity(value))
+    return Fade(fill=_opacity(value))
+
+
+# Compositing a layer with anything but ``normal`` can turn its text into its backdrop's colour.
+_BLEND_BENIGN: Final = frozenset({"normal", "initial", "unset", "revert"})
+
+
 _SIZE_KEYWORDS_BOX: Final = frozenset(
     {"auto", "none", "normal", "stretch", "fit-content", "min-content", "max-content"}
     | _RESET_KEYWORDS
@@ -1483,7 +1697,11 @@ def _hides(name: str, value: str) -> bool:
     if name in ("opacity", "fill-opacity"):
         return _transparent(value)
     if name == "filter":
+        return not _filter_opacity(value)
+    if name == "backdrop-filter":
         return bool(value) and value not in _NO_EFFECT
+    if name in ("mix-blend-mode", "background-blend-mode"):
+        return bool(value) and any(p.strip() not in _BLEND_BENIGN for p in value.split(","))
     if name == "mso-hide":
         return bool(value) and value not in _NO_EFFECT
     if name in _OFFSET_PROPERTIES:
@@ -1619,7 +1837,7 @@ def _gradient_backdrop(token: str) -> Backdrop | str:
     if match is None:
         return UNKNOWN
     arguments, _ = _arguments(token, match.end())
-    opaque: set[Color] = set()
+    opaque: set[Shade] = set()
     overlays: set[Translucent] = set()
     clear = False
     for argument in arguments:
@@ -1722,6 +1940,7 @@ def _props(declarations: Declarations) -> Props:
     fill: ColorValue = None
     text_fill: ColorValue = None
     dark = scheme_set = scheme_light = only_dark = reset = layer_named = images_named = False
+    keeps_light = False
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -1764,6 +1983,7 @@ def _props(declarations: Declarations) -> Props:
                 only_dark = only_dark or admits_only_dark(value)
                 reset = reset or value == "normal" or value in _SCHEME_RESETS
                 scheme_light = scheme_light or not admits_only_dark(value)
+                keeps_light = keeps_light or not selects_dark(value)
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
         ):
@@ -1787,6 +2007,7 @@ def _props(declarations: Declarations) -> Props:
         scheme_light,
         only_dark,
         reset,
+        keeps_light,
     )
 
 
@@ -1818,6 +2039,9 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "fill",
         "fill-opacity",
         "filter",
+        "backdrop-filter",
+        "mix-blend-mode",
+        "background-blend-mode",
         "overflow",
         "overflow-x",
         "overflow-y",
@@ -2018,6 +2242,7 @@ _ALIASES: Final = {
     ),
     "-webkit-clip-path": "clip-path",
     "-webkit-filter": "filter",
+    "-webkit-backdrop-filter": "backdrop-filter",
     **dict.fromkeys(("-moz-opacity", "-khtml-opacity"), "opacity"),
 }
 
@@ -2063,7 +2288,10 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         scope,
     )
     direct = clipped = empty = False
+    fade = Fade()
     for name, value, _ in declarations:
+        if name in ("opacity", "filter", "fill-opacity") and value:
+            fade = fade.merge(_own_fade(name, value))
         if _hides(name, value):
             direct = True
         elif name in ("overflow", "overflow-x", "overflow-y"):
@@ -2078,6 +2306,7 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         empty,
         _props([d for d in declarations if not d[2]]),
         _props([d for d in declarations if d[2]]),
+        fade,
     )
 
 
@@ -2128,6 +2357,7 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
                     scheme_light=props.scheme_light,
                     dark_only=props.dark_only,
                     scheme_reset=props.scheme_reset,
+                    keeps_light=props.keeps_light,
                 ),
             )
         )
@@ -2169,7 +2399,7 @@ class Sheet:
     def add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         """One rule for every key of its selector list. What the rule says is built once and
         shared by all its keys (never changed in place), so a long list costs a few bytes a key."""
-        flags = Style(style.direct, style.clipped, style.empty)
+        flags = Style(style.direct, style.clipped, style.empty, fade=style.fade)
         slots: _Entries = {}
         for important, props in ((False, style.normal), (True, style.important)):
             for name, single in _single_properties(props):
@@ -2218,7 +2448,7 @@ class Sheet:
                 important_props = important_props.merge(props)
             else:
                 normal = normal.merge(props)
-        return Style(flags.direct, flags.clipped, flags.empty, normal, important_props)
+        return Style(flags.direct, flags.clipped, flags.empty, normal, important_props, flags.fade)
 
 
 def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
@@ -2311,6 +2541,7 @@ __all__ = [
     "CURRENT",
     "INHERITED",
     "LINK_DEFAULT",
+    "ONE",
     "SYSTEM_PREFIX",
     "UNKNOWN",
     "VISITED_DEFAULT",
@@ -2319,10 +2550,13 @@ __all__ = [
     "Color",
     "ColorValue",
     "Declarations",
+    "Exact",
     "Expired",
+    "Fade",
     "Flag",
     "Props",
     "Scope",
+    "Shade",
     "Sheet",
     "Style",
     "admits_dark",
@@ -2332,6 +2566,7 @@ __all__ = [
     "custom_properties",
     "empty_size",
     "evaluate",
+    "faint",
     "first_color",
     "is_system_text",
     "legacy_color",
@@ -2341,9 +2576,11 @@ __all__ = [
     "over",
     "override",
     "oversized",
+    "painted",
     "parse_declarations",
     "parse_stylesheet",
     "preprocess",
+    "selects_dark",
     "strip_comments",
     "svg_transform",
 ]

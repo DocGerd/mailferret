@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from html import unescape
 from html.entities import html5
 from typing import Any, Final
@@ -43,16 +44,20 @@ from mailferret.content.css import (
     FILL_INITIAL,
     INHERITED,
     LINK_DEFAULT,
+    ONE,
     UNKNOWN,
     VISITED_DEFAULT,
     WHITE,
     Backdrop,
     ColorValue,
     Declarations,
+    Exact,
     Expired,
+    Fade,
     Flag,
     Props,
     Scope,
+    Shade,
     Sheet,
     Style,
     admits_dark,
@@ -62,12 +67,15 @@ from mailferret.content.css import (
     custom_properties,
     empty_size,
     evaluate,
+    faint,
     is_system_text,
     legacy_color,
     light_text,
     normalize,
+    painted,
     parse_declarations,
     parse_stylesheet,
+    selects_dark,
     svg_transform,
 )
 from mailferret.content.hoisting import BENIGN_CLOSE as _BENIGN_CLOSE
@@ -321,6 +329,10 @@ _LINK_TEXT: Final = LINK_DEFAULT  # the colours a browser paints a link in witho
 _VISITED_TEXT: Final = VISITED_DEFAULT
 
 
+Pairs = frozenset[tuple[Shade, Shade]]
+_NO_FADE: Final = Fade()
+
+
 def _camouflaged(
     color: ColorValue,
     background: ColorValue,
@@ -328,27 +340,43 @@ def _camouflaged(
     dark_only: bool = False,
     canvas_dark: bool = False,
     canvas_may_be_dark: bool = False,
+    *,
+    fade: Exact = ONE,
+    dimmed: Pairs | str | None = None,
+    dimmed_canvas: bool = False,
 ) -> bool:
-    """Text colour equal to the background, an unset text colour being black and an unset
-    background white.
+    """Text too faint on its backdrop to read (``faint``), an unset text colour being black and
+    an unset background white. The text is composited first: its own alpha times ``fade``, the
+    opacity of every group above it, over the backdrop; where a translucent group paints the
+    backdrop, ``dimmed`` holds each backdrop colour as painted and as shown.
 
     Where the scheme admits dark and no light (``dark_only``) an unset colour (and a link's
     default) is ``UNKNOWN`` over a declared backdrop, and over none unless the element shares the
-    document's dark canvas (``canvas_dark``); a system colour is ``UNKNOWN`` over any. CanvasText
-    is ``UNKNOWN`` wherever the scheme admits dark (``dark``). Over no backdrop where the canvas
-    may be dark (``canvas_may_be_dark``), which is not white, every other colour is ``UNKNOWN``
-    too. Fails closed: a colour declared but not evaluated, a backdrop that is ``currentcolor``,
-    an image without a fallback or otherwise not evaluated, and translucent text over anything but
-    a plain colour. Over several colours (gradient stops, a fallback) the text must differ from
-    all.
+    document's dark canvas (``canvas_dark``) unfaded; a system colour is ``UNKNOWN`` over any.
+    CanvasText is ``UNKNOWN`` wherever the scheme admits dark (``dark``). Over no backdrop where
+    the canvas may be dark (``canvas_may_be_dark``), which is not white, every other colour is
+    ``UNKNOWN`` too, as is a faded backdrop painted over it. Fails closed: a colour declared but
+    not evaluated, a backdrop that is ``currentcolor``, an image without a fallback or otherwise
+    not evaluated, and translucent text over anything but a plain colour. Over several colours
+    (gradient stops, a fallback) the text must show on all.
     """
     if isinstance(color, frozenset):
         return any(
-            _camouflaged(c, background, dark, dark_only, canvas_dark, canvas_may_be_dark)
+            _camouflaged(
+                c,
+                background,
+                dark,
+                dark_only,
+                canvas_dark,
+                canvas_may_be_dark,
+                fade=fade,
+                dimmed=dimmed,
+                dimmed_canvas=dimmed_canvas,
+            )
             for c in color
         )
     if dark_only and (color is None or color in (LINK_DEFAULT, VISITED_DEFAULT)):
-        return background is not None or not canvas_dark
+        return background is not None or not canvas_dark or fade != 1 or dimmed is not None
     if is_system_text(color) and (dark_only or (dark and color == CANVAS_TEXT)):
         return True
     color = light_text(color)
@@ -361,8 +389,21 @@ def _camouflaged(
         return False
     if not isinstance(text, tuple):
         return True
-    bases = background if isinstance(background, frozenset) else {background or WHITE}
-    return any((blend(text, base) if len(text) == 4 else text) == base for base in bases)
+    alpha = fade * Fraction(text[3], 255) if len(text) == 4 else fade
+    pairs: Iterable[tuple[Shade, Shade]]
+    if dimmed is None:
+        if isinstance(background, tuple) and len(background) == 4:
+            return True  # a translucent backdrop is always resolved before; never compared raw
+        bases: Iterable[Shade] = (
+            background if isinstance(background, frozenset) else (background or WHITE,)
+        )
+        pairs = ((base, base) for base in bases)
+    elif isinstance(dimmed, str) or (dimmed_canvas and (canvas_dark or canvas_may_be_dark)):
+        return True
+    else:
+        pairs = dimmed
+    rgb = (text[0], text[1], text[2])
+    return any(faint(painted(rgb, alpha, under, seen), seen) for under, seen in pairs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,17 +424,18 @@ class _State:
     canvas_dark: bool = False  # the root admits no light and no element since declared a scheme
     canvas_may_be_dark: bool = False  # a <meta>, the root or a rule not modelled admits no light
     own_layer: ColorValue = None  # the background this element paints, which a child may inherit
+    # Where dark is preferred, an element whose scheme admits dark (``dark``) uses it: the
+    # canvas may be dark (``night_may_be_dark``), surely so and shared (``night_canvas_dark``),
+    # and the backdrop may be unknown where it is known in light (``night_unknown``).
+    night_canvas_dark: bool = False
+    night_may_be_dark: bool = False
+    night_unknown: bool = False
+    fade: Fraction = ONE  # the opacity of every group above and at this element, multiplied
+    fill_fade: Fraction = ONE  # fill-opacity, multiplied down the tree
+    own_fade: Fade = _NO_FADE  # what this element declares, which ``inherit`` applies again
+    dimmed: Pairs | str | None = None  # once a faded group paints a backdrop: (painted, shown)
+    dimmed_canvas: bool = False  # ... starting from the canvas
     alt: tuple[_State, ...] = ()  # other contexts this element may sit in; hidden in any is hidden
-
-    def _camouflaged(self, color: ColorValue) -> bool:
-        return _camouflaged(
-            color,
-            self.background,
-            self.dark,
-            self.dark_only,
-            self.canvas_dark,
-            self.canvas_may_be_dark,
-        )
 
     @property
     def soft_hidden(self) -> bool:
@@ -401,16 +443,43 @@ class _State:
 
     @property
     def _soft(self) -> bool:
+        if self.tiny or self.invisible or (self.svg and not self.svg_text):
+            return True
+        if self._faint(self.background, self.dark_only, self.canvas_dark, self.canvas_may_be_dark):
+            return True
+        return self.dark and self._faint(
+            UNKNOWN if self.night_unknown else self.background,
+            True,
+            self.night_canvas_dark,
+            self.night_may_be_dark,
+        )
+
+    def _faint(
+        self, background: ColorValue, dark_only: bool, canvas_dark: bool, may_be_dark: bool
+    ) -> bool:
+        """Whether some text colour is too faint to read, with the backdrop and scheme of one
+        preference (light, or dark)."""
+
+        def judge(color: ColorValue, fade: Fraction) -> bool:
+            return _camouflaged(
+                color,
+                background,
+                self.dark,
+                dark_only,
+                canvas_dark,
+                may_be_dark,
+                fade=fade,
+                dimmed=self.dimmed,
+                dimmed_canvas=self.dimmed_canvas,
+            )
+
         return (
-            self.tiny
-            or self.invisible
-            or (self.svg and not self.svg_text)
-            or self._camouflaged(self.color)
+            judge(self.color, self.fade)
             or (  # SVG text without a fill is black
                 (self.svg_text or self.fill is not None)
-                and self._camouflaged(_BLACK if self.fill is None else self.fill)
+                and judge(_BLACK if self.fill is None else self.fill, self.fade * self.fill_fade)
             )
-            or (self.text_fill is not None and self._camouflaged(self.text_fill))
+            or (self.text_fill is not None and judge(self.text_fill, self.fade))
         )
 
 
@@ -526,19 +595,20 @@ def _resolve_backdrop(
     if declared.overlays or declared.clear:
         if inherited is None and canvas_may_be_dark:
             return UNKNOWN  # what it leaves open is the user agent's canvas, not white
+        behind: frozenset[Shade]
         if inherited is None:
-            behind: set[tuple[int, ...]] = {WHITE}
+            behind = frozenset({WHITE})
         elif isinstance(inherited, tuple) and len(inherited) == 3:
-            behind = {inherited}
+            behind = frozenset({(inherited[0], inherited[1], inherited[2])})
         elif isinstance(inherited, frozenset):
-            behind = set(inherited)
+            behind = inherited
         else:
             return UNKNOWN
         if len(declared.overlays) * len(behind) > MAX_BACKDROP_COLOURS:
             return UNKNOWN
         colours.update(blend(overlay, base) for overlay in declared.overlays for base in behind)
         if declared.clear:
-            colours.update(behind)  # type: ignore[arg-type]
+            colours.update(behind)
     if len(colours) > MAX_BACKDROP_COLOURS:
         return UNKNOWN
     return next(iter(colours)) if len(colours) == 1 else frozenset(colours)
@@ -634,18 +704,31 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             or walk.sheet.dark_only
             or (inherited.canvas_may_be_dark and style.scheme_reset)
         )
+        night_canvas_dark = style.dark and not style.keeps_light and not walk.sheet.scheme
+        night_may_be_dark = (
+            style.dark
+            or walk.sheet.admits_dark
+            or (inherited.night_may_be_dark and style.scheme_reset)
+        )
     else:
         canvas_dark = inherited.canvas_dark and not style.scheme_set
         may_be_dark = inherited.canvas_may_be_dark
+        night_canvas_dark = inherited.night_canvas_dark and not style.scheme_set
+        night_may_be_dark = inherited.night_may_be_dark
     declared = inherited.own_layer if style.background == INHERITED else style.background
-    if style.background == INHERITED and _opaque_layer(declared):
-        background = inherited.background  # painting the same colour again shows the same
-    else:
-        background = _resolve_backdrop(declared, inherited.background, may_be_dark)
-    if may_be_dark and inherited.background is None and style.bare_image:
-        background = UNKNOWN  # an unfetched image shows the canvas
-    if dark_only and style.scheme_bg:
-        background = UNKNOWN
+    background = _backdrop(style, declared, inherited.background, may_be_dark, dark_only)
+    night = _backdrop(
+        style,
+        declared,
+        UNKNOWN if inherited.night_unknown else inherited.background,
+        night_may_be_dark,
+        dark,
+    )
+    own_fade = style.fade.resolve(inherited.own_fade)
+    fade = inherited.fade * own_fade.group
+    dimmed, dimmed_canvas = inherited.dimmed, inherited.dimmed_canvas
+    if fade != 1 and declared is not None and declared != "transparent":
+        dimmed, dimmed_canvas = _dim(declared, inherited, fade)
     color = inherited.color if style.color in (None, INHERITED) else style.color
     if tag == "a" and "href" in attrs and style.color is None:
         color = _link_color(color, walk.link_colors)
@@ -661,22 +744,98 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
         False,
         hidden,
         _State(
-            background,
-            color,
-            fill,
-            tiny,
-            invisible,
-            svg,
-            svg_text,
-            scope,
-            text_fill,
-            dark,
-            dark_only,
-            canvas_dark,
-            may_be_dark,
-            declared,
+            background=background,
+            color=color,
+            fill=fill,
+            tiny=tiny,
+            invisible=invisible,
+            svg=svg,
+            svg_text=svg_text,
+            scope=scope,
+            text_fill=text_fill,
+            dark=dark,
+            dark_only=dark_only,
+            canvas_dark=canvas_dark,
+            canvas_may_be_dark=may_be_dark,
+            own_layer=declared,
+            night_canvas_dark=night_canvas_dark,
+            night_may_be_dark=night_may_be_dark,
+            night_unknown=night == UNKNOWN,
+            fade=fade,
+            fill_fade=inherited.fill_fade * own_fade.fill,
+            own_fade=own_fade,
+            dimmed=dimmed,
+            dimmed_canvas=dimmed_canvas,
         ),
     )
+
+
+def _backdrop(
+    style: Style, declared: ColorValue, behind: ColorValue, may_be_dark: bool, dark_only: bool
+) -> ColorValue:
+    """The backdrop an element's text sits on, given the one ``behind`` it and one preference's
+    canvas and scheme."""
+    if style.background == INHERITED and _opaque_layer(declared):
+        background = behind  # painting the same colour again shows the same
+    else:
+        background = _resolve_backdrop(declared, behind, may_be_dark)
+    if may_be_dark and behind is None and style.bare_image:
+        background = UNKNOWN  # an unfetched image shows the canvas
+    if dark_only and style.scheme_bg:
+        background = UNKNOWN
+    return background
+
+
+def _layers(declared: ColorValue) -> list[tuple[Shade, Fraction] | None] | None:
+    """A declared backdrop as its alternatives: a colour and its alpha, or ``None`` where it
+    leaves what is behind; ``None`` for one that is not a plain colour or set of them."""
+    if isinstance(declared, tuple):
+        alpha = Fraction(declared[3], 255) if len(declared) == 4 else ONE
+        return [((declared[0], declared[1], declared[2]), alpha)]
+    if isinstance(declared, frozenset):
+        return [(colour, ONE) for colour in declared]
+    if isinstance(declared, Backdrop):
+        layers: list[tuple[Shade, Fraction] | None] = [(c, ONE) for c in declared.opaque]
+        layers += [((r, g, b), Fraction(a, 255)) for r, g, b, a in declared.overlays]
+        return [*layers, None] if declared.clear else layers
+    return None
+
+
+def _dim(declared: ColorValue, inherited: _State, fade: Fraction) -> tuple[Pairs | str, bool]:
+    """The backdrop a layer painted inside translucent groups (``fade``) leaves, as pairs of each
+    colour as painted and as shown: the groups mix it with what is behind them, and the text
+    with it. ``UNKNOWN`` where the layer or what is behind is not a plain colour, or past L-46."""
+    on_canvas = inherited.dimmed_canvas
+    below: Iterable[tuple[Shade, Shade]]
+    if isinstance(inherited.dimmed, str):
+        return UNKNOWN, on_canvas
+    if inherited.dimmed is not None:
+        below = inherited.dimmed
+    else:
+        behind = inherited.background
+        on_canvas = behind is None
+        if behind is None:
+            below = ((WHITE, WHITE),)
+        elif isinstance(behind, tuple) and len(behind) == 3:
+            below = ((behind, behind),)
+        elif isinstance(behind, frozenset):
+            below = tuple((colour, colour) for colour in behind)
+        else:
+            return UNKNOWN, on_canvas
+    layers = _layers(declared)
+    below = tuple(below)
+    if layers is None or len(below) * len(layers) > MAX_BACKDROP_COLOURS:
+        return UNKNOWN, on_canvas
+    pairs: set[tuple[Shade, Shade]] = set()
+    for under, seen in below:
+        for layer in layers:
+            if layer is None:
+                pairs.add((under, seen))
+                continue
+            colour, alpha = layer
+            shown = painted(colour, alpha * fade, under, seen)
+            pairs.add((painted(colour, alpha, under, under), shown))
+    return frozenset(pairs), on_canvas
 
 
 def _svg_box_hidden(tag: str, attrs: Any, raw_style: str) -> bool:
@@ -1208,12 +1367,16 @@ def _walk(
     )
     schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
+    meta_dark = any(admits_dark(scheme) for scheme in schemes)
+    declared = [scheme for scheme in schemes if scheme.split()]
     first = _State(
         scope=Scope.root(blocked),
-        dark=sheet.admits_dark or any(admits_dark(scheme) for scheme in schemes),
+        dark=sheet.admits_dark or meta_dark,
         dark_only=sheet.dark_only or meta_dark_only,
         canvas_dark=meta_dark_only and not sheet.scheme,
         canvas_may_be_dark=meta_dark_only or sheet.dark_only,
+        night_canvas_dark=bool(declared) and all(map(selects_dark, declared)) and not sheet.scheme,
+        night_may_be_dark=meta_dark or sheet.admits_dark,
     )
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0

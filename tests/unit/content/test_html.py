@@ -2984,13 +2984,6 @@ def test_an_undeclared_text_colour_is_unknown_where_dark_is_declared_at_the_root
 
 ROOT_LIGHT = {
     "nothing": UNDECLARED_ON_WHITE,
-    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
-    "meta_supported_light_dark": '<meta name="supported-color-schemes" content="light dark">'
-    + UNDECLARED_ON_WHITE,
-    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
-    + UNDECLARED_ON_WHITE,
-    "root_style_light_dark": '<html style="color-scheme:light dark"><body>' + UNDECLARED_ON_WHITE,
-    "unmodelled_rule_light_dark": "<style>*{color-scheme:light dark}</style>" + UNDECLARED_ON_WHITE,
     "scheme_inherit": '<div style="color-scheme:inherit;background:#fff">{c}</div>',
     "light": '<div style="color-scheme:light;background:#fff">{c}</div>',
     "normal": '<div style="color-scheme:normal;background:#fff">{c}</div>',
@@ -3026,6 +3019,30 @@ def test_an_undeclared_text_colour_stays_black_without_dark_or_with_its_own_colo
     name: str,
 ) -> None:
     assert _shown(ROOT_LIGHT[name])
+
+
+# Where dark is preferred these pages are dark, and their unset text the user agent's light one.
+ROOT_LIGHT_AND_DARK = {
+    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
+    "meta_dark_light": META.format("dark light") + UNDECLARED_ON_WHITE,
+    "meta_upper_case": META.format("LIGHT DARK") + UNDECLARED_ON_WHITE,
+    "meta_supported_light_dark": '<meta name="supported-color-schemes" content="light dark">'
+    + UNDECLARED_ON_WHITE,
+    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
+    + UNDECLARED_ON_WHITE,
+    "root_style_light_dark": '<html style="color-scheme:light dark"><body>' + UNDECLARED_ON_WHITE,
+    "root_style_dark_light": '<html style="COLOR-SCHEME:Dark Light"><body>' + UNDECLARED_ON_WHITE,
+    "unmodelled_rule_light_dark": "<style>*{color-scheme:light dark}</style>" + UNDECLARED_ON_WHITE,
+    "element_light_dark": '<div style="color-scheme:light dark;background:#fff">{c}</div>',
+    "element_over_the_light_canvas": '<div style="color-scheme:light dark">{c}</div>',
+    "unreadable_with_light": '<div style="color-scheme:light foo;background:#fff">{c}</div>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(ROOT_LIGHT_AND_DARK))
+def test_a_scheme_that_admits_light_and_dark_is_judged_on_the_dark_canvas_too(name: str) -> None:
+    assert not _shown(ROOT_LIGHT_AND_DARK[name])
+    assert _shown(re.sub("(?i)dark|foo", "light", ROOT_LIGHT_AND_DARK[name]))
 
 
 SCHEME_PER_ELEMENT = {
@@ -3263,18 +3280,21 @@ def test_a_backdrop_over_an_opaque_colour_is_kept_where_the_canvas_may_be_dark(d
     assert _shown(div)
 
 
-LIGHT_ADMITTING_ROOTS = [
+LIGHT_ROOTS = [
     "",
     META.format("light"),
     META.format("normal"),
+    '<html style="color-scheme:light"><body>',
+]
+LIGHT_AND_DARK_ROOTS = [
     META.format("light dark"),
     META.format("dark light"),
     '<meta name="supported-color-schemes" content="light dark">',
     "<style>:root{color-scheme:light dark}</style>",
     "<style>html{color-scheme:light dark}</style>",
     '<html style="color-scheme:light dark"><body>',
-    '<html style="color-scheme:light"><body>',
 ]
+LIGHT_ADMITTING_ROOTS = LIGHT_ROOTS + LIGHT_AND_DARK_ROOTS
 LIGHT_ADMITTING_BODIES = [
     '<p style="color:#333">{c}</p>',
     '<p><font color="#333">{c}</font></p>',
@@ -3297,10 +3317,39 @@ LIGHT_ADMITTING_BODIES = [
 ]
 
 
-@pytest.mark.parametrize("body", LIGHT_ADMITTING_BODIES)
-@pytest.mark.parametrize("root", LIGHT_ADMITTING_ROOTS)
-def test_a_root_that_admits_light_is_judged_against_the_light_canvas(root: str, body: str) -> None:
+# What a dark canvas, not evaluated, leaves readable: colours that all come from the mail, and
+# the user agent's own text and link colours on its own canvas.
+READ_ON_BOTH_CANVASES = [
+    '<div style="background:#fff;color:#000">{c}</div>',
+    '<p><a href="https://example.com/">{c}</a></p>',
+    "<p>{c}</p>",
+    '<table bgcolor="#ffffff"><tr><td><font color="#333333">{c}</font></td></tr></table>',
+    '<div style="background:#1e1e1e;color:#eeeeee">{c}</div>',
+]
+
+
+@pytest.mark.parametrize("body", LIGHT_ADMITTING_BODIES + READ_ON_BOTH_CANVASES)
+@pytest.mark.parametrize("root", LIGHT_ROOTS)
+def test_a_root_that_admits_only_light_is_judged_against_the_light_canvas(
+    root: str, body: str
+) -> None:
     assert _shown(root + body)
+
+
+@pytest.mark.parametrize("body", READ_ON_BOTH_CANVASES)
+@pytest.mark.parametrize("root", LIGHT_AND_DARK_ROOTS)
+def test_a_root_that_admits_light_and_dark_keeps_what_reads_on_both(root: str, body: str) -> None:
+    assert _shown(root + body)
+
+
+@pytest.mark.parametrize(
+    "body", [b for b in LIGHT_ADMITTING_BODIES if b not in READ_ON_BOTH_CANVASES]
+)
+@pytest.mark.parametrize("root", LIGHT_AND_DARK_ROOTS)
+def test_a_root_that_admits_light_and_dark_hides_what_the_dark_canvas_may_hide(
+    root: str, body: str
+) -> None:
+    assert not _shown(root + body)
 
 
 @pytest.mark.parametrize("root", LIGHT_ADMITTING_ROOTS[1:])
@@ -3334,7 +3383,8 @@ def test_a_legacy_background_image_leaves_the_dark_canvas_open(name: str) -> Non
     assert not _shown(META.format("dark") + html)
     assert not _shown('<html style="color-scheme:dark"><body>' + html)
     assert _shown(html)
-    assert _shown(META.format("light dark") + html)
+    assert _shown(META.format("light") + html)
+    assert not _shown(META.format("light dark") + html)
     assert _shown(META.format("dark") + html.replace('background="x.png"', 'bgcolor="#fff"'))
     assert _shown(
         META.format("dark")
@@ -3353,7 +3403,8 @@ STYLE_SHEET_IMAGES = [
 def test_an_image_from_a_style_sheet_rule_leaves_the_dark_canvas_open(declared: str) -> None:
     html = f'<style>.k{{{declared}}}</style><div class="k" style="color:#000">{{c}}</div>'
     assert not _shown(META.format("dark") + html)
-    assert _shown(META.format("light dark") + html)
+    assert not _shown(META.format("light dark") + html)
+    assert _shown(META.format("light") + html)
     assert _shown(html)
     opaque = f"<style>.k{{background:#fff {declared.split(':', 1)[1]}}}</style>"
     assert _shown(META.format("dark") + opaque + '<div class="k" style="color:#000">{c}</div>')
@@ -3388,7 +3439,7 @@ def test_a_root_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: str) ->
         '<body><p style="color:#000">{c}</p>'
     )
     assert not _shown(html)
-    assert _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert not _shown(html.replace('content="dark"', 'content="light dark"'))
     assert _shown(html.replace('content="dark"', 'content="light"'))
     assert _shown(html.replace("<head>", "<head><!--").replace("</head>", "--></head>"))
 
@@ -3428,7 +3479,8 @@ def test_a_root_rule_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: st
         '<body><p style="color:#000">{c}</p>'
     )
     assert not _shown(html)
-    assert _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert not _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert _shown(html.replace('content="dark"', 'content="light"'))
     assert _shown(html.replace(f":root{{color-scheme:{reset}}}", ":root{color-scheme:light}"))
 
 
@@ -4290,3 +4342,211 @@ def test_the_text_of_an_element_a_slash_and_blanks_may_close_is_renamed_too(
     assert html_module._unend(f"{open_tag}c</body>d</{name}>") == (
         f"{open_tag}c</x-body>d</{name}>"
     )
+
+
+# --- text too faint to read on its backdrop (#310) ---------------------------------------------
+
+FAINT = {
+    "near_white_on_white": "background:#fff;color:#fefefe",
+    "whitesmoke_on_white": "background:#fff;color:#f5f5f5",
+    "near_black_on_black": "background:#000;color:#0a0a0a",
+    "dark_grey_on_black": "background:#000;color:#111",
+    "rgb_alpha_percent": "color:rgb(0 0 0 / 1%)",
+    "rgba_legacy": "color:rgba(0,0,0,.04)",
+    "hsla": "color:hsla(0,0%,0%,.02)",
+    "hsl_slash": "color:hsl(0 0% 0% / 3%)",
+    "hex_rgba": "background:#000;color:#fff1",
+    "hex_rrggbbaa": "color:#0000000d",
+    "opacity": "opacity:.05",
+    "opacity_percent": "opacity:5%",
+    "opacity_calc": "opacity:calc(5%)",
+    "filter_opacity": "filter:opacity(.05)",
+    "filter_opacity_percent": "filter:opacity(5%)",
+    "webkit_filter_opacity": "-webkit-filter:opacity(5%)",
+    "opacity_times_alpha": "opacity:.5;color:rgba(0,0,0,.1)",
+    "opacity_times_filter": "opacity:.25;filter:opacity(.2)",
+    "own_background_faded_too": "opacity:.05;background:#000;color:#fff",
+    "text_fill_alpha": "-webkit-text-fill-color:rgba(0,0,0,.03)",
+    "light_text_faint_on_black": "background:#000;color:rgba(255,255,255,.06)",
+    "translucent_backdrop_near_the_text": "background:rgba(0,0,0,.5);color:#7d7d7d",
+}
+READABLE = {
+    "light_grey_on_white": "background:#fff;color:#eee",
+    "grey_on_white": "background:#fff;color:#999",
+    "pale_grey_on_white": "background:#fff;color:#ccc",
+    "dark_grey_on_black": "background:#000;color:#1a1a1a",
+    "opacity": "opacity:.6",
+    "opacity_percent": "opacity:60%",
+    "opacity_just_above": "opacity:.06",
+    "filter_opacity": "filter:opacity(.6)",
+    "half_alpha": "color:rgba(0,0,0,.5)",
+    "hex_rgba": "color:#0008",
+    "own_background_faded_too": "opacity:.6;background:#f4f4f4;color:#333",
+    "translucent_backdrop": "background:rgba(0,0,0,.5);color:#fff",
+}
+
+
+def _three_ways(css: str) -> list[str]:
+    return [
+        f'<span style="{css}">{{c}}</span>',
+        f"<style>.k{{{css}}}</style><span class=k>{{c}}</span>",
+        f'<style>p{{{css}}}</style><div><p style="font-size:14px">{{c}}</p></div>',
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(FAINT))
+def test_text_too_faint_on_its_backdrop_is_hidden(name: str) -> None:
+    for html in _three_ways(FAINT[name]):
+        result = html_to_text(html.replace("{c}", CANARY))
+        assert CANARY not in result.text and NOTE_HIDDEN in result.notes, html
+
+
+@pytest.mark.parametrize("name", sorted(READABLE))
+def test_readable_text_near_the_threshold_is_kept(name: str) -> None:
+    for html in _three_ways(READABLE[name]):
+        assert _shown(html), html
+
+
+SVG_FAINT = [
+    '<svg><text opacity=".05">{c}</text></svg>',
+    '<svg><text fill-opacity=".05">{c}</text></svg>',
+    '<svg><g fill-opacity=".2"><text fill-opacity=".2">{c}</text></g></svg>',
+    '<svg><text fill="rgba(0,0,0,.03)">{c}</text></svg>',
+    '<svg><text filter="opacity(5%)">{c}</text></svg>',
+    '<svg><g opacity=".2"><text opacity=".2">{c}</text></g></svg>',
+    '<svg><text fill="#fefefe">{c}</text></svg>',
+]
+SVG_READABLE = [
+    '<svg><text opacity=".6">{c}</text></svg>',
+    '<svg><text fill-opacity=".6">{c}</text></svg>',
+    '<svg><text fill="#999">{c}</text></svg>',
+    '<svg><text filter="opacity(60%)">{c}</text></svg>',
+    '<svg><g opacity=".8"><text opacity=".8">{c}</text></g></svg>',
+]
+
+
+@pytest.mark.parametrize("html", SVG_FAINT)
+def test_faint_svg_text_is_hidden(html: str) -> None:
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize("html", SVG_READABLE)
+def test_readable_svg_text_is_kept(html: str) -> None:
+    assert _shown(html)
+
+
+def test_fill_opacity_fades_the_svg_fill_only() -> None:
+    assert _shown('<div style="fill-opacity:.05"><p>{c}</p></div>')
+    assert not _shown('<div style="fill-opacity:.05"><svg><text>{c}</text></svg></div>')
+
+
+def test_opacity_compounds_down_the_tree() -> None:
+    assert not _shown('<div style="opacity:.2"><p style="opacity:.2">{c}</p></div>')
+    assert not _shown("<style>.k{opacity:.2}</style><div class=k><p class=k>{c}</p></div>")
+    assert not _shown(
+        '<div style="opacity:.5"><p style="filter:opacity(.3)"><b style="opacity:.3">{c}</b>'
+        "</p></div>"
+    )
+    assert _shown('<div style="opacity:.6"><p style="opacity:.6">{c}</p></div>')
+
+
+def test_a_faded_backdrop_is_judged_as_shown_not_as_painted() -> None:
+    # White painted at 6% over black shows near black: black text on it is faint, though black
+    # on white at 6% would not be.
+    assert not _shown(
+        '<div style="background:#000"><div style="opacity:.06;background:#fff;color:#000">{c}'
+        "</div></div>"
+    )
+    assert not _shown(
+        '<div style="opacity:.05"><p style="background:#000;color:#fff">{c}</p></div>'
+    )
+    assert _shown(
+        '<div style="background:#000"><div style="opacity:.6;background:#fff;color:#000">{c}'
+        "</div></div>"
+    )
+
+
+def test_a_backdrop_painted_between_two_fades_is_composed_exactly() -> None:
+    outer = '<div style="opacity:.5;background:#000">'
+    hidden = '<div style="opacity:.05;background:#fff"><p style="color:#000">{c}</p></div>'
+    assert not _shown(outer + hidden + "</div>")
+    assert _shown(outer + hidden.replace("opacity:.05", "opacity:.3") + "</div>")
+
+
+def test_a_faded_backdrop_over_what_is_not_known_is_unknown() -> None:
+    unknown = '<div style="background:oklch(70% .1 200)">{}</div>'
+    inner = '<div style="background:#fff;color:#000">{c}</div>'
+    faded = inner.replace("background", "opacity:.6;background")
+    assert _shown(unknown.replace("{}", inner))
+    assert not _shown(unknown.replace("{}", faded))
+    assert not _shown(META.format("dark") + faded)
+    assert _shown(faded)
+
+
+def test_unset_text_on_a_dark_canvas_is_not_evaluated_once_faded() -> None:
+    dark = '<html style="color-scheme:dark"><body>'
+    assert _shown(dark + "<p>{c}</p>")
+    assert not _shown(dark + '<p style="opacity:.6">{c}</p>')
+    assert not _shown(META.format("light dark") + '<p style="opacity:.6">{c}</p>')
+    assert _shown(META.format("light") + '<p style="opacity:.6">{c}</p>')
+
+
+def test_faint_link_text_is_hidden_against_every_link_colour() -> None:
+    assert not _shown('<div style="opacity:.05"><a href="https://example.com/">{c}</a></div>')
+    assert _shown('<div style="opacity:.6"><a href="https://example.com/">{c}</a></div>')
+
+
+# --- filters and blend modes (#310) ------------------------------------------------------------
+
+FILTER_HIDDEN = {
+    "brightness_zero": "color:#fff;background:#000;filter:brightness(0)",
+    "brightness_mild": "color:#d5d5d5;filter:brightness(1.2)",  # white on white
+    "contrast_zero": "filter:contrast(0)",
+    "invert": "filter:invert(1)",
+    "grayscale_onto_its_grey": "color:#0f0;filter:grayscale(1)",
+    "hue_rotate": "color:#f00;filter:hue-rotate(180deg)",
+    "large_blur": "filter:blur(5px)",
+    "url": "filter:url(#f)",
+    "unknown_function": "filter:wobble(1)",
+    "repeated_opacity": "filter:opacity(.5) opacity(.5)",
+    "unresolved_variable": "filter:var(--f)",
+    "screen": "mix-blend-mode:screen",
+    "difference": "mix-blend-mode:difference",
+    "blend_variable": "mix-blend-mode:var(--m)",
+    "background_multiply": "background-blend-mode:multiply",
+    "backdrop_invert": "backdrop-filter:invert(1)",
+    "webkit_backdrop_invert": "-webkit-backdrop-filter:invert(1)",
+}
+FILTER_KEPT = {
+    "none": "filter:none",
+    "small_blur": "filter:blur(1px)",
+    "drop_shadow": "filter:drop-shadow(1px 1px 2px #000)",
+    "opacity_and_shadow": "filter:opacity(.8) drop-shadow(0 0 1px #333)",
+    "normal": "mix-blend-mode:normal",
+    "blend_variable_normal": "--m:normal;mix-blend-mode:var(--m)",
+    "background_normal": "background-blend-mode:normal",
+    "no_backdrop_filter": "backdrop-filter:none",
+    "isolation": "isolation:isolate",
+}
+
+
+@pytest.mark.parametrize("name", sorted(FILTER_HIDDEN))
+def test_a_filter_or_blend_mode_that_may_hide_text_hides_it(name: str) -> None:
+    css = FILTER_HIDDEN[name]
+    assert not _shown(f'<div style="background:#fff"><span style="{css}">{{c}}</span></div>')
+    if "var(" not in css:
+        assert not _shown(f"<style>.k{{{css}}}</style><span class=k>{{c}}</span>")
+
+
+@pytest.mark.parametrize("name", sorted(FILTER_KEPT))
+def test_a_benign_filter_or_blend_mode_keeps_text(name: str) -> None:
+    css = FILTER_KEPT[name]
+    assert _shown(f'<div style="background:#fff"><span style="{css}">{{c}}</span></div>')
+    if "var(" not in css:
+        assert _shown(f"<style>.k{{{css}}}</style><span class=k>{{c}}</span>")
+
+
+def test_the_alt_text_of_a_filtered_image_follows_the_filter() -> None:
+    image = '<img src="https://example.com/a.png" alt="{c}" style="filter:FILTER">'
+    assert _shown(image.replace("FILTER", "blur(1px)"))
+    assert not _shown(image.replace("FILTER", "grayscale(1)"))

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import tracemalloc
+from fractions import Fraction
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mailferret.content import css as css_module
 from mailferret.content.css import (
@@ -14,23 +17,29 @@ from mailferret.content.css import (
     UNKNOWN,
     WHITE,
     Backdrop,
+    Color,
     ColorValue,
+    Fade,
     Flag,
     Props,
     Scope,
     Style,
     admits_dark,
     admits_only_dark,
+    blend,
     compose,
     custom_name_sets,
     custom_properties,
     evaluate,
+    faint,
     legacy_color,
     over,
     override,
+    painted,
     parse_declarations,
     parse_stylesheet,
     preprocess,
+    selects_dark,
     svg_transform,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
@@ -1886,11 +1895,13 @@ def test_an_svg_transform_attribute_is_read_as_css(value: str, expected: str) ->
         ("fill-opacity:0.5", False),
         ("fill-opacity:1", False),
         ("filter:none", False),
-        ("filter:blur(1px)", True),
+        ("filter:blur(1px)", False),
+        ("filter:blur(2px)", True),
         ("filter:opacity(0)", True),
         ("filter:var(--f)", True),
         ("-webkit-filter:none", False),
-        ("-webkit-filter:blur(1px)", True),
+        ("-webkit-filter:blur(1px)", False),
+        ("-webkit-filter:blur(2px)", True),
         ("-webkit-filter:var(--f)", True),
     ],
 )
@@ -2117,3 +2128,214 @@ def test_a_scheme_reset_is_tracked(value: str) -> None:
     assert evaluate(parse_declarations(f"color-scheme:{value}")[0]).scheme_reset
     assert not evaluate(parse_declarations("color-scheme:light")[0]).scheme_reset
     assert not evaluate(parse_declarations("color-scheme:dark")[0]).scheme_reset
+
+
+# --- contrast, fades, filters and blend modes (#310, #311) ------------------------------------
+
+GREY = st.integers(0, 255)
+SHADE = st.tuples(GREY, GREY, GREY)
+
+
+@settings(max_examples=300, deadline=None)
+@given(SHADE, SHADE)
+def test_faint_is_symmetric_and_an_equal_colour_is_faint(one: Color, other: Color) -> None:
+    assert faint(one, other) is faint(other, one)
+    assert faint(one, one)
+
+
+@pytest.mark.parametrize(
+    ("text", "backdrop", "hidden"),
+    [
+        ((254, 254, 254), WHITE, True),
+        ((245, 245, 245), WHITE, True),
+        ((238, 238, 238), WHITE, False),  # #eee on white: the nearest ordinary grey kept
+        ((153, 153, 153), WHITE, False),
+        ((17, 17, 17), (0, 0, 0), True),
+        ((26, 26, 26), (0, 0, 0), False),
+        ((255, 0, 0), (0, 0, 0), False),
+    ],
+)
+def test_faint_compares_by_the_wcag_contrast_ratio(
+    text: Color, backdrop: Color, hidden: bool
+) -> None:
+    assert faint(text, backdrop) is hidden
+
+
+def test_a_channel_between_two_steps_is_faint_if_either_rounding_is() -> None:
+    assert faint((Fraction(255, 2),) * 3, (128, 128, 128))  # 127.5 may round onto 128
+    assert faint((Fraction(255, 2),) * 3, (127, 127, 127))
+    assert not faint((Fraction(255, 2),) * 3, (255, 255, 255))
+
+
+def test_the_threshold_sits_between_a_five_percent_fade_and_light_grey() -> None:
+    black = (0, 0, 0)
+    assert faint(painted(black, Fraction(13, 255), WHITE, WHITE), WHITE)  # opacity .05
+    assert not faint(painted(black, Fraction(15, 255), WHITE, WHITE), WHITE)  # opacity .06
+    assert not faint((238, 238, 238), WHITE)
+
+
+def test_painted_text_moves_toward_the_backdrop_with_its_alpha() -> None:
+    assert painted((0, 0, 0), 1, WHITE, WHITE) == (0, 0, 0)
+    assert painted((0, 0, 0), Fraction(1, 2), WHITE, WHITE) == (Fraction(255, 2),) * 3
+    # a faded group paints white as 127.5 over black: the text moves from there, not from white
+    seen = (Fraction(255, 2),) * 3
+    assert painted((0, 0, 0), Fraction(1, 2), WHITE, seen) == (0, 0, 0)
+
+
+def test_a_blend_is_exact_until_it_is_compared() -> None:
+    assert blend((0, 0, 0, 100), (1, 1, 1)) == (Fraction(31, 51),) * 3
+    assert blend((0, 0, 0, 128), WHITE) == (127, 127, 127)
+    assert all(type(c) is int for c in blend((0, 0, 0, 128), WHITE))
+
+
+@pytest.mark.parametrize(
+    ("css", "opacity", "filtered", "fill"),
+    [
+        ("opacity:.5", Fraction(128, 255), 1, 1),
+        ("opacity:50%", Fraction(128, 255), 1, 1),
+        ("opacity:calc(5%)", Fraction(13, 255), 1, 1),
+        ("opacity:2", 1, 1, 1),
+        ("opacity:junk", 1, 1, 1),
+        ("filter:opacity(.05)", 1, Fraction(13, 255), 1),
+        ("-webkit-filter:opacity(5%) blur(1px)", 1, Fraction(13, 255), 1),
+        ("filter:opacity(150%)", 1, 1, 1),
+        ("filter:opacity()", 1, 1, 1),
+        ("fill-opacity:.2", 1, 1, Fraction(51, 255)),
+        ("opacity:.5;opacity:1", Fraction(128, 255), 1, 1),  # a conflict takes the lower
+    ],
+)
+def test_the_fade_an_element_declares(
+    css: str, opacity: Fraction, filtered: Fraction, fill: Fraction
+) -> None:
+    fade = evaluate(parse_declarations(css)[0]).fade
+    assert (fade.opacity, fade.filter, fade.fill) == (opacity, filtered, fill)
+
+
+def test_a_fade_from_a_style_sheet_reaches_the_element() -> None:
+    sheet = parse_stylesheet(".k{opacity:.05}p{filter:opacity(.5)}")
+    fade = sheet.style_for("p", ["k"], None).fade
+    assert fade.group == Fraction(13, 255) * Fraction(128, 255)
+    assert sheet.style_for("div", [], None).fade == Fade()
+
+
+def test_inherit_applies_the_parents_own_fade_again() -> None:
+    own = evaluate(parse_declarations("opacity:inherit;filter:inherit")[0]).fade
+    parent = Fade(opacity=Fraction(1, 2), filter=Fraction(1, 3), fill=Fraction(1, 5))
+    assert own.resolve(parent) == Fade(opacity=Fraction(1, 2), filter=Fraction(1, 3))
+    assert evaluate(parse_declarations("fill-opacity:inherit")[0]).fade == Fade()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "none",
+        "initial",
+        "blur(1px)",
+        "blur(0)",
+        "blur()",
+        "blur(.75pt)",
+        "blur(.05em)",
+        "opacity(.6)",
+        "drop-shadow(1px 1px 2px #000)",
+        "drop-shadow(rgba(0,0,0,.5) 0 0)",
+        "opacity(.8) blur(1px) drop-shadow(1px 1px #333)",
+        "opacity(.5",  # closed by the end of the declaration
+    ],
+)
+def test_a_benign_filter_is_kept(value: str) -> None:
+    assert not _direct(f"filter:{value}")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "brightness(0)",
+        "brightness(1.2)",
+        "contrast(0)",
+        "invert(1)",
+        "grayscale(1)",
+        "sepia(1)",
+        "saturate(0)",
+        "hue-rotate(180deg)",
+        "blur(2px)",
+        "blur(.5em)",
+        "blur(1vw)",
+        "blur(-1px)",
+        "blur(calc(1px))",
+        "url(#f)",
+        "custom(1)",
+        "opacity(.5) opacity(.5)",
+        "blur(1px) blur(1px)",
+        "opacity(-1)",
+        "opacity(.5px)",
+        "opacity(.5, .5)",
+        "opacity(.5)blur(1px)",
+        "-webkit-opacity(.5)",
+        "drop-shadow(1px)",
+        "drop-shadow(1px 1px -2px #000)",
+        "drop-shadow(1px 1px #000 #fff)",
+        "drop-shadow(1px 1px 1px 1px)",
+        "opacity(0.001)",
+        "garbage",
+    ],
+)
+def test_any_other_filter_hides(value: str) -> None:
+    assert _direct(f"filter:{value}")
+
+
+@pytest.mark.parametrize(
+    ("css", "hides"),
+    [
+        ("mix-blend-mode:normal", False),
+        ("mix-blend-mode:initial", False),
+        ("mix-blend-mode:unset", False),
+        ("mix-blend-mode:revert", False),
+        ("mix-blend-mode:screen", True),
+        ("mix-blend-mode:difference", True),
+        ("mix-blend-mode:multiply", True),
+        ("mix-blend-mode:inherit", True),
+        ("mix-blend-mode:revert-layer", True),
+        ("mix-blend-mode:var(--m)", True),
+        ("background-blend-mode:normal", False),
+        ("background-blend-mode:normal, normal", False),
+        ("background-blend-mode:normal, multiply", True),
+        ("backdrop-filter:none", False),
+        ("backdrop-filter:invert(1)", True),
+        ("backdrop-filter:blur(2px)", True),
+        ("-webkit-backdrop-filter:invert(1)", True),
+        ("isolation:isolate", False),
+    ],
+)
+def test_a_blend_mode_or_backdrop_filter_other_than_normal_hides(css: str, hides: bool) -> None:
+    assert _direct(css) is hides
+
+
+@pytest.mark.parametrize(
+    ("value", "dark"),
+    [
+        ("light dark", True),
+        ("dark light", True),
+        ("only dark", True),
+        ("dark", True),
+        ("light", False),
+        ("normal", False),
+        ("inherit", False),
+        ("light foo", False),
+        ("var(--s)", False),
+        ("", False),
+    ],
+)
+def test_a_scheme_surely_selects_dark_only_when_it_names_nothing_else(
+    value: str, dark: bool
+) -> None:
+    assert selects_dark(value) is dark
+
+
+def test_a_scheme_that_may_keep_light_is_tracked_from_a_style_sheet() -> None:
+    sheet = parse_stylesheet(":root{color-scheme:light dark}html{color-scheme:light}")
+    assert sheet.style_for("html", [], None).keeps_light
+    assert (
+        not parse_stylesheet(":root{color-scheme:light dark}")
+        .style_for("html", [], None)
+        .keeps_light
+    )
