@@ -2,7 +2,7 @@
 """Gate a release tag before anything is built or published (A§9.4). Stdlib only.
 
 The tag is strictly `vX.Y.Z`, equals the pyproject version, and its commit is reachable from the
-default branch. Exit: 0 ok, 1 refused, 2 cannot check.
+default branch, CHANGELOG.md has a non-empty section for it and no changelog fragment is pending. Exit: 0 ok, 1 refused, 2 cannot check.
 """
 
 from __future__ import annotations
@@ -15,10 +15,35 @@ import tomllib
 from pathlib import Path
 
 TAG = re.compile(r"v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))")
+LINK = re.compile(r"\[[^\]]+\]: \S+")
 
 
 class CannotCheck(Exception):
     pass
+
+
+def changelog_errors(repo: Path, version: str) -> list[str]:
+    try:
+        lines = (repo / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CannotCheck(f"CHANGELOG.md: {exc}") from exc
+    errors = []
+    start = next((i for i, x in enumerate(lines) if x.startswith(f"## [{version}]")), None)
+    if start is None:
+        errors.append(f"CHANGELOG.md has no section [{version}]")
+    else:
+        body = []
+        for line in lines[start + 1 :]:
+            if line.startswith("## ") or LINK.fullmatch(line):
+                break
+            body.append(line)
+        if not "".join(body).strip():
+            errors.append(f"CHANGELOG.md section [{version}] is empty")
+    fragments = repo / "changelog.d"
+    if fragments.is_dir():
+        pending = sorted(p.name for p in fragments.iterdir() if p.name != "README.md")
+        errors += [f"changelog.d/{n} is pending: fold it with scripts/changelog.py" for n in pending]
+    return errors
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -47,6 +72,7 @@ def check(repo: Path, tag: str, main_ref: str) -> list[str]:
     version = project.get("project", {}).get("version")
     if version != m[1]:
         errors.append(f"tag {tag} != pyproject version {version!r}")
+    errors += changelog_errors(repo, m[1])
     if git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() != "false":
         raise CannotCheck("shallow clone: reachability cannot be decided")
     if git(repo, "rev-parse", "--verify", "--quiet", f"{main_ref}^{{commit}}").returncode != 0:
