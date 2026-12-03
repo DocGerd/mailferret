@@ -187,7 +187,9 @@ def test_an_msix_install_asks_for_its_config_path(env: Env, root: Path) -> None:
     package.mkdir(parents=True)
     result = run(env, root, environ={"WSL_DISTRO_NAME": "d"})
     assert "MSIX install" in result.output
+    assert "[warn] Claude Desktop MSIX" not in result.output
     assert "--desktop-config" in result.output
+    assert result.exit_code == 0
 
 
 def _desktop(
@@ -497,7 +499,8 @@ def test_the_msix_path_is_escaped_but_never_cut(
     report = Report()
     registrations._desktop(services(root), report, ())
     assert asked
-    (text,) = _entries(report, "warn")
+    assert not _entries(report, "warn")
+    (text,) = _entries(report, "info")
     assert text.endswith("p" * 200 + "?[31m")
     assert "(cut, " not in text
     assert "\x1b" not in text
