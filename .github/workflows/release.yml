@@ -163,8 +163,10 @@ jobs:
         run: |
           set -eu
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            notes="$(mktemp)"
+            python3 -I scripts/changelog.py --notes "${GITHUB_REF_NAME#v}" > "$notes"
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-              --generate-notes dist/*
+              --notes-file "$notes" dist/*
             exit 0
           fi
           have="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"

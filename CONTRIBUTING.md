@@ -44,6 +44,7 @@ Integration tests start and remove their own GreenMail container (own compose pr
 - One focused change per PR, from a branch off `main`; small [conventional commits](https://www.conventionalcommits.org/) (`fix(auth): ...`).
 - Reference the issue with `Closes #<n>`.
 - CI must pass, and every review thread must be fixed or answered.
+- User-visible changes add a fragment to `changelog.d/` (see its README) and never edit `CHANGELOG.md` directly.
 - Add or update tests; keep `mypy --strict` and ruff clean.
 - Add a dependency only after vetting (license, maintenance, transitive packages); see `docs/research/library-survey.md`.
 

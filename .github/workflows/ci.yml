@@ -185,6 +185,9 @@ jobs:
       - name: wheel-coverage
         if: ${{ !cancelled() }}
         run: python3 -I scripts/wheel_coverage.py
+      - name: changelog
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/changelog.py --check
 
   uv-floor:
     # Owns the uv floor A§9.2 relies on; one pre-installed interpreter per run. release.yml repeats it on all three OSes; a test keeps the minors and UV_FLOOR equal.

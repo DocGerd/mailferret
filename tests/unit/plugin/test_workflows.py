@@ -234,7 +234,10 @@ def test_the_github_release_attaches_the_published_files_and_is_rerun_safe() -> 
     create = job.index('gh release create "$GITHUB_REF_NAME"')
     upload = job.index("gh release upload")
     assert view < create < upload
-    assert "--verify-tag" in job and "--generate-notes" in job and "dist/*" in job[create:upload]
+    assert "--verify-tag" in job and "--notes-file" in job and "dist/*" in job[create:upload]
+    assert "--generate-notes" not in job
+    notes = job.index('python3 -I scripts/changelog.py --notes "${GITHUB_REF_NAME#v}"')
+    assert view < notes < create
     assert "--clobber" not in job
     assert 'grep -qxF -- "$(basename "$file")"' in job[view:upload]
     assert "--json assets --jq '.assets[].name'" in job[view:upload]
@@ -649,6 +652,7 @@ def test_ci_checks_run_every_step_even_after_a_failure() -> None:
         "audit-constraints": "python3 -I scripts/audit_constraints.py plugin/constraints.txt",
         "plugin-versions": "python3 -I scripts/plugin_versions.py check",
         "wheel-coverage": "python3 -I scripts/wheel_coverage.py",
+        "changelog": "python3 -I scripts/changelog.py --check",
     }
     assert {name: body.split("run: ")[1].splitlines()[0] for name, body in steps} == commands
     for name, body in steps[1:]:
