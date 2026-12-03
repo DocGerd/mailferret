@@ -6,6 +6,7 @@ import asyncio
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from mailferret.config import Account, Config, ConfigError
 from mailferret.credentials import EntryKey, Secret
 from mailferret.credentials.memory import MemoryBackend
 from mailferret.limits import Limits
+from mailferret.logging import _clear_secrets
 from mailferret.server.app import build_server
 from mailferret.server.errors import (
     BAD_CONFIG,
@@ -338,12 +340,20 @@ def test_a_slow_reload_and_the_work_after_it_share_one_budget(
     assert elapsed < 1 + grace + 0.25, elapsed
 
 
+@pytest.fixture
+def no_secrets() -> Iterator[None]:
+    """A secret another test registered would mask part of the logged text."""
+    _clear_secrets()
+    yield
+    _clear_secrets()
+
+
 def _only_broken(*ids: str) -> Runtime:
     return Runtime({}, frozenset(ids), None, Limits())
 
 
 def test_a_reload_with_only_unusable_accounts_keeps_the_runtime_and_names_them(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, no_secrets: None
 ) -> None:
     holder = RuntimeHolder(_runtime(tmp_path, {}), lambda: _only_broken("bad"))
     previous = holder.current
