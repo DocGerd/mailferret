@@ -567,10 +567,16 @@ def test_input_the_replay_does_not_model_does_not_switch_off_reopened_elements(
     assert _is_hidden(prefix + html)
 
 
+# Not read the same by every libxml2: ``empty_comment`` runs on to a "-->", and ``angle_in_name``
+# is an element named ``a<b`` in one and an ``a`` in another, so its tree does not pair with the
+# source (see ``test_a_name_whose_tree_does_not_pair_with_the_source_closes_none``).
+_UNEQUAL_PREFIXES = ("empty_comment", "angle_in_name")
+
+
 @pytest.mark.parametrize(
     "prefix",
-    [v for k, v in PREFIXES.items() if k != "empty_comment"],  # libxml2 reads on to a "-->"
-    ids=[k for k in PREFIXES if k != "empty_comment"],
+    [v for k, v in PREFIXES.items() if k not in _UNEQUAL_PREFIXES],
+    ids=[k for k in PREFIXES if k not in _UNEQUAL_PREFIXES],
 )
 @pytest.mark.parametrize("html", CLOSED_AFTER_PREFIX)
 def test_an_element_the_source_closes_is_not_opened_again_whatever_the_prefix(
@@ -863,3 +869,33 @@ def test_each_element_judged_inside_many_reopened_elements_costs_a_bounded_multi
     plain = worst.replace(worst[: worst.index("<div")], "")
     assert_costs_at_most(lambda: html_to_text(worst), lambda: html_to_text(plain), 4.0)
     assert _is_hidden(worst)
+
+
+BUTTON = '<a href="https://example.com/" style="color:#fff">Open</a>'
+
+
+def test_a_name_whose_tree_does_not_pair_with_the_source_closes_none() -> None:
+    def closed(source: str, tree: str) -> int:
+        root = hoisting.etree.fromstring(tree.encode(), hoisting.etree.HTMLParser())
+        return len(html_module._closed_elements(source, root))
+
+    assert closed(BUTTON, f"<html><body>{BUTTON}</body></html>") == 1
+    # A libxml2 that reads "<a<b>" as an "a" has one more of them than the source has start tags.
+    assert closed("<a<b>x</a<b>" + BUTTON, f"<html><body><a>x</a>{BUTTON}</body></html>") == 0
+
+
+def test_a_tree_that_does_not_pair_with_the_source_hides_what_follows_a_styled_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = '<a<b>x</a<b><div style="background:#222"><p>' + BUTTON + "</p></div><p>{c}</p>"
+    real = html_module._parse
+    parsed: list[str] = []
+
+    def reads_an_a(source: str) -> tuple[object, bool]:
+        parsed.append(source)
+        return real(source.replace("<a<b>", "<a>").replace("</a<b>", "</a>"))
+
+    monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+    monkeypatch.setattr(html_module, "_parse", reads_an_a)
+    assert _is_hidden(html)
+    assert parsed
