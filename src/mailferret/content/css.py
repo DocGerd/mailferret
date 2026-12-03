@@ -109,7 +109,7 @@ INHERITED: Final = "inherited"
 # the caller resolves against the scheme of the element it paints (``light_text`` or unknown).
 SYSTEM_PREFIX: Final = "system:"
 CANVAS_TEXT: Final = SYSTEM_PREFIX + "canvastext"
-FILL_INITIAL: Final = "fill-initial"  # ``all: initial`` on the fill: black in SVG, nothing in HTML
+FILL_INITIAL: Final = "fill-initial"  # ``all: initial`` on the fill: black, for SVG text below
 _BLACK_TEXT: Final = (0, 0, 0)
 
 _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
@@ -832,10 +832,11 @@ def _background_token(token: str) -> bool:
 def _images_known(value: str) -> bool:
     """Whether every layer of a ``background-image`` is ``none``, a url or a known gradient.
 
-    A CSS-wide keyword is only valid as the whole value; ``revert-layer`` is not known.
+    A CSS-wide keyword is only valid as the whole value; ``revert-layer`` is not known, nor is
+    ``inherit``, which is the parent's layers painted again over its own.
     """
     if value in _RESET_KEYWORDS:
-        return value != "revert-layer"
+        return value not in ("revert-layer", "inherit")
     for layer in _tokens(value, ","):
         name = _function_name(layer.strip())
         if layer.strip() != "none" and not (

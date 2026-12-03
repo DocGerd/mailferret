@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -156,6 +159,20 @@ def test_svg_text_without_a_fill_is_black(name: str) -> None:
     assert _is_hidden(DARK.format(SVG_HIDDEN[name]))
 
 
+ALL_INITIAL_ABOVE_SVG = (
+    '<div style="background:#000;color:#fff;fill:#fff"><div style="all:initial">'
+    '<svg width=100 height=20><text style="color:#fff">{c}</text></svg></div></div>'
+)
+
+
+def test_svg_text_below_an_html_element_that_resets_all_is_black() -> None:
+    assert _is_hidden(ALL_INITIAL_ABOVE_SVG)
+
+
+def test_svg_text_with_its_own_fill_below_an_html_element_that_resets_all_is_kept() -> None:
+    assert _kept(ALL_INITIAL_ABOVE_SVG.replace("<text ", "<text fill='#fff' "))
+
+
 SVG_KEPT = {
     "fill_attribute": "<svg width=100 height=20><text fill='#fff'>{c}</text></svg>",
     "fill_on_svg": "<svg width=100 height=20 fill='#fff'><text>{c}</text></svg>",
@@ -202,6 +219,16 @@ INHERIT_HIDDEN = {
         '<div style="background:linear-gradient(rgba(0,0,0,.5),rgba(0,0,0,.5))">'
         '<span style="background:inherit;color:#3f3f3f">{c}</span></div>'
     ),
+    "image_longhand": (
+        '<div style="background:#fff"><div style="background-image:linear-gradient('
+        'rgba(0,0,0,.5),rgba(0,0,0,.5))"><span style="background-image:inherit;'
+        'color:rgb(63,63,63)">{c}</span></div></div>'
+    ),
+    "image_longhand_after_the_colour": (
+        f'<div style="background:{TRANSLUCENT}">'
+        '<span style="background-color:inherit;background-image:inherit;color:#3f3f3f">'
+        "{c}</span></div>"
+    ),
     "with_an_image_of_its_own": (
         f'<div style="background:{TRANSLUCENT}">'
         '<span style="background-image:url(x.png);background-color:inherit;color:#fff">'
@@ -231,6 +258,14 @@ INHERIT_KEPT = {
     "gradient_stops": (
         '<div style="background:linear-gradient(#fff,#eee)">'
         '<span style="background:inherit;color:#333">{c}</span></div>'
+    ),
+    "image_initial": (
+        f'<div style="background:{TRANSLUCENT}">'
+        '<span style="background-image:initial;color:#3f3f3f">{c}</span></div>'
+    ),
+    "image_none": (
+        '<div style="background:#fff"><span style="background-image:none;color:#333">{c}</span>'
+        "</div>"
     ),
     "initial_is_transparent": (
         f'<div style="background:{TRANSLUCENT}">'
@@ -265,6 +300,29 @@ LATE_TAG_HIDDEN = {
         "<p>x</p><html style='a:&quotb;display:none;c:&quotd;'><p>{c}</p>"
     ),
     "body_link": '<p>x</p><body link="#ffffff"><a href="https://example.com/">{c}</a>',
+    "template_body": (
+        '<p>x</p><template><body bgcolor="#000000"></template><p style="color:#fff">{c}</p>'
+    ),
+    "template_html": (
+        '<p>x</p><template><html style="background:#000"></template><p style="color:#fff">{c}</p>'
+    ),
+    "template_html_unclosed": (
+        '<p>x</p><template><html style="background:#000"><p style="color:#fff">{c}</p>'
+    ),
+    "svg_html": (
+        '<p>x</p><svg><html style="background:#000"></html></svg><p style="color:#fff">{c}</p>'
+    ),
+    "math_html": (
+        '<p>x</p><math><html style="background:#000"></html></math><p style="color:#fff">{c}</p>'
+    ),
+    "svg_body": '<p>x</p><svg><body bgcolor="#000000"></svg><p style="color:#fff">{c}</p>',
+    "select_body": (
+        '<p>x</p><select><body bgcolor="#000000"></select><p style="color:#fff">{c}</p>'
+    ),
+    "select_html": (
+        '<p>x</p><select><html style="background:#000"></select><p style="color:#fff">{c}</p>'
+    ),
+    "body_class_loose_ampersand": '<p>x</p><body class="a&b"><p>{c}</p>',
     "html_loose_ampersand": '<p>x</p><html style="color:red&amp"><p>{c}</p>',
     "body_display": '<p>x</p><body style="display:none">{c}',
     "body_hidden": "<p>x</p><body hidden>{c}",
@@ -291,6 +349,21 @@ LATE_TAG_KEPT = {
     "body_ordinary": '<html><body bgcolor="#ffffff" style="margin:0"><p>{c}</p></body></html>',
     "html_complete_reference": (
         '<p>x</p><html style="font-family:&quot;Arial&quot;;color:#333"><p>{c}</p>'
+    ),
+    "body_title_with_an_ampersand": ('<html><body title="News & Updates"><p>{c}</p></body></html>'),
+    "body_background_with_a_query": (
+        '<html><body background="https://example.com/a.png?x=1&y=2"><p>{c}</p></body></html>'
+    ),
+    "html_data_attribute": '<html data-x="a&b"><p>{c}</p></html>',
+    "late_body_title": '<p>x</p><body title="a&b"><p>{c}</p>',
+    "late_html_data_attribute": '<p>x</p><html data-x="a&b" lang="en"><p>{c}</p>',
+    "late_body_ampersand_then_blank": '<p>x</p><body bgcolor="#ffffff" id="a& b"><p>{c}</p>',
+    "after_a_closed_template": (
+        '<template><p>t</p></template><p>x</p><body bgcolor="#ffffff"><p>{c}</p>'
+    ),
+    "after_a_closed_svg": '<svg width=1 height=1></svg><p>x</p><body bgcolor="#ffffff"><p>{c}</p>',
+    "after_a_closed_select": (
+        '<select><option>a</select><p>x</p><body bgcolor="#ffffff"><p>{c}</p>'
     ),
     "html_in_a_comment": '<!-- <html style="display:none"> --><p>{c}</p>',
     "html_in_a_script": "<script>\"<html style='display:none'>\"</script><p>{c}</p>",
@@ -327,6 +400,15 @@ SELF_CLOSED_HIDDEN = {
     "svg_closed_then_html": '<svg></svg><b style="display:none"/>{c}',
     "integration_point": '<svg><foreignObject><b style="display:none"/>{c}</foreignObject></svg>',
     "math_breakout": '<math><div><b style="display:none"/>{c}',
+    "end_of_the_div_holding_svg": (
+        '<div><svg></div><a href="https://example.com/" style="display:none"/>{c}'
+    ),
+    "end_of_a_label": (
+        '<label><svg></label><a href="https://example.com/" style="display:none"/>{c}'
+    ),
+    "end_of_a_mark": '<mark><svg></mark><abbr style="display:none"/>{c}',
+    "end_of_a_cell": '<table><tr><td><svg></td><td style="display:none"/>{c}</tr></table>',
+    "end_of_the_section_holding_math": ('<section><math></section><abbr style="display:none"/>{c}'),
 }
 
 
@@ -357,6 +439,7 @@ SELF_CLOSED_KEPT = {
     "svg_title": "<svg width=100 height=20><title/><text>{c}</text></svg>",
     "plain_cells": "<table><tr><td/><td>{c}</td></tr></table>",
     "plain_elements": "<p/><span/>{c}<b/><div/>",
+    "stray_end_tag_in_svg": "<svg width=10 height=10><g></x><path d='M0 0'/></g></svg><p>{c}</p>",
     "after_closing": "<svg><foreignObject width=1 height=1><b/></foreignObject></svg><p>{c}</p>",
     "slash_in_a_value": '<a href="https://example.com/a/">{c}</a>',
     "unquoted_value": "<a href=https://example.com/a/>{c}</a>",
@@ -409,14 +492,61 @@ def test_dropping_the_slash_gives_up_at_the_deadline() -> None:
 # --- formatting elements a browser opens again ------------------------------------------------
 
 
+def _modelled() -> bool:
+    return hoisting.etree.LIBXML_VERSION[:2] == hoisting.LIBXML2_MODELLED
+
+
 @pytest.fixture
-def reading() -> None:
-    """Reopened elements are read only where the source replay is trusted."""
-    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+def modelled() -> None:
+    """Only the source replay tells an end tag from the end of the parent."""
+    if not _modelled():
         pytest.skip("the source replay models another libxml2")
 
 
-def test_without_the_replay_a_formatting_element_is_not_opened_again(
+@pytest.fixture(params=["replay", "unmodelled"])
+def reading(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The reading with the replay, and the one where it is not trusted: reopened elements are then
+    assumed for every formatting element that ends with its parent."""
+    if request.param == "replay":
+        if not _modelled():
+            pytest.skip("the source replay models another libxml2")
+    else:
+        monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+    return str(request.param)
+
+
+PREFIXES = {
+    "processing_instruction": "<?xml version='1.0'?>",
+    "xmp": "<xmp>a</xmp>",
+    "blank_end_tag": "</ x>",
+    "cdata": "<![CDATA[x]]>",
+    "empty_comment": "<!-->",
+    "angle_in_name": "<a<b>x</a<b>",
+    "format_character_in_name": "<di\u200bv>a</div>",
+    "script_comment": "<script><!--<script></script>--></script>",
+}
+
+
+@pytest.mark.parametrize("prefix", PREFIXES.values(), ids=PREFIXES.keys())
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<p><b style="display:none">x</p><p>{c}</p>',
+        '<p><b style="color:#fff">x</p>{c}',
+        '<div><b style="display:none">x<p>one</p></div>{c}',
+    ],
+)
+def test_input_the_replay_does_not_model_does_not_switch_off_reopened_elements(
+    prefix: str, html: str
+) -> None:
+    source = prefix + html.replace("{c}", CANARY)
+    root, _ = html_module._parse(source)
+    if hoisting.early_closes(source, root) is not None:
+        pytest.skip("the replay reads this prefix")
+    assert _is_hidden(prefix + html)
+
+
+def test_without_the_replay_a_formatting_element_is_opened_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     html = '<p><b style="display:none">x</p><p>{c}</p>'
@@ -424,7 +554,26 @@ def test_without_the_replay_a_formatting_element_is_not_opened_again(
     monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
     root, _ = html_module._parse(source)
     assert hoisting.early_closes(source, root) is None
-    assert _kept(html)
+    assert _is_hidden(html)
+
+
+def test_a_replay_that_gives_up_does_not_switch_off_reopened_elements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def gives_up(
+        source: str,
+        root: Any,
+        expired: Callable[[], bool] | None = None,
+        original: str | None = None,
+        reopened: dict[Any, list[Any]] | None = None,
+    ) -> None:
+        calls.append(source)
+
+    monkeypatch.setattr(html_module, "early_closes", gives_up)
+    assert _is_hidden('<p><b style="display:none">x</p><p>{c}</p>')
+    assert calls
 
 
 REOPENED_HIDDEN = {
@@ -467,7 +616,7 @@ REOPENED_HIDDEN = {
 
 @pytest.mark.parametrize("name", REOPENED_HIDDEN)
 def test_a_formatting_element_closed_without_its_end_tag_covers_what_follows(
-    name: str, reading: None
+    name: str, reading: str
 ) -> None:
     assert _is_hidden(REOPENED_HIDDEN[name])
 
@@ -495,7 +644,7 @@ REOPENED_KEPT = {
 
 @pytest.mark.parametrize("name", REOPENED_KEPT)
 def test_a_formatting_element_that_styles_nothing_or_ends_at_a_cell_covers_nothing(
-    name: str, reading: None
+    name: str, reading: str
 ) -> None:
     assert _kept(REOPENED_KEPT[name])
 
@@ -510,9 +659,9 @@ EXPLICITLY_CLOSED = [
 
 
 @pytest.mark.parametrize("html", EXPLICITLY_CLOSED)
-def test_a_formatting_element_with_its_end_tag_is_not_opened_again(html: str) -> None:
-    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
-        pytest.skip("the tree does not tell an end tag from the end of its parent")
+def test_a_formatting_element_with_its_end_tag_is_not_opened_again(
+    html: str, modelled: None
+) -> None:
     assert _kept(html)
 
 
@@ -524,17 +673,17 @@ def test_the_replay_reads_a_page_whose_text_follows_an_element_with_children() -
     assert hoisting.early_closes(source, root) == {}
 
 
-def test_many_distinct_styled_runs_hide_what_follows(reading: None) -> None:
+def test_many_distinct_styled_runs_hide_what_follows(reading: str) -> None:
     runs = "".join(f'<p><b style="color:#00000{i}">x</p>' for i in range(10))
     assert _is_hidden(runs + "<p>{c}</p>")
 
 
-def test_a_long_run_of_open_formatting_elements_hides_what_follows(reading: None) -> None:
+def test_a_long_run_of_open_formatting_elements_hides_what_follows(reading: str) -> None:
     run = "<b>" * 20 + '<b style="color:#333">'
     assert _is_hidden(f"<p>{run}x</p><p>{{c}}</p>")
 
 
-def test_reopened_elements_are_judged_in_linear_time(reading: None) -> None:
+def test_reopened_elements_are_judged_in_linear_time(reading: str) -> None:
     def work(n: int) -> object:
         return html_to_text('<p><b style="color:#333">x</p>' * n + "<p>y</p>" * n)
 
@@ -542,7 +691,7 @@ def test_reopened_elements_are_judged_in_linear_time(reading: None) -> None:
 
 
 def test_the_most_runs_that_are_followed_cost_a_few_times_a_page_without_them(
-    reading: None,
+    reading: str,
 ) -> None:
     runs = "".join(f'<p><b style="color:#33333{i}">x</p>' for i in range(4))
     plain = "<p>y</p>" * 20000
@@ -560,9 +709,9 @@ HOISTED_THEN_PARENT_END = [
 
 
 @pytest.mark.parametrize("html", HOISTED_THEN_PARENT_END)
-def test_a_hoisted_formatting_element_is_opened_again_where_its_parent_ends(html: str) -> None:
-    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
-        pytest.skip("the tree does not tell the end of the parent from an end tag")
+def test_a_hoisted_formatting_element_is_opened_again_where_its_parent_ends(
+    html: str, reading: str
+) -> None:
     assert _is_hidden(html)
 
 
@@ -577,10 +726,8 @@ HOISTED_AND_CLOSED = [
 
 @pytest.mark.parametrize("html", HOISTED_AND_CLOSED)
 def test_a_hoisted_formatting_element_with_its_end_tag_or_in_a_cell_is_not_opened_again(
-    html: str,
+    html: str, modelled: None
 ) -> None:
-    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
-        pytest.skip("the tree does not tell the end of the parent from an end tag")
     assert _kept(html)
 
 
@@ -594,3 +741,47 @@ def test_a_hoisted_formatting_element_with_its_end_tag_or_in_a_cell_is_not_opene
 def test_dropping_the_slash_twice_changes_nothing_more(parts: list[str]) -> None:
     once = html_module._html5_tags("".join(parts))
     assert html_module._html5_tags(once) == once
+
+
+def test_the_replay_of_many_hoisted_formatting_elements_is_linear() -> None:
+    if not _modelled():
+        pytest.skip("the source replay models another libxml2")
+
+    def work(n: int) -> object:
+        source = "<div>" + '<b style="color:#333">x<p>y</p>' * n + "</b>" * n
+        root, _ = html_module._parse(source)
+        return hoisting.early_closes(source, root, None, None, {})
+
+    assert_scales_linearly(work, 2000, 8000)
+    source = "<div>" + '<b style="color:#333">x<p>y</p>' * 50 + "</b>" * 50
+    root, _ = html_module._parse(source)
+    assert hoisting.early_closes(source, root, None, None, {}) is not None
+
+
+def test_a_page_of_many_hoisted_formatting_elements_is_read_in_linear_time() -> None:
+    def work(n: int) -> object:
+        return html_to_text("<div>" + '<b style="color:#333">x<p>y</p>' * n + "</b>" * n)
+
+    assert_scales_linearly(work, 2000, 8000)
+
+
+def _worst_case_reopened(siblings: int) -> str:
+    """Four runs of as many styled formatting elements as are followed, then elements that each
+    have a style of their own, so that no judgement of the reopened elements can be reused."""
+    runs = "".join(
+        "<p>" + "".join(f'<b style="color:#{16 + i * 4 + r:02x}2020">' for i in range(15)) + "x</p>"
+        for r in range(4)
+    )
+    rest = "".join(
+        f'<div style="color:#{k % 256:02x}{k // 256:02x}33">y</div>' for k in range(siblings)
+    )
+    return runs + rest + "<p>{c}</p>"
+
+
+def test_each_element_judged_inside_many_reopened_elements_costs_a_bounded_multiple(
+    reading: str,
+) -> None:
+    worst = _worst_case_reopened(6000)
+    plain = worst.replace(worst[: worst.index("<div")], "")
+    assert_costs_at_most(lambda: html_to_text(worst), lambda: html_to_text(plain), 4.0)
+    assert _is_hidden(worst)

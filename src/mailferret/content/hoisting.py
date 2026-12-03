@@ -362,7 +362,7 @@ def early_closes(
     stack: list[int] = []
     open_at: dict[str, list[int]] = {}  # per name, the stack depths of its open elements
     found: dict[Any, list[Any]] = {}
-    held: list[tuple[int, int]] = []  # formatting elements libxml2 closed that a browser did not
+    held = _Held()  # formatting elements libxml2 closed that a browser did not
     index = 0
     budget = WORK_FACTOR * len(scan.tags) + 1000
     for turn, (start, name) in enumerate(scan.tags, 1):
@@ -371,7 +371,7 @@ def early_closes(
         if len(stack) > MAX_DEPTH or budget < 0:
             return None
         if not start:
-            _close_held(held, open_at, stack, tree, name)
+            held.end(name, open_at, stack, tree)
             budget = _end(stack, open_at, tree, name, budget, reopened, held)
             continue
         popped: list[int] = []
@@ -394,13 +394,13 @@ def early_closes(
         if reopened is not None and kept < len(chain):
             _note_reopened(reopened, chain[kept], chain[kept + 1 :])
         if reopened is not None:
-            if popped and held:  # a browser closes what they were in, too
-                gone = [i for i, anchor in held if anchor > len(stack)]
-                held[:] = [h for h in held if h[1] <= len(stack)]
-                _note_reopened(reopened, tree[popped[-1]], [tree[i] for i in sorted(gone)])
-            held.extend(
-                (popped[-1 - i], len(stack)) for i in range(kept) if chain[i].tag in FORMATTING
-            )
+            if popped:  # a browser closes what they were in, too
+                gone = held.below(len(stack))
+                if gone:
+                    _note_reopened(reopened, tree[popped[-1]], [tree[i] for i in sorted(gone)])
+            for i in range(kept):
+                if chain[i].tag in FORMATTING:
+                    held.add(popped[-1 - i], len(stack), chain[i].tag)
         if name not in VOID:
             open_at.setdefault(name, []).append(len(stack))
             stack.append(index)
@@ -420,24 +420,44 @@ def _note_reopened(reopened: dict[Any, list[Any]], closed: Any, inside: list[Any
             reopened.setdefault(closed, []).append(element)
 
 
-def _close_held(
-    held: list[tuple[int, int]],
-    open_at: dict[str, list[int]],
-    stack: list[int],
-    tree: list[Any],
-    name: str,
-) -> None:
-    """An end tag closes the newest element of its name in a browser: the held one, unless
-    libxml2 has a newer one open."""
-    if name not in FORMATTING:
-        return
-    mine = [k for k, (i, _) in enumerate(held) if tree[i].tag == name]
-    if not mine:
-        return
-    depths = open_at.get(name)
-    if depths and stack[depths[-1]] > held[mine[-1]][0]:
-        return
-    del held[mine[-1]]
+class _Held:
+    """Formatting elements libxml2 closed that a browser keeps open, each with the depth of the
+    stack it was closed at: it stays open until the stack is shorter. The depths never fall, so
+    the newest are the ones that go, and each element is handled a constant number of times."""
+
+    def __init__(self) -> None:
+        self.order: list[list[Any]] = []  # [tree index, depth, alive]
+        self.by_name: dict[str, list[list[Any]]] = {}
+
+    def add(self, index: int, depth: int, name: str) -> None:
+        entry = [index, depth, True]
+        self.order.append(entry)
+        self.by_name.setdefault(name, []).append(entry)
+
+    def below(self, depth: int) -> list[int]:
+        """Take the elements a stack of ``depth`` closes: their tree indices."""
+        gone: list[int] = []
+        while self.order and self.order[-1][1] > depth:
+            entry = self.order.pop()
+            if entry[2]:
+                entry[2] = False
+                gone.append(entry[0])
+        return gone
+
+    def end(
+        self, name: str, open_at: dict[str, list[int]], stack: list[int], tree: list[Any]
+    ) -> None:
+        """An end tag closes the newest element of its name in a browser: the held one, unless
+        libxml2 has a newer one open."""
+        mine = self.by_name.get(name)
+        while mine and not mine[-1][2]:
+            mine.pop()
+        if not mine:
+            return
+        depths = open_at.get(name)
+        if depths and stack[depths[-1]] > mine[-1][0]:
+            return
+        mine.pop()[2] = False
 
 
 def _end(
@@ -447,7 +467,7 @@ def _end(
     name: str,
     budget: int,
     reopened: dict[Any, list[Any]] | None = None,
-    held: list[tuple[int, int]] | None = None,
+    held: _Held | None = None,
 ) -> int:
     """Close ``name`` and what is open inside it, unless an element there outranks it; the work
     left. An end tag whose name is not open costs nothing."""
@@ -460,9 +480,8 @@ def _end(
     if all(END_PRIORITY.get(tree[i].tag, 100) <= priority for i in stack[depth + 1 :]):
         if reopened is not None:
             inside = stack[depth + 1 :]
-            if held:  # a browser has them below the element that ends
-                inside = sorted([*inside, *(i for i, anchor in held if anchor > depth)])
-                held[:] = [h for h in held if h[1] <= depth]
+            if held is not None:  # a browser has them below the element that ends
+                inside = sorted([*inside, *held.below(depth)])
             _note_reopened(reopened, tree[stack[depth]], [tree[i] for i in inside])
         for i in stack[depth:]:
             open_at[tree[i].tag].pop()

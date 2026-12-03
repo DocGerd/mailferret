@@ -186,6 +186,10 @@ _MAX_CONTEXTS: Final = 4  # contexts one element is judged in at once, beyond th
 _MAX_REOPENED: Final = 4  # distinct runs of reopened formatting elements, beyond them all is hidden
 _MAX_RUN: Final = 16  # formatting elements in one run; the rest is read as one that hides
 _CLONE_CACHE: Final = 4096
+# Classifications for reopened elements per element of the page, and in all; past them all that
+# follows is hidden, so a page cannot make each element cost a multiple of its own.
+_REOPEN_WORK: Final = 6
+_REOPEN_BASE: Final = 1000
 _OVERFLOW: Final = object()
 # A browser opens no reopened formatting element inside a table or its cells, nor around them.
 _NO_REOPEN: Final = MARKERS | frozenset(
@@ -463,8 +467,11 @@ class _Walk:
     reopened: _Reopened = field(default_factory=_Reopened)
     shelved: dict[Any, _Reopened] = field(default_factory=dict)  # per open table cell and the like
     pending_reopen: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
-    hoisted: bool = False  # a formatting element was closed by libxml2 and kept open by a browser
+    # per parent, the formatting elements libxml2 closed early that a browser keeps open
+    hoisted: dict[Any, list[Any]] = field(default_factory=dict)
     dangling: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
+    entered: int = 0
+    reopen_work: int = 0
     clones: dict[tuple[Any, _State], tuple[bool, _State]] = field(default_factory=dict)
 
     def text(self, raw: str, soft: bool) -> None:
@@ -644,7 +651,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
         color = _link_color(color, walk.link_colors)
     fill = inherited.fill if style.fill in (None, INHERITED) else style.fill
     if style.fill == FILL_INITIAL:
-        fill = _BLACK if in_svg else inherited.fill
+        fill = _BLACK if in_svg else None  # unset is black for svg text below
     text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
@@ -878,12 +885,13 @@ def _inert(el: Any, walk: _Walk) -> bool:
 def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
     """``el`` has ended: the formatting elements in it that a browser closed without their end
     tag are opened again at the next text, in every context but a table cell. Only the source
-    replay tells that from an end tag, so where it is not trusted nothing is read."""
+    replay tells that from an end tag; where it is not trusted, each of them is read as opened."""
     _read_early(walk)
-    if walk.reopen_map is None:
-        return
     if _OVERFLOW in candidates:
         walk.reopened.full = True
+        return
+    if walk.reopen_map is None:
+        _register(walk, candidates)
         return
     _register(walk, tuple(e for e in walk.reopen_map.get(el, ()) if e in candidates))
 
@@ -910,6 +918,7 @@ def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[
         return cached
     inside = state
     hidden = False
+    walk.reopen_work += len(run)
     for node in run:
         structural, hidden, inner = _classify(node, walk, inside)
         if hidden:
@@ -925,6 +934,8 @@ def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool]:
     """The contexts the reopened elements put an element in, besides its parent's: inside each run
     alone and inside all of them, as a later end tag may close any. True if one of them hides."""
     reopened = walk.reopened
+    if walk.reopen_work > _REOPEN_WORK * walk.entered + _REOPEN_BASE:
+        reopened.full = True
     if reopened.full:
         return (), True
     found = reopened.cache.get(inherited)
@@ -959,6 +970,7 @@ def _schedule(el: Any, walk: _Walk, skipped: bool) -> None:
 
 
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
+    walk.entered += 1
     carry = walk.carries.get(el.getparent()) if walk.carries else None
     if carry is not None:
         contexts = (*inherited.alt, replace(carry.state, alt=()), *carry.state.alt)
@@ -987,6 +999,7 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
     structural, hidden, state = _classify(el, walk, inherited)
     reopened_soft = False
     if not structural:
+        walk.reopen_work += len(extra)
         for context in extra:  # the element and what it holds, inside the reopened elements
             _, other_hidden, other = _classify(el, walk, context)
             hidden = hidden or other_hidden
@@ -995,7 +1008,7 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         if hidden:
             if (chain := _chain(el, walk)) is not None:
                 walk.carries[el.getparent()] = _Carry(state, True)
-                walk.hoisted = walk.hoisted or any(e.tag in FORMATTING for e in chain)
+                _hold(el, walk, chain)
         elif el.getnext() is not None and not el.tail:
             walk.pending[el] = state
     if structural or hidden:
@@ -1060,6 +1073,12 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         stack.append((_ENTER, child, state))
 
 
+def _hold(el: Any, walk: _Walk, chain: list[Any]) -> None:
+    held = [e for e in chain if e.tag in FORMATTING]
+    if held:
+        walk.hoisted.setdefault(el.getparent(), []).extend(held)
+
+
 def _carry_on(el: Any, walk: _Walk, state: _State) -> None:
     """Judge what libxml2 closed early under ``el`` as a browser would have it still open: the
     state of the innermost such element, hidden if it or any element above it is."""
@@ -1073,7 +1092,7 @@ def _carry_on(el: Any, walk: _Walk, state: _State) -> None:
             break
         state = state if structural else inner
     walk.carries[el.getparent()] = _Carry(state, hidden)
-    walk.hoisted = walk.hoisted or any(e.tag in FORMATTING for e in chain)
+    _hold(el, walk, chain)
 
 
 def _exit(el: Any, walk: _Walk) -> None:
@@ -1090,10 +1109,12 @@ def _exit(el: Any, walk: _Walk) -> None:
         found = walk.pending_reopen.pop(el, None)
         if found is not None:
             _activate(el, walk, found)
-    if walk.hoisted and walk.reopen_map is not None:  # kept open by a browser, closed with el
-        closed = walk.reopen_map.get(el)
-        if closed:
-            _register(walk, tuple(closed))
+    if walk.hoisted and el in walk.hoisted:  # kept open by a browser, closed with el
+        held = walk.hoisted.pop(el)
+        if tag not in MARKERS:
+            closed = held if walk.reopen_map is None else walk.reopen_map.get(el)
+            if closed:
+                _register(walk, tuple(dict.fromkeys(closed)))
     if tag in _PARAGRAPH:
         writer.block(2)
     elif tag in _BLOCK:
@@ -1355,46 +1376,67 @@ def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     )
 
 
+class _Foreign:
+    """Where a start tag sits in a browser: in svg or math, or in HTML. A doubt reads as HTML."""
+
+    def __init__(self) -> None:
+        self.stack: list[str] = []  # open elements in svg or math, and the HTML integration points
+        self.count: dict[str, int] = {}
+
+    def __bool__(self) -> bool:
+        return bool(self.stack)
+
+    def clear(self) -> None:
+        self.stack.clear()
+        self.count.clear()
+
+    def end(self, name: str) -> None:
+        if name in _BREAKOUT_ENDS:
+            self.clear()
+        elif self.count.get(name):
+            while self.stack:
+                popped = self.stack.pop()
+                self.count[popped] -= 1
+                if popped == name:
+                    break
+        else:  # it ends an HTML element below the foreign content, or is a doubt
+            self.clear()
+
+    def start(self, name: str, self_closing: bool) -> bool:
+        """Whether the element is HTML; opens it if it holds foreign content or sits in it."""
+        stack = self.stack
+        if stack and stack[-1] not in _INTEGRATION and name in _BREAKOUT:
+            self.clear()
+        html = not stack or stack[-1] in _INTEGRATION
+        if not self_closing and ((html and name in _FOREIGN_ROOTS) or not html):
+            stack.append(name)
+            self.count[name] = self.count.get(name, 0) + 1
+        return html
+
+
 def _html5_tags(source: str, expired: Callable[[], bool] | None = None) -> str:
     """Drop the ``/`` of a start tag that ends in ``/>`` where it does not close the element in a
     browser: every HTML element but the void ones (``<br/>``, ``<img/>``), which HTML5 reads as an
     open start tag. libxml2 closes it at once, so what follows would sit outside an element that
     hides or restyles it in a browser. Inside ``svg`` and ``math`` the ``/>`` is honoured by both;
     a tag that leaves them (``<p>``, ``<div>``) or an element that holds HTML again
-    (``foreignObject``) ends that reading, and a doubt is read as HTML."""
+    (``foreignObject``) ends that reading, as does an end tag that matches no open foreign
+    element, and a doubt is read as HTML."""
     if "/>" not in source:
         return source
     out: list[str] = []
-    foreign: list[str] = []  # open elements in svg or math, and the HTML integration points
-    open_count: dict[str, int] = {}
+    foreign = _Foreign()
     for text, _, name, ending, closing in _pieces(source, expired):
         if not name:
             out.append(text)
-            continue
-        if ending:
-            if name in _BREAKOUT_ENDS:
-                foreign.clear()
-                open_count.clear()
-            elif open_count.get(name):
-                while foreign:
-                    popped = foreign.pop()
-                    open_count[popped] -= 1
-                    if popped == name:
-                        break
+        elif ending:
+            foreign.end(name)
             out.append(text)
-            continue
-        if foreign and foreign[-1] not in _INTEGRATION and name in _BREAKOUT:
-            foreign.clear()
-            open_count.clear()
-        html = not foreign or foreign[-1] in _INTEGRATION
-        if closing == _SELF_CLOSING:
-            strip = html and name not in _VOID_HTML5 and name not in _FOREIGN_ROOTS
+        else:
+            self_closing = closing == _SELF_CLOSING
+            html = foreign.start(name, self_closing)
+            strip = self_closing and html and name not in _VOID_HTML5 and name not in _FOREIGN_ROOTS
             out.append(text[:-1].rstrip(_SLASH_RUN) + ">" if strip else text)
-            continue
-        if (html and name in _FOREIGN_ROOTS) or not html:
-            foreign.append(name)
-            open_count[name] = open_count.get(name, 0) + 1
-        out.append(text)
     return "".join(out)
 
 
@@ -1418,16 +1460,25 @@ _ADOPTED: Final = frozenset(
         "alink",
     }
 )
-_REFERENCE: Final = re.compile(r"&(#[0-9]+;|#[xX][0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;|)")
+_REFERENCE: Final = re.compile(
+    r"&(#[0-9]+;|#[xX][0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;|(?=[\t\n\f\r ]|$))"
+)
 
 
 def _loose_ampersand(value: str) -> bool:
-    """Whether ``value`` holds an ampersand that is not a complete character reference of a name
-    that exists, where parsers differ on what it reads as (``&quotb;`` is text in a browser)."""
-    return any(
-        not (found.group(1)[:1] == "#" or found.group(1) in html5)
-        for found in _REFERENCE.finditer(value)
-    )
+    """Whether ``value`` holds an ampersand that is neither a complete character reference of a
+    name that exists nor followed by a blank or the end, where parsers differ on what it reads as
+    (``&quotb;`` is text in a browser)."""
+    index = 0
+    while (index := value.find("&", index)) >= 0:
+        found = _REFERENCE.match(value, index)
+        if found is None:
+            return True
+        name = found.group(1)
+        if name[:1] not in ("#", "") and name not in html5:
+            return True
+        index = found.end()
+    return False
 
 
 def _in_the_tree(source: str, matches: list[re.Match[str]], root: Any) -> bool:
@@ -1454,11 +1505,16 @@ def _attributes(tag: str, position: int) -> list[tuple[str, str]]:
             break
         if step.group(2) is None:
             continue
+        key = step.group(2).lower()
+        if key not in _ADOPTED:
+            continue
         value = next((g for g in step.groups()[2:] if g is not None), "")
-        if _loose_ampersand(value):
+        if key == "background":  # the walk reads only whether there is one
+            found.setdefault(key, value)
+        elif _loose_ampersand(value):
             found.setdefault("hidden", "")
         else:
-            found.setdefault(step.group(2).lower(), unescape(value))
+            found.setdefault(key, unescape(value))
     return list(found.items())
 
 
@@ -1475,11 +1531,26 @@ def _adopt_attributes(root: Any, source: str, expired: Callable[[], bool] | None
     names = [m.group(1).lower() for m in matches]
     if len(set(names)) == len(names) and _in_the_tree(source, matches, root):
         return
-    for text, _, name, ending, _ in _pieces(source, expired):
-        if ending or name not in ("html", "body"):
+    foreign = _Foreign()
+    template = select = 0
+    for text, _, name, ending, closing in _pieces(source, expired):
+        if ending:
+            foreign.end(name)
+            template = max(template - (name == "template"), 0)
+            select = max(select - (name == "select"), 0)
             continue
+        if name not in ("html", "body"):
+            foreign.start(name, closing == _SELF_CLOSING)
+            template += name == "template"
+            select += name == "select"
+            continue
+        doubt = bool(foreign) or template > 0 or select > 0
+        foreign.start(name, closing == _SELF_CLOSING)
         element = root if name == "html" else next(root.iter("body"), None)
         if element is None or element.tag != name:
+            continue
+        if doubt:  # a browser ignores the tag, or reads it as another element
+            element.set("hidden", "")
             continue
         for key, value in _attributes(text, 1 + len(name)):
             if key in _ADOPTED and key not in element.attrib:
