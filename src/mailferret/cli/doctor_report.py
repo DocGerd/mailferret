@@ -19,7 +19,8 @@ from mailferret.registration.runtime import plain
 def printable(value: object) -> str:
     """A value from a config or registration file with control and format characters escaped.
 
-    Never cut: for the T-11 values the user must read whole. Put such a value last in its line.
+    Not cut here, for the T-11 values the user must read whole; only the line cap (L-60) cuts.
+    Put such a value last in its line.
     """
     return plain(str(value))
 
