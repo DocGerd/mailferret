@@ -9,7 +9,7 @@ from pathlib import Path
 from mailferret.config import load
 from mailferret.logging import configure_logging
 from mailferret.server.app import build_server
-from mailferret.server.errors import _terminal
+from mailferret.server.errors import terminal
 from mailferret.server.runtime import Runtime, RuntimeHolder, build_runtime
 
 _FORBIDDEN_PREFIXES = ("mailferret.write", "mailferret.smtp")
@@ -32,7 +32,7 @@ def serve(config_path: Path | None = None) -> None:
     configure_logging(logging.INFO)
     config = load(config_path)
     if not config.accounts:
-        print(f"no accounts configured; run {_terminal('setup')}", file=sys.stderr, flush=True)
+        print(f"no accounts configured; run {terminal('setup')}", file=sys.stderr, flush=True)
     runtime = build_runtime(config)
 
     def reload() -> Runtime | None:
