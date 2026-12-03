@@ -6,7 +6,6 @@ import asyncio
 import copy
 import functools
 import logging
-import time
 from collections.abc import Callable
 from datetime import date
 from typing import Annotated, Any, Final, TypeVar
@@ -222,35 +221,31 @@ class _Server(MCPServer):
         return error_result(failure)
 
 
-def _remaining_budget(limits: Limits, spent: float) -> Deadline:
-    return Deadline(max(limits.tool_deadline_seconds - spent, 0.0))
+def _call_end(limits: Limits) -> float:
+    """One absolute end on the loop clock for the whole call: L-13 budget plus grace."""
+    return asyncio.get_running_loop().time() + limits.tool_deadline_seconds + DEADLINE_GRACE_SECONDS
+
+
+def _left(end: float) -> Deadline:
+    """What remains of the L-13 budget when the call ends at ``end``."""
+    now = asyncio.get_running_loop().time()
+    return Deadline(max(end - DEADLINE_GRACE_SECONDS - now, 0.0))
 
 
 def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
     """The tool list does not depend on accounts, so a reload never needs ``tools/list_changed``."""
     holder = source if isinstance(source, RuntimeHolder) else RuntimeHolder(source)
 
-    async def active() -> tuple[Runtime, float]:
-        """The runtime and the seconds a reload spent from the call's L-13 budget."""
+    async def active() -> Runtime:
         if holder.current.ids():
-            return holder.current, 0.0
-        started = time.monotonic()
-        deadline = Deadline.from_limits(holder.current.limits)
-        scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
-        try:
-            async with scope:
-                runtime = await asyncio.to_thread(holder.refresh)
-            return runtime, time.monotonic() - started
-        except TimeoutError:
-            if scope.expired():
-                raise ToolFailure("timeout", _DEADLINE_TEXT) from None
-            raise
+            return holder.current
+        return await asyncio.to_thread(holder.refresh)
 
-    async def build(make: Callable[[], CallToolResult]) -> CallToolResult:
-        """``make`` on the build pool, inside the caller's timeout scope. A cancelled queued build
-        never starts; one already running ends at its next deadline check, and its late result
-        goes nowhere."""
-        return await asyncio.get_running_loop().run_in_executor(holder.build_pool(), make)
+    async def build(key: str | None, make: Callable[[], CallToolResult]) -> CallToolResult:
+        """``make`` on the build slot of ``key``, inside the caller's timeout scope. A cancelled
+        queued build never starts; one already running ends at its next deadline check and keeps
+        the slot until it does, and its late result goes nowhere."""
+        return await asyncio.get_running_loop().run_in_executor(holder.build_pool(key), make)
 
     server = _Server("mailferret", instructions=INSTRUCTIONS, version=__version__)
 
@@ -265,20 +260,20 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         scope: asyncio.Timeout | None = None
         failure: ToolFailure
         try:
-            runtime, spent = await active()
-            target = runtime.resolve(account)
-            chosen = target.id
-            if check is not None:
-                check(target)
-            deadline = _remaining_budget(target.limits, spent)
-            scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
+            scope = asyncio.timeout_at(_call_end(holder.current.limits))
             async with scope:
+                runtime = await active()
+                target = runtime.resolve(account)
+                chosen = target.id
+                if check is not None:
+                    check(target)
+                deadline = _left(scope.when() or 0.0)
                 found = await asyncio.to_thread(
                     functools.partial(target.session.call, remaining=deadline.remaining),
                     lambda s: work(s, target, deadline),
                 )
                 return await build(
-                    lambda: _built(render(target.id, found), target.limits, deadline)
+                    target.id, lambda: _built(render(target.id, found), target.limits, deadline)
                 )
         except Exception as exc:
             if scope is not None and scope.expired():
@@ -306,26 +301,26 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         failure: ToolFailure
         scope: asyncio.Timeout | None = None
         try:
-            runtime, spent = await active()
-            if not runtime.ids():
-                raise ToolFailure("not_configured", NO_ACCOUNTS)
-            infos = [
-                AccountInfo(
-                    id=i,
-                    usable=i in runtime.accounts,
-                    host=a.host if (a := runtime.accounts.get(i)) else None,
-                    port=a.port if a else None,
-                    tls=a.tls if a else None,
-                    default=i == runtime.default_account,
-                    aliases_enabled=a.rules.enabled if a else False,
-                )
-                for i in runtime.ids()
-            ]
-            deadline = _remaining_budget(runtime.limits, spent)
-            scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
+            scope = asyncio.timeout_at(_call_end(holder.current.limits))
             async with scope:
+                runtime = await active()
+                if not runtime.ids():
+                    raise ToolFailure("not_configured", NO_ACCOUNTS)
+                infos = [
+                    AccountInfo(
+                        id=i,
+                        usable=i in runtime.accounts,
+                        host=a.host if (a := runtime.accounts.get(i)) else None,
+                        port=a.port if a else None,
+                        tls=a.tls if a else None,
+                        default=i == runtime.default_account,
+                        aliases_enabled=a.rules.enabled if a else False,
+                    )
+                    for i in runtime.ids()
+                ]
+                deadline = _left(scope.when() or 0.0)
                 return await build(
-                    lambda: _built(AccountList(accounts=infos), runtime.limits, deadline)
+                    None, lambda: _built(AccountList(accounts=infos), runtime.limits, deadline)
                 )
         except Exception as exc:
             if scope is not None and scope.expired():

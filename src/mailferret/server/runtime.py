@@ -135,28 +135,30 @@ class RuntimeHolder:
         self._reload = reload
         self._lock = threading.Lock()
         self._builds_lock = threading.Lock()
-        self._builds: ThreadPoolExecutor | None = None
+        self._builds: dict[str | None, ThreadPoolExecutor] = {}
         self._builds_closed = False
 
-    def build_pool(self) -> ThreadPoolExecutor:
-        """The executor for result builds, apart from the default one the IMAP workers use: one
-        thread per account, so an overrun build costs a slot, never an IMAP worker."""
+    def build_pool(self, key: str | None = None) -> ThreadPoolExecutor:
+        """The single-slot executor for result builds of ``key`` (an account id, or ``None`` for
+        calls without one), apart from the default one the IMAP workers use. An overrun build
+        holds only its own slot until its thread ends: later builds of that key queue behind it
+        inside their own timeout scope, other keys are unaffected."""
         with self._builds_lock:
-            if self._builds is None:
-                if self._builds_closed:
-                    raise RuntimeError("the build pool is shut down")
-                self._builds = ThreadPoolExecutor(
-                    max_workers=max(1, len(self._current.ids())),
-                    thread_name_prefix="mailferret-build",
+            if self._builds_closed:
+                raise RuntimeError("the build pool is shut down")
+            pool = self._builds.get(key)
+            if pool is None:
+                pool = self._builds[key] = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="mailferret-build"
                 )
-            return self._builds
+            return pool
 
     def shutdown_builds(self) -> None:
         """Drop queued builds without waiting for a running one."""
         with self._builds_lock:
             self._builds_closed = True
-            pool, self._builds = self._builds, None
-        if pool is not None:
+            pools, self._builds = list(self._builds.values()), {}
+        for pool in pools:
             pool.shutdown(wait=False, cancel_futures=True)
 
     @property
