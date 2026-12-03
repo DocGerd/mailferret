@@ -60,6 +60,8 @@ _STATUS_HINTS: Final = {
     "timeout": "the keyring probe timed out",
 }
 
+_NO_LOOKUP: Final = frozenset({"unavailable", "error", "locked", "timeout"})
+
 _CONNECT_HINTS: Final = {
     "tls_verify_failed": (
         "the certificate was not accepted; for a private CA set `ca_file` on the account "
@@ -249,7 +251,7 @@ def check_account(
         report.fail(f"{name}: credential backend: {printable(exc)}")
         return
     description = _describe(report, name, backend)
-    if description is not None and description.status not in ("unavailable", "locked"):
+    if description is not None and description.status not in _NO_LOOKUP:
         _lookup(report, name, backend, key, account_id)
     marker = AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds).blocked(key)
     if marker == "rejected":
