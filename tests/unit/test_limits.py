@@ -242,6 +242,7 @@ MOVED_CAPS = {
     "MAX_REOPEN_RUN": 16,
     "REOPEN_WORK": 6,
     "REOPEN_BASE": 1000,
+    "ENVELOPE_CLASS_ENTRIES": 131_072,
 }
 
 
@@ -305,6 +306,7 @@ MOVED_FROM = [
     ("content/html.py", None, "MAX_REOPEN_RUN"),
     ("content/html.py", None, "REOPEN_WORK"),
     ("content/html.py", None, "REOPEN_BASE"),
+    ("server/envelope.py", None, "ENVELOPE_CLASS_ENTRIES"),
 ]
 
 
