@@ -9,7 +9,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from click.testing import Result
@@ -33,6 +33,7 @@ from mailferret.credentials.bindings import write_binding
 from mailferret.credentials.errors import Cause
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.credentials.memory import MemoryBackend
+from mailferret.credentials.probe import ProbeStatus
 from mailferret.imap import ConnectError
 from mailferret.limits import Limits
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
@@ -800,9 +801,13 @@ def test_doctor_leaves_an_absent_data_dir_absent(
     assert not env.data_dir.exists()
 
 
-@pytest.mark.parametrize("status", ["error", "timeout"])
+_KEYRING_FAILURES = {"error": "keyring probe failed", "timeout": "keyring probe timed out"}
+_UNHEALTHY = [status for status in get_args(ProbeStatus) if status not in ("ok", "locked")]
+
+
+@pytest.mark.parametrize("status", _UNHEALTHY)
 @pytest.mark.parametrize("kind", ["keyring", "command"])
-def test_a_failed_or_timed_out_probe_is_not_looked_up(
+def test_an_unhealthy_probe_is_not_looked_up(
     env: Env, server: FakeImapServer, tls_material: TlsMaterial, kind: str, status: str
 ) -> None:
     looked_up: list[EntryKey] = []
@@ -821,11 +826,9 @@ def test_a_failed_or_timed_out_probe_is_not_looked_up(
     result = run(env, factory=lambda *_: Failed(CredentialBackendError()))
     assert described
     assert looked_up == []
-    assert (
-        f"keyring probe {'failed' if status == 'error' else 'timed out'}"
-        if kind == "keyring"
-        else status
-    ) in result.output
+    assert (_KEYRING_FAILURES.get(status, "keyring") if kind == "keyring" else status) in (
+        result.output
+    )
     assert "a secret is stored" not in result.output
     assert "unlock" not in result.output
 
