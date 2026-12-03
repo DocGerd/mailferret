@@ -46,3 +46,4 @@ def test_a_probe_job_object_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     job = _Job()
     _as_windows(monkeypatch, job)
     assert not job_memory_cap_unavailable(1 << 20)
+    assert job.closed == 1

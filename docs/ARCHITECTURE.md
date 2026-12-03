@@ -9,7 +9,7 @@ One Python package (`src/mailferret`) with two entry points: the `mailferret` CL
 ```
 MCP client ──stdio──► server/ ──► query/ ──► imap/ (ReadOnlySession) ──TLS──► IMAP server
 
-__main__ ─► cli ─► server, auth, config, content, credentials, imap, providers, registration
+__main__ ─► cli ─► server, auth, config, content, credentials, imap, providers, registration, subproc
 server   ─► query, auth, config, content, credentials, imap, providers, aliases
 query    ─► aliases, content, imap
 aliases  ─► content
@@ -17,7 +17,7 @@ auth     ─► credentials, imap
 providers ─► config, credentials
 config   ─► credentials, providers (lazy, config/store.py only)
 cli, server, registration ─► package version (`__version__`)
-content, credentials ─► subproc/ (leaf)
+cli, content, credentials ─► subproc/ (leaf)
 imap/ imports no other package; limits.py and logging.py import nothing and any layer may import them
 ```
 
@@ -39,7 +39,7 @@ Dependency rule: arrows point one way, with one lazy exception (`config/` to `pr
 | `cli/` | `click` app: `setup`, `auth set`, `auth retry`, `accounts list`, `doctor`, `register claude-code / claude-desktop [--print]`, `serve` | Secrets are read with `getpass` (TTY) or from stdin with `--stdin`, never from argv |
 | `registration/` | Client config discovery, backup, atomic JSON write, duplicate detection, the WSL Desktop launcher script (§9.6) | Never writes a secret, writes absolute launcher paths only |
 | `limits.py` | The `L-nn` ceilings as one frozen model, merged with `[limits]` (lower only) | Imports nothing from mailferret, so `content/` and `imap/` can enforce limits without depending on `server/` |
-| `subproc/` | `bounded.py` (the bounded runner: daemon readers, bounded joins, the parent's pipe ends closed at the return), `jobobject.py` (Windows job object with kill-on-close and an optional per-process memory limit), `launch.py` (the `python -I -m` argv) | A leaf: it raises its own opaque `BoundedError` and takes the environment, limits and result classification from its callers (`credentials/`, `content/pdf_host.py`) and exports the `job_memory_cap_unavailable` probe that `cli/doctor.py` calls. `-I` implies `-s`, so a `--user` install cannot import the probe or the PDF worker (they need a site-packages install) |
+| `subproc/` | `bounded.py` (the bounded runner: daemon readers, bounded joins, the parent's pipe ends closed at the return), `jobobject.py` (Windows job object with kill-on-close and an optional per-process memory limit), `launch.py` (the `python -I -m` argv) | A leaf: it raises its own opaque `BoundedError` and takes the environment, limits and result classification from its callers (`credentials/`, `content/pdf_host.py`) and exports the `job_memory_cap_unavailable` probe that `cli/doctor.py` calls. `-I` implies `-s`, so a `--user` install cannot import the keyring probe or the PDF worker (they need a site-packages install) |
 | `logging.py` | stderr-only logging (stdout belongs to the MCP protocol), redaction filter | Every secret seen by `credentials/` is added to a process-wide redaction set in several forms: raw, IMAP-quoted, the base64 `AUTHENTICATE PLAIN` blob, and the repr, ascii, bytes-repr and JSON renderings of the raw and quoted secret (one nesting level); an `extra=` key carrying a form is dropped and a numeric value rendering as one is redacted; continuation lines are redacted while an AUTHENTICATE is in progress. No record contains a mail-derived string; detail is limited to IDs, sizes and codes (T-21). imapclient's own logging is pinned off (§2.2) |
 
 ### 2.1 Credentials and the WSL strategy
