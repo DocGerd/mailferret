@@ -60,7 +60,7 @@ _STATUS_HINTS: Final = {
     "timeout": "the keyring probe timed out",
 }
 
-_NO_LOOKUP: Final = frozenset({"unavailable", "error", "locked", "timeout"})
+_LOOKUP_STATUSES: Final = frozenset({"ok", "configured"})
 
 _CONNECT_HINTS: Final = {
     "tls_verify_failed": (
@@ -251,7 +251,7 @@ def check_account(
         report.fail(f"{name}: credential backend: {printable(exc)}")
         return
     description = _describe(report, name, backend)
-    if description is not None and description.status not in _NO_LOOKUP:
+    if description is not None and description.status in _LOOKUP_STATUSES:
         _lookup(report, name, backend, key, account_id)
     marker = AuthMarkers(data_dir, pause_seconds=limits.auth_pause_seconds).blocked(key)
     if marker == "rejected":
