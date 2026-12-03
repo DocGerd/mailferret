@@ -363,17 +363,33 @@ def test_a_fifo_in_place_of_the_launcher_script_is_not_read(root: Path) -> None:
     assert [level for level, _ in report.entries] == ["warn"]
 
 
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """(limit asked, bytes returned) of each bounded read."""
+    seen: list[tuple[int, int]] = []
+    real = registrations._read_regular
+
+    def spy(path: Path, limit: int) -> bytes:
+        raw: bytes = real(path, limit)
+        seen.append((limit, len(raw)))
+        return raw
+
+    monkeypatch.setattr(registrations, "_read_regular", spy)
+    return seen
+
+
 def _padded(head: bytes, size: int, tail: bytes = b"") -> bytes:
     return head + b" " * (size - len(head) - len(tail)) + tail
 
 
 @pytest.mark.parametrize("size", [DOCTOR_FILE_MAX_BYTES, DOCTOR_FILE_MAX_BYTES + 1])
 def test_l42_a_registration_file_is_read_up_to_the_cap_and_refused_past_it(
-    env: Env, root: Path, size: int
+    env: Env, root: Path, size: int, reads: list[tuple[int, int]]
 ) -> None:
     head = json.dumps({"mcpServers": {"mailferret": {"command": "uvx", "args": []}}}).encode()
     (root / "project" / ".mcp.json").write_bytes(_padded(head, size))
     result = run(env, root)
+    assert (DOCTOR_FILE_MAX_BYTES + 1, size) in reads
     too_large = "is too large to read" in result.output
     assert too_large == (size > DOCTOR_FILE_MAX_BYTES)
     assert ("launcher uvx is not an absolute path" in result.output) == (not too_large)
@@ -382,11 +398,21 @@ def test_l42_a_registration_file_is_read_up_to_the_cap_and_refused_past_it(
 @posix_only
 @pytest.mark.parametrize("size", [DOCTOR_SCRIPT_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES + 1])
 def test_l43_a_launcher_script_is_read_up_to_the_cap_and_refused_past_it(
-    root: Path, size: int
+    root: Path, size: int, reads: list[tuple[int, int]]
 ) -> None:
     script_path = root / "script.sh"
     script_path.write_bytes(_padded(b"#!/bin/sh\nexec /bin/sh", size, b"\n"))
     report = Report()
     registrations._check_script_body(services(root), report, "entry", script_path)
+    assert reads == [(DOCTOR_SCRIPT_MAX_BYTES + 1, size)]
     levels = [level for level, _ in report.entries]
     assert levels == (["warn"] if size > DOCTOR_SCRIPT_MAX_BYTES else ["ok"])
+
+
+def test_l42_l43_a_file_far_past_the_cap_is_read_only_one_byte_past_it(
+    root: Path, reads: list[tuple[int, int]]
+) -> None:
+    big = root / "big"
+    big.write_bytes(b" " * (DOCTOR_SCRIPT_MAX_BYTES + 100))
+    registrations._check_script_body(services(root), Report(), "entry", big)
+    assert reads == [(DOCTOR_SCRIPT_MAX_BYTES + 1, DOCTOR_SCRIPT_MAX_BYTES + 1)]
