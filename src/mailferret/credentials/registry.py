@@ -8,7 +8,6 @@ from pathlib import Path
 
 from mailferret.credentials.command_backend import CommandBackend
 from mailferret.credentials.keyring_backend import KeyringBackend
-from mailferret.credentials.memory import MemoryBackend
 from mailferret.credentials.protocol import CredentialBackend
 from mailferret.limits import Limits
 
@@ -39,6 +38,6 @@ def select_backend(
 
 def read_only(backend: CredentialBackend) -> CredentialBackend:
     """``backend`` that never creates the data directory; any other type is refused."""
-    if isinstance(backend, CommandBackend | KeyringBackend | MemoryBackend):
+    if isinstance(backend, CommandBackend | KeyringBackend):
         return backend.read_only()
     raise BackendSelectionError("unknown credential backend")
