@@ -69,16 +69,23 @@ def select_launch(s: Services, *, print_only: bool) -> Launch:
     )
 
 
-def prepare_data_dir(path: Path) -> Path:
-    """Create the data dir 0700; refuse an existing one others can write to."""
+def refuse_dangling_symlink(path: Path) -> None:
+    """Refuse a path with a dangling symlink in it; call before any `realpath` of it."""
     for part in (path, *path.parents):
         if part.is_symlink() and not part.exists():
             raise RegistrationError(f"{plain(part.name)} is a dangling symlink; not writing there")
+
+
+def prepare_data_dir(path: Path) -> Path:
+    """Create the data dir 0700; refuse an existing one others can write to."""
+    refuse_dangling_symlink(path)
     path = Path(os.path.realpath(path))
     if os.name == "posix" and path.exists():
         info = path.stat()
         if info.st_uid != euid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise RegistrationError(f"{path.name} is not private to this user; not writing there")
+            raise RegistrationError(
+                f"{plain(path.name)} is not private to this user; not writing there"
+            )
     else:
         os.makedirs(path, mode=_PRIVATE_DIR, exist_ok=True)
         if os.name == "posix":
@@ -94,7 +101,7 @@ def install_constraints(target: Path) -> Path | None:
     """Copy the packaged constraints to `target`; returns a backup of a differing file."""
     text = packaged_constraints()
     if target.is_symlink():
-        raise RegistrationError(f"{target.name} is a symlink; not writing it")
+        raise RegistrationError(f"{plain(target.name)} is a symlink; not writing it")
     try:
         present = target.exists()
         if present and not target.is_file():
