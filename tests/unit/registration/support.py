@@ -29,10 +29,9 @@ def script(path: Path, body: str) -> Path:
 def fake_claude(
     root: Path, *, plugins: str = "[]", add_exit: int = 0, add_error: str = "denied by test"
 ) -> Path:
-    """Fake `claude`: `add-json` fails unless a backup of the scope's file already exists."""
+    """Fake `claude`: `add-json` fails unless a backup of the user-level file already exists."""
     log = root / "claude.log"
     user_file = root / "home" / ".claude.json"
-    project_file = root / "project" / ".mcp.json"
     for name in ("home", "project"):
         (root / name).mkdir(exist_ok=True)
     return script(
@@ -42,9 +41,8 @@ case "$1 $2" in
 "plugin list") printf '%s' '{plugins}'; exit 0;;
 "mcp add-json")
   {{ printf '%s\\n' "$PWD"; printf '%s\\n' "$@"; }} > "{log}"
-  for f in "{user_file}" "{project_file}"; do
-    if [ -e "$f" ] && ! ls "$f".*.bak >/dev/null 2>&1; then echo "no backup" >&2; exit 9; fi
-  done
+  f="{user_file}"
+  if [ -e "$f" ] && ! ls "$f".*.bak >/dev/null 2>&1; then echo "no backup" >&2; exit 9; fi
   echo "stdout noise"; echo "{add_error}" >&2; exit {add_exit};;
 esac
 exit 3

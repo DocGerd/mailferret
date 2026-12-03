@@ -93,7 +93,7 @@ def register_claude_code(
         present = False
     except OSError as exc:
         raise RegistrationError(f"cannot inspect {scope_file.name}: {type(exc).__name__}") from None
-    backup = backup_file(scope_file) if present else None
+    backup = backup_file(scope_file) if present and scope != "project" else None
     if backup is not None:
         out.append(f"Backup: {backup}")
     try:

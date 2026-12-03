@@ -85,13 +85,14 @@ def test_entry_argv_is_the_documented_launch_shared_with_desktop_and_the_script(
     assert [server["command"], *server["args"]] == argv
 
 
-def test_project_scope_backs_up_the_project_file(tmp_path: Path) -> None:
+def test_project_scope_takes_no_backup_of_the_project_file(tmp_path: Path) -> None:
     claude = fake_claude(tmp_path)
     mcp = tmp_path / "project" / ".mcp.json"
     mcp.write_text("{}", encoding="utf-8")
-    register_claude_code(_s(tmp_path, claude), scope="project")
-    assert len(list(mcp.parent.glob(".mcp.json.*.bak"))) == 1
+    out = register_claude_code(_s(tmp_path, claude), scope="project")
     assert "project" in _logged(tmp_path)
+    assert not list(mcp.parent.glob(".mcp.json.*.bak"))
+    assert not any(line.startswith("Backup: ") for line in out)
 
 
 def test_no_scope_file_means_no_backup(tmp_path: Path) -> None:
