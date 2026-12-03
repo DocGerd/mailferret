@@ -123,7 +123,7 @@ def _desktop(s: Services, report: Report, extra: tuple[Path, ...]) -> list[Found
     paths: dict[str, Path] = {}
     for candidate in desktop_candidates(s.platform, s.env, s.home, wsl_mount=s.wsl_mount):
         if candidate.kind == "msix":
-            report.warn(
+            report.info(
                 "Claude Desktop MSIX install: its config path is not assumed, so a mailferret "
                 "entry there was not checked; pass --desktop-config <path> to check it (not "
                 "needed if you installed the plugin); the install is at "

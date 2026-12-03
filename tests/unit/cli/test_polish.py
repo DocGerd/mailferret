@@ -154,7 +154,7 @@ def test_the_plugin_hints_are_in_the_doctor_wording(env: Env) -> None:
     result = env.runner.invoke(
         main, ["doctor", "--config", str(env.config)], obj=obj, catch_exceptions=False
     )
-    assert "[WARN] Claude Desktop MSIX install" in result.output
+    assert "[info] Claude Desktop MSIX install" in result.output
     assert "not needed if you installed the plugin" in result.output
     assert "a plugin install is not visible to doctor, and that is fine" in result.output
     assert HOST not in result.output
