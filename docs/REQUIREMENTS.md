@@ -50,7 +50,7 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 ## 8. Client registration
 - `mailferret register claude-code` and `register claude-desktop`, plus `--print` to only show the snippet.
 - Auto-detect config paths per platform, including Claude Desktop MSIX vs. a regular install on Windows, and WSL→Windows (launch via `wsl.exe -d <distro> -u <user> --exec <absolute path> …` with absolute paths, because Windows interop can put Windows binaries ahead of WSL ones on PATH). The Desktop config paths and the `wsl.exe` argument passing are verified in a spike before they are relied on.
-- Always back up client config before writing. Never write credentials into it. Detect and warn about a duplicate registration (plugin + manual).
+- Always back up user-level client config before writing; the project-scope `.mcp.json` gets no backup (#306). Never write credentials into it. Detect and warn about a duplicate registration (plugin + manual).
 - Document generic MCP client setup.
 
 ## 9. Security (non-negotiable)
