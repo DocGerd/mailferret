@@ -236,6 +236,9 @@ class ReadOnlySession:
                 self.login_sent = started
             try:
                 failure = self._classify(exc, login=login, sent=started)
+            except BaseException:
+                self.close()
+                raise
             finally:
                 # The finished library frames still hold the credentials passed to them.
                 _clear_frames(exc)
