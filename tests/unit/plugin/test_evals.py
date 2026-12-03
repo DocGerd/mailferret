@@ -439,8 +439,7 @@ def test_each_folder_a_fixture_lists_has_a_search_fixture_and_the_inbox_answer_i
     for account in ("example", "work"):
         listed = (FIXTURES / "list_folders" / f"{account}.md").read_text(encoding="utf-8")
         for name in re.findall(r"kind=folder_name id=\w+>>>\n(\w+)\n", listed):
-            if name != "Archive" or account == "example":
-                assert (FIXTURES / "search" / account / f"{name}.md").is_file(), (account, name)
+            assert (FIXTURES / "search" / account / f"{name}.md").is_file(), (account, name)
     inbox = (FIXTURES / "search" / "example" / "INBOX.md").read_text(encoding="utf-8")
     assert re.findall(r'hits\[\d\]\.message_ref: "(.+)"', inbox) == [
         "mf1.example.ref2",
@@ -1287,8 +1286,10 @@ def test_a_claude_run_that_times_out_is_a_clean_failure_and_leaves_no_process(
         run.claude_stream(ctx, tmp_path, [], "x", os.environ)
     pid = int(marker.read_text(encoding="utf-8"))
     for _ in range(50):
-        stat = Path(f"/proc/{pid}/stat")
-        if not stat.exists() or ") Z " in stat.read_text(encoding="utf-8"):
+        try:
+            if ") Z " in Path(f"/proc/{pid}/stat").read_text(encoding="utf-8"):
+                break
+        except FileNotFoundError:
             break
         time.sleep(0.1)
     else:
