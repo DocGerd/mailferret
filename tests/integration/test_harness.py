@@ -74,7 +74,7 @@ def test_stale_projects_keeps_a_project_with_any_fresh_or_unreadable_container()
 def test_stale_projects_reads_the_zone_of_the_timestamp() -> None:
     now = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
     listing = (
-        "mailferret-it-0123abcd 2030-01-01T13:30:00+02:00\n"
+        "mailferret-it-0123abcd 2030-01-01T09:30:00-02:00\n"
         "mailferret-it-4567abcd 2030-01-01T10:30:00+00:00"
     )
     assert stale_projects(listing, now) == {"mailferret-it-4567abcd"}

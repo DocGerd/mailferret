@@ -76,7 +76,11 @@ def test_the_timing_skip_variable_is_set_only_in_the_coverage_job() -> None:
         if "MAILFERRET_SKIP_TIMING_ASSERTIONS" in "\n".join(job)
     }
     assert found == {("ci.yml", "coverage")}
-    assert CI.count("MAILFERRET_SKIP_TIMING_ASSERTIONS") == 1
+    raw = sum(
+        (WORKFLOWS / n).read_text("utf-8").count("MAILFERRET_SKIP_TIMING_ASSERTIONS")
+        for n in ALL_WORKFLOWS
+    )
+    assert raw == 1
 
 
 def needs(job: list[str]) -> set[str]:
