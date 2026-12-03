@@ -12,6 +12,12 @@ before ``<p>``), which would leave their styling off what follows. Where an elem
 a sibling that libxml2 closes it for, and HTML5 would not, the styling is carried to that sibling
 and every later one under the same parent.
 
+libxml2 differs from HTML5 in three more ways, which are read as a browser does: a formatting
+element closed without its end tag (``<p><b>x</p>``) is opened again at the next text
+(``_activate``), a start tag that ends in ``/>`` leaves an HTML element open (``_html5_tags``), and
+the attributes of an ``<html>`` or ``<body>`` tag that follows content go onto the element that is
+there (``_adopt_attributes``).
+
 Residual risk: only inline styles and single-class, single-id, single-tag or ``:root``
 stylesheet rules are evaluated. Content hidden by a descendant selector, ``@media`` rule,
 external stylesheet or the user agent's own colours is kept; a ``color-scheme`` in such a rule
@@ -176,7 +182,7 @@ _PARAGRAPH: Final = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "table",
 
 _MAX_CHAIN: Final = 256  # libxml2 does not nest deeper
 _MAX_CONTEXTS: Final = 4  # contexts one element is judged in at once, beyond them it is hidden
-_MAX_REOPENED: Final = 8  # distinct runs of reopened formatting elements, beyond them all is hidden
+_MAX_REOPENED: Final = 4  # distinct runs of reopened formatting elements, beyond them all is hidden
 _MAX_RUN: Final = 16  # formatting elements in one run; the rest is read as one that hides
 _CLONE_CACHE: Final = 4096
 _OVERFLOW: Final = object()
@@ -428,6 +434,7 @@ class _Reopened:
 
     runs: list[tuple[Any, tuple[Any, ...]]] = field(default_factory=list)
     full: bool = False  # more runs than can be followed: all that follows is hidden
+    cache: dict[Any, tuple[tuple[Any, ...], bool]] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return bool(self.runs) or self.full
@@ -887,6 +894,7 @@ def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
         reopened.full = True
         return
     reopened.runs.append((key, run))
+    reopened.cache.clear()
 
 
 def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[bool, _State]:
@@ -907,27 +915,31 @@ def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[
     return hidden, inside
 
 
-def _inject(walk: _Walk, inherited: _State) -> tuple[_State, bool]:
-    """``inherited`` with the contexts the reopened elements add: inside each run alone and inside
-    all of them, as a later end tag may close any. True if one of them hides."""
+def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool]:
+    """The contexts the reopened elements put an element in, besides its parent's: inside each run
+    alone and inside all of them, as a later end tag may close any. True if one of them hides."""
     reopened = walk.reopened
     if reopened.full:
-        return inherited, True
+        return (), True
+    found = reopened.cache.get(inherited)
+    if found is not None:
+        return found
     primary = replace(inherited, alt=())
-    contexts = list(inherited.alt)
-    states = [primary]
+    contexts: list[_State] = []
+    whole = primary
+    forced = False
     for key, run in reopened.runs:
         hidden, inside = _clone(walk, run, key, primary)
-        if hidden:
-            return inherited, True
+        more, whole = _clone(walk, run, key, whole)
+        if hidden or more:
+            forced = True
+            break
         contexts.append(replace(inside, alt=()))
-        hidden, whole = _clone(walk, run, key, states[-1])
-        if hidden:
-            return inherited, True
-        states.append(replace(whole, alt=()))
-    contexts.append(states[-1])
+    if not forced:
+        contexts.append(replace(whole, alt=()))
     unique = tuple(dict.fromkeys(c for c in contexts if c != primary))
-    return replace(inherited, alt=unique), False
+    reopened.cache[inherited] = result = ((), True) if forced else (unique, False)
+    return result
 
 
 def _schedule(el: Any, walk: _Walk, skipped: bool) -> None:
@@ -959,16 +971,20 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.flags.hidden = True
         _schedule(el, walk, True)
         return
-    judged = inherited
+    extra: tuple[_State, ...] = ()
     if walk.reopened and tag not in _NO_REOPEN:
-        judged, forced = _inject(walk, inherited)
+        extra, forced = _inject(walk, inherited)
         if forced:  # a browser has it inside a reopened element that hides
             walk.flags.hidden = True
             _schedule(el, walk, True)
             return
-    structural, hidden, shown = _classify(el, walk, judged)
-    # What its children inherit has none of the contexts the reopened elements add.
-    state = shown if judged is inherited else replace(shown, alt=shown.alt[: len(inherited.alt)])
+    structural, hidden, state = _classify(el, walk, inherited)
+    reopened_soft = False
+    if not structural:
+        for context in extra:  # the element and what it holds, inside the reopened elements
+            _, other_hidden, other = _classify(el, walk, context)
+            hidden = hidden or other_hidden
+            reopened_soft = reopened_soft or other.soft_hidden
     if not structural:
         if hidden:
             if _chain(el, walk) is not None:
@@ -986,7 +1002,7 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
     if tag in MARKERS:
         walk.shelved[el] = walk.reopened
         walk.reopened = _Reopened()
-    soft = shown.soft_hidden
+    soft = state.soft_hidden or reopened_soft
     if tag == "details" and "open" not in el.attrib:
         _collapse_details(el, walk.flags)
     elif tag == "select":
@@ -1144,8 +1160,8 @@ def _walk(
         elif el is not root:
             soft = state.soft_hidden
             if walk.reopened:
-                inside, forced = _inject(walk, state)
-                soft = forced or inside.soft_hidden
+                extra, forced = _inject(walk, state)
+                soft = soft or forced or any(c.soft_hidden for c in extra)
             walk.text(el.tail or "", soft)
     return "".join(walk.writer.parts), walk.flags, walk.writer.full
 

@@ -16,7 +16,7 @@ from mailferret.content.css import (
     parse_declarations,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
-from tests.unit.content.timing import assert_scales_linearly
+from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
 CANARY = "CANARY-TEXT"
 
@@ -523,3 +523,9 @@ def test_reopened_elements_are_judged_in_linear_time(reading: str) -> None:
         return html_to_text('<p><b style="color:#333">x</p>' * n + "<p>y</p>" * n)
 
     assert_scales_linearly(work, 1000, 4000)
+
+
+def test_the_most_runs_that_are_followed_cost_a_few_times_a_page_without_them(reading: str) -> None:
+    runs = "".join(f'<p><b style="color:#33333{i}">x</p>' for i in range(4))
+    plain = "<p>y</p>" * 20000
+    assert_costs_at_most(lambda: html_to_text(runs + plain), lambda: html_to_text(plain), 12.0)
