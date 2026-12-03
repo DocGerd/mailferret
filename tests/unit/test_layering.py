@@ -352,6 +352,20 @@ def test_every_external_owner_entry_is_used() -> None:
     assert not stale, _fail("owner entry without an import", stale)
 
 
+def test_the_dynamic_owner_exemption_covers_only_the_probe_and_no_static_import() -> None:
+    probe = "credentials/keyring_probe.py"
+    assert {("keyring", "credentials")} == DYNAMICALLY_OWNED
+    assert probe in DYNAMIC_IMPORT_FILES
+    static = [
+        imp.where
+        for imp in _all_imports()
+        for prefix, node in DYNAMICALLY_OWNED
+        if (module := _external(imp)) is not None and _matches(module, prefix) and imp.node == node
+    ]
+    assert not static, _fail("static import of a dynamically owned module", static)
+    assert 'load("keyring")' in (PKG / probe).read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "source",
     ["from urllib import request", "from http import client as c", "import urllib.request"],
