@@ -21,6 +21,7 @@ from typing import Final, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from mailferret.content.invisible import is_ignorable
+from mailferret.limits import ENVELOPE_CLASS_ENTRIES
 from mailferret.server.models import ResultNote
 
 UntrustedKind = Literal[
@@ -85,15 +86,17 @@ def new_nonce() -> str:
 
 
 class _Classes(dict[int, str]):
-    """``str.translate`` table that classifies each code point once, on first sight: ``<`` for a
-    form of ``<``, NUL for an ignorable character (``is_ignorable``), ``a`` for anything else.
-    Every value is one character, so a translated text keeps the indexes of the original. It holds
-    at most one entry per code point, and each costs one Python call, so after that a text of any
-    diversity is translated at C speed."""
+    """``str.translate`` table that classifies each code point on first sight: ``<`` for a form of
+    ``<``, NUL for an ignorable character (``is_ignorable``), ``a`` for anything else. Every value
+    is one character, so a translated text keeps the indexes of the original. It holds at most
+    ``ENVELOPE_CLASS_ENTRIES`` entries (L-89) and is emptied when full. Eviction only drops a
+    cache: a missing entry is recomputed by the same pure function, never assumed."""
 
     def __missing__(self, code: int) -> str:
         char = chr(code)
         kind = "<" if char in _LESS_THAN_CHARS else "\x00" if is_ignorable(char) else "a"
+        if len(self) >= ENVELOPE_CLASS_ENTRIES:
+            self.clear()
         self[code] = kind
         return kind
 
