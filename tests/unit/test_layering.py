@@ -45,6 +45,7 @@ ALLOWED: Final[dict[str, frozenset[str]]] = {
             "providers",
             "registration",
             "server",
+            "subproc",
         }
     ),
     # config.schema takes the env allowlist from credentials.recipe.
@@ -124,6 +125,38 @@ PURE_EXCEPTIONS: Final[dict[str, frozenset[str]]] = {
     # Runs inside the subprocess: reads the payload from stdin and writes the result to stdout.
     "content/pdf_worker.py": frozenset({"io", "sys"}),
 }
+# Package -> top-level external modules (stdlib and third-party) it may import, besides the I/O
+# modules PURE_EXCEPTIONS grants a file. A new import is a deliberate addition here.
+PURE_IMPORTS: Final[dict[str, frozenset[str]]] = {
+    "aliases": frozenset(
+        {"__future__", "collections", "dataclasses", "email", "re", "typing", "unicodedata"}
+    ),
+    "content": frozenset(
+        {
+            "__future__",
+            "base64",
+            "binascii",
+            "codecs",
+            "collections",
+            "dataclasses",
+            "enum",
+            "functools",
+            "html",
+            "itertools",
+            "json",
+            "lxml",
+            "math",
+            "pypdf",
+            "re",
+            "resource",
+            "sysconfig",
+            "types",
+            "typing",
+            "unicodedata",
+            "urllib",
+        }
+    ),
+}
 SUBPROC_IMPORTERS_IN_PURE: Final = frozenset({"content/pdf_host.py"})
 
 # The only module that loads a module by name; the keyring probe runs in a subprocess.
@@ -195,7 +228,8 @@ class _Collector(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level:
-            base = self.package[: len(self.package) - (node.level - 1)]
+            keep = len(self.package) - (node.level - 1)
+            base = self.package[:keep] if keep > 0 else ["<beyond mailferret>"]
             module = ".".join([*base, *([node.module] if node.module else [])])
         else:
             module = node.module or ""
@@ -417,6 +451,56 @@ def test_pure_exceptions_are_all_used() -> None:
     assert not unused, _fail("remove from PURE_EXCEPTIONS", unused)
 
 
+def _import_violations(imports: list[Import]) -> list[str]:
+    bad = []
+    for imp in imports:
+        module = _external(imp)
+        if module is None or imp.node not in PURE:
+            continue
+        top = module.split(".")[0]
+        granted = PURE_IMPORTS[imp.node] | PURE_EXCEPTIONS.get(imp.file, frozenset())
+        if top not in granted:
+            bad.append(f"{imp.where}: {imp.node} imports {module}")
+    return bad
+
+
+def test_pure_packages_import_only_their_listed_modules() -> None:
+    assert set(PURE_IMPORTS) == PURE
+    bad = _import_violations(_all_imports())
+    assert not bad, _fail("import outside PURE_IMPORTS", bad)
+
+
+def test_every_pure_import_entry_is_used() -> None:
+    used = {
+        (imp.node, (_external(imp) or "").split(".")[0])
+        for imp in _all_imports()
+        if imp.node in PURE
+    }
+    stale = [
+        f"{node}: {name}"
+        for node, names in PURE_IMPORTS.items()
+        for name in sorted(names)
+        if (node, name) not in used
+    ]
+    assert not stale, _fail("remove from PURE_IMPORTS", stale)
+
+
+@pytest.mark.parametrize(
+    ("file", "source"),
+    [
+        ("content/x.py", "import random"),
+        ("content/x.py", "def f():\n    import secrets"),
+        ("content/x.py", "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import csv"),
+        ("aliases/x.py", "from fractions import Fraction"),
+        ("aliases/x.py", "import json"),
+        ("content/x.py", "from ... import y"),
+        ("aliases/x.py", "from .... import y"),
+    ],
+)
+def test_the_import_allowlist_sees_every_import_form(file: str, source: str) -> None:
+    assert _import_violations(_imports_of(Path(file), source, _nodes()))
+
+
 def test_content_spawns_only_from_pdf_host() -> None:
     bad = [
         f"{imp.where}: {imp.module}"
@@ -425,6 +509,7 @@ def test_content_spawns_only_from_pdf_host() -> None:
     ]
     assert not bad, _fail("subproc import in a pure module", bad)
     assert {imp.node for imp, dst in _internal_edges() if dst == "subproc"} <= {
+        "cli",
         "content",
         "credentials",
     }
