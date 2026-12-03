@@ -297,10 +297,7 @@ def _assert_chain_cleared(members: tuple[ValueError, ...]) -> None:
 def _chained_failure() -> tuple[BaseException, tuple[ValueError, ...]]:
     cause, context, member = _chain_members()
     try:
-        try:
-            raise ExceptionGroup("group", [member]) from cause
-        finally:
-            pass
+        raise ExceptionGroup("group", [member]) from cause
     except ExceptionGroup as group:
         group.__context__ = context
         return group, (cause, context, member)
