@@ -46,21 +46,21 @@ def not_configured(core: str) -> str:
     return f"{core} {_NEVER_PASTE}"
 
 
-def _terminal(command: str) -> str:
+def terminal(command: str) -> str:
     """``command`` in both launch forms: through ``uvx`` or installed as a tool."""
     return f"`uvx mailferret {command}` (`mailferret {command}` if installed as a tool)"
 
 
 NO_ACCOUNTS: Final = not_configured(
     f"No account is configured. In a terminal on the machine where the client runs, run "
-    f"{_terminal('setup')}, then `mailferret auth set <account>`."
+    f"{terminal('setup')}, then `mailferret auth set <account>`."
 )
 BAD_CONFIG: Final = not_configured(
-    f"The config is invalid; in a terminal run {_terminal('doctor')}."
+    f"The config is invalid; in a terminal run {terminal('doctor')}."
 )
 _TLS_VERIFY: Final = (
     "the server certificate was not accepted; for a private CA set `ca_file` on the account "
-    f"(verification cannot be turned off); in a terminal run {_terminal('doctor')}"
+    f"(verification cannot be turned off); in a terminal run {terminal('doctor')}"
 )
 
 
@@ -79,7 +79,7 @@ def no_secret(account: str) -> str:
 
 def broken_account(account: str) -> str:
     return not_configured(
-        f"Account {account} is misconfigured. In a terminal run {_terminal('doctor')}."
+        f"Account {account} is misconfigured. In a terminal run {terminal('doctor')}."
     )
 
 
