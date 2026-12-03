@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from mailferret.limits import BACKUP_ATTEMPTS
+from mailferret.limits import BACKUP_ATTEMPTS, REGISTER_ERROR_CHARS
 
 _PRIVATE_MODE = 0o600
 
@@ -84,8 +84,11 @@ def backup_file(path: Path, *, now: datetime | None = None) -> Path:
             target, fd = _create_backup(path, stamp)
             with os.fdopen(fd, "wb") as dst:
                 shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
         if os.name == "posix":
             target.chmod(_PRIVATE_MODE)
+        _fsync_dir(path.parent)
     except OSError as exc:
         if target is not None:
             target.unlink(missing_ok=True)
@@ -177,7 +180,7 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise RegistrationError(f"duplicate key {key!r}")
+            raise RegistrationError(f"duplicate key {key[:REGISTER_ERROR_CHARS]!r}")
         result[key] = value
     return result
 

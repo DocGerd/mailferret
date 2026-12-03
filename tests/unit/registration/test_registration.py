@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from mailferret.limits import REGISTER_ERROR_CHARS
 from mailferret.registration import (
     ConcurrentModificationError,
     DuplicateEntryError,
@@ -540,3 +541,35 @@ def test_the_exclusive_create_fallback_fsyncs_the_directory_once(
     atomic_write_text(target, "1", exclusive=True)
     assert target.read_text() == "1"
     assert len(dirs) == 1
+
+
+def test_a_duplicate_key_in_the_error_is_cut(tmp_path: Path) -> None:
+    key = "k" * (REGISTER_ERROR_CHARS * 10)
+    path = tmp_path / "a.json"
+    path.write_text(f'{{"{key}": 1, "{key}": 2}}')
+    with pytest.raises(RegistrationError) as caught:
+        merge_server(path, "mailferret", ENTRY, replace=True)
+    message = str(caught.value)
+    assert "duplicate key" in message
+    assert "k" * REGISTER_ERROR_CHARS in message
+    assert "k" * (REGISTER_ERROR_CHARS + 1) not in message
+
+
+@posix_only
+def test_a_backup_is_fsynced_with_its_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "c.json"
+    _write(cfg, {"a": 1})
+    synced: list[tuple[bool, int]] = []
+    real = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        is_dir = stat.S_ISDIR(os.fstat(fd).st_mode)
+        synced.append((is_dir, 0 if is_dir else os.fstat(fd).st_size))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    backup = backup_file(cfg)
+    assert synced == [(False, backup.stat().st_size), (True, 0)]
+    assert backup.stat().st_size > 0
