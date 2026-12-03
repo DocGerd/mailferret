@@ -300,7 +300,7 @@ def test_a_dangling_symlinked_data_dir_is_refused_and_its_target_not_created(
 
 @posix_only
 def test_a_dangling_symlink_name_is_escaped_in_the_error(tmp_path: Path) -> None:
-    link = tmp_path / "bad\x1b[31m‮name"
+    link = tmp_path / "bad\x1b[31m\u202ename"
     link.symlink_to(tmp_path / "missing")
     with pytest.raises(RegistrationError) as caught:
         prepare_data_dir(link)
@@ -308,4 +308,36 @@ def test_a_dangling_symlink_name_is_escaped_in_the_error(tmp_path: Path) -> None
     assert "dangling symlink" in message
     assert "bad?[31m?name" in message
     assert "\x1b" not in message
-    assert "‮" not in message
+    assert "\u202e" not in message
+
+
+_RAW_NAME = "bad\x1b[31m\u202ename"
+
+
+@unprivileged
+def test_the_name_of_a_data_dir_not_private_is_escaped_in_the_error(tmp_path: Path) -> None:
+    open_dir = tmp_path / _RAW_NAME
+    open_dir.mkdir()
+    open_dir.chmod(0o777)
+    link = tmp_path / "link"
+    link.symlink_to(open_dir)
+    with pytest.raises(RegistrationError) as caught:
+        prepare_data_dir(link)
+    message = str(caught.value)
+    assert "not private to this user" in message
+    assert "bad?[31m?name" in message
+    assert "\x1b" not in message
+    assert "\u202e" not in message
+
+
+@posix_only
+def test_the_name_of_a_symlinked_constraints_file_is_escaped_in_the_error(tmp_path: Path) -> None:
+    target = tmp_path / _RAW_NAME
+    target.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(RegistrationError) as caught:
+        install_constraints(target)
+    message = str(caught.value)
+    assert "is a symlink" in message
+    assert "bad?[31m?name" in message
+    assert "\x1b" not in message
+    assert "\u202e" not in message
