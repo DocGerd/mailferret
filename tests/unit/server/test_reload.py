@@ -242,3 +242,42 @@ def test_the_build_pool_is_not_held_up_by_a_blocked_reload(tmp_path: Path) -> No
     finally:
         release.set()
         refresher.join(timeout=10)
+
+
+@pytest.mark.parametrize("tool", ["list_accounts", "list_folders"])
+def test_a_hung_zero_account_reload_times_out_and_later_calls_do_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    monkeypatch.setattr("mailferret.server.app.DEADLINE_GRACE_SECONDS", 0.2)
+    empty = _runtime(tmp_path, {}, limits={"tool_deadline_seconds": 1})
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hung() -> Runtime | None:
+        entered.set()
+        assert release.wait(20)
+        return None
+
+    mcp = build_server(RuntimeHolder(empty, hung))
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    def call() -> tuple[bool, str]:
+        async def go() -> tuple[bool, str]:
+            async with Client(mcp) as client:
+                result = await client.call_tool(tool, {})
+                return bool(result.is_error), str(result.content[0].text)  # type: ignore[union-attr]
+
+        return asyncio.run_coroutine_threadsafe(go(), loop).result(15)
+
+    try:
+        first = call()
+        assert entered.is_set()
+        second = call()
+    finally:
+        release.set()
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(10)
+    for is_error, text in (first, second):
+        assert is_error and text.startswith("[timeout]")

@@ -228,7 +228,15 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
     async def active() -> Runtime:
         if holder.current.ids():
             return holder.current
-        return await asyncio.to_thread(holder.refresh)
+        deadline = Deadline.from_limits(holder.current.limits)
+        scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
+        try:
+            async with scope:
+                return await asyncio.to_thread(holder.refresh)
+        except TimeoutError:
+            if scope.expired():
+                raise ToolFailure("timeout", _DEADLINE_TEXT) from None
+            raise
 
     async def build(make: Callable[[], CallToolResult]) -> CallToolResult:
         """``make`` on the build pool, inside the caller's timeout scope. A cancelled queued build
