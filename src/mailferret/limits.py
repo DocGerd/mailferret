@@ -29,7 +29,8 @@ FETCH_LINE_ALLOWANCE_BYTES: Final = 96 * KIB
 MARKER_MAX_BYTES: Final = 4 * KIB
 
 # Seconds one `register` helper process (claude, wslpath) or the PyPI release check may take, and
-# characters of a helper's error text shown to the user (A§9.5). Not [limits] keys.
+# characters of a helper's error text shown to the user, and of the duplicate key echoed by the
+# registration config duplicate-key error (A§9.5). Not [limits] keys.
 REGISTER_HELPER_SECONDS: Final = 20
 REGISTER_ERROR_CHARS: Final = 300
 
