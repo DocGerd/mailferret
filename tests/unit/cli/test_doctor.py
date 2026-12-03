@@ -807,7 +807,7 @@ def test_a_locked_backend_is_not_looked_up(
             raise CredentialLocked()
 
         def describe(self) -> BackendDescription:
-            return BackendDescription(kind, None, False, "locked")  # type: ignore[arg-type]
+            return BackendDescription(kind, None, False, "locked")
 
     write_config(env, server, ca=tls_material.cert_file)
     result = run(env, factory=lambda *_: Locked(CredentialLocked()))
