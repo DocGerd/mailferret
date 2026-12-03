@@ -7,7 +7,7 @@ from mailferret.auth.errors import (
     AuthFailedReason,
     LoginPaused,
 )
-from mailferret.auth.markers import Attempt, AuthMarkers, attempt_path, marker_path, rejection_path
+from mailferret.auth.markers import Attempt, AuthMarkers, attempt_path, rejection_path
 from mailferret.auth.password import PasswordAuth
 from mailferret.auth.protocol import Authenticator, guard_connect
 
@@ -23,6 +23,5 @@ __all__ = [
     "PasswordAuth",
     "attempt_path",
     "guard_connect",
-    "marker_path",
     "rejection_path",
 ]

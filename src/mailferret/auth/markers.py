@@ -61,11 +61,6 @@ def attempt_path(data_dir: Path, key: EntryKey, generation: int) -> Path:
     return data_dir / f"auth-paused-{_digest(key)}.{generation}.json"
 
 
-def marker_path(data_dir: Path, key: EntryKey, kind: MarkerKind = "rejected") -> Path:
-    """The rejection file, or the first attempt generation."""
-    return rejection_path(data_dir, key) if kind == "rejected" else attempt_path(data_dir, key, 1)
-
-
 @dataclass(frozen=True)
 class Attempt:
     """A claimed login attempt: only its owner may end or restamp it."""
