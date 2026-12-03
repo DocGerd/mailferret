@@ -80,7 +80,9 @@ def _spellings(address: str) -> tuple[str, ...]:
 
 
 def matches(pattern: Pattern, address: str) -> bool:
-    """``address`` must already be lower-case (as ``Alias.address`` is).
+    """Whether ``address`` (already lower-case, as ``Alias.address`` is) satisfies ``pattern``.
+
+    An exact pattern compares whole addresses; a wildcard pattern glob-matches them.
 
     The domain part matches in its A-label and U-label spelling alike; the pattern text itself
     is never converted, so a wildcard cannot reach across spellings it does not name.

@@ -7,9 +7,11 @@ from typing import Any
 
 import pytest
 
-from mailferret.aliases import AliasRules
+from mailferret.aliases import AliasRules, prefilter_fragment
+from mailferret.aliases.match import Pattern
 from mailferret.limits import Limits
 from mailferret.query import QueryError, SearchFilters, SearchRequest, build_criteria, search
+from mailferret.query.criteria import _prefilter
 from tests.support.imap_fake import FakeImapServer
 from tests.support.imap_verbs import assert_read_only
 from tests.unit.query.conftest import Opener
@@ -135,6 +137,15 @@ def test_a_fragment_that_is_non_ascii_or_too_short_is_not_prefiltered(pattern: s
     built = build_criteria(SearchFilters(alias=pattern), RULES)
     assert built.keys == ()
     assert built.alias is not None
+
+
+def test_a_control_character_fragment_is_not_prefiltered() -> None:
+    pattern = Pattern("a\x01b@alias.test", False)
+    fragment = prefilter_fragment(pattern)
+    assert fragment is not None
+    assert fragment.isascii()
+    assert "\x01" in fragment
+    assert _prefilter(pattern, RULES, Limits()) == []
 
 
 def test_dates_are_days_and_flags_are_fixed_keywords() -> None:
