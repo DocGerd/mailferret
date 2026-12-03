@@ -12,6 +12,7 @@ from mailferret.registration.files import RegistrationError, backup_file
 from mailferret.registration.launch import (
     install_constraints,
     prepare_data_dir,
+    refuse_dangling_symlink,
     select_launch,
 )
 from mailferret.registration.plugin import describe, detect_plugins
@@ -70,6 +71,7 @@ def register_claude_code(
     else:
         out.append(command_line)
     if launch.constraints is not None:
+        refuse_dangling_symlink(s.data_dir)
         prepare_data_dir(launch.constraints.parent)
         install_constraints(launch.constraints)
     if claude is None:

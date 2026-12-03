@@ -24,6 +24,7 @@ from mailferret.registration.launch import (
     Launch,
     install_constraints,
     prepare_data_dir,
+    refuse_dangling_symlink,
     select_launch,
 )
 from mailferret.registration.runtime import Services, euid, find_tool
@@ -200,6 +201,8 @@ def register_claude_desktop(
         announce(command_line)
     else:
         out.append(command_line)
+    if launch.constraints is not None or script is not None:
+        refuse_dangling_symlink(s.data_dir)
     if launch.constraints is not None:
         prepare_data_dir(launch.constraints.parent)
         install_constraints(launch.constraints)

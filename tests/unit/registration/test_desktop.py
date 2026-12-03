@@ -457,3 +457,17 @@ def test_a_symlinked_data_dir_puts_the_resolved_launcher_path_in_the_entry(
     launcher = (tmp_path / "real").resolve() / LAUNCHER_NAME
     assert _server(tmp_path)["mailferret"]["args"][-1] == str(launcher)
     assert launcher.is_file()
+
+
+@posix_only
+def test_a_dangling_symlinked_data_dir_is_refused_and_its_target_not_created(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "missing"
+    (tmp_path / "link").symlink_to(missing)
+    s = _wsl(tmp_path, data="link")
+    before = _config(tmp_path).read_text("utf-8")
+    with pytest.raises(RegistrationError, match="dangling symlink"):
+        register_claude_desktop(s)
+    assert not missing.exists()
+    assert _config(tmp_path).read_text("utf-8") == before

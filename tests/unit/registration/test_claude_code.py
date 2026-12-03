@@ -335,3 +335,15 @@ def test_another_failure_gets_no_remove_hint(tmp_path: Path) -> None:
 def test_success_names_the_next_step(tmp_path: Path) -> None:
     out = register_claude_code(_s(tmp_path, fake_claude(tmp_path)), scope="user")
     assert out[-1] == "Next: restart Claude Code or run /mcp, then run `mailferret doctor`."
+
+
+def test_a_dangling_symlinked_data_dir_is_refused_and_its_target_not_created(
+    tmp_path: Path,
+) -> None:
+    claude = fake_claude(tmp_path)
+    missing = tmp_path / "missing"
+    (tmp_path / "link").symlink_to(missing)
+    with pytest.raises(RegistrationError, match="dangling symlink"):
+        register_claude_code(_s(tmp_path, claude, data_dir=tmp_path / "link"), scope="user")
+    assert not missing.exists()
+    assert not (tmp_path / "claude.log").exists()
