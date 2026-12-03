@@ -485,6 +485,10 @@ def test_a_void_or_foreign_self_closed_element_changes_nothing(name: str) -> Non
             "<svg><foreignObject><b></foreignObject><g/></svg><i>",
         ),
         ("<!-- <b/> --><b/>", "<!-- <b/> --><b>"),
+        ("<!-- a --!><b/>", "<!-- a --!><b>"),
+        ("<!--><b/>", "<!--><b>"),
+        ("<!---><b/>", "<!---><b>"),
+        ("<!-- a -- > <b/> -->", "<!-- a -- > <b/> -->"),
         ('<a title="<b/>">', '<a title="<b/>">'),
         ("<textarea><b/></textarea><b/>", "<textarea><b/></textarea><b>"),
         ("<b / >", "<b / >"),
@@ -567,16 +571,14 @@ def test_input_the_replay_does_not_model_does_not_switch_off_reopened_elements(
     assert _is_hidden(prefix + html)
 
 
-# Not read the same by every libxml2: ``empty_comment`` runs on to a "-->", and ``angle_in_name``
-# is an element named ``a<b`` in one and an ``a`` in another, so its tree does not pair with the
-# source (see ``test_a_name_whose_tree_does_not_pair_with_the_source_closes_none``).
-_UNEQUAL_PREFIXES = ("empty_comment", "angle_in_name")
+# Forms the scan of the source reads, so that the source provably describes the tree. Any other
+# prefix is not recognised: nothing is read as closed, and a styled link that ends its parent
+# hides what follows.
+_RECOGNISED_PREFIXES = ("processing_instruction", "bogus_comment", "word_conditional")
 
 
 @pytest.mark.parametrize(
-    "prefix",
-    [v for k, v in PREFIXES.items() if k not in _UNEQUAL_PREFIXES],
-    ids=[k for k in PREFIXES if k not in _UNEQUAL_PREFIXES],
+    "prefix", [PREFIXES[k] for k in _RECOGNISED_PREFIXES], ids=_RECOGNISED_PREFIXES
 )
 @pytest.mark.parametrize("html", CLOSED_AFTER_PREFIX)
 def test_an_element_the_source_closes_is_not_opened_again_whatever_the_prefix(
@@ -696,6 +698,29 @@ REOPENED_HIDDEN = {
         '<details><summary>s</summary><b style="display:none">x</details>{c}'
     ),
     "after_a_script": '<p><b style="display:none">x</p><script>1</script><p>{c}</p>',
+    "script_escape_then_comment_end": (
+        "<script><!--<script></script><b>y</b>--></script>"
+        '<p><b style="display:none">x</p><p>{c}</p><!-- a --!><b>z</b> -->'
+    ),
+    "empty_comment_then_tag": (
+        '<!--><b>y</b>--><p><b style="display:none">x</p><p>{c}</p><!-- a --!><b>z</b> -->'
+    ),
+    "dash_empty_comment_then_tag": (
+        '<!---><b>y</b>--><p><b style="display:none">x</p><p>{c}</p><!-- a --!><b>z</b> -->'
+    ),
+    "closed_in_a_hidden_span": (
+        '<div><span style="display:none"><i><b style="color:#fff">x</i></span></div>{c}'
+    ),
+    "closed_in_a_hidden_paragraph": ('<div><p hidden><u><s style="font-size:0">x</u></p></div>{c}'),
+    "closed_deeper_in_a_hidden_span": (
+        '<div><span style="display:none"><i><em><b style="color:#fff">x</em></i></span></div>{c}'
+    ),
+    "closed_in_a_hidden_span_display": (
+        '<div><span style="display:none"><i><b style="display:none">x</i></span></div>{c}'
+    ),
+    "closed_in_a_hidden_span_visibility": (
+        '<div><span style="display:none"><i><b style="visibility:hidden">x</i></span></div>{c}'
+    ),
     "second_of_two": '<p><b style="display:none">x</p><p><i style="color:#fff">y</p><p>{c}</p>',
 }
 
@@ -877,11 +902,19 @@ BUTTON = '<a href="https://example.com/" style="color:#fff">Open</a>'
 def test_a_name_whose_tree_does_not_pair_with_the_source_closes_none() -> None:
     def closed(source: str, tree: str) -> int:
         root = hoisting.etree.fromstring(tree.encode(), hoisting.etree.HTMLParser())
-        return len(html_module._closed_elements(source, root))
+        return len(hoisting.closed_elements(source, root))
 
     assert closed(BUTTON, f"<html><body>{BUTTON}</body></html>") == 1
     # A libxml2 that reads "<a<b>" as an "a" has one more of them than the source has start tags.
     assert closed("<a<b>x</a<b>" + BUTTON, f"<html><body><a>x</a>{BUTTON}</body></html>") == 0
+
+
+def test_a_tree_that_shifts_the_pairing_of_equal_counts_closes_none() -> None:
+    source = f"<b>y</b>{BUTTON}"
+    root = hoisting.etree.fromstring(
+        f"<html><body>{BUTTON}<b>y</b></body></html>".encode(), hoisting.etree.HTMLParser()
+    )
+    assert len(hoisting.closed_elements(source, root)) == 0
 
 
 def test_a_tree_that_does_not_pair_with_the_source_hides_what_follows_a_styled_link(

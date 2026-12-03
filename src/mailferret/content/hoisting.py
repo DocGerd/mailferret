@@ -300,7 +300,9 @@ def _scan(source: str, expired: Callable[[], bool] | None) -> _Scan | None:
             found = _RAW_END[tag].search(source, position)
             stop = size if found is None else found.start()
             content = source[position:stop]
-            if "<!--" in content:
+            if "<!--" in content and (
+                tag != "style" and (tag != "script" or "<script" in content.lower())
+            ):
                 return None
             (scan.raw if tag in _RAW else scan.text).append(content)
             position = text_start = stop
@@ -320,6 +322,10 @@ def _agrees(scan: _Scan, tree: list[Any], root: Any) -> bool:
     for name, attributes, element in zip(starts, scan.attributes, tree, strict=True):
         if element.tag != name or dict(element.attrib) != attributes:
             return False
+    return _text_agrees(scan, root)
+
+
+def _text_agrees(scan: _Scan, root: Any) -> bool:
     text: list[str] = []
     raw: list[str] = []
     stack: list[tuple[Any, bool]] = [(root, False)]  # document order: a tail follows the subtree
@@ -336,6 +342,66 @@ def _agrees(scan: _Scan, tree: list[Any], root: Any) -> bool:
     return _flat("".join(raw)) == _flat("".join(scan.raw)) and _flat("".join(text)) == _flat(
         unescape("".join(scan.text))
     )
+
+
+def closed_elements(
+    source: str,
+    root: Any,
+    expired: Callable[[], bool] | None = None,
+    original: str | None = None,
+) -> frozenset[Any]:
+    """The formatting elements of the tree that the tags of ``source`` close with their own end
+    tag, with nothing but formatting elements left open inside them: those a browser does not
+    open again at the end of their parent. Nothing is read as closed unless the scan of the
+    source (and of ``original``, which a browser reads) provably describes the tree: the same
+    formatting elements with the same attributes, in order, and the same character data."""
+    scan = _scan(source, expired)
+    if scan is None:
+        return frozenset()
+    if original is not None and original != source:
+        before = _scan(original, expired)
+        if before is None or (before.tags, [*map(list, before.attributes)]) != (
+            scan.tags,
+            [*map(list, scan.attributes)],
+        ):
+            return frozenset()
+    starts = [name for start, name in scan.tags if start]
+    if len(starts) != len(scan.attributes):
+        return frozenset()
+    seen = [
+        (name, attributes)
+        for name, attributes in zip(starts, scan.attributes, strict=True)
+        if name in FORMATTING
+    ]
+    elements = [el for el in root.iter() if isinstance(el.tag, str) and el.tag in FORMATTING]
+    if [(el.tag, dict(el.attrib)) for el in elements] != seen or not _text_agrees(scan, root):
+        return frozenset()
+    closed: set[int] = set()
+    stack: list[tuple[str, int]] = []  # open elements; the number is -1 but for formatting ones
+    open_at: dict[str, list[int]] = {}
+    number = 0
+    for turn, (start, name) in enumerate(scan.tags, 1):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        if start:
+            index = -1
+            if name in FORMATTING:
+                index = number
+                number += 1
+            if name not in VOID:
+                open_at.setdefault(name, []).append(len(stack))
+                stack.append((name, index))
+            continue
+        positions = open_at.get(name)
+        if not positions:
+            continue
+        top = positions[-1]
+        if name in FORMATTING and all(other in FORMATTING for other, _ in stack[top + 1 :]):
+            closed.add(stack[top][1])
+        for other, _ in stack[top:]:
+            open_at[other].pop()
+        del stack[top:]
+    return frozenset(el for index, el in enumerate(elements) if index in closed)
 
 
 # --- the replay ------------------------------------------------------------------------------
