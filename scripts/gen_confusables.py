@@ -52,12 +52,14 @@ _VERSION_LINE: Final = {
 }
 
 LICENSE: Final = """\
-Unicode data files, Copyright (c) 1991-2024 Unicode, Inc. Distributed under the Unicode License
-v3 (https://www.unicode.org/license.txt):
+Derived from Unicode data files, distributed under the Unicode License v3
+(https://www.unicode.org/license.txt):
+
+UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
 
-Copyright (c) 1991-2024 Unicode, Inc.
+Copyright © 1991-2024 Unicode, Inc.
 
 NOTICE TO USER: Carefully read the following legal agreement. BY DOWNLOADING, INSTALLING,
 COPYING OR OTHERWISE USING DATA FILES, AND/OR SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO
