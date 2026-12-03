@@ -170,6 +170,9 @@ REOPEN_BASE: Final = 1000
 # L-89: entries in the per-process code-point class table of the envelope escape; past it the table
 # is emptied and refilled on demand.
 ENVELOPE_CLASS_ENTRIES: Final = 131_072
+# L-90: `Received` fields the alias resolver reads, newest first; older ones are dropped. The
+# topmost one is always read, so the trust decision never depends on the rest.
+MAX_RECEIVED: Final = 64
 # L-91: backups of one client config `register` keeps; the oldest beyond it are removed.
 BACKUPS_KEPT: Final = 3
 

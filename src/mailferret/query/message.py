@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from mailferret.aliases import AliasRules
+from mailferret.aliases import AliasRules, Trust
 from mailferret.content.mime import (
     AttachmentListing,
     MimeTree,
@@ -33,7 +33,7 @@ from mailferret.query.deadline import Deadline
 from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import batch_size, fetch_batched, fetch_literal
 from mailferret.query.folders import OpenFolder, open_message_folder
-from mailferret.query.guarded import guarded_resolve_alias
+from mailferret.query.guarded import alias_notes, guarded_resolve_alias
 from mailferret.query.message_text import (
     Notes,
     header_addresses,
@@ -41,7 +41,7 @@ from mailferret.query.message_text import (
     header_text,
     render_part,
 )
-from mailferret.query.postfilter import parse_header_block
+from mailferret.query.postfilter import group_fields, parse_header_fields
 
 SUMMARY_ITEMS: Final = [
     "RFC822.SIZE",
@@ -72,7 +72,8 @@ class MessageHeaders:
 class MessageResult:
     """``body`` is ``None`` when the message has no text part or none could be read.
 
-    ``truncated`` covers the body only. ``alias`` is the resolved recipient alias address.
+    ``truncated`` covers the body only. ``alias`` is the resolved recipient alias address and
+    ``alias_trust`` its trust label.
     """
 
     folder: OpenFolder
@@ -87,6 +88,7 @@ class MessageResult:
     attachments: tuple[AttachmentMeta, ...]
     attachments_total: int
     alias: str | None
+    alias_trust: Trust | None
     notes: tuple[Note, ...]
 
 
@@ -132,7 +134,8 @@ def get_message(
     summary = _summary(session, uid, limits)
     size = summary.fields.get(b"RFC822.SIZE")
     size = size if type(size) is int and size >= 0 else None
-    block = parse_header_block(summary.header)
+    fields = parse_header_fields(summary.header)
+    block = group_fields(fields)
     headers = MessageHeaders(
         header_text(block.get("subject"), limits, notes),
         header_addresses(block.get("from"), limits, notes),
@@ -148,11 +151,13 @@ def get_message(
     else:
         notes.add(Note("unusable_structure"))
         body = _from_whole(session, uid, size, cap, limits, notes, deadline)
-    resolution = guarded_resolve_alias(block, rules, limits) if rules is not None else None
+    resolution = guarded_resolve_alias(fields, rules, limits) if rules is not None else None
     if rules is not None and resolution is None:
         notes.add(Note("malformed"))
     if resolution is not None and resolution.truncated:
         notes.add(Note("headers_truncated"))
+    if resolution is not None:
+        notes.extend(alias_notes(resolution))
     listing = body.listing
     return MessageResult(
         info,
@@ -167,6 +172,7 @@ def get_message(
         tuple(attachment_meta(p, limits, notes) for p in listing.items) if listing else (),
         listing.total if listing else 0,
         resolution.alias.address if resolution is not None and resolution.alias else None,
+        resolution.alias.trust if resolution is not None and resolution.alias else None,
         tuple(notes.items),
     )
 
