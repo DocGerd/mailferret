@@ -1289,7 +1289,7 @@ def test_a_claude_run_that_times_out_is_a_clean_failure_and_leaves_no_process(
         try:
             if ") Z " in Path(f"/proc/{pid}/stat").read_text(encoding="utf-8"):
                 break
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             break
         time.sleep(0.1)
     else:

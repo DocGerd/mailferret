@@ -45,10 +45,20 @@ def test_the_variable_set_to_1_runs_the_body_and_skips_only_the_comparison(
 ) -> None:
     monkeypatch.setenv(VAR, "1")
     ran: list[int] = []
-    with cpu_budget(0.001):
-        ran.append(1)
-        _busy()
-    assert_costs_at_most(lambda: (ran.append(2), _busy(0.1)), lambda: ran.append(3), 1.0)
+
+    def budget() -> None:
+        with cpu_budget(0.001):
+            ran.append(1)
+            _busy()
+
+    def costs() -> None:
+        assert_costs_at_most(lambda: (ran.append(2), _busy(0.1)), lambda: ran.append(3), 1.0)
+
+    for run in (budget, costs):
+        try:
+            run()
+        except pytest.skip.Exception:
+            pytest.fail("skipped where only the comparison should be skipped")
     assert 1 in ran and 2 in ran and 3 in ran
 
 
