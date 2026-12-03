@@ -15,48 +15,9 @@ _UTF8: Final = "utf-8"
 _CP1252: Final = "cp1252"
 _LATIN1: Final = "iso8859-1"
 _LATIN_FAMILY: Final = frozenset({_LATIN1, _CP1252})
-# Canonical Python names a label may resolve to: IANA-registered charsets that mail really uses.
 # A label is never looked up in Python's codec registry (its alias tables differ by version);
 # LABELS is the only way in, and anything unlisted is unusable (T-19: UTF-7 smuggles markup, and
 # the non-text codecs transform instead of label).
-ALLOWED_CODECS: Final = frozenset(
-    {
-        "utf-8",
-        "utf-16",
-        "utf-16-be",
-        "utf-16-le",
-        "utf-32",
-        "utf-32-be",
-        "utf-32-le",
-        *(f"iso8859-{n}" for n in (*range(1, 12), *range(13, 17))),
-        *(f"cp125{n}" for n in range(9)),
-        "koi8-r",
-        "koi8-u",
-        "tis-620",
-        "cp874",
-        "mac-roman",
-        "cp437",
-        "cp775",
-        "cp850",
-        "cp852",
-        "cp855",
-        "cp857",
-        "cp858",
-        *(f"cp86{n}" for n in range(7)),
-        "cp869",
-        "gbk",
-        "gb18030",
-        "big5",
-        "big5hkscs",
-        "euc_jp",
-        "cp932",
-        "iso2022_jp",
-        "iso2022_jp_2",
-        "cp949",
-        "iso2022_kr",
-    }
-)
-
 # Label (see normalise_label) to codec: WHATWG Encoding Standard labels plus IANA names. A label is
 # remapped to a different Python codec only where that decodes everything the labelled codec did
 # (latin1/ascii as cp1252, euc-kr as cp949, shift_jis as cp932, gb2312 as gbk); iso-8859-9,

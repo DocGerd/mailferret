@@ -32,6 +32,46 @@ FFFD = "�"
 INTERNAL_ERROR_BYTES = b"\x1b.J\x1bN\x88"
 CASES = {f.name: f for f in corpus.charset_cases()}
 
+# Independent oracle for LABELS: the codecs a label may resolve to (IANA-registered charsets that
+# mail really uses). The tests check LABELS' targets against it, never the reverse.
+ALLOWED_CODECS = frozenset(
+    {
+        "utf-8",
+        "utf-16",
+        "utf-16-be",
+        "utf-16-le",
+        "utf-32",
+        "utf-32-be",
+        "utf-32-le",
+        *(f"iso8859-{n}" for n in (*range(1, 12), *range(13, 17))),
+        *(f"cp125{n}" for n in range(9)),
+        "koi8-r",
+        "koi8-u",
+        "tis-620",
+        "cp874",
+        "mac-roman",
+        "cp437",
+        "cp775",
+        "cp850",
+        "cp852",
+        "cp855",
+        "cp857",
+        "cp858",
+        *(f"cp86{n}" for n in range(7)),
+        "cp869",
+        "gbk",
+        "gb18030",
+        "big5",
+        "big5hkscs",
+        "euc_jp",
+        "cp932",
+        "iso2022_jp",
+        "iso2022_jp_2",
+        "cp949",
+        "iso2022_kr",
+    }
+)
+
 EXPECTED = {
     "utf8_umlauts": UMLAUTS,
     "utf8_cjk": CJK,
@@ -240,7 +280,7 @@ FALLBACK_ONLY = {"iso8859-1"}
 
 def test_sweep_reaches_exactly_the_codecs_the_label_table_targets() -> None:
     assert set(ACCEPTED) == set(charset.LABELS.values())
-    assert set(ACCEPTED) | FALLBACK_ONLY == set(charset.ALLOWED_CODECS)
+    assert set(ACCEPTED) | FALLBACK_ONLY == set(ALLOWED_CODECS)
     assert not set(ACCEPTED) & FALLBACK_ONLY
     assert "iso2022_jp_2" in ACCEPTED
 
@@ -309,10 +349,10 @@ def test_a_text_codec_off_the_allowlist_falls_back(label: str) -> None:
 def test_the_non_text_set_names_what_the_labels_resolve_to() -> None:
     resolved = {name for label in NON_TEXT_LABELS if (name := _canonical(label))}
     assert resolved <= NON_TEXT_CODECS
-    assert not charset.ALLOWED_CODECS & NON_TEXT_CODECS
+    assert not ALLOWED_CODECS & NON_TEXT_CODECS
 
 
-@pytest.mark.parametrize("codec", sorted(charset.ALLOWED_CODECS))
+@pytest.mark.parametrize("codec", sorted(ALLOWED_CODECS))
 def test_an_allowed_entry_is_a_canonical_text_codec_that_round_trips(codec: str) -> None:
     info = codecs.lookup(codec)
     assert info.name == codec
@@ -370,10 +410,10 @@ def test_no_hostile_label_picks_an_unlisted_codec_or_raises(
     label: str | bytes, data: bytes, partial: bool
 ) -> None:
     name = resolve_charset(label)
-    assert name is None or name in charset.ALLOWED_CODECS
+    assert name is None or name in ALLOWED_CODECS
     assert name not in NON_TEXT_CODECS
     result = decode_text(data, label, partial=partial)
-    assert result.charset in charset.ALLOWED_CODECS
+    assert result.charset in ALLOWED_CODECS
     assert result.charset not in NON_TEXT_CODECS
     result.text.encode("utf-8")
 
@@ -410,7 +450,7 @@ def test_a_utf8_label_vouches_for_a_cut_tail(data: bytes, text: str) -> None:
 
 @pytest.mark.parametrize(("label", "codec"), sorted(charset.LABELS.items()))
 def test_every_table_target_is_allowed_and_canonical_on_this_python(label: str, codec: str) -> None:
-    assert codec in charset.ALLOWED_CODECS
+    assert codec in ALLOWED_CODECS
     assert codecs.lookup(codec).name == codec
     assert charset.normalise_label(label) == label
     assert resolve_charset(label) == codec
@@ -591,7 +631,7 @@ def _remaps() -> list[tuple[str, str]]:
     pairs = set()
     for label, new in charset.LABELS.items():
         old = _canonical(label)
-        if old in charset.ALLOWED_CODECS | REMAPPED_FROM and old != new:
+        if old in ALLOWED_CODECS | REMAPPED_FROM and old != new:
             pairs.add((old, new))
     return sorted((o, n) for o, n in pairs if o is not None)
 
@@ -656,7 +696,7 @@ def test_labels_seen_in_real_mail_resolve(label: str, codec: str) -> None:
 
 def test_a_pruned_codec_is_unreachable_and_its_labels_read_as_their_superset() -> None:
     for codec in REMAPPED_FROM:
-        assert codec not in charset.ALLOWED_CODECS
+        assert codec not in ALLOWED_CODECS
     for label, codec in [
         ("ascii", "cp1252"),
         ("shift_jis", "cp932"),
