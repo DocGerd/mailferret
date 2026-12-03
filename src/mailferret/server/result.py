@@ -163,9 +163,10 @@ def _degrade_items(work: ToolResult, nonce: str, bound: int, deadline: Deadline 
                 low = mid + 1
         fits(low)
         _mark(work)
+        seen = {_note_key(n) for n in work.notes}
         for i in order[:low]:
             uid = getattr(items[i], "uid", None)
-            _add_note(work.notes, ResultNote(kind="limit_exceeded", limit="L-19", uid=uid))
+            _add_note(work.notes, ResultNote(kind="limit_exceeded", limit="L-19", uid=uid), seen)
         if _fits(work, nonce, bound, deadline):
             return
 
@@ -214,10 +215,27 @@ def _limit_note() -> ResultNote:
     return ResultNote(kind="limit_exceeded", limit="L-19")
 
 
-def _add_note(notes: list[ResultNote], note: ResultNote | None = None) -> None:
+def _note_key(note: ResultNote) -> tuple[str, str | None, str | None, int | None]:
+    return (note.kind, note.limit, note.part, note.uid)
+
+
+def _add_note(
+    notes: list[ResultNote],
+    note: ResultNote | None = None,
+    seen: set[tuple[str, str | None, str | None, int | None]] | None = None,
+) -> None:
+    """Append ``note`` unless present. A caller adding many passes ``seen``, the keys of ``notes``,
+    which this keeps current."""
     note = note or _limit_note()
-    if note not in notes:
-        notes.append(note)
+    if seen is None:
+        if note in notes:
+            return
+    else:
+        key = _note_key(note)
+        if key in seen:
+            return
+        seen.add(key)
+    notes.append(note)
 
 
 def _mark(model: ToolResult) -> None:
