@@ -139,6 +139,15 @@ def test_a_fragment_that_is_non_ascii_or_too_short_is_not_prefiltered(pattern: s
     assert built.alias is not None
 
 
+def test_a_non_ascii_exact_fragment_is_not_prefiltered() -> None:
+    assert build_criteria(SearchFilters(alias="bü@example.com"), RULES).keys == ()
+
+
+def test_an_idn_domain_prefilters_only_the_ascii_local_part() -> None:
+    built = build_criteria(SearchFilters(alias="x@bücher.example"), RULES)
+    assert _literals(built.keys) == [b"x@"] * 4
+
+
 def test_a_control_character_fragment_is_not_prefiltered() -> None:
     pattern = Pattern("a\x01b@alias.test", False)
     fragment = prefilter_fragment(pattern)
