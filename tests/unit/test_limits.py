@@ -232,6 +232,7 @@ MOVED_CAPS = {
     "BUSY_SLICE_SECONDS": 0.25,
     "IDS_PER_SEARCH": 3,
     "BACKUP_ATTEMPTS": 1000,
+    "BACKUPS_KEPT": 3,
     "MAX_BACKOFF": 32,
     "MIN_PREFILTER_CHARS": 3,
     "MIME_TOKEN_CHARS": 64,
@@ -307,6 +308,7 @@ MOVED_FROM = [
     ("content/html.py", None, "REOPEN_WORK"),
     ("content/html.py", None, "REOPEN_BASE"),
     ("server/envelope.py", None, "ENVELOPE_CLASS_ENTRIES"),
+    ("registration/files.py", None, "BACKUPS_KEPT"),
 ]
 
 
