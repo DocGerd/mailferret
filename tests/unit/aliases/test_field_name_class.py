@@ -17,4 +17,6 @@ def test_field_name_length_bound_and_whole_string_match() -> None:
     assert _FIELD_NAME.fullmatch("a" * 65) is None
     assert _FIELD_NAME.fullmatch("") is None
     assert _FIELD_NAME.fullmatch("a\n") is None
+    assert _FIELD_NAME.fullmatch("To\n") is None
+    assert _FIELD_NAME.match("To\n") is not None
     assert _FIELD_NAME.fullmatch("".join(sorted(_ALLOWED))[:64])
