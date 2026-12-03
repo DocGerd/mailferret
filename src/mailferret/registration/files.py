@@ -185,8 +185,8 @@ def _cut_repr(text: str) -> str:
     shown = repr(text[:REGISTER_ERROR_CHARS])
     quote, body = shown[0], shown[1:-1]
     cut = ""
-    for unit in _ESCAPE_UNIT.finditer(body):
-        unit = unit.group()
+    for match in _ESCAPE_UNIT.finditer(body):
+        unit = match.group()
         if len(cut) + len(unit) > REGISTER_ERROR_CHARS:
             break
         cut += unit
