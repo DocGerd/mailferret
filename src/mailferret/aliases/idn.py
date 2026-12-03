@@ -11,7 +11,8 @@ from typing import Final
 
 UNPRINTABLE_CATEGORIES: Final = frozenset({"Cc", "Cf", "Zl", "Zp"})
 _ACE: Final = "xn--"
-_MAX_LABEL: Final = 63
+# RFC 1035 label maximum: a protocol constant, not a policy limit.
+DNS_LABEL_MAX: Final = 63
 _DOT_EQUIVALENTS: Final = frozenset(map(chr, (0x3002, 0xFF0E, 0xFF61)))
 
 
@@ -30,21 +31,21 @@ def _clean_unicode(label: str) -> bool:
 
 
 def _label_to_ascii(label: str) -> str:
-    if label.isascii() or len(label) > _MAX_LABEL or not _clean_unicode(label):
+    if label.isascii() or len(label) > DNS_LABEL_MAX or not _clean_unicode(label):
         return label
     try:
         payload = label.encode("punycode").decode("ascii")
     except (UnicodeError, ValueError):
         return label
     encoded = _ACE + payload
-    return encoded if len(encoded) <= _MAX_LABEL else label
+    return encoded if len(encoded) <= DNS_LABEL_MAX else label
 
 
 def _label_to_unicode(label: str) -> str:
     if not label.startswith(_ACE) or not label.isascii():
         return label
     payload = label[len(_ACE) :]
-    if not payload or len(payload) > _MAX_LABEL:
+    if not payload or len(label) > DNS_LABEL_MAX:
         return label
     try:
         decoded = payload.encode("ascii").decode("punycode")

@@ -98,13 +98,19 @@ def prefilter_fragment(pattern: Pattern) -> str | None:
     part can differ between its A-label and U-label spelling, so when the pattern could match
     either way (non-ASCII, ``xn--``, or a wildcard in the domain) only text up to the last
     ``@`` is eligible.
+
+    A wildcard pattern with no ``@`` yields only the literal run before its first wildcard,
+    which sits at the start of the address, in the unconverted local part.
     """
     text = pattern.text
+    if pattern.wildcard and "@" not in text:
+        head = text.replace("?", "*").split("*", 1)[0]
+        return head if len(head) >= MIN_PREFILTER_CHARS else None
     at = text.rfind("@")
     if (
         not text.isascii()
         or _ACE in text
-        or (pattern.wildcard and at >= 0 and any(c in text[at + 1 :] for c in "*?"))
+        or (pattern.wildcard and any(c in text[at + 1 :] for c in "*?"))
     ):
         if at < 0:
             return None

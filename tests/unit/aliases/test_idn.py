@@ -63,17 +63,18 @@ def test_resolve_matches_both_spellings(config: str, header: str) -> None:
         ("file.example", "x@ﬁle.example"),
         (unicodedata.normalize("NFD", U), f"x@{A}"),
         (U, f"x@{unicodedata.normalize('NFD', U)}"),
-        (f"b{ZWSP}ücher.example", f"x@{A}"),
         (f"bücher{IDEOGRAPHIC_STOP}example", "x@bücher.example"),
         ("bücher.example", f"x@bücher{IDEOGRAPHIC_STOP}example"),
     ],
 )
 def test_resolve_does_not_widen(config: str, header: str) -> None:
-    try:
-        rules = AliasRules.create([config])
-    except ValueError:
-        return
+    rules = AliasRules.create([config])
     assert _resolve({"To": [header]}, rules).alias is None
+
+
+def test_invisible_config_domain_is_refused() -> None:
+    with pytest.raises(ValueError, match="plain domain"):
+        AliasRules.create([f"b{ZWSP}ücher.example"])
 
 
 def test_rules_precompute_canonical_domains() -> None:
@@ -90,6 +91,8 @@ def test_rules_precompute_canonical_domains() -> None:
         "xn--" + "a" * 64,
         "xn--bcher-kv",
         "xn--ab-ab",
+        "xn---tda",
+        "xn---pfwb4b",
     ],
 )
 def test_invalid_or_non_round_trip_a_label_stays(label: str) -> None:
@@ -102,16 +105,44 @@ def test_invalid_or_non_round_trip_a_label_stays(label: str) -> None:
     assert resolve(f"x@{A}", [domain]) is None
 
 
-def test_uppercase_decoding_label_stays() -> None:
-    payload = "üB".encode("punycode").decode("ascii")
-    label = f"xn--{payload}"
-    assert to_unicode(label) == label
+@pytest.mark.parametrize(
+    ("canonical", "non_canonical", "decoded"),
+    [("xn--tda", "xn---tda", "ü"), ("xn--pfwb4b", "xn---pfwb4b", None)],
+)
+def test_non_canonical_a_label_does_not_alias_the_canonical_one(
+    canonical: str, non_canonical: str, decoded: str | None
+) -> None:
+    u_label = to_unicode(f"{canonical}.example")
+    assert u_label != f"{canonical}.example"
+    assert decoded is None or u_label == f"{decoded}.example"
+    assert to_unicode(f"{non_canonical}.example") == f"{non_canonical}.example"
+    assert not matches(compile_pattern(f"*@{u_label}"), f"x@{non_canonical}.example")
+    assert matches(compile_pattern(f"*@{u_label}"), f"x@{canonical}.example")
+
+
+def test_upper_case_payload_reaches_the_round_trip_check() -> None:
+    assert to_unicode("xn--bcher-KVA.example") == "xn--bcher-KVA.example"
 
 
 def test_overlong_label_stays() -> None:
     label = "ü" * 64
     assert to_ascii(label) == label
     assert to_ascii("ü" * 62) == "ü" * 62
+
+
+@pytest.mark.parametrize("filler", [58, 59, 60, 61, 62])
+def test_a_label_over_the_dns_limit_stays(filler: int) -> None:
+    u_label = "a" * filler + "ü"
+    a_label = "xn--" + u_label.encode("punycode").decode("ascii")
+    assert a_label.isascii() and len(a_label) == filler + 8
+    if len(a_label) <= 63:
+        assert to_ascii(u_label) == a_label
+        assert to_unicode(a_label) == u_label
+        return
+    assert to_ascii(u_label) == u_label
+    assert to_unicode(a_label) == a_label
+    assert not matches(compile_pattern(f"*@{u_label}.example"), f"x@{a_label}.example")
+    assert not matches(compile_pattern(f"*@{a_label}.example"), f"x@{u_label}.example")
 
 
 @pytest.mark.parametrize(
@@ -179,7 +210,9 @@ def test_matches_idn(pattern: str, address: str, expected: bool) -> None:
         ("shop@example.com", "shop@example.com"),
         ("shop-*@example.com", "@example.com"),
         ("shop-*@ex*.com", "shop-"),
-        ("*abc*", "abc"),
+        ("*abc*", None),
+        ("abc*", "abc"),
+        ("ab?c*", None),
         ("bü@example.com", "bü@"),
         ("*bücher*", None),
         ("*xn--bcher*", None),
@@ -249,8 +282,6 @@ def test_match_implies_fragment_in_every_spelling(
                 pattern = compile_pattern(raw)
             except ValueError:
                 continue
-            if "@" not in raw:
-                continue
             if any(matches(pattern, target) for target in spellings):
                 fragment = prefilter_fragment(pattern)
                 assert fragment is None or all(fragment in target for target in spellings)
@@ -263,3 +294,20 @@ def test_fragment_property_covers_converting_domains() -> None:
     assert all(matches(pattern, target) for target in spellings)
     fragment = prefilter_fragment(pattern)
     assert fragment is not None and all(fragment in target for target in spellings)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "address"),
+    [
+        ("*mple.example", "user@xn--example-m2a.example"),
+        ("*kva.example", f"x@{U}"),
+    ],
+)
+def test_wildcard_without_at_prefilter_covers_both_spellings(pattern: str, address: str) -> None:
+    compiled = compile_pattern(pattern)
+    other = {to_ascii, to_unicode}
+    local, _, domain = address.rpartition("@")
+    spellings = {f"{local}@{f(domain)}" for f in other}
+    assert any(matches(compiled, s) for s in spellings)
+    fragment = prefilter_fragment(compiled)
+    assert fragment is None or fragment in address
