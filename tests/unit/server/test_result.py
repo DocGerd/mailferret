@@ -10,6 +10,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
 from mailferret.limits import MAX_FOLDER_NAME_BYTES, MIB, Limits
+from mailferret.server import result as result_module
 from mailferret.server.envelope import Untrusted, UntrustedKind, escape
 from mailferret.server.models import ResultNote, ToolResult
 from mailferret.server.outputs import (
@@ -542,3 +543,25 @@ def test_adding_many_distinct_notes_is_linear() -> None:
         assert len(notes) == n
 
     assert_scales_linearly(work, 2_000, 16_000)
+
+
+class _Row(BaseModel):
+    uid: int
+    subject: Untrusted
+
+
+class _Rows(ToolResult):
+    rows: list[_Row] = Field(default_factory=list)
+
+
+def test_degrading_many_items_notes_them_in_linear_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    def work(n: int) -> None:
+        rows = [_Row(uid=i, subject=Untrusted(kind="subject", text="s")) for i in range(n)]
+        model = _Rows(rows=rows)
+        monkeypatch.setattr(
+            result_module, "_fits", lambda w, *_: all(not r.subject.text for r in w.rows)
+        )
+        result_module._degrade_items(model, NONCE, 0, None)
+        assert len(model.notes) == n + 1
+
+    assert_scales_linearly(work, 1_000, 8_000)

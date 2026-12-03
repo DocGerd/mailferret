@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -281,3 +282,51 @@ def test_a_hung_zero_account_reload_times_out_and_later_calls_do_too(
         thread.join(10)
     for is_error, text in (first, second):
         assert is_error and text.startswith("[timeout]")
+
+
+def test_a_slow_reload_and_the_work_after_it_share_one_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeImapServer,
+    tls_material: TlsMaterial,
+) -> None:
+    grace, spent = 0.3, 0.7
+    monkeypatch.setattr("mailferret.server.app.DEADLINE_GRACE_SECONDS", grace)
+    release = threading.Event()
+    ran = threading.Event()
+
+    def stuck(*_a: Any, **_k: Any) -> Any:
+        ran.set()
+        assert release.wait(20)
+
+    monkeypatch.setattr("mailferret.server.app.list_folders", stuck)
+    limits = {"tool_deadline_seconds": 1}
+    empty = _runtime(tmp_path, {}, limits=limits)
+    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)}, limits=limits)
+
+    def slow() -> Runtime | None:
+        time.sleep(spent)
+        return gained
+
+    mcp = build_server(RuntimeHolder(empty, slow))
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    async def go() -> tuple[bool, str]:
+        async with Client(mcp) as client:
+            result = await client.call_tool("list_folders", {})
+            return bool(result.is_error), str(result.content[0].text)  # type: ignore[union-attr]
+
+    try:
+        start = time.monotonic()
+        is_error, text = asyncio.run_coroutine_threadsafe(go(), loop).result(15)
+        elapsed = time.monotonic() - start
+    finally:
+        release.set()
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(10)
+        gained.close()
+    assert ran.is_set()
+    assert is_error and text.startswith("[timeout]")
+    assert elapsed < 1 + grace + 0.25, elapsed

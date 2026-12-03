@@ -6,6 +6,7 @@ import asyncio
 import copy
 import functools
 import logging
+import time
 from collections.abc import Callable
 from datetime import date
 from typing import Annotated, Any, Final, TypeVar
@@ -221,18 +222,25 @@ class _Server(MCPServer):
         return error_result(failure)
 
 
+def _remaining_budget(limits: Limits, spent: float) -> Deadline:
+    return Deadline(max(limits.tool_deadline_seconds - spent, 0.0))
+
+
 def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
     """The tool list does not depend on accounts, so a reload never needs ``tools/list_changed``."""
     holder = source if isinstance(source, RuntimeHolder) else RuntimeHolder(source)
 
-    async def active() -> Runtime:
+    async def active() -> tuple[Runtime, float]:
+        """The runtime and the seconds a reload spent from the call's L-13 budget."""
         if holder.current.ids():
-            return holder.current
+            return holder.current, 0.0
+        started = time.monotonic()
         deadline = Deadline.from_limits(holder.current.limits)
         scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
         try:
             async with scope:
-                return await asyncio.to_thread(holder.refresh)
+                runtime = await asyncio.to_thread(holder.refresh)
+            return runtime, time.monotonic() - started
         except TimeoutError:
             if scope.expired():
                 raise ToolFailure("timeout", _DEADLINE_TEXT) from None
@@ -257,11 +265,12 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         scope: asyncio.Timeout | None = None
         failure: ToolFailure
         try:
-            target = (await active()).resolve(account)
+            runtime, spent = await active()
+            target = runtime.resolve(account)
             chosen = target.id
             if check is not None:
                 check(target)
-            deadline = Deadline.from_limits(target.limits)
+            deadline = _remaining_budget(target.limits, spent)
             scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
             async with scope:
                 found = await asyncio.to_thread(
@@ -297,7 +306,7 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         failure: ToolFailure
         scope: asyncio.Timeout | None = None
         try:
-            runtime = await active()
+            runtime, spent = await active()
             if not runtime.ids():
                 raise ToolFailure("not_configured", NO_ACCOUNTS)
             infos = [
@@ -312,7 +321,7 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                 )
                 for i in runtime.ids()
             ]
-            deadline = Deadline.from_limits(runtime.limits)
+            deadline = _remaining_budget(runtime.limits, spent)
             scope = asyncio.timeout(deadline.remaining() + DEADLINE_GRACE_SECONDS)
             async with scope:
                 return await build(
