@@ -122,6 +122,8 @@ def _check_command(report: Report, name: str, account: Account) -> None:
 def _keyring_failure(description: BackendDescription) -> str:
     if description.bus in _BUS_HINTS:
         return f"{_BUS_HINTS[description.bus]}, for example `{_BUS_EXAMPLE}` {_BUS_NEEDS}"
+    if description.reason == "unlisted":
+        return Cause.KEYRING_UNLISTED.value
     if description.reason in _NO_BACKEND_REASONS:
         return _NO_BACKEND
     hint = _STATUS_HINTS.get(description.status)

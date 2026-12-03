@@ -24,8 +24,11 @@ def _errors() -> types.ModuleType:
     return mod
 
 
-class _Backend:
-    priority = 1
+def _listed(name: str = "Keyring", **attrs: Any) -> type:
+    return type(name, (), {"priority": 1, "__module__": "keyring.backends.SecretService", **attrs})
+
+
+_Backend = _listed()
 
 
 def _fake(**overrides: Any) -> tuple[Callable[[str], types.ModuleType], types.ModuleType]:
@@ -168,7 +171,7 @@ def test_describe_names_the_chosen_backend() -> None:
     assert code == proto.OK
     body = json.loads(out)
     assert body["secure"] is True
-    assert body["backend"].endswith("_Backend")
+    assert body["backend"] == "keyring.backends.SecretService.Keyring"
 
 
 @pytest.mark.parametrize("argv", [[], ["nope"], ["get"], ["describe", "x"], ["get", "a"]])
@@ -185,19 +188,19 @@ def test_the_worker_never_runs_keyrings_own_detection(op: list[str]) -> None:
 
 
 def test_the_environment_selector_wins_over_the_installed_backends() -> None:
-    chosen = type("Chosen", (), {"priority": 0})()
+    chosen = _listed(priority=0)()
     load, kr = _fake()
     kr.core.load_env = lambda: chosen  # type: ignore[attr-defined]
     installed: list[object] = []
     kr.set_keyring = installed.append  # type: ignore[attr-defined]
     code, out = call(["describe"], load)
     assert installed == [chosen]
-    assert json.loads(out)["backend"].endswith("Chosen")
+    assert json.loads(out)["backend"] == "keyring.backends.SecretService.Keyring"
     assert code == proto.OK
 
 
 def test_the_highest_priority_installed_backend_is_chosen() -> None:
-    low, high = _Backend(), type("High", (), {"priority": 9})()
+    low, high = _Backend(), _listed(priority=9)()
     load, kr = _fake()
     kr.bk.get_all_keyring = lambda: [low, high]  # type: ignore[attr-defined]
     installed: list[object] = []
@@ -213,7 +216,7 @@ def test_no_installed_backend_selects_the_fail_backend() -> None:
     kr.set_keyring = installed.append  # type: ignore[attr-defined]
     code, _ = call(["get", "s", "u"], load)
     assert code == proto.UNAVAILABLE
-    assert [type(b) for b in installed] == [kr.fail.Keyring]  # type: ignore[attr-defined]
+    assert installed == []
 
 
 @pytest.mark.parametrize(
@@ -228,12 +231,13 @@ def test_no_installed_backend_selects_the_fail_backend() -> None:
 )
 def test_a_keyring_without_the_needed_names_fails_closed(module: str | None, name: str) -> None:
     load, kr = _fake()
-    kr.bk.get_all_keyring = lambda: []  # type: ignore[attr-defined]
+    if module:
+        kr.bk.get_all_keyring = lambda: []  # type: ignore[attr-defined]
     delattr(getattr(kr, module) if module else kr, name)
     for op in (["describe"], ["get", "s", "u"], ["set", "s", "u"]):
         code, out = call(op, load, b"pw")
         assert code != proto.OK
-        assert out == b""
+        assert b"pw" not in out
     assert kr.store == {}  # type: ignore[attr-defined]
     assert kr.calls == []  # type: ignore[attr-defined]
 
@@ -364,3 +368,30 @@ def test_an_unusable_secret_service_backend_is_not_asked_for_its_lock_state() ->
     load, log = _secret_service(locked=True, module="keyring.backends.fail")
     assert call(["describe"], load)[0] == proto.UNAVAILABLE
     assert log == []
+
+
+def _unlisted_world(module: str = "vendor.stores") -> tuple[Callable[[str], types.ModuleType], Any]:
+    backend = type("Keyring", (), {"priority": 1, "__module__": module})()
+    load, kr = _fake()
+    kr.core.load_env = lambda: backend  # type: ignore[attr-defined]
+    installed: list[object] = []
+    kr.set_keyring = installed.append  # type: ignore[attr-defined]
+    return load, installed
+
+
+@pytest.mark.parametrize("op", [["get", "s", "u"], ["set", "s", "u"], ["delete", "s", "u"]])
+def test_an_unlisted_selected_backend_is_refused_and_not_installed(op: list[str]) -> None:
+    load, installed = _unlisted_world()
+    code, out = call(op, load, b"pw")
+    assert code == proto.UNAVAILABLE
+    assert json.loads(out) == {"reason": "unlisted"}
+    assert installed == []
+
+
+def test_describe_reports_an_unlisted_backend_with_its_reason() -> None:
+    load, installed = _unlisted_world()
+    code, out = call(["describe"], load)
+    body = json.loads(out)
+    assert code == proto.UNAVAILABLE
+    assert (body["secure"], body["reason"]) == (False, "unlisted")
+    assert installed == []

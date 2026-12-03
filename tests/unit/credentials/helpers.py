@@ -17,6 +17,7 @@ for name in ("NoKeyringError", "KeyringLocked", "PasswordDeleteError", "InitErro
 kr = types.ModuleType("keyring")
 class Backend:
     priority = 1
+Backend.__module__, Backend.__qualname__ = "keyring.backends.SecretService", "Keyring"
 def _path(service, username):
     return os.path.join(store, hashlib.sha256((service + "|" + username).encode()).hexdigest())
 def get_password(service, username):
@@ -52,9 +53,10 @@ sys.exit(main())
 """
 
 
-def fake_keyring(store: Path) -> str:
+def fake_keyring(store: Path, module: str = "keyring.backends.SecretService") -> str:
     """Code for a stand-in probe that runs the real worker over a file-backed fake ``keyring``."""
-    return _FAKE_KEYRING.format(store=str(store))
+    code = _FAKE_KEYRING.format(store=str(store))
+    return code.replace('"keyring.backends.SecretService"', repr(module), 1)
 
 
 def py(code: str) -> list[str]:
