@@ -34,6 +34,7 @@ The command's own output, arguments and environment are never shown.
 | ``DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry`` | Use a `unix:path=...` or `unix:abstract=...` address, as in the example above. |
 | `the socket named in DBUS_SESSION_BUS_ADDRESS does not exist` | Start the session bus or correct the address. |
 | `no usable keyring backend is available` | Install and start a Secret Service provider (GNOME Keyring, KeePassXC). On WSL prefer a `pass` command backend ([credentials](credentials.md#wsl)). |
+| ``the active keyring backend is not on the supported list; use the `command` credential source (`credential_backend = "command"`)`` | Set `credential_backend = "command"` and use a `command` credential source ([credentials](credentials.md)). |
 | `the keyring is locked; unlock it` | Unlock the keyring (log in to the desktop keyring or unlock it in its own tool), then retry. |
 | `the keyring probe timed out` | The Secret Service provider did not answer in time; check that it runs and is not waiting on a prompt. |
 | `the keyring probe failed` | Run `mailferret doctor`; the keyring raised an error it could not classify. |

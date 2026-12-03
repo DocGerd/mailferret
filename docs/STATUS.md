@@ -25,7 +25,7 @@ Phase: 0.1.3 is released on PyPI (tag `v0.1.3`); modules, CLI, plugin, evals, do
 
 - Issue #50 (OpenSSF): the user submits the project at bestpractices.dev (ID 17229).
 - Issue #218 (usage skills): blocked on the eval secret above.
-- Write features, issues #206 to #216: blocked on issue #217 (explicit user approval for non-read-only actions).
+- Write features, issues #206 to #210 and #214 to #216: blocked on issue #217 (explicit user approval for non-read-only actions).
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
