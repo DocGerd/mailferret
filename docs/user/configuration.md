@@ -55,7 +55,7 @@ Writing and sending are not implemented.
 
 ## Alias trust
 
-Every alias a tool returns has a `trust` field, set by the server: `trusted` or `claimed`.
+Every alias a tool returns is labelled `trusted` or `claimed` by the server (a `trust` field in `list_aliases`, a note on the `alias` block of `get_message`).
 Without `aliases.own_mta` every alias is `claimed`. Set it to the host name that appears after `by` in the topmost `Received` line your own mail server adds (case does not matter).
 An address from `Delivered-To`, `X-Original-To` or `Envelope-To` is `trusted` only when it sits above that line and that line is the topmost `Received`; anything else is `claimed`: `To`, `Cc`, other headers, lines below it, and `Received ... for`.
 If the topmost `Received` is not yours (backup MX, a pickup path, a differently named host), everything stays `claimed`.
