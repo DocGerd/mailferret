@@ -9,7 +9,7 @@
         "--constraints",
         "${CLAUDE_PLUGIN_ROOT}/constraints.txt",
         "--from",
-        "mailferret==0.1.3",
+        "mailferret==0.1.4",
         "mailferret",
         "serve"
       ]
