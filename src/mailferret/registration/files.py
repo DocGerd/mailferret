@@ -182,10 +182,11 @@ _ESCAPE_UNIT: Final = re.compile(r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|.
 
 def _cut_repr(text: str) -> str:
     """`repr(text)` cut to REGISTER_ERROR_CHARS escaped characters, between escape units."""
-    shown = repr(text)
+    shown = repr(text[:REGISTER_ERROR_CHARS])
     quote, body = shown[0], shown[1:-1]
     cut = ""
-    for unit in _ESCAPE_UNIT.findall(body):
+    for unit in _ESCAPE_UNIT.finditer(body):
+        unit = unit.group()
         if len(cut) + len(unit) > REGISTER_ERROR_CHARS:
             break
         cut += unit

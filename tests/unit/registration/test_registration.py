@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ from mailferret.registration import (
     files,
     merge_server,
 )
+from mailferret.registration.files import _no_duplicate_keys
+from tests.unit.content.timing import assert_costs_at_most
 from tests.unit.registration.support import unprivileged
 
 ENTRY: dict[str, Any] = {
@@ -583,6 +586,31 @@ def test_an_escaped_duplicate_key_is_cut_after_escaping_between_units(
     assert len(shown) <= REGISTER_ERROR_CHARS
     assert re.fullmatch("a" + pattern, shown)
     assert len(shown) > REGISTER_ERROR_CHARS - 8
+
+
+def test_a_huge_duplicate_key_costs_no_more_than_reading_it(tmp_path: Path) -> None:
+    path = tmp_path / "a.json"
+    key = "\\u0000" * 400_000
+    path.write_text(f'{{"{key}": 1, "{key}": 2}}')
+    text = path.read_text()
+
+    def merge() -> None:
+        with pytest.raises(RegistrationError, match="duplicate key"):
+            merge_server(path, "mailferret", ENTRY, replace=True)
+
+    assert_costs_at_most(merge, lambda: json.loads(text), factor=10)
+
+
+def test_a_huge_duplicate_key_is_cut_before_it_is_escaped() -> None:
+    key = chr(0x200B) * 300_000
+    tracemalloc.start()
+    try:
+        with pytest.raises(RegistrationError, match="duplicate key"):
+            _no_duplicate_keys([(key, 1), (key, 2)])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < len(key)
 
 
 @posix_only
