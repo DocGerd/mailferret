@@ -79,7 +79,8 @@ def _select_backend(keyring: ModuleType, load: Loader) -> object:
         chosen = max(backends.get_all_keyring(), default=None, key=backends.by_priority)
     if chosen is None:
         chosen = load("keyring.backends.fail").Keyring()
-    keyring.set_keyring(chosen)
+    if classify(chosen).usable:
+        keyring.set_keyring(chosen)
     return chosen
 
 
@@ -102,7 +103,10 @@ def run(
         backend = _select_backend(keyring, load)
         if op == "describe":
             return _describe(backend, stdout, load)
-        if not classify(backend).usable:
+        verdict = classify(backend)
+        if not verdict.usable:
+            stdout.write(json.dumps({"reason": verdict.reason}).encode("ascii"))
+            stdout.flush()
             return proto.UNAVAILABLE
         service, username = argv[1], argv[2]
         if op == "get":

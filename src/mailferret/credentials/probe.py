@@ -54,7 +54,7 @@ _BUS_CAUSES: dict[str, Cause] = {
     "missing_path": Cause.BUS_SOCKET_MISSING,
 }
 
-_REASONS = frozenset({"fail", "null", "plaintext", "chainer_empty"})
+_REASONS = frozenset({"fail", "null", "plaintext", "chainer_empty", "unlisted"})
 
 _ERRORS: dict[str, type[CredentialError]] = {
     "not_found": CredentialNotFound,
@@ -75,6 +75,8 @@ class ProbeOutcome:
 
     def raise_for_status(self) -> None:
         if self.status == "unavailable":
+            if parse_reason(self.stdout) == "unlisted":
+                raise CredentialBackendUnavailable(Cause.KEYRING_UNLISTED)
             raise CredentialBackendUnavailable(_BUS_CAUSES.get(self.bus or "", Cause.NO_KEYRING))
         if self.status == "error":
             raise CredentialBackendError(Cause.PROBE_FAILED)

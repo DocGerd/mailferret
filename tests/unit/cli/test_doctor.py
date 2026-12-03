@@ -465,6 +465,11 @@ _EXAMPLE = "`export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`"
         ("ok", "null", "no usable keyring backend is available; install and start"),
         (None, "plaintext", "no usable keyring backend is available; install and start"),
         (None, "chainer_empty", "no usable keyring backend is available; install and start"),
+        (
+            None,
+            "unlisted",
+            'use the `command` credential source (`credential_backend = "command"`)',
+        ),
         (None, None, "no usable keyring backend is available; install and start"),
     ],
 )

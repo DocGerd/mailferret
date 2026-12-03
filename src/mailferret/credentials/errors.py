@@ -23,6 +23,10 @@ class Cause(Enum):
     BUS_NO_UNIX_ENTRY = "DBUS_SESSION_BUS_ADDRESS has no usable `unix:` entry"
     BUS_SOCKET_MISSING = "the socket named in DBUS_SESSION_BUS_ADDRESS does not exist"
     NO_KEYRING = "no usable keyring backend is available"
+    KEYRING_UNLISTED = (
+        "the active keyring backend is not on the supported list; "
+        'use the `command` credential source (`credential_backend = "command"`)'
+    )
     PROBE_FAILED = "the keyring probe failed"
 
 

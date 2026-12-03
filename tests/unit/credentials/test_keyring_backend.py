@@ -27,6 +27,7 @@ from mailferret.credentials import (
     Secret,
 )
 from mailferret.credentials import probe as probe_module
+from mailferret.credentials.errors import Cause
 from mailferret.credentials.keyring_backend import KeyringBackend
 from mailferret.credentials.probe import parse_description, probe_env, run_probe
 from mailferret.credentials.process import process_cwd
@@ -581,6 +582,26 @@ def test_the_environment_selector_still_chooses_the_probes_backend(
     assert "null" in name.lower()
     assert not secure
     assert outcome.status == "unavailable"
+
+
+def test_an_unlisted_backend_is_unavailable_with_the_command_source_hint(
+    tmp_path: Path, bus: str
+) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    kb = KeyringBackend(
+        tmp_path / "data",
+        environ=env_for(tmp_path, bus),
+        argv=py(fake_keyring(store, "vendor.stores")),
+    )
+    desc = kb.describe()
+    assert (desc.status, desc.secure, desc.reason) == ("unavailable", False, "unlisted")
+    for call in (lambda: kb.get(KEY), lambda: kb.set(KEY, Secret(SECRET)), lambda: kb.delete(KEY)):
+        with pytest.raises(CredentialBackendUnavailable) as caught:
+            call()
+        assert caught.value.cause_text == Cause.KEYRING_UNLISTED.value
+        assert '`credential_backend = "command"`' in str(caught.value)
+    assert list(store.iterdir()) == []
 
 
 def test_a_backend_name_past_its_cap_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,12 +1,25 @@
-"""Keyring backend classification: refuse fail, null, plaintext and empty chainers (T-01).
+"""Keyring backend classification: only known-good backends are usable (T-01, T-17).
 
-Works on class names, so it needs no ``keyring`` import and runs inside the probe.
+Works on class names, so it needs no ``keyring`` import and runs inside the probe. An
+allowlisted backend is matched on its exact class, never its bases: a subclass or a
+look-alike in another module is refused.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+
+ALLOWED_BACKENDS = frozenset(
+    {
+        "keyring.backends.macOS.Keyring",
+        "keyring.backends.Windows.WinVaultKeyring",
+        "keyring.backends.SecretService.Keyring",
+        "keyring.backends.libsecret.Keyring",
+        "keyring.backends.kwallet.DBusKeyring",
+    }
+)
+_CHAINER = "keyring.backends.chainer.ChainerBackend"
 
 
 @dataclass(frozen=True)
@@ -20,7 +33,7 @@ def qualified_name(backend: object) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-def _refusal(backend: object) -> str | None:
+def _specific_refusal(backend: object) -> str | None:
     for cls in type(backend).__mro__:
         module, name = cls.__module__, cls.__name__
         if module == "keyring.backends.fail":
@@ -33,10 +46,11 @@ def _refusal(backend: object) -> str | None:
 
 
 def classify(backend: object) -> Verdict:
-    reason = _refusal(backend)
+    reason = _specific_refusal(backend)
     if reason is not None:
         return Verdict(False, reason)
-    if type(backend).__name__ == "ChainerBackend":
+    name = qualified_name(backend)
+    if name == _CHAINER:
         members = getattr(backend, "backends", None)
         children: list[object] = list(members) if isinstance(members, Iterable) else []
         if not children:
@@ -45,4 +59,7 @@ def classify(backend: object) -> Verdict:
             verdict = classify(child)
             if not verdict.usable:
                 return verdict
-    return Verdict(True)
+        return Verdict(True)
+    if name in ALLOWED_BACKENDS:
+        return Verdict(True)
+    return Verdict(False, "unlisted")

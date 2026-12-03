@@ -82,6 +82,11 @@ def test_no_cause_keeps_the_fixed_texts() -> None:
             "the socket named in DBUS_SESSION_BUS_ADDRESS does not exist",
         ),
         (Cause.NO_KEYRING, "no usable keyring backend is available"),
+        (
+            Cause.KEYRING_UNLISTED,
+            "the active keyring backend is not on the supported list; "
+            'use the `command` credential source (`credential_backend = "command"`)',
+        ),
         (Cause.PROBE_FAILED, "the keyring probe failed"),
     ],
 )
@@ -288,7 +293,7 @@ def test_other_probe_statuses_keep_their_errors() -> None:
     ProbeOutcome("ok").raise_for_status()
 
 
-@pytest.mark.parametrize("reason", ["fail", "null", "plaintext", "chainer_empty"])
+@pytest.mark.parametrize("reason", ["fail", "null", "plaintext", "chainer_empty", "unlisted"])
 def test_a_known_describe_reason_is_accepted(reason: str) -> None:
     assert parse_reason(f'{{"reason": "{reason}"}}'.encode()) == reason
 
