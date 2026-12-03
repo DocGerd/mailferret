@@ -143,12 +143,24 @@ class Limits(_Strict):
         return merge(self.model_dump())
 
 
+# A host name: no whitespace, control characters, '@', angle brackets, quotes or comments.
+_OWN_MTA: Final = re.compile(r"[^\s\x00-\x1f\x7f<>()@\"\\;,]{1,255}")
+
+
 class Aliases(_Strict):
     domains: list[str] = Field(default_factory=list)
     plus_separator: str | None = Field(default=None, min_length=1)
     header_priority: list[str] = Field(
         default_factory=lambda: ["Delivered-To", "X-Original-To", "To", "Cc"]
     )
+    own_mta: str | None = Field(default=None, min_length=1)
+
+    @field_validator("own_mta")
+    @classmethod
+    def _plain_own_mta(cls, value: str | None) -> str | None:
+        if value is not None and not _OWN_MTA.fullmatch(value):
+            raise ValueError("own_mta must be a plain host name")
+        return value
 
 
 class CredentialCommand(_Strict):

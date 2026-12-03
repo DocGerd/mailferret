@@ -7,7 +7,6 @@ time. The scan covers an alias already cut to `L-04` characters.
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from typing import Final
 
 from mailferret.aliases import uts39_data as data
@@ -32,8 +31,19 @@ _CONFUSABLE_CODES: Final = frozenset(code for code, _ in data.CONFUSABLES)
 _UNKNOWN: Final = len(data.SCRIPTS)
 
 
+def _bisect_right(values: list[int], target: int) -> int:
+    low, high = 0, len(values)
+    while low < high:
+        middle = (low + high) // 2
+        if target < values[middle]:
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
 def _lookup(starts: list[int], rows: tuple[tuple[int, int, int], ...], code: int) -> int | None:
-    at = bisect_right(starts, code) - 1
+    at = _bisect_right(starts, code) - 1
     if at >= 0 and rows[at][0] <= code <= rows[at][1]:
         return rows[at][2]
     return None

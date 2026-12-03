@@ -64,3 +64,8 @@ def to_ascii(domain: str) -> str:
 def to_unicode(domain: str) -> str:
     """The domain with each round-tripping A-label as its U-label; other labels as written."""
     return ".".join(_label_to_unicode(label) for label in domain.split("."))
+
+
+def lower_adds_ascii(text: str) -> bool:
+    """Whether ``lower()`` gives a non-ASCII character ASCII (U+212A KELVIN SIGN, U+0130)."""
+    return any(x.isascii() for c in text if not c.isascii() for x in c.lower())

@@ -142,3 +142,28 @@ def test_folder_name_strips_the_invisible_set_not_only_cf() -> None:
     result = folder_name(f"Ar{chr(0xFE0F)}chi{chr(0x3164)}ve{chr(0xE0100)}")
     assert result.text == "Archive"
     assert [n.kind for n in result.notes] == ["format_stripped"]
+
+
+def test_the_alias_block_carries_the_servers_trust_label_as_a_note() -> None:
+    from types import SimpleNamespace
+
+    def block(text: str | None, trust: str | None) -> Untrusted | None:
+        result: Any = SimpleNamespace(alias=text, alias_trust=trust)
+        return outputs._alias(result)
+
+    claimed = block("shop@example.com", "claimed")
+    trusted = block("shop@example.com", "trusted")
+    assert claimed is not None and [n.kind for n in claimed.notes] == ["alias_claimed"]
+    assert trusted is not None and [n.kind for n in trusted.notes] == ["alias_trusted"]
+    assert block(None, None) is None
+
+
+def test_list_aliases_rows_carry_trust() -> None:
+    from mailferret.aliases import AliasCount
+    from mailferret.query import AliasListing
+
+    listing = AliasListing((AliasCount("shop@example.com", 2, "trusted"),), 2, False, ())
+    out = outputs.alias_list("work", listing)
+    assert [(a.address.text, a.count, a.trust) for a in out.aliases] == [
+        ("shop@example.com", 2, "trusted")
+    ]

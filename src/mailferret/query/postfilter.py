@@ -9,6 +9,7 @@ here. The scan never reports "no match" for a message it could not read: it says
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -41,8 +42,11 @@ def header_item(names: tuple[str, ...]) -> str:
     return f"BODY.PEEK[HEADER.FIELDS ({' '.join(quoted)})]"
 
 
-def parse_header_block(data: bytes) -> dict[str, list[bytes]]:
-    """Unfold a header block into ``name -> values``; a line that is no header is skipped."""
+def parse_header_fields(data: bytes) -> list[tuple[str, bytes]]:
+    """Unfold a header block into ``(lower-case name, value)`` in message order.
+
+    A line that is no header is skipped.
+    """
     values: list[tuple[str, bytearray]] = []
     current: bytearray | None = None
     for raw in data.split(b"\n"):
@@ -57,10 +61,19 @@ def parse_header_block(data: bytes) -> dict[str, list[bytes]]:
             continue
         current = bytearray(value.strip())
         values.append((name.decode("latin-1").lower(), current))
+    return [(key, bytes(joined)) for key, joined in values]
+
+
+def group_fields(fields: Iterable[tuple[str, bytes]]) -> dict[str, list[bytes]]:
     out: dict[str, list[bytes]] = {}
-    for key, joined in values:
-        out.setdefault(key, []).append(bytes(joined))
+    for key, value in fields:
+        out.setdefault(key, []).append(value)
     return out
+
+
+def parse_header_block(data: bytes) -> dict[str, list[bytes]]:
+    """Unfold a header block into ``name -> values``; the order across names is not kept."""
+    return group_fields(parse_header_fields(data))
 
 
 def fields_block(fields: dict[bytes, Any]) -> bytes | None:
@@ -133,7 +146,7 @@ class PostFilter:
         if block is None:
             notes.append(Note("unreadable", uid=uid))
             return False
-        resolution = guarded_resolve_alias(parse_header_block(block), self._rules, self._limits)
+        resolution = guarded_resolve_alias(parse_header_fields(block), self._rules, self._limits)
         if resolution is None:
             notes.append(Note("malformed", uid=uid))
             return False

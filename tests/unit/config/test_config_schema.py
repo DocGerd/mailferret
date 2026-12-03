@@ -371,3 +371,18 @@ def test_validator_messages_never_echo_file_content(text: str) -> None:
     with pytest.raises(ConfigError) as info:
         parse(text)
     assert "marker" not in str(info.value).lower()
+
+
+def test_own_mta_is_an_optional_plain_host_name() -> None:
+    assert parse(ACCOUNT).accounts["work"].aliases.own_mta is None
+    text = ACCOUNT + '[accounts.work.aliases]\nown_mta = "mx.example.com"\n'
+    assert parse(text).accounts["work"].aliases.own_mta == "mx.example.com"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "mx example.com", "mx.example.com>", "a@example.com", "mx(c).example.com", '"mx"', "a;b"],
+)
+def test_own_mta_rejects_anything_but_a_plain_host_name(value: str) -> None:
+    with pytest.raises(ConfigError):
+        parse(ACCOUNT + f'[accounts.work.aliases]\nown_mta = "{value}"\n')
