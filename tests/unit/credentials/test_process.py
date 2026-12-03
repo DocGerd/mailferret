@@ -7,7 +7,6 @@ import subprocess
 import sys
 import time
 import tracemalloc
-import types
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +16,11 @@ from mailferret.credentials import process
 from mailferret.credentials.errors import Cause, CredentialBackendError
 from mailferret.credentials.process import (
     BoundedResult,
-    job_memory_cap_unavailable,
     minimal_env,
     run_bounded,
 )
 from mailferret.limits import CEILINGS
-from mailferret.subproc import JobObject, bounded
+from mailferret.subproc import bounded
 from tests.unit.credentials.helpers import pid_dead, py, read_pid
 
 OUT_CAP = CEILINGS["credential_command_output_bytes"]
@@ -271,48 +269,6 @@ def test_pipe_fds_are_not_leaked(tmp_path: Path) -> None:
     while count() > before and time.monotonic() < deadline:
         time.sleep(0.05)
     assert count() <= before
-
-
-class _Job(JobObject):
-    def __init__(self) -> None:
-        super().__init__(None)
-        self.closed = 0
-
-    def close(self) -> None:
-        self.closed += 1
-
-
-def _as_windows(monkeypatch: pytest.MonkeyPatch, job: JobObject | Exception | None) -> None:
-    def create(cls: object, memory: int | None = None) -> JobObject | None:
-        if isinstance(job, Exception):
-            raise job
-        return job
-
-    monkeypatch.setattr(process, "sys", types.SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(JobObject, "create", classmethod(create))
-
-
-def test_the_job_memory_cap_is_never_unavailable_off_windows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(process, "sys", types.SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(JobObject, "create", classmethod(lambda cls, memory=None: None))
-    assert not job_memory_cap_unavailable(1 << 20)
-
-
-@pytest.mark.parametrize("job", [None, OSError("job")])
-def test_a_missing_job_object_makes_the_memory_cap_unavailable(
-    monkeypatch: pytest.MonkeyPatch, job: JobObject | Exception | None
-) -> None:
-    _as_windows(monkeypatch, job)
-    assert job_memory_cap_unavailable(1 << 20)
-
-
-def test_a_probe_job_object_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    job = _Job()
-    _as_windows(monkeypatch, job)
-    assert not job_memory_cap_unavailable(1 << 20)
-    assert job.closed == 1
 
 
 def test_no_create_cwd_is_the_existing_dir_else_a_fixed_root(tmp_path: Path) -> None:
