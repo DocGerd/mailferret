@@ -221,9 +221,9 @@ class _Server(MCPServer):
         return error_result(failure)
 
 
-def _call_end(limits: Limits) -> float:
-    """One absolute end on the loop clock for the whole call: L-13 budget plus grace."""
-    return asyncio.get_running_loop().time() + limits.tool_deadline_seconds + DEADLINE_GRACE_SECONDS
+def _call_end(start: float, limits: Limits) -> float:
+    """The one absolute end on the loop clock of a call that began at ``start``: L-13 plus grace."""
+    return start + limits.tool_deadline_seconds + DEADLINE_GRACE_SECONDS
 
 
 def _left(end: float) -> Deadline:
@@ -260,14 +260,17 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         scope: asyncio.Timeout | None = None
         failure: ToolFailure
         try:
-            scope = asyncio.timeout_at(_call_end(holder.current.limits))
+            start = asyncio.get_running_loop().time()
+            scope = asyncio.timeout_at(_call_end(start, holder.current.limits))
             async with scope:
                 runtime = await active()
                 target = runtime.resolve(account)
                 chosen = target.id
                 if check is not None:
                     check(target)
-                deadline = _left(scope.when() or 0.0)
+                end = _call_end(start, target.limits)
+                scope.reschedule(end)
+                deadline = _left(end)
                 found = await asyncio.to_thread(
                     functools.partial(target.session.call, remaining=deadline.remaining),
                     lambda s: work(s, target, deadline),
@@ -301,9 +304,12 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         failure: ToolFailure
         scope: asyncio.Timeout | None = None
         try:
-            scope = asyncio.timeout_at(_call_end(holder.current.limits))
+            start = asyncio.get_running_loop().time()
+            scope = asyncio.timeout_at(_call_end(start, holder.current.limits))
             async with scope:
                 runtime = await active()
+                end = _call_end(start, runtime.limits)
+                scope.reschedule(end)
                 if not runtime.ids():
                     raise ToolFailure("not_configured", NO_ACCOUNTS)
                 infos = [
@@ -318,7 +324,7 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
                     )
                     for i in runtime.ids()
                 ]
-                deadline = _left(scope.when() or 0.0)
+                deadline = _left(end)
                 return await build(
                     None, lambda: _built(AccountList(accounts=infos), runtime.limits, deadline)
                 )

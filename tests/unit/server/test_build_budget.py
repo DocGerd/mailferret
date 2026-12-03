@@ -27,6 +27,7 @@ from tests.unit.server.test_deadline import DEADLINE, GRACE, LIMITS, _Loop, _tex
 from tests.unit.server.test_reload import _runtime
 
 TIMEOUT = "[timeout] the tool deadline passed"
+ALL = "*"
 
 
 class _Stuck:
@@ -37,13 +38,16 @@ class _Stuck:
         self.account = account
         self.release = threading.Event()
         self.started: list[str | None] = []
+        self.deadlines: list[Deadline] = []
 
     def __call__(
         self, model: ToolResult, limits: Limits, *, deadline: Deadline | None = None
     ) -> CallToolResult:
         owner = getattr(model, "account", None)
         self.started.append(owner)
-        if owner == self.account:
+        if deadline is not None:
+            self.deadlines.append(deadline)
+        if self.account in (ALL, owner):
             assert self.release.wait(20)
         return self.real(model, limits, deadline=deadline)
 
@@ -71,42 +75,107 @@ def stuck_a(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stuck]:
 
 
 @pytest.fixture
-def stuck_accounts(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stuck]:
-    """Blocks the `list_accounts` build, whose model has no account."""
-    yield from _install(monkeypatch, None)
+def stuck_all(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stuck]:
+    yield from _install(monkeypatch, ALL)
 
 
-def test_a_slow_reload_and_a_slow_build_of_list_accounts_share_one_end(
+def _reloaded_call(
     tmp_path: Path,
     fake: FakeImapServer,
     tls_material: TlsMaterial,
-    stuck_accounts: _Stuck,
+    stuck: _Stuck,
     loop: _Loop,
-) -> None:
-    spent = 0.7
-    empty = _runtime(tmp_path, {}, limits=LIMITS)
-    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)}, limits=LIMITS)
+    *,
+    tool: str,
+    startup: int,
+    reloaded: int,
+    reload_seconds: float = 0.0,
+) -> tuple[CallToolResult, float]:
+    FakeMailbox({1: Msg(1)}).install(fake)
+    empty = _runtime(tmp_path, {}, limits={"tool_deadline_seconds": startup})
+    gained = _runtime(
+        tmp_path,
+        {"one": account_config(fake, tls_material)},
+        limits={"tool_deadline_seconds": reloaded},
+    )
 
-    def slow() -> Runtime | None:
-        time.sleep(spent)
+    def reload() -> Runtime | None:
+        time.sleep(reload_seconds)
         return gained
 
-    mcp = build_server(RuntimeHolder(empty, slow))
+    mcp = build_server(RuntimeHolder(empty, reload))
 
     async def go() -> CallToolResult:
         async with Client(mcp) as client:
-            return await client.call_tool("list_accounts", {})
+            return await client.call_tool(tool, {})
 
     try:
-        start = time.monotonic()
+        began = time.monotonic()
         result = asyncio.run_coroutine_threadsafe(go(), loop.loop).result(30)
-        elapsed = time.monotonic() - start
+        elapsed = time.monotonic() - began
     finally:
-        stuck_accounts.release.set()
+        stuck.release.set()
         gained.close()
-    assert stuck_accounts.started
+    assert stuck.started
+    return result, elapsed
+
+
+def test_a_slow_reload_and_a_slow_build_of_list_accounts_share_one_end(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake: FakeImapServer,
+    tls_material: TlsMaterial,
+    stuck_all: _Stuck,
+    loop: _Loop,
+) -> None:
+    grace = 1.0
+    monkeypatch.setattr(app, "DEADLINE_GRACE_SECONDS", grace)
+    result, elapsed = _reloaded_call(
+        tmp_path,
+        fake,
+        tls_material,
+        stuck_all,
+        loop,
+        tool="list_accounts",
+        startup=DEADLINE,
+        reloaded=DEADLINE,
+        reload_seconds=DEADLINE + grace / 2,
+    )
     assert result.is_error and _text(result).startswith(TIMEOUT)
-    assert DEADLINE + GRACE <= elapsed < DEADLINE + GRACE + 0.25, elapsed
+    assert DEADLINE + grace <= elapsed < DEADLINE + grace + 0.3, elapsed
+    assert [d.remaining() <= 0 for d in stuck_all.deadlines] == [True]
+
+
+@pytest.mark.parametrize("tool", ["list_accounts", "list_folders"])
+def test_a_reload_to_a_lower_l13_ends_the_triggering_call_at_the_reloaded_one(
+    tmp_path: Path,
+    fake: FakeImapServer,
+    tls_material: TlsMaterial,
+    stuck_all: _Stuck,
+    loop: _Loop,
+    tool: str,
+) -> None:
+    result, elapsed = _reloaded_call(
+        tmp_path, fake, tls_material, stuck_all, loop, tool=tool, startup=4, reloaded=DEADLINE
+    )
+    assert result.is_error and _text(result).startswith(TIMEOUT)
+    assert DEADLINE + GRACE <= elapsed < DEADLINE + GRACE + 1.2, elapsed
+
+
+@pytest.mark.parametrize("tool", ["list_accounts", "list_folders"])
+def test_a_reload_to_a_higher_l13_lets_the_triggering_call_run_to_the_reloaded_one(
+    tmp_path: Path,
+    fake: FakeImapServer,
+    tls_material: TlsMaterial,
+    stuck_all: _Stuck,
+    loop: _Loop,
+    tool: str,
+) -> None:
+    result, elapsed = _reloaded_call(
+        tmp_path, fake, tls_material, stuck_all, loop, tool=tool, startup=DEADLINE, reloaded=3
+    )
+    assert result.is_error and _text(result).startswith(TIMEOUT)
+    assert 3 + GRACE <= elapsed < 3 + GRACE + 1.2, elapsed
 
 
 def test_an_overrun_build_of_one_account_leaves_the_others_and_list_accounts_served(
