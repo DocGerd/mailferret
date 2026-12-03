@@ -225,8 +225,10 @@ def _tag(source: str, position: int) -> tuple[_Attributes, int] | None:
 
 def _scan(source: str, expired: Callable[[], bool] | None) -> _Scan | None:
     """Tokenise ``source``; None where it holds anything but the plain forms read here: a bad
-    name, a stray quote, a comment that tokenizers end differently, a declaration, a processing
-    instruction, a CDATA section, an unparsed or escaped raw-text element, a limit."""
+    name, a stray quote, a comment that tokenizers end differently, a CDATA section, an unparsed or
+    escaped raw-text element, a limit. A declaration, a processing instruction and a ``<!`` that
+    is not a comment are read as the comment both tokenizers make of them, to the first ``>``;
+    where libxml2 reads one differently the tree and the scan disagree (see ``_agrees``)."""
     scan = _Scan()
     position = text_start = 0
     size = len(source)
@@ -255,11 +257,22 @@ def _scan(source: str, expired: Callable[[], bool] | None) -> _Scan | None:
                     return None
                 scan.text.append(source[text_start:start])
                 position = text_start = end + 1
-            else:
+            elif source.startswith("<![CDATA[", start):
                 return None
+            else:  # a bogus comment, as Word's conditional blocks are: it ends at the first ">"
+                end = source.find(">", start)
+                if end < 0:
+                    return None
+                scan.text.append(source[text_start:start])
+                position = text_start = end + 1
             continue
-        if kind == "?":
-            return None
+        if kind == "?":  # a bogus comment too (an XML declaration)
+            end = source.find(">", start)
+            if end < 0:
+                return None
+            scan.text.append(source[text_start:start])
+            position = text_start = end + 1
+            continue
         ending = kind == "/"
         name = _NAME.match(source, start + 1 + ending)
         if name is None:

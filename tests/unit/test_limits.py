@@ -238,6 +238,10 @@ MOVED_CAPS = {
     "MAX_ANNOUNCED_DIGITS": 10,
     "MAX_STAMP": 32_503_680_000.0,
     "PDF_ARG_DIGITS": 12,
+    "MAX_REOPENED": 4,
+    "MAX_REOPEN_RUN": 16,
+    "REOPEN_WORK": 6,
+    "REOPEN_BASE": 1000,
 }
 
 
@@ -297,6 +301,10 @@ MOVED_FROM = [
     ("imap/grammar.py", "_MAX_ANNOUNCED_DIGITS", "MAX_ANNOUNCED_DIGITS"),
     ("auth/markers.py", "_MAX_STAMP", "MAX_STAMP"),
     ("content/pdf_worker.py", None, "PDF_ARG_DIGITS"),
+    ("content/html.py", None, "MAX_REOPENED"),
+    ("content/html.py", None, "MAX_REOPEN_RUN"),
+    ("content/html.py", None, "REOPEN_WORK"),
+    ("content/html.py", None, "REOPEN_BASE"),
 ]
 
 

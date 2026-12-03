@@ -26,11 +26,15 @@ from mailferret.limits import (
     MAX_GENERATION,
     MAX_LINK_HOPS,
     MAX_MATH_DEPTH,
+    MAX_REOPEN_RUN,
+    MAX_REOPENED,
     MAX_STAMP,
     MIME_TOKEN_CHARS,
     MIN_PREFILTER_CHARS,
     PARAM_INDEX_DIGITS,
     PDF_ARG_DIGITS,
+    REOPEN_BASE,
+    REOPEN_WORK,
 )
 from tests.unit.auth.conftest import key_for
 
@@ -155,3 +159,33 @@ def test_l84_a_worker_argument_over_the_bound_is_refused() -> None:
 
     assert parse_arguments(argv(PDF_ARG_DIGITS)) is not None
     assert parse_arguments(argv(PDF_ARG_DIGITS + 1)) is None
+
+
+def _hides_what_follows(html: str) -> bool:
+    return "CANARY" not in html_to_text(html.replace("{c}", "CANARY")).text
+
+
+def test_l85_one_run_past_the_followed_reopened_runs_hides_what_follows() -> None:
+    def page(runs: int) -> str:
+        paragraphs = "".join(f'<p><b style="color:#00000{i}">x</p>' for i in range(runs))
+        return paragraphs + "<p>{c}</p>"
+
+    assert not _hides_what_follows(page(MAX_REOPENED))
+    assert _hides_what_follows(page(MAX_REOPENED + 1))
+
+
+def test_l86_a_run_of_reopened_elements_past_the_bound_hides_what_follows() -> None:
+    def page(length: int) -> str:
+        return "<p>" + "<b>" * (length - 1) + '<b style="color:#333">x</p><p>{c}</p>'
+
+    assert not _hides_what_follows(page(MAX_REOPEN_RUN))
+    assert _hides_what_follows(page(MAX_REOPEN_RUN + 1))
+
+
+def test_l87_and_l88_work_for_reopened_elements_is_allowed_up_to_the_bound() -> None:
+    walk = html_module._Walk(None, None, None, ())  # type: ignore[arg-type]
+    walk.entered = 10
+    walk.reopen_work = REOPEN_WORK * 10 + REOPEN_BASE
+    assert not html_module._over_budget(walk)
+    walk.reopen_work += 1
+    assert html_module._over_budget(walk)

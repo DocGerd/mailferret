@@ -316,6 +316,16 @@ LATE_TAG_HIDDEN = {
         '<p>x</p><math><html style="background:#000"></html></math><p style="color:#fff">{c}</p>'
     ),
     "svg_body": '<p>x</p><svg><body bgcolor="#000000"></svg><p style="color:#fff">{c}</p>',
+    "svg_stray_end_tag_then_html": (
+        '<p>x</p><svg></div><html style="background:#000"></html></svg>'
+        '<p style="color:#fff">{c}</p>'
+    ),
+    "math_stray_end_tag_then_body": (
+        '<p>x</p><math></section><body bgcolor="#000000"></math><p style="color:#fff">{c}</p>'
+    ),
+    "svg_unclosed_stray_end_tag_then_html": (
+        '<p>x</p><svg></td><html style="background:#000"><p style="color:#fff">{c}</p>'
+    ),
     "select_body": (
         '<p>x</p><select><body bgcolor="#000000"></select><p style="color:#fff">{c}</p>'
     ),
@@ -461,6 +471,13 @@ def test_a_void_or_foreign_self_closed_element_changes_nothing(name: str) -> Non
         ("<b a=b//>", "<b a=b//>"),
         ('<div class="x"/>', '<div class="x">'),
         ("<br/>", "<br/>"),
+        ("<a href=x/>", "<a href=x/>"),
+        ("<a href=/>", "<a href=/>"),
+        ("<a href=a/b/>", "<a href=a/b/>"),
+        ("<a href=x />", "<a href=x>"),
+        ('<a href="x/"/>', '<a href="x/">'),
+        ("<a x=y/ />", "<a x=y/>"),
+        ("<a href=x/>y</a><b/>", "<a href=x/>y</a><b>"),
         ("<img src=a/>", "<img src=a/>"),
         ("<svg><path/><p><b/>", "<svg><path/><p><b>"),
         (
@@ -515,8 +532,11 @@ def reading(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     return str(request.param)
 
 
+READ_PREFIXES = ("processing_instruction", "bogus_comment", "word_conditional")
 PREFIXES = {
     "processing_instruction": "<?xml version='1.0'?>",
+    "bogus_comment": "<!x>",
+    "word_conditional": "<![if !supportLists]><span>1.</span><![endif]>",
     "xmp": "<xmp>a</xmp>",
     "blank_end_tag": "</ x>",
     "cdata": "<![CDATA[x]]>",
@@ -525,25 +545,73 @@ PREFIXES = {
     "format_character_in_name": "<di\u200bv>a</div>",
     "script_comment": "<script><!--<script></script>--></script>",
 }
+REOPENED_AFTER_PREFIX = [
+    '<p><b style="display:none">x</p><p>{c}</p>',
+    '<p><b style="color:#fff">x</p>{c}',
+    '<div><b style="display:none">x<p>one</p></div>{c}',
+]
+CLOSED_AFTER_PREFIX = [
+    '<p><b style="display:none">x</b></p><p>{c}</p>',
+    '<div style="background:#222"><p><a href="https://example.com/" style="color:#fff">Open</a></p>'
+    "</div><p>{c}</p>",
+    "".join(f'<p>Read <a href="https://example.com/{i}">part {i}</a></p>' for i in range(5))
+    + "<p>{c}</p>",
+]
 
 
 @pytest.mark.parametrize("prefix", PREFIXES.values(), ids=PREFIXES.keys())
-@pytest.mark.parametrize(
-    "html",
-    [
-        '<p><b style="display:none">x</p><p>{c}</p>',
-        '<p><b style="color:#fff">x</p>{c}',
-        '<div><b style="display:none">x<p>one</p></div>{c}',
-    ],
-)
+@pytest.mark.parametrize("html", REOPENED_AFTER_PREFIX)
 def test_input_the_replay_does_not_model_does_not_switch_off_reopened_elements(
     prefix: str, html: str
 ) -> None:
-    source = prefix + html.replace("{c}", CANARY)
-    root, _ = html_module._parse(source)
-    if hoisting.early_closes(source, root) is not None:
-        pytest.skip("the replay reads this prefix")
     assert _is_hidden(prefix + html)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [v for k, v in PREFIXES.items() if k != "empty_comment"],  # libxml2 reads on to a "-->"
+    ids=[k for k in PREFIXES if k != "empty_comment"],
+)
+@pytest.mark.parametrize("html", CLOSED_AFTER_PREFIX)
+def test_an_element_the_source_closes_is_not_opened_again_whatever_the_prefix(
+    prefix: str, html: str
+) -> None:
+    assert _kept(prefix + html)
+
+
+@pytest.mark.parametrize("html", CLOSED_AFTER_PREFIX)
+def test_an_element_the_source_closes_is_not_opened_again_in_either_reading(
+    html: str, reading: str
+) -> None:
+    assert _kept(html)
+
+
+NEWSLETTER_BANDS = [
+    '<div style="background:#222"><a href="https://example.com/" style="color:#fff">Menu</a></div>'
+    "<p>{c}</p>",
+    '<div style="background:#222"><a style="color:#fff">Menu</a></div><p>{c}</p>',
+    '<table><tr><td style="background:#222"><font color="#ffffff">Menu</font></td></tr></table>'
+    "<p>{c}</p>",
+    '<p><span style="color:#fff;background:#222"><b>Sale</b></span></p><p>{c}</p>',
+    "<ul><li><a href='https://example.com/a'>One</a><li><a href='https://example.com/b'>Two</a>"
+    "</ul><p>{c}</p>",
+]
+
+
+@pytest.mark.parametrize("html", NEWSLETTER_BANDS)
+def test_a_styled_link_or_font_the_source_closes_hides_nothing_after_it(
+    html: str, reading: str
+) -> None:
+    assert _kept(html)
+
+
+@pytest.mark.parametrize("name", READ_PREFIXES)
+def test_a_declaration_or_bogus_comment_does_not_make_the_replay_distrust_the_page(
+    name: str, modelled: None
+) -> None:
+    source = PREFIXES[name] + '<p><b style="display:none">x</p><p>' + CANARY + "</p>"
+    root, _ = html_module._parse(source)
+    assert hoisting.early_closes(source, root) is not None
 
 
 def test_without_the_replay_a_formatting_element_is_opened_again(
@@ -610,6 +678,18 @@ REOPENED_HIDDEN = {
     "block_with_visibility_of_its_own": (
         '<p><i style="visibility:hidden">x</p><div style="visibility:visible">{c}</div>'
     ),
+    "inside_a_hidden_parent": '<p style="display:none"><b style="color:#fff">x</p><p>{c}</p>',
+    "inside_a_hidden_div": '<div style="display:none"><p><font color="#ffffff">x</div>{c}',
+    "hoisted_inside_a_hidden_parent": (
+        '<div style="display:none"><b style="display:none">x<p>one</p></div>{c}'
+    ),
+    "hoisted_inside_a_hidden_parent_styled": (
+        '<div style="display:none"><font color="#ffffff">x<center>one</center></div>{c}'
+    ),
+    "inside_a_collapsed_details": (
+        '<details><summary>s</summary><b style="display:none">x</details>{c}'
+    ),
+    "after_a_script": '<p><b style="display:none">x</p><script>1</script><p>{c}</p>',
     "second_of_two": '<p><b style="display:none">x</p><p><i style="color:#fff">y</p><p>{c}</p>',
 }
 
@@ -659,9 +739,7 @@ EXPLICITLY_CLOSED = [
 
 
 @pytest.mark.parametrize("html", EXPLICITLY_CLOSED)
-def test_a_formatting_element_with_its_end_tag_is_not_opened_again(
-    html: str, modelled: None
-) -> None:
+def test_a_formatting_element_with_its_end_tag_is_not_opened_again(html: str, reading: str) -> None:
     assert _kept(html)
 
 
@@ -726,7 +804,7 @@ HOISTED_AND_CLOSED = [
 
 @pytest.mark.parametrize("html", HOISTED_AND_CLOSED)
 def test_a_hoisted_formatting_element_with_its_end_tag_or_in_a_cell_is_not_opened_again(
-    html: str, modelled: None
+    html: str, reading: str
 ) -> None:
     assert _kept(html)
 
