@@ -341,3 +341,38 @@ def test_the_name_of_a_symlinked_constraints_file_is_escaped_in_the_error(tmp_pa
     assert "bad?[31m?name" in message
     assert "\x1b" not in message
     assert "\u202e" not in message
+
+
+def test_a_dangling_junction_is_refused_like_a_dangling_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    junction = tmp_path / "junction"
+    checked: list[str] = []
+
+    def is_junction(self: Path) -> bool:
+        checked.append(self.name)
+        return self.name == "junction"
+
+    monkeypatch.setattr(Path, "is_junction", is_junction)
+    assert not junction.exists()
+    for path in (junction, junction / "data"):
+        with pytest.raises(RegistrationError, match="dangling symlink or junction"):
+            prepare_data_dir(path)
+    assert "junction" in checked
+    assert not junction.exists()
+
+
+def test_a_junction_to_an_existing_directory_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    checked: list[str] = []
+
+    def is_junction(self: Path) -> bool:
+        checked.append(self.name)
+        return self.name == "real"
+
+    monkeypatch.setattr(Path, "is_junction", is_junction)
+    assert prepare_data_dir(real) == real.resolve()
+    assert "real" in checked
