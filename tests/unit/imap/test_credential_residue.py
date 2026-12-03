@@ -14,7 +14,7 @@ import pytest
 from mailferret import imap as imap_package
 from mailferret.imap import CommandCaps, LimitBreach, ReadOnlyViolation
 from mailferret.imap import guard as guard_module
-from mailferret.imap.errors import LoginInputRefused, SessionError
+from mailferret.imap.errors import LoginInputRefused, SessionError, SessionTimeout
 from mailferret.imap.session import _Credentials
 from mailferret.limits import KIB
 from tests.support.imap_fake import FakeImapServer, Literal, ReadLine
@@ -432,6 +432,7 @@ def test_a_classify_that_raises_still_clears_the_library_frames(
         session.login(USER, PASSWORD)
     assert len(caught) == 1
     _assert_no_frame_holds_it(caught[0])
+    assert not session.usable
 
 
 def _fail_limit(session: Any, server: FakeImapServer) -> None:
@@ -443,9 +444,13 @@ def _fail_limit(session: Any, server: FakeImapServer) -> None:
     session.fetch([1], ["BODY.PEEK[]"], caps=caps)
 
 
+def _timed_out(secret: str) -> None:
+    held = secret
+    raise TimeoutError(len(held))
+
+
 def _fail_timeout(session: Any, server: FakeImapServer) -> None:
-    session.expire()
-    session.noop()
+    session._run(None, lambda _c: _timed_out(PASSWORD))
 
 
 def _fail_interrupt(session: Any, server: FakeImapServer) -> None:
@@ -454,11 +459,33 @@ def _fail_interrupt(session: Any, server: FakeImapServer) -> None:
 
 
 def _fail_group(session: Any, server: FakeImapServer) -> None:
-    session._run(None, lambda _c: _raise_group(False))
+    caught: list[BaseException] = []
+    classify = session._classify
+
+    def record(exc: Exception, *, login: bool, sent: bool) -> SessionError:
+        caught.append(exc)
+        return classify(exc, login=login, sent=sent)
+
+    session._classify = record
+    with contextlib.suppress(SessionError):
+        session._run(None, lambda _c: _raise_group(False))
+    session._classify = classify
+    assert len(caught) == 1
+    _inner_frames_hold_nothing(caught[0])
+    caught.clear()
 
 
 def _fail_base_group(session: Any, server: FakeImapServer) -> None:
     session._run(None, lambda _c: _raise_group(True))
+
+
+def test_a_timeout_raised_inside_the_call_takes_the_classify_path(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    session = opener(server)
+    with pytest.raises(SessionTimeout):
+        _fail_timeout(session, server)
+    assert not session.usable
 
 
 @pytest.mark.parametrize(
@@ -478,5 +505,6 @@ def test_no_run_frame_stays_alive_without_a_gc_pass_after_a_failure(
             fail(session, server)
         left = [f for f in live_run_frames("session.py") if all(f is not b for b in before)]
         assert left == []
+        assert live_run_frames_holding("session.py", PASSWORD, USER) == []
     finally:
         gc.enable()
