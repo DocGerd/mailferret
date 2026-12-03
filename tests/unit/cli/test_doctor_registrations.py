@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import shlex
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from mailferret.cli import main
 from mailferret.cli.context import Deps
 from mailferret.cli.doctor_report import Report
 from mailferret.limits import DOCTOR_FILE_MAX_BYTES, DOCTOR_SCRIPT_MAX_BYTES
+from mailferret.registration import Candidate
 from mailferret.registration.plugin import PluginInstall
 from tests.unit.cli.conftest import Env
 from tests.unit.cli.test_doctor import DoctorEnv, _no_process, snapshot
@@ -479,12 +481,22 @@ def test_a_long_remove_hint_location_is_cut() -> None:
     assert "d" * 300 not in hint
 
 
-def test_the_msix_path_is_escaped_but_never_cut(root: Path) -> None:
-    packages = root / "mnt" / "c" / "Users" / "u" / "AppData" / "Local" / "Packages"
-    package = packages / ("Claude_" + "p" * 200 + "\x1b[31m")
-    package.mkdir(parents=True)
+def test_the_msix_path_is_escaped_but_never_cut(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = root / ("Claude_" + "p" * 200 + "\x1b[31m")
+    asked: list[str] = []
+
+    def candidates(
+        platform: str, env: Mapping[str, str], home: Path, *, wsl_mount: Path
+    ) -> list[Candidate]:
+        asked.append(platform)
+        return [Candidate(package, "msix")]
+
+    monkeypatch.setattr(registrations, "desktop_candidates", candidates)
     report = Report()
-    registrations._desktop(services(root, env={"WSL_DISTRO_NAME": "d"}), report, ())
+    registrations._desktop(services(root), report, ())
+    assert asked
     (text,) = _entries(report, "warn")
     assert text.endswith("p" * 200 + "?[31m")
     assert "(cut, " not in text
