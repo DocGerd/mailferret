@@ -40,14 +40,16 @@ def test_an_overrun_fails_when_the_skip_variable_is_unset(monkeypatch: pytest.Mo
     _fails_without_skipping(_costly)
 
 
-def test_the_variable_set_to_1_skips_before_the_body_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_variable_set_to_1_runs_the_body_and_skips_only_the_comparison(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv(VAR, "1")
     ran: list[int] = []
-    with pytest.raises(pytest.skip.Exception), cpu_budget(1.0):
+    with cpu_budget(0.001):
         ran.append(1)
-    with pytest.raises(pytest.skip.Exception):
-        assert_costs_at_most(lambda: ran.append(2), lambda: ran.append(3), 1.0)
-    assert ran == []
+        _busy()
+    assert_costs_at_most(lambda: (ran.append(2), _busy(0.1)), lambda: ran.append(3), 1.0)
+    assert 1 in ran and 2 in ran and 3 in ran
 
 
 @pytest.mark.parametrize("value", ["0", "true", "", "2"])

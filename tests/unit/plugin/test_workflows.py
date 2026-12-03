@@ -59,7 +59,24 @@ def run_scripts(text: str) -> list[str]:
     return found
 
 
-ALL_WORKFLOWS = sorted(p.name for p in WORKFLOWS.glob("*.yml"))
+ALL_WORKFLOWS = sorted(p.name for p in (*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")))
+
+
+def test_the_workflow_list_is_not_empty_and_covers_both_extensions() -> None:
+    assert {"ci.yml", "release.yml"} <= set(ALL_WORKFLOWS)
+    on_disk = sorted(p.name for p in WORKFLOWS.iterdir() if p.suffix in (".yml", ".yaml"))
+    assert on_disk == ALL_WORKFLOWS
+
+
+def test_the_timing_skip_variable_is_set_only_in_the_coverage_job() -> None:
+    found = {
+        (name, job_name)
+        for name in ALL_WORKFLOWS
+        for job_name, job in jobs((WORKFLOWS / name).read_text("utf-8")).items()
+        if "MAILFERRET_SKIP_TIMING_ASSERTIONS" in "\n".join(job)
+    }
+    assert found == {("ci.yml", "coverage")}
+    assert CI.count("MAILFERRET_SKIP_TIMING_ASSERTIONS") == 1
 
 
 def needs(job: list[str]) -> set[str]:

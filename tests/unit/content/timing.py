@@ -4,8 +4,8 @@
 stretch it the way it stretches wall-clock time. Linearity is checked against a baseline measured
 in the same run: a quadratic algorithm takes about ``factor`` times longer than a linear one for
 the same growth, on any runner. Absolute budgets (``cpu_budget``) and cost ratios
-(``assert_costs_at_most``) are skipped when ``MAILFERRET_SKIP_TIMING_ASSERTIONS`` is ``1``, as
-under a coverage tracer.
+(``assert_costs_at_most``) are not compared when ``MAILFERRET_SKIP_TIMING_ASSERTIONS`` is ``1``, as
+under a coverage tracer; the bodies still run.
 """
 
 from __future__ import annotations
@@ -18,21 +18,18 @@ from contextlib import contextmanager
 _FLOOR = 0.05  # seconds: below this the baseline is mostly noise
 
 
-def _skip_if_traced() -> None:
-    if os.environ.get("MAILFERRET_SKIP_TIMING_ASSERTIONS") == "1":
-        import pytest  # the tooling job runs without pytest
-
-        pytest.skip("absolute CPU timing is not meaningful under a tracer")
+def _traced() -> bool:
+    return os.environ.get("MAILFERRET_SKIP_TIMING_ASSERTIONS") == "1"
 
 
 @contextmanager
 def cpu_budget(limit: float, label: object = "") -> Iterator[None]:
     """Fail if the body uses more than ``limit`` seconds of this thread's CPU time."""
-    _skip_if_traced()
     started = time.thread_time()
     yield
     used = time.thread_time() - started
-    assert used < limit, (label, used, limit)
+    if not _traced():
+        assert used < limit, (label, used, limit)
 
 
 def _best(run: Callable[[], object], runs: int = 3) -> float:
@@ -59,7 +56,8 @@ def assert_costs_at_most(
 ) -> None:
     """Fail if ``work`` takes more than ``factor`` times as long as ``reference``, which does one
     linear pass over the same input."""
-    _skip_if_traced()
     baseline = _best(reference)
     elapsed = _best(work)
+    if _traced():
+        return
     assert elapsed < factor * max(baseline, _FLOOR), (factor, baseline, elapsed)
