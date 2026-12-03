@@ -237,7 +237,7 @@ def test_a_keyring_without_the_needed_names_fails_closed(module: str | None, nam
     for op in (["describe"], ["get", "s", "u"], ["set", "s", "u"]):
         code, out = call(op, load, b"pw")
         assert code != proto.OK
-        assert b"pw" not in out
+        assert out == b""
     assert kr.store == {}  # type: ignore[attr-defined]
     assert kr.calls == []  # type: ignore[attr-defined]
 
@@ -376,20 +376,22 @@ def _unlisted_world(module: str = "vendor.stores") -> tuple[Callable[[str], type
     kr.core.load_env = lambda: backend  # type: ignore[attr-defined]
     installed: list[object] = []
     kr.set_keyring = installed.append  # type: ignore[attr-defined]
-    return load, installed
+    return load, (installed, kr)
 
 
 @pytest.mark.parametrize("op", [["get", "s", "u"], ["set", "s", "u"], ["delete", "s", "u"]])
 def test_an_unlisted_selected_backend_is_refused_and_not_installed(op: list[str]) -> None:
-    load, installed = _unlisted_world()
+    load, (installed, kr) = _unlisted_world()
     code, out = call(op, load, b"pw")
     assert code == proto.UNAVAILABLE
     assert json.loads(out) == {"reason": "unlisted"}
     assert installed == []
+    assert kr.calls == []
+    assert kr.store == {}
 
 
 def test_describe_reports_an_unlisted_backend_with_its_reason() -> None:
-    load, installed = _unlisted_world()
+    load, (installed, _) = _unlisted_world()
     code, out = call(["describe"], load)
     body = json.loads(out)
     assert code == proto.UNAVAILABLE

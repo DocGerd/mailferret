@@ -227,7 +227,9 @@ def test_the_allowlisted_classes_exist_in_the_installed_keyring(module: str, nam
         mod = importlib.import_module(module)
     except Exception:
         pytest.skip("backend not importable on this platform")
-    assert isinstance(getattr(mod, name), type)
+    cls = getattr(mod, name)
+    assert isinstance(cls, type)
+    assert f"{cls.__module__}.{cls.__qualname__}" == f"{module}.{name}"
 
 
 def test_an_installed_real_backend_is_accepted() -> None:
