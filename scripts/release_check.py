@@ -8,41 +8,49 @@ default branch, CHANGELOG.md has a non-empty section for it and no changelog fra
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import ModuleType
 
 TAG = re.compile(r"v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))")
-LINK = re.compile(r"\[[^\]]+\]: \S+")
 
 
 class CannotCheck(Exception):
     pass
 
 
+def load_changelog() -> ModuleType:
+    path = Path(__file__).resolve().with_name("changelog.py")
+    spec = importlib.util.spec_from_file_location("mf_changelog", path)
+    if spec is None or spec.loader is None:
+        raise CannotCheck(f"cannot load {path.name}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def changelog_errors(repo: Path, version: str) -> list[str]:
     try:
-        lines = (repo / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+        (repo / "CHANGELOG.md").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise CannotCheck(f"CHANGELOG.md: {exc}") from exc
+    changelog = load_changelog()
     errors = []
-    start = next((i for i, x in enumerate(lines) if x.startswith(f"## [{version}]")), None)
-    if start is None:
-        errors.append(f"CHANGELOG.md has no section [{version}]")
-    else:
-        body = []
-        for line in lines[start + 1 :]:
-            if line.startswith("## ") or LINK.fullmatch(line):
-                break
-            body.append(line)
-        if not "".join(body).strip():
-            errors.append(f"CHANGELOG.md section [{version}] is empty")
+    try:
+        changelog.notes(repo, version)  # the exact lookup the release notes use
+    except changelog.ChangelogError as exc:
+        errors += exc.problems
     fragments = repo / "changelog.d"
     if fragments.is_dir():
         pending = sorted(p.name for p in fragments.iterdir() if p.name != "README.md")
-        errors += [f"changelog.d/{n} is pending: fold it with scripts/changelog.py" for n in pending]
+        errors += [
+            f"changelog.d/{n} is pending: fold it with scripts/changelog.py" for n in pending
+        ]
     return errors
 
 

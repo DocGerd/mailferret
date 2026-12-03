@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CATEGORIES = ("added", "changed", "deprecated", "removed", "fixed", "security")
-FRAGMENT = re.compile(r"(\d+)(?:-(\d+))?\.([a-z]+)\.md")
+FRAGMENT = re.compile(r"([0-9]+)(?:-([0-9]+))?\.([a-z]+)\.md")
 BODY = re.compile(r".*\(#\d[^()]*\)\.?")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -269,8 +269,8 @@ def notes(root: Path, version: str) -> str:
     for s in doc.sections:
         if s.label == version and version != UNRELEASED:
             body = "\n".join(s.lines).strip()
-            if not body:
-                raise ChangelogError([f"CHANGELOG.md: [{version}] is empty"])
+            if not any(line.startswith("- ") for line in body.splitlines()):
+                raise ChangelogError([f"CHANGELOG.md: [{version}] has no bullet"])
             return body + "\n"
     raise ChangelogError([f"CHANGELOG.md: no section [{version}]"])
 
