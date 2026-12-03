@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from mailferret.limits import REGISTER_ERROR_CHARS
 from mailferret.registration.discovery import Scope, claude_code_scope_file
-from mailferret.registration.files import RegistrationError, backup_file
+from mailferret.registration.files import RegistrationError, backup_file, prune_backups
 from mailferret.registration.launch import (
     install_constraints,
     prepare_data_dir,
@@ -113,6 +113,8 @@ def register_claude_code(
         raise RegistrationError(
             f"claude mcp add-json failed (exit {result.returncode}): {detail}{hint}"
         )
+    if backup is not None:
+        prune_backups(scope_file, keep=backup)
     out.append(f"Registered {NAME!r} with Claude Code (scope {scope}).")
     out.append("Next: restart Claude Code or run /mcp, then run `mailferret doctor`.")
     return out

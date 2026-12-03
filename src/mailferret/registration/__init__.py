@@ -15,6 +15,7 @@ from mailferret.registration.files import (
     backup_file,
     entry_state,
     merge_server,
+    prune_backups,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "desktop_candidates",
     "entry_state",
     "merge_server",
+    "prune_backups",
 ]
