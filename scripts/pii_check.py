@@ -170,15 +170,18 @@ def _space_table() -> dict[int, str]:
     return {c: " " for c in range(sys.maxunicode + 1) if c != 0x20 and unicodedata.category(chr(c)) == "Zs"}
 
 
+@functools.lru_cache(maxsize=8)
+def _local_regexes(local: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    return tuple(_spaced(p.translate(_space_table())) for p in local)
+
+
 def _local_hit(lowered: str, local: list[str], spans: list[tuple[int, int]]) -> bool:
     """A pattern is a hit unless every occurrence lies wholly inside an excused span.
 
     Whitespace runs in a pattern match as `\\s+`, as they do when a token is recognised.
     """
     lowered = lowered.translate(_space_table())
-    local = [p.translate(_space_table()) for p in local]
-    for pattern in local:
-        regex = _spaced(pattern)
+    for regex in _local_regexes(tuple(local)):
         m = regex.search(lowered)
         while m:
             if not any(a <= m.start() and m.end() <= b for a, b in spans):

@@ -103,6 +103,18 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(hits(line), set())
 
 
+class LocalPatterns(unittest.TestCase):
+    def test_patterns_are_folded_once_per_run_and_still_match(self) -> None:
+        local = ["acme  corp", "other\u00a0name"]
+        pii._local_regexes.cache_clear()
+        for _ in range(5):
+            self.assertTrue(pii._local_hit("see acme corp here", local, []))
+            self.assertTrue(pii._local_hit("see other  name", local, []))
+            self.assertFalse(pii._local_hit("nothing here", local, []))
+        info = pii._local_regexes.cache_info()
+        self.assertEqual((info.misses, info.hits), (1, 14))
+
+
 class Diffs(RepoCase):
     def test_plus_plus_line_is_content_not_header(self) -> None:
         self.write("notes.txt", f"a\n++ {EMAIL}\n++ b\n")
