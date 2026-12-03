@@ -65,11 +65,10 @@ def test_read_only_keeps_the_known_backends_and_refuses_any_other(tmp_path: Path
     command = select_backend("command", tmp_path, LIMITS, get=["/bin/get"])
     assert isinstance(read_only(command), CommandBackend)
     assert isinstance(read_only(select_backend("keyring", tmp_path, LIMITS)), KeyringBackend)
-    memory = MemoryBackend()
-    assert read_only(memory) is memory
 
     class Foreign:
         pass
 
-    with pytest.raises(BackendSelectionError):
-        read_only(Foreign())  # type: ignore[arg-type]
+    for foreign in (Foreign(), MemoryBackend()):
+        with pytest.raises(BackendSelectionError):
+            read_only(foreign)  # type: ignore[arg-type]

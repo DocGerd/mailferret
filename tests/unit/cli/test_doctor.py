@@ -47,6 +47,17 @@ CAPS = ["IMAP4rev1", "AUTH=PLAIN"]
 SENT_BEFORE_LOGIN = {"CAPABILITY", "STARTTLS", "LOGOUT", "NOOP"}
 
 
+@pytest.fixture(autouse=True)
+def _memory_backend_is_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    accounts = importlib.import_module("mailferret.cli.doctor_accounts")
+    real = accounts.read_only
+
+    def read_only(backend: CredentialBackend) -> CredentialBackend:
+        return backend if isinstance(backend, MemoryBackend) else real(backend)
+
+    monkeypatch.setattr(accounts, "read_only", read_only)
+
+
 @pytest.fixture
 def server(tls_material: TlsMaterial) -> Iterator[FakeImapServer]:
     with FakeImapServer(tls=tls_material, implicit_tls=True, capabilities=CAPS) as srv:
