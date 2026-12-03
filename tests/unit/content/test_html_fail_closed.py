@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
+from mailferret.content import hoisting
+from mailferret.content import html as html_module
 from mailferret.content.css import (
     _VARIABLE_PROPERTIES,
     UNKNOWN,
@@ -12,6 +16,7 @@ from mailferret.content.css import (
     parse_declarations,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
+from tests.unit.content.timing import assert_scales_linearly
 
 CANARY = "CANARY-TEXT"
 
@@ -237,3 +242,284 @@ INHERIT_KEPT = {
 @pytest.mark.parametrize("name", INHERIT_KEPT)
 def test_background_inherit_over_an_opaque_or_absent_layer_is_unchanged(name: str) -> None:
     assert _kept(INHERIT_KEPT[name])
+
+
+# --- an <html> or <body> tag that follows content ---------------------------------------------
+
+LATE_TAG_HIDDEN = {
+    "html_display": '<p>x</p><html style="display:none"><p>{c}</p>',
+    "html_display_after_first": '<html><p>x</p><html style="display:none"><p>{c}</p>',
+    "html_upper": '<p>x</p><HTML STYLE="DISPLAY:NONE"><p>{c}</p>',
+    "html_single_quotes": "<p>x</p><html style='display:none'><p>{c}</p>",
+    "html_unquoted": "<p>x</p><html style=display:none><p>{c}</p>",
+    "html_entity": '<p>x</p><html style="display&#58;none"><p>{c}</p>',
+    "html_hidden": "<p>x</p><html hidden><p>{c}</p>",
+    "html_class": "<style>.h{display:none}</style><p>x</p><html class=h><p>{c}</p>",
+    "html_id": "<style>#h{display:none}</style><p>x</p><html id=h><p>{c}</p>",
+    "html_scheme_dark": (
+        '<p style="color:#000;background:#fff">x</p>'
+        '<html style="color-scheme:dark"><p style="color:#000">{c}</p>'
+    ),
+    "html_background": '<p>x</p><html style="background:#000"><p style="color:#000">{c}</p>',
+    "html_loose_ampersand": '<p>x</p><html style="color:red&amp"><p>{c}</p>',
+    "body_display": '<p>x</p><body style="display:none">{c}',
+    "body_hidden": "<p>x</p><body hidden>{c}",
+    "body_after_the_first": '<body><p>x</p><body style="display:none">{c}',
+    "body_color": '<p>x</p><body style="background:#fff;color:#fff">{c}',
+}
+
+
+@pytest.mark.parametrize("name", LATE_TAG_HIDDEN)
+def test_the_attributes_of_a_page_tag_after_content_apply_as_in_a_browser(name: str) -> None:
+    assert _is_hidden(LATE_TAG_HIDDEN[name])
+
+
+LATE_TAG_KEPT = {
+    "html_lang": '<p>x</p><html lang="en" xmlns:v="urn:schemas-microsoft-com:vml"><p>{c}</p>',
+    "html_first_wins": '<html style="color:#333"><p>x</p><html style="display:none"><p>{c}</p>',
+    "html_ordinary": '<html lang="en"><body><p>{c}</p></body></html>',
+    "html_twice_ordinary": (
+        "<html><body><p>x</p></body></html><html lang=en-US><body><p>{c}</p></body></html>"
+    ),
+    "html_first_style": '<html style="background:#fff"><body><p style="color:#333">{c}</p></body>',
+    "body_first_wins": '<body style="color:#333"><p>x</p><body style="display:none"><p>{c}</p>',
+    "body_late_ordinary": '<p>x</p><body bgcolor="#ffffff" link="blue"><p>{c}</p>',
+    "body_ordinary": '<html><body bgcolor="#ffffff" style="margin:0"><p>{c}</p></body></html>',
+    "html_in_a_comment": '<!-- <html style="display:none"> --><p>{c}</p>',
+    "html_in_a_script": "<script>\"<html style='display:none'>\"</script><p>{c}</p>",
+    "html_in_a_value": "<p title=\"<html style='display:none'>\">{c}</p>",
+}
+
+
+@pytest.mark.parametrize("name", LATE_TAG_KEPT)
+def test_the_attributes_of_an_ordinary_page_tag_change_nothing(name: str) -> None:
+    assert _kept(LATE_TAG_KEPT[name])
+
+
+# --- start tags that end in "/>" --------------------------------------------------------------
+
+SELF_CLOSED_HIDDEN = {
+    "b": '<b style="display:none"/>{c}',
+    "span": '<p>a</p><span style="display:none"/>{c}',
+    "div": '<div style="display:none"/>{c}',
+    "p": '<p style="display:none"/>{c}',
+    "a": '<a href="https://example.com/" style="display:none"/>{c}',
+    "font": '<font style="font-size:0"/>{c}',
+    "td": '<table><tr><td style="display:none"/>{c}</td></tr></table>',
+    "unknown": '<custom-tag style="display:none"/>{c}',
+    "space": '<b style="display:none" />{c}',
+    "newline": '<b style="display:none"\n/>{c}',
+    "unquoted_then_space": '<b style="display:none" a=b />{c}',
+    "upper": '<SPAN STYLE="display:none"/>{c}',
+    "visibility": '<span style="visibility:hidden"/>{c}',
+    "colour": '<div style="background:#fff"><span style="color:#fff"/>{c}</div>',
+    "nested_after_a_closed": '<p><i/><b style="display:none"/>{c}</p>',
+    "svg_breakout": '<svg><p><b style="display:none"/>{c}',
+    "svg_closed_then_html": '<svg></svg><b style="display:none"/>{c}',
+    "integration_point": '<svg><foreignObject><b style="display:none"/>{c}</foreignObject></svg>',
+    "math_breakout": '<math><div><b style="display:none"/>{c}',
+}
+
+
+@pytest.mark.parametrize("name", SELF_CLOSED_HIDDEN)
+def test_a_self_closed_html_element_stays_open_as_in_a_browser(name: str) -> None:
+    assert _is_hidden(SELF_CLOSED_HIDDEN[name])
+
+
+TEXT_ELEMENTS_OPEN = ["<script/>{c}</script>", "<title/>{c}</title>", "<style/>{c}</style>"]
+
+
+@pytest.mark.parametrize("html", TEXT_ELEMENTS_OPEN)
+def test_a_self_closed_text_element_holds_the_text_after_it(html: str) -> None:
+    assert not _kept(html)
+
+
+SELF_CLOSED_KEPT = {
+    "br": "a<br/>{c}",
+    "img": '<img src="https://example.com/a.png" alt="x"/>{c}',
+    "hr": "<hr/>{c}",
+    "input": '<input type="text"/>{c}',
+    "void_with_style": '<br style="display:none"/>{c}',
+    "meta_link": '<meta charset="utf-8"/><link rel="x" href="https://example.com/s"/><p>{c}</p>',
+    "svg_path": "<svg width=10 height=10><path d='M0 0'/></svg><p>{c}</p>",
+    "svg_empty": "<svg/><p>{c}</p>",
+    "svg_group": "<svg width=100 height=20><g style='display:none'/><text>{c}</text></svg>",
+    "math": "<math/><p>{c}</p>",
+    "svg_title": "<svg width=100 height=20><title/><text>{c}</text></svg>",
+    "plain_cells": "<table><tr><td/><td>{c}</td></tr></table>",
+    "plain_elements": "<p/><span/>{c}<b/><div/>",
+    "after_closing": "<svg><foreignObject width=1 height=1><b/></foreignObject></svg><p>{c}</p>",
+    "slash_in_a_value": '<a href="https://example.com/a/">{c}</a>',
+    "unquoted_value": "<a href=https://example.com/a/>{c}</a>",
+}
+
+
+@pytest.mark.parametrize("name", SELF_CLOSED_KEPT)
+def test_a_void_or_foreign_self_closed_element_changes_nothing(name: str) -> None:
+    assert _kept(SELF_CLOSED_KEPT[name])
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("<b/>", "<b>"),
+        ("<span a=b />", "<span a=b >"),
+        ('<div class="x"/>', '<div class="x">'),
+        ("<br/>", "<br/>"),
+        ("<img src=a/>", "<img src=a/>"),
+        ("<svg><path/><p><b/>", "<svg><path/><p><b>"),
+        (
+            "<svg><foreignObject><b/></foreignObject><g/></svg><i/>",
+            "<svg><foreignObject><b></foreignObject><g/></svg><i>",
+        ),
+        ("<!-- <b/> --><b/>", "<!-- <b/> --><b>"),
+        ('<a title="<b/>">', '<a title="<b/>">'),
+        ("<textarea><b/></textarea><b/>", "<textarea><b/></textarea><b>"),
+        ("<b / >", "<b / >"),
+    ],
+)
+def test_only_the_slash_of_an_html_start_tag_goes(source: str, expected: str) -> None:
+    assert html_module._html5_tags(source) == expected
+
+
+@pytest.mark.parametrize(
+    "unit", ["<b/>", "<svg><b/>", "<svg><g/>", "<svg><foreignObject>", "</p></br></svg>"]
+)
+def test_dropping_the_slash_is_linear(unit: str) -> None:
+    assert_scales_linearly(lambda n: html_module._html5_tags(unit * n), 4000, 16000)
+
+
+def test_dropping_the_slash_gives_up_at_the_deadline() -> None:
+    with pytest.raises(html_module.Expired):
+        html_module._html5_tags("<b/>" * 50000, lambda: True)
+
+
+# --- formatting elements a browser opens again ------------------------------------------------
+
+
+@pytest.fixture(params=["replay", "tree"])
+def reading(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The source replay where this libxml2 is modelled, and the tree-only reading."""
+    if request.param == "tree":
+        monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+    elif hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+        pytest.skip("the source replay models another libxml2")
+    yield request.param
+
+
+def test_the_tree_only_reading_is_the_one_in_use_when_the_replay_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = '<p><b style="display:none">x</p><p>y</p>'
+    root, _ = html_module._parse(source)
+    if hoisting.etree.LIBXML_VERSION[:2] == hoisting.LIBXML2_MODELLED:
+        assert hoisting.early_closes(source, root) is not None
+    monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+    assert hoisting.early_closes(source, root) is None
+
+
+REOPENED_HIDDEN = {
+    "next_paragraph": '<p><b style="display:none">x</p><p>{c}</p>',
+    "tail": '<p><b style="display:none">x</p>{c}',
+    "later_block": '<p><b style="display:none">x</p><div><p>{c}</p></div>',
+    "after_other_content": '<p><b style="display:none">x</p><p>one</p><p>{c}</p>',
+    "div_end": '<div><p><b style="display:none">x</div>{c}',
+    "list_item": '<ul><li><b style="display:none">x<li>{c}</ul>',
+    "after_the_list": '<ul><li><b style="display:none">x</ul>{c}',
+    "inside_formatting": '<b><i style="display:none">x</b>{c}',
+    "deeper_run": '<p><b><i style="display:none">x</p>{c}',
+    "paragraph_start": '<p><b style="display:none">x<p>{c}',
+    "link": '<p><a href="https://example.com/" style="display:none">x</p><p>{c}</p>',
+    "font": '<p><font style="display:none">x</p><p>{c}</p>',
+    "em": '<p><em style="display:none">x</p><p>{c}</p>',
+    "strong": '<p><strong style="display:none">x</p><p>{c}</p>',
+    "sheet_rule": "<style>.h{display:none}</style><p><b class=h>x</p><p>{c}</p>",
+    "tiny": '<p><b style="font-size:0">x</p><p>{c}</p>',
+    "invisible": '<p><i style="visibility:hidden">x</p><p>{c}</p>',
+    "opacity": '<p><b style="opacity:0">x</p><p>{c}</p>',
+    "white_on_white": '<p><font color="#ffffff">x</p><p>{c}</p>',
+    "colour_style": '<div style="background:#fff"><p><b style="color:#fff">x</p><p>{c}</p></div>',
+    "inside_a_cell_after": (
+        '<table><tr><td><p><b style="display:none">x</p><p>{c}</p></td></tr></table>'
+    ),
+    "past_a_closed_cell": (
+        '<p><b style="display:none">x</p><table><tr><td>one</td></tr></table><p>{c}</p>'
+    ),
+    "second_of_two": '<p><b style="display:none">x</p><p><i style="color:#fff">y</p><p>{c}</p>',
+}
+
+
+@pytest.mark.parametrize("name", REOPENED_HIDDEN)
+def test_a_formatting_element_closed_without_its_end_tag_covers_what_follows(
+    name: str, reading: str
+) -> None:
+    assert _is_hidden(REOPENED_HIDDEN[name])
+
+
+REOPENED_KEPT = {
+    "unstyled_bold": "<p><b>x</p><p>{c}</p>",
+    "unstyled_run": "<p><b><i>x</p><p>{c}</p>",
+    "plain_link": '<p><a href="https://example.com/">x</p><p>{c}</p>',
+    "dark_font": '<p><font color="#333333">x</p><p>{c}</p>',
+    "face_only": '<p><font face="Arial" size="2">x</p><p>{c}</p>',
+    "visible_style": '<p><b style="color:#333;font-weight:bold">x</p><p>{c}</p>',
+    "styled_then_text_in_a_cell": (
+        '<p><b style="display:none">x</p><table><tr><td>{c}</td></tr></table>'
+    ),
+    "styled_inside_a_cell": (
+        '<table><tr><td><b style="display:none">x</td><td>{c}</td></tr></table><p>{c}</p>'
+    ),
+    "cell_then_text": '<table><tr><td><font color="#ffffff">x</td></tr></table><p>{c}</p>',
+    "caption": (
+        '<table><caption><b style="display:none">x</caption><tr><td>1</td></tr></table><p>{c}</p>'
+    ),
+    "list": "<ul><li><b>x<li>{c}</ul>",
+}
+
+
+@pytest.mark.parametrize("name", REOPENED_KEPT)
+def test_a_formatting_element_that_styles_nothing_or_ends_at_a_cell_covers_nothing(
+    name: str, reading: str
+) -> None:
+    assert _kept(REOPENED_KEPT[name])
+
+
+EXPLICITLY_CLOSED = [
+    '<p><b style="display:none">x</b></p><p>{c}</p>',
+    '<p><b style="display:none">x</b></p>{c}',
+    '<div><b style="display:none"><i>x</i></b></div><p>{c}</p>',
+    '<p><b style="display:none">x</b>y</p><p>{c}</p>',
+    '<ul><li><b style="display:none">x</b><li>{c}</ul>',
+]
+
+
+@pytest.mark.parametrize("html", EXPLICITLY_CLOSED)
+def test_a_formatting_element_with_its_end_tag_is_not_opened_again(html: str) -> None:
+    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+        pytest.skip("the tree does not tell an end tag from the end of its parent")
+    assert _kept(html)
+
+
+def test_the_replay_reads_a_page_whose_text_follows_an_element_with_children() -> None:
+    if hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED:
+        pytest.skip("the source replay models another libxml2")
+    source = "<p><b>x</b></p>y"
+    root, _ = html_module._parse(source)
+    assert hoisting.early_closes(source, root) == {}
+
+
+def test_many_distinct_styled_runs_hide_what_follows(reading: str) -> None:
+    runs = "".join(f'<p><b style="color:#00000{i}">x</p>' for i in range(10))
+    assert _is_hidden(runs + "<p>{c}</p>")
+
+
+def test_a_long_run_of_open_formatting_elements_hides_what_follows(reading: str) -> None:
+    run = "<b>" * 20 + '<b style="color:#333">'
+    assert _is_hidden(f"<p>{run}x</p><p>{{c}}</p>")
+
+
+def test_reopened_elements_are_judged_in_linear_time(reading: str) -> None:
+    def work(n: int) -> object:
+        return html_to_text('<p><b style="color:#333">x</p>' * n + "<p>y</p>" * n)
+
+    assert_scales_linearly(work, 1000, 4000)

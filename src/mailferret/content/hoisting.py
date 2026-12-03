@@ -84,6 +84,11 @@ BENIGN_CLOSE: Final = {
     **dict.fromkeys(HEADINGS, HEADINGS),
     **dict.fromkeys(TABLE_PARTS, TABLE_PARTS),
 }
+# HTML5 keeps these in a list of active formatting elements and opens a copy of each that was
+# closed without its end tag at the next text or inline start tag; libxml2 does not.
+FORMATTING: Final = _names("a b big code em font i nobr s small strike strong tt u")
+# Closing one of these empties that list back to the point they opened it.
+MARKERS: Final = _names("applet caption marquee object td template th")
 # The tags worth asking libxml2 about; a name outside it is never closed or closing.
 KNOWN_TAGS: Final = _names(
     """a abbr acronym address article aside audio b bdi bdo big blink blockquote button caption
@@ -304,11 +309,17 @@ def _agrees(scan: _Scan, tree: list[Any], root: Any) -> bool:
             return False
     text: list[str] = []
     raw: list[str] = []
-    for node in root.iter():
+    stack: list[tuple[Any, bool]] = [(root, False)]  # document order: a tail follows the subtree
+    while stack:
+        node, done = stack.pop()
+        if done:
+            if node is not root:
+                text.append(node.tail or "")
+            continue
         if isinstance(node.tag, str):
             (raw if node.tag in _RAW else text).append(node.text or "")
-        if node is not root:
-            text.append(node.tail or "")
+        stack.append((node, True))
+        stack.extend((child, False) for child in reversed(node))
     return _flat("".join(raw)) == _flat("".join(scan.raw)) and _flat("".join(text)) == _flat(
         unescape("".join(scan.text))
     )
@@ -322,12 +333,17 @@ def early_closes(
     root: Any,
     expired: Callable[[], bool] | None = None,
     original: str | None = None,
+    reopened: dict[Any, list[Any]] | None = None,
 ) -> dict[Any, list[Any]] | None:
     """For each element libxml2 closed when a later start tag arrived, where a browser keeps it
     open: the chain of elements (it, then the last child open inside it, and so on) that stay
     open, keyed by the first. None unless the scan of ``source`` provably read what libxml2 did
     (see ``_agrees``) and every element has the parent the replay gives it. ``original`` is
-    ``source`` before cleaning altered it: a browser reads its tags, so they must be the same."""
+    ``source`` before cleaning altered it: a browser reads its tags, so they must be the same.
+
+    ``reopened`` is filled, where it is given, with the formatting elements that libxml2 and a
+    browser both close without their end tag, which a browser opens again at the next text: per
+    element whose end closed them, those below it, outermost first."""
     if etree.LIBXML_VERSION[:2] != LIBXML2_MODELLED:
         return None
     scan = _scan(source, expired)
@@ -354,7 +370,7 @@ def early_closes(
         if len(stack) > MAX_DEPTH or budget < 0:
             return None
         if not start:
-            budget = _end(stack, open_at, tree, name, budget)
+            budget = _end(stack, open_at, tree, name, budget, reopened)
             continue
         popped: list[int] = []
         while stack and libxml2_closes(tree[stack[-1]].tag, name):
@@ -373,6 +389,8 @@ def early_closes(
             kept += 1
         if kept:
             found[chain[0]] = chain[:kept]
+        if reopened is not None and kept < len(chain):
+            _note_reopened(reopened, chain[kept], chain[kept + 1 :])
         if name not in VOID:
             open_at.setdefault(name, []).append(len(stack))
             stack.append(index)
@@ -380,8 +398,25 @@ def early_closes(
     return found
 
 
+def _note_reopened(reopened: dict[Any, list[Any]], closed: Any, inside: list[Any]) -> None:
+    """Record the formatting elements in ``inside`` (outermost first), closed with ``closed``,
+    down to the first that opens a marker, whose end empties the list of them."""
+    if closed.tag in MARKERS:
+        return
+    for element in inside:
+        if element.tag in MARKERS:
+            break
+        if element.tag in FORMATTING:
+            reopened.setdefault(closed, []).append(element)
+
+
 def _end(
-    stack: list[int], open_at: dict[str, list[int]], tree: list[Any], name: str, budget: int
+    stack: list[int],
+    open_at: dict[str, list[int]],
+    tree: list[Any],
+    name: str,
+    budget: int,
+    reopened: dict[Any, list[Any]] | None = None,
 ) -> int:
     """Close ``name`` and what is open inside it, unless an element there outranks it; the work
     left. An end tag whose name is not open costs nothing."""
@@ -392,6 +427,8 @@ def _end(
     priority = END_PRIORITY.get(name, 100)
     budget -= len(stack) - depth
     if all(END_PRIORITY.get(tree[i].tag, 100) <= priority for i in stack[depth + 1 :]):
+        if reopened is not None:
+            _note_reopened(reopened, tree[stack[depth]], [tree[i] for i in stack[depth + 1 :]])
         for i in stack[depth:]:
             open_at[tree[i].tag].pop()
         del stack[depth:]
