@@ -75,6 +75,7 @@ from mailferret.content.hoisting import (
     FORMATTING,
     MARKERS,
     VOID,
+    closed_elements,
     early_closes,
     libxml2_closes,
 )
@@ -881,63 +882,12 @@ def _inert(el: Any, walk: _Walk) -> bool:
     return walk.sheet.style_for(el.tag, classes, ident.lower() if ident else None) == Style()
 
 
-def _closed_elements(
-    source: str, root: Any, expired: Callable[[], bool] | None = None
-) -> frozenset[Any]:
-    """The formatting elements of the tree that the tags of ``source`` close with their own end
-    tag, with nothing but formatting elements left open inside them. Only these are shown not to
-    be opened again by a browser at the end of their parent; the replay says the same where it is
-    trusted. A name whose start tags and tree elements do not pair up reads as closing none."""
-    elements: dict[str, list[Any]] = {}
-    for el in root.iter():
-        if isinstance(el.tag, str) and el.tag in FORMATTING:
-            elements.setdefault(el.tag, []).append(el)
-    seen: dict[str, int] = {}
-    closed: set[tuple[str, int]] = set()
-    stack: list[tuple[str, int]] = []  # open elements; the number is -1 but for formatting ones
-    open_at: dict[str, list[int]] = {}
-    for _, _, name, ending, closing in _pieces(source, expired):
-        if not name:
-            continue
-        if not ending:
-            number = -1
-            if name in FORMATTING:
-                number = seen.get(name, 0)
-                seen[name] = number + 1
-            if closing == _SELF_CLOSING:
-                if number >= 0:
-                    closed.add((name, number))
-            elif name not in VOID:
-                open_at.setdefault(name, []).append(len(stack))
-                stack.append((name, number))
-            continue
-        positions = open_at.get(name)
-        if not positions:
-            continue
-        index = positions[-1]
-        above = stack[index + 1 :]
-        if name in FORMATTING and all(other in FORMATTING for other, _ in above):
-            closed.add(stack[index])
-        for other, _ in stack[index:]:
-            open_at[other].pop()
-        del stack[index:]
-    return frozenset(
-        el
-        for name, found in elements.items()
-        if len(found) == seen.get(name, 0)
-        for number, el in enumerate(found)
-        if (name, number) in closed
-    )
-
-
 def _unclosed(walk: _Walk, candidates: Iterable[Any]) -> tuple[Any, ...]:
     """Of formatting elements a browser may open again, those the source does not show closed;
     all of them where it cannot be read."""
     if walk.closed is None:
         try:
-            walk.closed = _closed_elements(
-                walk.source if walk.original is None else walk.original, walk.root, walk.expired
-            )
+            walk.closed = closed_elements(walk.source, walk.root, walk.expired, walk.original)
         except Expired:
             raise
         except Exception:
@@ -1032,9 +982,10 @@ def _release(el: Any, walk: _Walk) -> None:
     if el.tag in MARKERS or not len(el):
         return
     _read_early(walk)
-    if walk.reopen_map is not None:
-        if closed := walk.reopen_map.get(el):
-            _register(walk, tuple(dict.fromkeys(closed)))
+    if walk.reopen_map is not None:  # the end of any element in it closes some of them
+        for node in el.iter():
+            if closed := walk.reopen_map.get(node):
+                _register(walk, tuple(dict.fromkeys(closed)))
     elif found := [e for e in el.iterdescendants(*FORMATTING)]:
         _register(walk, _unclosed(walk, found))
 
@@ -1401,6 +1352,20 @@ def _tag_end(source: str, position: int) -> tuple[int, int]:
     return end, closing
 
 
+_COMMENT_END: Final = re.compile(r"--!?>")
+
+
+def _comment_end(source: str, body: int) -> int:
+    """The index after the comment whose text starts at ``body``, as HTML5 ends it: at ``>`` or
+    ``->`` right there, else at ``-->`` or ``--!>``."""
+    if source.startswith(">", body):
+        return body + 1
+    if source.startswith("->", body):
+        return body + 2
+    found = _COMMENT_END.search(source, body)
+    return len(source) if found is None else found.end()
+
+
 def _pieces(
     source: str, expired: Callable[[], bool] | None = None
 ) -> Iterator[tuple[str, bool, str, bool, int]]:
@@ -1429,8 +1394,7 @@ def _pieces(
         name = _TAG_NAME.match(source, start + 1 + ending) if kind not in ("!", "?") else None
         if name is None:
             if kind == "!" and source.startswith("<!--", start):
-                stop = source.find("-->", start + 4)
-                end = size if stop < 0 else stop + 3
+                end = _comment_end(source, start + 4)
             elif kind in ("!", "?", "/"):
                 stop = source.find(">", start)
                 end = size if stop < 0 else stop + 1
