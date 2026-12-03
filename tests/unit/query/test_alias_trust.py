@@ -88,10 +88,24 @@ def test_list_aliases_fetches_received_and_reports_the_weakest_trust(
     assert not listing.truncated
 
 
-def test_the_search_prefilter_stays_on_header_priority_but_the_fetch_adds_received() -> None:
+def test_search_does_not_fetch_received_and_list_aliases_does() -> None:
     built = build_criteria(SearchFilters(alias="shop@alias.test"), RULES)
     assert "Received" not in [k for k in built.keys if isinstance(k, str)]
-    assert built.alias_headers[-1] == "Received"
-    assert built.alias_headers[:-1] == RULES.header_priority
+    assert built.alias_headers == RULES.header_priority
+    assert RULES.fetch_headers == (*RULES.header_priority, "Received")
     listed = AliasRules.create(["alias.test"], None, ["To", "received"])
     assert listed.fetch_headers == ("To", "received")
+
+
+def test_search_never_finds_an_alias_known_only_from_received_for(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    from mailferret.query import SearchRequest, search
+
+    received = b"Received: from x by y for <shop@alias.test>; Mon\r\n"
+    box = FakeMailbox({1: Msg(1, received), 2: Msg(2, b"To: shop@alias.test\r\n")})
+    box.install(server)
+    request = SearchRequest("INBOX", SearchFilters(alias="*"))
+    hits = search(opener(server), "work", request, RULES).hits
+    assert [h.uid for h in hits] == [2]
+    assert box.fetch_lines and all("RECEIVED" not in line.upper() for line in box.fetch_lines)
