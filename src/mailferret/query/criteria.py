@@ -136,7 +136,7 @@ def build_criteria(
             raise QueryError("limit_exceeded", "L-23") from None
         except ValueError:
             raise QueryError("invalid_input", detail="alias pattern") from None
-        headers = rules.header_priority
+        headers = rules.fetch_headers
         keys.extend(_prefilter(pattern, rules, limits))
     return BuiltCriteria(
         tuple(keys), "UTF-8" if non_ascii else None, pattern, headers, filters.has_attachment

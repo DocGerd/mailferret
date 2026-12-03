@@ -9,7 +9,14 @@ from mailferret.aliases.match import (
     matches,
     prefilter_fragment,
 )
-from mailferret.aliases.resolver import Alias, Resolution, resolve_alias
+from mailferret.aliases.resolver import (
+    Alias,
+    HeaderInput,
+    OrderedHeaders,
+    Resolution,
+    Trust,
+    resolve_alias,
+)
 from mailferret.aliases.rules import AliasRules, validate_header_names
 
 __all__ = [
@@ -17,9 +24,12 @@ __all__ = [
     "Alias",
     "AliasCount",
     "AliasRules",
+    "HeaderInput",
+    "OrderedHeaders",
     "Pattern",
     "PatternTooLongError",
     "Resolution",
+    "Trust",
     "aggregate_aliases",
     "compile_pattern",
     "glob_match",

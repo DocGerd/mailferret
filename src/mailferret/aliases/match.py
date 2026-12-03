@@ -45,6 +45,8 @@ def compile_pattern(raw: str, limits: Limits = _DEFAULT_LIMITS) -> Pattern:
     text = raw.lower()
     if len(text) > limits.max_query_chars:
         raise PatternTooLongError("alias pattern is too long")
+    if any(not c.isascii() and c.lower().isascii() for c in raw):
+        raise ValueError("alias pattern has a character that lower-cases to ASCII")
     return Pattern(text, "*" in text or "?" in text)
 
 
