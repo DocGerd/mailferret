@@ -30,7 +30,8 @@ def compile_pattern(raw: str, limits: Limits = _DEFAULT_LIMITS) -> Pattern:
 
     Raises ``PatternTooLongError`` over L-23, checked again after lower-casing, which can
     lengthen the text. Raises a plain ``ValueError`` for an empty pattern, one with leading or
-    trailing whitespace, or one with control, format or line/paragraph-separator characters:
+    trailing whitespace, or one with control, format, line/paragraph-separator, surrogate,
+    private-use or unassigned characters:
     those can never match a plain address, so they are refused, not silently matched to nothing.
     """
     if not raw:
@@ -84,7 +85,7 @@ def matches(pattern: Pattern, address: str) -> bool:
 
     An exact pattern compares whole addresses; a wildcard pattern glob-matches them.
 
-    The domain part matches in its A-label and U-label spelling alike; the pattern text itself
+    The domain part matches in its A-label and U-label spelling alike; a wildcard pattern
     is never converted, so a wildcard cannot reach across spellings it does not name.
     """
     if pattern.wildcard:
