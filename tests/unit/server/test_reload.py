@@ -17,7 +17,13 @@ from mailferret.credentials import EntryKey, Secret
 from mailferret.credentials.memory import MemoryBackend
 from mailferret.limits import Limits
 from mailferret.server.app import build_server
-from mailferret.server.errors import BAD_CONFIG, NO_ACCOUNTS, failure_from
+from mailferret.server.errors import (
+    BAD_CONFIG,
+    NO_ACCOUNTS,
+    ToolFailure,
+    broken_account,
+    failure_from,
+)
 from mailferret.server.runtime import Runtime, RuntimeHolder, build_runtime
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.server.conftest import HOST, LOGIN, account_config
@@ -330,3 +336,43 @@ def test_a_slow_reload_and_the_work_after_it_share_one_budget(
     assert ran.is_set()
     assert is_error and text.startswith("[timeout]")
     assert elapsed < 1 + grace + 0.25, elapsed
+
+
+def _only_broken(*ids: str) -> Runtime:
+    return Runtime({}, frozenset(ids), None, Limits())
+
+
+def test_a_reload_with_only_unusable_accounts_keeps_the_runtime_and_names_them(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    holder = RuntimeHolder(_runtime(tmp_path, {}), lambda: _only_broken("bad"))
+    previous = holder.current
+    with caplog.at_level(logging.WARNING), pytest.raises(ToolFailure) as raised:
+        holder.refresh()
+    assert holder.current is previous
+    assert raised.value.code == "not_configured" and raised.value.text == broken_account("bad")
+    assert "reload_unusable" in caplog.text and "bad" in caplog.text
+
+
+def test_the_call_after_an_all_unusable_reload_answers_with_the_broken_account_text(
+    tmp_path: Path, fake: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)})
+    state = [_only_broken("bad")]
+    mcp = build_server(RuntimeHolder(_runtime(tmp_path, {}), lambda: state[0]))
+    assert _call(mcp) == (True, f"[not_configured] {broken_account('bad')}")
+    state[0] = gained
+    is_error, text = _call(mcp)
+    assert not is_error and "one" in text
+    gained.close()
+
+
+def test_a_reload_with_one_usable_and_one_unusable_account_swaps(
+    tmp_path: Path, fake: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    usable = _runtime(tmp_path, {"one": account_config(fake, tls_material)})
+    mixed = Runtime(usable.accounts, frozenset({"bad"}), None, usable.limits)
+    holder = RuntimeHolder(_runtime(tmp_path, {}), lambda: mixed)
+    assert holder.refresh() is mixed
+    assert holder.current.ids() == ["bad", "one"]
+    usable.close()
