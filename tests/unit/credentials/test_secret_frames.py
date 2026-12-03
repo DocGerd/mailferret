@@ -270,3 +270,62 @@ def test_a_set_refused_before_any_work_leaves_the_new_secret_in_no_frame(tmp_pat
         with pytest.raises(CredentialError) as err:
             backend.set(KEY, Secret(NEW))
         _assert_new_secret_in_no_frame(err.value, "set")
+
+
+def _chain_members() -> tuple[ValueError, ValueError, ValueError]:
+    def leaky(name: str) -> ValueError:
+        held = NEW
+        try:
+            raise ValueError(name, len(held))
+        except ValueError as err:
+            return err
+
+    return leaky("cause"), leaky("context"), leaky("member")
+
+
+def _frames_of(err: BaseException) -> list[types.FrameType]:
+    return [frame for frame, _ in traceback.walk_tb(err.__traceback__)]
+
+
+def _assert_chain_cleared(members: tuple[ValueError, ...]) -> None:
+    frames = [frame for member in members for frame in _frames_of(member)]
+    assert {frame.f_code.co_name for frame in frames} == {"leaky"}
+    for frame in frames:
+        assert not holds_secret(dict(frame.f_locals), NEW, KEY.login)
+
+
+def _chained_failure() -> tuple[BaseException, tuple[ValueError, ...]]:
+    cause, context, member = _chain_members()
+    try:
+        try:
+            raise ExceptionGroup("group", [member]) from cause
+        finally:
+            pass
+    except ExceptionGroup as group:
+        group.__context__ = context
+        return group, (cause, context, member)
+    raise AssertionError
+
+
+def _failing_set(backend: Any, monkeypatch: pytest.MonkeyPatch, group: BaseException) -> None:
+    def raising(*args: Any, **kwargs: Any) -> bytes:
+        raise group
+
+    monkeypatch.setattr(type(backend), "_run", raising)
+
+
+@pytest.mark.parametrize("kind", ["command", "keyring"])
+def test_a_set_clears_the_cause_context_and_group_members_of_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    group, members = _chained_failure()
+    backend: Any
+    if kind == "command":
+        backend = CommandBackend(tmp_path / "data", py("pass"), py("pass"))
+    else:
+        backend = KeyringBackend(tmp_path / "data")
+    _failing_set(backend, monkeypatch, group)
+    with pytest.raises(ExceptionGroup) as err:
+        backend.set(KEY, Secret(NEW))
+    assert err.value is group
+    _assert_chain_cleared(members)
