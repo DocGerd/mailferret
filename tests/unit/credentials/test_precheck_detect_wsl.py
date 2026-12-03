@@ -35,6 +35,8 @@ def test_unset_is_unavailable(value: str | None) -> None:
         "unix:path=/run/bus,extra=1",
         "unix:path=/run/bus,path=/run/bus",
         "unix:path",
+        "unix:path=",
+        "unix:path=,guid=ab",
         "UNIX:path=/run/bus",
     ],
 )
