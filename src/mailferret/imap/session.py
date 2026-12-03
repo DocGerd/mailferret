@@ -171,20 +171,6 @@ class ReadOnlySession:
         """EXAMINE: never SELECT."""
         return self._run(None, lambda c: c.select_folder(folder, readonly=True))
 
-    def close_folder(self) -> None:
-        """UNSELECT (RFC 3691) when advertised, else CLOSE; both are safe after EXAMINE."""
-        if self.capabilities.unselect:
-            self._run(None, self._unselect)
-        else:
-            self._run(None, lambda c: c.close_folder())
-
-    @staticmethod
-    def _unselect(client: Any) -> None:
-        """imapclient's ``unselect_folder`` swallows a tagged NO, hence the direct call."""
-        typ, _ = client._imap.unselect()
-        if typ != "OK":
-            raise imaplib.IMAP4.error("unselect failed")
-
     def search(self, criteria: list[Any], charset: str | None = None) -> Any:
         """``criteria`` is always a list, never a raw string (T-09)."""
         self._criteria(criteria)

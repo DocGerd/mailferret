@@ -27,8 +27,6 @@ ALLOWED_VERBS: Final = frozenset(
         "LSUB",
         "STATUS",
         "EXAMINE",
-        "CLOSE",
-        "UNSELECT",
         "SEARCH",
         "FETCH",
         "SORT",
