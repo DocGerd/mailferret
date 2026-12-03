@@ -50,10 +50,12 @@ rule the sheet does not model); CanvasText is ``UNKNOWN`` wherever the scheme ad
 
 CSS-wide keywords are declared values too. For ``color``: ``inherit``, ``unset`` and
 ``currentcolor`` take the parent's colour (and override an earlier declaration), ``initial`` is
-CanvasText, ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but
-``revert-layer`` leave the parent's showing. In a ``background`` a keyword is valid only as the
-whole value, so beside anything else it is ``UNKNOWN``; one that comes out of a ``var()``
-fallback fails closed.
+CanvasText, ``revert`` and ``revert-layer`` are ``UNKNOWN``. For a backdrop: all but ``inherit``
+and ``revert-layer`` leave the parent's showing, ``inherit`` paints the parent's own layer again
+(``INHERITED``, resolved by the caller). In a ``background`` a keyword is valid only as the whole
+value, so beside anything else it is ``UNKNOWN``; one that comes out of a ``var()`` fallback fails
+closed, in every property read. ``all`` is read as the properties it resets (visibility, font
+size, colours); a value other than a CSS-wide keyword is read as ``revert-layer``.
 """
 
 from __future__ import annotations
@@ -107,6 +109,7 @@ INHERITED: Final = "inherited"
 # the caller resolves against the scheme of the element it paints (``light_text`` or unknown).
 SYSTEM_PREFIX: Final = "system:"
 CANVAS_TEXT: Final = SYSTEM_PREFIX + "canvastext"
+FILL_INITIAL: Final = "fill-initial"  # ``all: initial`` on the fill: black in SVG, nothing in HTML
 _BLACK_TEXT: Final = (0, 0, 0)
 
 _ESCAPE: Final = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?|\\(.)", re.DOTALL)
@@ -724,14 +727,17 @@ _RESET_KEYWORDS: Final = frozenset({"inherit", "initial", "unset", "revert", "re
 def _declared_backdrop(value: str) -> ColorValue:
     """The colour a ``background-color`` value declares.
 
-    ``initial``, ``unset``, ``revert`` and ``inherit`` leave no backdrop of their own (the parent
-    shows); ``revert-layer`` is whatever an earlier layer says, so ``UNKNOWN``, as is any value
-    that is not evaluated.
+    ``initial``, ``unset`` and ``revert`` leave no backdrop of their own (the parent shows);
+    ``inherit`` paints the parent's own layer again (``INHERITED``, resolved by the caller);
+    ``revert-layer`` is whatever an earlier layer says, so ``UNKNOWN``, as is any value that is
+    not evaluated.
     """
     if not value:
         return None
     if value == "revert-layer":
         return UNKNOWN
+    if value == "inherit":
+        return INHERITED
     if value in _RESET_KEYWORDS:
         return "transparent"
     found = _color(value)
@@ -1664,6 +1670,8 @@ def _background(name: str, value: str) -> tuple[ColorValue, list[Backdrop | None
         color: ColorValue = UNKNOWN if value == _FAILED or not _images_known(value) else None
         return color, images
     if name == "background":
+        if value == "inherit":
+            return INHERITED, images
         return first_color(value) or "transparent", images
     return _declared_backdrop(value), []
 
@@ -1678,6 +1686,8 @@ def _flatten(color: ColorValue, images: list[Backdrop | None] | str) -> ColorVal
     """
     if color == UNKNOWN or images == UNKNOWN:
         return UNKNOWN
+    if color == INHERITED:
+        return UNKNOWN if images else INHERITED  # an image over it is not the parent's layer
     if isinstance(color, str) and color != "transparent":
         return color  # currentcolor
     if isinstance(images, str) or not images:
@@ -1739,6 +1749,9 @@ def _props(declarations: Declarations) -> Props:
             image = image or bool(found_images)
         elif name == "fill":
             declared = _declared_text(value, initial=_BLACK_TEXT, current=CURRENT)
+            fill = fill if declared is None else declared
+        elif name == _ALL_FILL:
+            declared = _declared_text(value, initial=FILL_INITIAL, current=CURRENT)
             fill = fill if declared is None else declared
         elif name == "-webkit-text-fill-color":
             declared = _declared_text(value, initial=CURRENT, current=CURRENT)
@@ -1978,18 +1991,6 @@ def custom_properties(declarations: Declarations) -> tuple[dict[str, str], dict[
     )
 
 
-_COLOUR_PROPERTIES: Final = frozenset(
-    {
-        "color",
-        "background",
-        "background-color",
-        "background-image",
-        "-webkit-text-fill-color",
-        "fill",
-    }
-)
-
-
 def _uses_variable(name: str, value: str) -> bool:
     return (name in _VARIABLE_PROPERTIES or _is_mask(name)) and ("var(" in value or "env(" in value)
 
@@ -2002,11 +2003,7 @@ def _close_variables(declarations: Declarations, scope: Scope | None) -> Declara
     for name, value, important in declarations:
         if _uses_variable(name, value):
             resolved = None if scope is None else _expand(value, scope)
-            if (
-                resolved is not None
-                and name in _COLOUR_PROPERTIES
-                and resolved.strip() in _RESET_KEYWORDS
-            ):
+            if resolved is not None and resolved.strip() in _RESET_KEYWORDS:
                 resolved = None  # a keyword that came out of a fallback is not a CSS-wide keyword
             closed.append((name, _FAILED if resolved is None else resolved, important))
         else:
@@ -2024,14 +2021,45 @@ _ALIASES: Final = {
 }
 
 
+# What ``all`` resets that the reader models. The rest it resets either hides by OR (display,
+# opacity, offsets...), where a keyword is never a hiding value, or only widens the colour scheme.
+_ALL_LONGHANDS: Final = (
+    "visibility",
+    "font-size",
+    "color",
+    "background",
+    "-webkit-text-fill-color",
+)
+# ``all`` on the SVG ``fill``: a name no style sheet can spell (NUL is replaced while reading), as
+# the initial fill is black in SVG and means nothing in HTML.
+_ALL_FILL: Final = "\x00all-fill"
+
+
+def _expand_all(declarations: Declarations) -> Declarations:
+    """``all`` as the longhands it sets, in its place so that what follows it still wins. A value
+    that is not a CSS-wide keyword is read as ``revert-layer``, which no property clears a state
+    with and which is ``UNKNOWN`` as a colour."""
+    expanded: Declarations = []
+    for name, value, important in declarations:
+        if name == "all":
+            word = value if value in _RESET_KEYWORDS else "revert-layer"
+            expanded.extend((longhand, word, important) for longhand in _ALL_LONGHANDS)
+            expanded.append((_ALL_FILL, word, important))
+        else:
+            expanded.append((name, value, important))
+    return expanded
+
+
 def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
     """Reduce declarations to a ``Style``; later declarations of a property win per importance.
 
     A vendor-prefixed spelling listed in ``_ALIASES`` is read as the standard property. A
-    ``var()`` in a hiding property is resolved from ``scope`` (see ``_close_variables``).
+    ``var()`` in a hiding property is resolved from ``scope`` (see ``_close_variables``); ``all``
+    is read as the properties it resets (``_expand_all``).
     """
     declarations = _close_variables(
-        [(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations], scope
+        _expand_all([(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations]),
+        scope,
     )
     direct = clipped = empty = False
     for name, value, _ in declarations:
