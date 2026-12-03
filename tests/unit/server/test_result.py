@@ -21,12 +21,14 @@ from mailferret.server.outputs import (
 )
 from mailferret.server.result import (
     ResponseTooLargeError,
+    _add_note,
     _cut,
     _make,
     build_result,
     render_text,
     response_size,
 )
+from tests.unit.content.timing import assert_scales_linearly
 
 NONCE = "9f2c41d07ab39f2c41d07ab3"
 EMOJI = "\U0001f600"
@@ -515,3 +517,28 @@ def test_both_channels_carry_the_same_sanitised_text(kind: UntrustedKind) -> Non
     (shown,) = block_texts(result, kind)
     assert shown == structured["text"] == "a\ufffd]52;c;eA==\ufffdb\ufffdc\ufffdd\ufffd"
     assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text_of(result))
+
+
+def test_add_note_dedupes_and_keeps_order() -> None:
+    notes: list[ResultNote] = []
+    seen: set[tuple[str, str | None, str | None, int | None]] = set()
+    a = ResultNote(kind="limit_exceeded", limit="L-19", uid=2)
+    b = ResultNote(kind="limit_exceeded", limit="L-19", uid=1)
+    for note in (a, b, a, b, a):
+        _add_note(notes, note, seen)
+    assert notes == [a, b]
+    plain: list[ResultNote] = []
+    _add_note(plain)
+    _add_note(plain)
+    assert plain == [ResultNote(kind="limit_exceeded", limit="L-19")]
+
+
+def test_adding_many_distinct_notes_is_linear() -> None:
+    def work(n: int) -> None:
+        notes: list[ResultNote] = []
+        seen: set[tuple[str, str | None, str | None, int | None]] = set()
+        for uid in range(n):
+            _add_note(notes, ResultNote(kind="limit_exceeded", limit="L-19", uid=uid), seen)
+        assert len(notes) == n
+
+    assert_scales_linearly(work, 2_000, 16_000)
