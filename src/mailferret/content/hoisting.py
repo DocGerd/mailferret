@@ -362,6 +362,7 @@ def early_closes(
     stack: list[int] = []
     open_at: dict[str, list[int]] = {}  # per name, the stack depths of its open elements
     found: dict[Any, list[Any]] = {}
+    held: list[tuple[int, int]] = []  # formatting elements libxml2 closed that a browser did not
     index = 0
     budget = WORK_FACTOR * len(scan.tags) + 1000
     for turn, (start, name) in enumerate(scan.tags, 1):
@@ -370,7 +371,8 @@ def early_closes(
         if len(stack) > MAX_DEPTH or budget < 0:
             return None
         if not start:
-            budget = _end(stack, open_at, tree, name, budget, reopened)
+            _close_held(held, open_at, stack, tree, name)
+            budget = _end(stack, open_at, tree, name, budget, reopened, held)
             continue
         popped: list[int] = []
         while stack and libxml2_closes(tree[stack[-1]].tag, name):
@@ -391,6 +393,14 @@ def early_closes(
             found[chain[0]] = chain[:kept]
         if reopened is not None and kept < len(chain):
             _note_reopened(reopened, chain[kept], chain[kept + 1 :])
+        if reopened is not None:
+            if popped and held:  # a browser closes what they were in, too
+                gone = [i for i, anchor in held if anchor > len(stack)]
+                held[:] = [h for h in held if h[1] <= len(stack)]
+                _note_reopened(reopened, tree[popped[-1]], [tree[i] for i in sorted(gone)])
+            held.extend(
+                (popped[-1 - i], len(stack)) for i in range(kept) if chain[i].tag in FORMATTING
+            )
         if name not in VOID:
             open_at.setdefault(name, []).append(len(stack))
             stack.append(index)
@@ -410,6 +420,26 @@ def _note_reopened(reopened: dict[Any, list[Any]], closed: Any, inside: list[Any
             reopened.setdefault(closed, []).append(element)
 
 
+def _close_held(
+    held: list[tuple[int, int]],
+    open_at: dict[str, list[int]],
+    stack: list[int],
+    tree: list[Any],
+    name: str,
+) -> None:
+    """An end tag closes the newest element of its name in a browser: the held one, unless
+    libxml2 has a newer one open."""
+    if name not in FORMATTING:
+        return
+    mine = [k for k, (i, _) in enumerate(held) if tree[i].tag == name]
+    if not mine:
+        return
+    depths = open_at.get(name)
+    if depths and stack[depths[-1]] > held[mine[-1]][0]:
+        return
+    del held[mine[-1]]
+
+
 def _end(
     stack: list[int],
     open_at: dict[str, list[int]],
@@ -417,6 +447,7 @@ def _end(
     name: str,
     budget: int,
     reopened: dict[Any, list[Any]] | None = None,
+    held: list[tuple[int, int]] | None = None,
 ) -> int:
     """Close ``name`` and what is open inside it, unless an element there outranks it; the work
     left. An end tag whose name is not open costs nothing."""
@@ -428,7 +459,11 @@ def _end(
     budget -= len(stack) - depth
     if all(END_PRIORITY.get(tree[i].tag, 100) <= priority for i in stack[depth + 1 :]):
         if reopened is not None:
-            _note_reopened(reopened, tree[stack[depth]], [tree[i] for i in stack[depth + 1 :]])
+            inside = stack[depth + 1 :]
+            if held:  # a browser has them below the element that ends
+                inside = sorted([*inside, *(i for i, anchor in held if anchor > depth)])
+                held[:] = [h for h in held if h[1] <= depth]
+            _note_reopened(reopened, tree[stack[depth]], [tree[i] for i in inside])
         for i in stack[depth:]:
             open_at[tree[i].tag].pop()
         del stack[depth:]

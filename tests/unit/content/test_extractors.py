@@ -265,7 +265,6 @@ def test_html_parse_failure_yields_no_text_and_a_failed_note(
         nul: bool = False,
         expired: object = None,
         original: object = None,
-        attributes: object = None,
     ) -> object:
         raise RuntimeError("parser")
 

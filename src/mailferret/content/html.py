@@ -30,6 +30,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from html import unescape
+from html.entities import html5
 from typing import Any, Final
 
 from lxml import etree
@@ -462,6 +463,7 @@ class _Walk:
     reopened: _Reopened = field(default_factory=_Reopened)
     shelved: dict[Any, _Reopened] = field(default_factory=dict)  # per open table cell and the like
     pending_reopen: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
+    hoisted: bool = False  # a formatting element was closed by libxml2 and kept open by a browser
     dangling: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
     clones: dict[tuple[Any, _State], tuple[bool, _State]] = field(default_factory=dict)
 
@@ -830,9 +832,9 @@ def _read_early(walk: _Walk) -> None:
 
 def _dangling(el: Any, walk: _Walk) -> tuple[Any, ...]:
     """The formatting elements below ``el`` that the tree shows open at its end, outermost first:
-    those on its last-child chain with nothing after them, down to a table cell or the like. A
-    browser opens each again at the next text unless it had its end tag, which the tree does not
-    tell from the end of ``el``. A run past ``_MAX_RUN`` ends in ``_OVERFLOW``."""
+    those on its last-child chain with nothing after them, down to a table cell or the like: the
+    ones a browser may open again, if the replay says they had no end tag. A run past
+    ``_MAX_RUN`` ends in ``_OVERFLOW``."""
     if el.tag in MARKERS or not len(el):
         return ()
     memo = walk.dangling
@@ -875,14 +877,18 @@ def _inert(el: Any, walk: _Walk) -> bool:
 
 def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
     """``el`` has ended: the formatting elements in it that a browser closed without their end
-    tag are opened again at the next text, in every context but a table cell."""
+    tag are opened again at the next text, in every context but a table cell. Only the source
+    replay tells that from an end tag, so where it is not trusted nothing is read."""
+    _read_early(walk)
+    if walk.reopen_map is None:
+        return
     if _OVERFLOW in candidates:
         walk.reopened.full = True
         return
-    _read_early(walk)
-    run = candidates
-    if walk.reopen_map is not None:
-        run = tuple(e for e in walk.reopen_map.get(el, ()) if e in candidates)
+    _register(walk, tuple(e for e in walk.reopen_map.get(el, ()) if e in candidates))
+
+
+def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
     run = tuple(e for e in run if not _inert(e, walk))
     if not run:
         return
@@ -987,8 +993,9 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
             reopened_soft = reopened_soft or other.soft_hidden
     if not structural:
         if hidden:
-            if _chain(el, walk) is not None:
+            if (chain := _chain(el, walk)) is not None:
                 walk.carries[el.getparent()] = _Carry(state, True)
+                walk.hoisted = walk.hoisted or any(e.tag in FORMATTING for e in chain)
         elif el.getnext() is not None and not el.tail:
             walk.pending[el] = state
     if structural or hidden:
@@ -1003,6 +1010,9 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.shelved[el] = walk.reopened
         walk.reopened = _Reopened()
     soft = state.soft_hidden or reopened_soft
+    if walk.reopened:  # what the element holds sits inside the reopened elements too
+        inside, forced = _inject(walk, state)
+        soft = soft or forced or any(c.soft_hidden for c in inside)
     if tag == "details" and "open" not in el.attrib:
         _collapse_details(el, walk.flags)
     elif tag == "select":
@@ -1063,6 +1073,7 @@ def _carry_on(el: Any, walk: _Walk, state: _State) -> None:
             break
         state = state if structural else inner
     walk.carries[el.getparent()] = _Carry(state, hidden)
+    walk.hoisted = walk.hoisted or any(e.tag in FORMATTING for e in chain)
 
 
 def _exit(el: Any, walk: _Walk) -> None:
@@ -1079,6 +1090,10 @@ def _exit(el: Any, walk: _Walk) -> None:
         found = walk.pending_reopen.pop(el, None)
         if found is not None:
             _activate(el, walk, found)
+    if walk.hoisted and walk.reopen_map is not None:  # kept open by a browser, closed with el
+        closed = walk.reopen_map.get(el)
+        if closed:
+            _register(walk, tuple(closed))
     if tag in _PARAGRAPH:
         writer.block(2)
     elif tag in _BLOCK:
@@ -1239,6 +1254,7 @@ def _names(text: str) -> frozenset[str]:
 
 
 _OPEN, _SELF_CLOSING, _DOUBTFUL = range(3)
+_SLASH_RUN: Final = "/\t\n\f\r "
 _FOREIGN_ROOTS: Final = frozenset({"svg", "math"})
 # Elements of svg and math whose children are HTML again.
 _INTEGRATION: Final = frozenset(
@@ -1373,7 +1389,7 @@ def _html5_tags(source: str, expired: Callable[[], bool] | None = None) -> str:
         html = not foreign or foreign[-1] in _INTEGRATION
         if closing == _SELF_CLOSING:
             strip = html and name not in _VOID_HTML5 and name not in _FOREIGN_ROOTS
-            out.append(text[:-2] + ">" if strip else text)
+            out.append(text[:-1].rstrip(_SLASH_RUN) + ">" if strip else text)
             continue
         if (html and name in _FOREIGN_ROOTS) or not html:
             foreign.append(name)
@@ -1388,9 +1404,30 @@ _ROOT_ATTRIBUTE: Final = re.compile(
 )
 # What the walk reads of an element, which ``<html>`` and ``<body>`` tags may add to the root's.
 _ADOPTED: Final = frozenset(
-    {"style", "class", "id", "hidden", "popover", "bgcolor", "background", "text", "link", "vlink"}
+    {
+        "style",
+        "class",
+        "id",
+        "hidden",
+        "popover",
+        "bgcolor",
+        "background",
+        "text",
+        "link",
+        "vlink",
+        "alink",
+    }
 )
-_LOOSE_AMPERSAND: Final = re.compile(r"&(?![A-Za-z0-9]+;|#[0-9]+;|#[xX][0-9A-Fa-f]+;)")
+_REFERENCE: Final = re.compile(r"&(#[0-9]+;|#[xX][0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;|)")
+
+
+def _loose_ampersand(value: str) -> bool:
+    """Whether ``value`` holds an ampersand that is not a complete character reference of a name
+    that exists, where parsers differ on what it reads as (``&quotb;`` is text in a browser)."""
+    return any(
+        not (found.group(1)[:1] == "#" or found.group(1) in html5)
+        for found in _REFERENCE.finditer(value)
+    )
 
 
 def _in_the_tree(source: str, matches: list[re.Match[str]], root: Any) -> bool:
@@ -1418,7 +1455,7 @@ def _attributes(tag: str, position: int) -> list[tuple[str, str]]:
         if step.group(2) is None:
             continue
         value = next((g for g in step.groups()[2:] if g is not None), "")
-        if _LOOSE_AMPERSAND.search(value):
+        if _loose_ampersand(value):
             found.setdefault("hidden", "")
         else:
             found.setdefault(step.group(2).lower(), unescape(value))
