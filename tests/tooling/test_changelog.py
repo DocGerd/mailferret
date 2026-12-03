@@ -355,7 +355,18 @@ class Notes(Case):
         self.changelog(CHANGELOG.replace("### Added\n\n- First (#1).\n", ""))
         res = self.run_script("--notes", "0.1.0")
         self.assertEqual((res.returncode, res.stdout), (1, ""))
-        self.assertIn("is empty", res.stderr)
+        self.assertIn("has no bullet", res.stderr)
+
+    def test_a_section_of_only_headings(self) -> None:
+        self.changelog(CHANGELOG.replace("- First (#1).\n", ""))
+        res = self.run_script("--notes", "0.1.0")
+        self.assertEqual((res.returncode, res.stdout), (1, ""))
+        self.assertIn("has no bullet", res.stderr)
+
+    def test_fragment_names_take_ascii_digits_only(self) -> None:
+        self.fragment("\u0661\u0662.fixed.md", "Text (#1).\n")
+        res = self.run_script("--check")
+        self.assertEqual(res.returncode, 1)
 
     def test_the_repository_changelog_has_notes_for_0_1_4(self) -> None:
         res = self.run_script("--notes", "0.1.4", root=REPO)

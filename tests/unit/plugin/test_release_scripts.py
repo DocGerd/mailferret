@@ -92,18 +92,33 @@ def test_tag_must_equal_the_pyproject_version(repo: Repo) -> None:
 
 def test_the_tag_needs_a_changelog_section(repo: Repo) -> None:
     (repo.path / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [1.2.4] - 2026-01-01\n\n- A\n")
-    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md has no section [{VERSION}]"]
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md: no section [{VERSION}]"]
 
 
 def test_an_empty_changelog_section_is_refused(repo: Repo) -> None:
     (repo.path / "CHANGELOG.md").write_text(
         f"## [Unreleased]\n\n## [{VERSION}] - 2026-01-01\n\n## [1.0.0] - 2026-01-01\n\n- A\n"
     )
-    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md section [{VERSION}] is empty"]
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md: [{VERSION}] has no bullet"]
     (repo.path / "CHANGELOG.md").write_text(
         f"## [{VERSION}] - 2026-01-01\n\n[Unreleased]: https://example.com/x\n"
     )
-    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md section [{VERSION}] is empty"]
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md: [{VERSION}] has no bullet"]
+
+
+def test_a_section_of_only_headings_is_refused(repo: Repo) -> None:
+    (repo.path / "CHANGELOG.md").write_text(
+        f"## [Unreleased]\n\n## [{VERSION}] - 2026-01-01\n\n### Added\n\n### Fixed\n"
+    )
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md: [{VERSION}] has no bullet"]
+
+
+@pytest.mark.parametrize(
+    "heading", [f"## [{VERSION}]-2026-01-01", f"## [{VERSION}] 2026-01-01", f"##  [{VERSION}]"]
+)
+def test_a_heading_the_notes_cannot_read_is_refused(repo: Repo, heading: str) -> None:
+    (repo.path / "CHANGELOG.md").write_text(f"## [Unreleased]\n\n{heading}\n\n- A (#1).\n")
+    assert repo.errors(f"v{VERSION}") == [f"CHANGELOG.md: no section [{VERSION}]"]
 
 
 def test_a_missing_changelog_cannot_be_checked(repo: Repo) -> None:
