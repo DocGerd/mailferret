@@ -2433,3 +2433,42 @@ def test_a_layer_in_a_faded_group_shows_as_painted_exactly(
 
 def _exact(value: Fraction) -> Fraction | int:
     return value.numerator if value.denominator == 1 else value
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [(WHITE, WHITE)],
+        [((0, 0, 0), (0, 0, 0))],
+        [((Fraction(255, 2),) * 3, (Fraction(255, 2),) * 3)],
+        [(WHITE, (Fraction(1000, 51), Fraction(40, 3), 7))],
+    ],
+)
+@pytest.mark.parametrize("alpha", [Fraction(13, 255), Fraction(128, 255), Fraction(2600, 65025)])
+def test_backdrops_agree_with_painted_text_on_every_level_of_each_channel(
+    pairs: list[tuple[Shade, Shade]], alpha: Fraction
+) -> None:
+    table = backdrops(pairs)
+    for level in range(256):
+        # one channel varied against the others at full: each rounding of it reaches the threshold
+        for text in (
+            (level, level, level),
+            (level, 0, 0),
+            (level, 255, 255),
+            (255, level, 255),
+            (255, 255, level),
+            (0, level, 0),
+            (0, 0, level),
+        ):
+            expected = any(faint(painted(text, alpha, u, s), s) for u, s in pairs)
+            assert table.faint(text, alpha) is expected, text
+
+
+def test_merged_zones_agree_with_each_colour_on_every_grey() -> None:
+    texts = [(level, level, level) for level in range(256)]
+    for grey in range(0, 256, 7):
+        pairs: list[tuple[Shade, Shade]] = [((0, 0, 0), (0, 0, 0)), ((grey,) * 3, (grey,) * 3)]
+        pairs.append(((grey, 255 - grey, 128),) * 2)
+        table = backdrops(pairs)
+        for text in texts:
+            assert table.faint(text, 1) is any(faint(text, seen) for _, seen in pairs), text
