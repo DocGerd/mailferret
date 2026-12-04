@@ -578,37 +578,68 @@ def _faded(depth: int, leaves: str, *, styled: bool = True, stops: int = CAP) ->
     return top + layer * depth + leaves + "</div>" * (depth + 1)
 
 
-def test_text_under_faded_layers_at_the_depth_and_layer_cap_costs_a_bounded_multiple() -> None:
-    hostile, plain = _faded(250, "<b></b>t" * 4000), _faded(250, "<b></b>t" * 4000, styled=False)
-    assert html_to_text(hostile).text.count("t") == 4000
-    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 8)
-
-
-def test_layers_painted_under_deep_faded_groups_cost_no_more_than_under_one() -> None:
-    leaves = '<b style="background:rgba(250,255,255,.02)">t</b>' * 1000
-    deep, shallow = _faded(240, leaves, stops=CAP // 2), _faded(1, leaves, stops=CAP // 2)
-    assert html_to_text(deep).text.count("t") == 1000
-    assert_costs_at_most(lambda: html_to_text(deep), lambda: html_to_text(shallow), 4)
-
-
-def test_layers_and_fades_keep_their_integers_small_at_any_depth(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    widest = {"layer": 0, "calls": 0, "fade": 0}
-    real_under = css.Backdrops.under
+def _count_backdrop_work(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Calls to ``Backdrops.under`` and ``faint``, the colours ``under`` builds and the widest
+    integer of a layer or fade it sees."""
+    work = {"under": 0, "faint": 0, "layers": 0, "most": 0, "bits": 0, "fade": 0}
+    real_under, real_faint = css.Backdrops.under, css.Backdrops.faint
 
     def under(
         self: css.Backdrops, layers: Iterable[tuple[Shade, int] | None], fade: Fraction
     ) -> css.Backdrops:
         result = real_under(self, layers, fade)
-        widest["calls"] += 1
-        widest["fade"] = max(widest["fade"], fade.denominator.bit_length())
+        work["under"] += 1
+        work["layers"] += len(result.layers)
+        work["most"] = max(work["most"], len(result.layers))
+        work["fade"] = max(work["fade"], fade.denominator.bit_length())
         for layer in result.layers:
-            widest["layer"] = max(widest["layer"], *(abs(value).bit_length() for value in layer))
+            work["bits"] = max(work["bits"], *(abs(value).bit_length() for value in layer))
         return result
 
+    def faint(self: css.Backdrops, text: Shade, alpha: Fraction | int) -> bool:
+        work["faint"] += 1
+        return real_faint(self, text, alpha)
+
     monkeypatch.setattr(css.Backdrops, "under", under)
-    leaves = '<b style="background:rgba(250,255,255,.02)">t</b>' * 20
-    assert html_to_text(_faded(250, leaves)).text.count("t") == 20
-    assert widest["calls"] == 250 + 20
-    assert widest["layer"] <= 112 and widest["fade"] <= 65
+    monkeypatch.setattr(css.Backdrops, "faint", faint)
+    return work
+
+
+_BITS = 112  # the layer grid (2**96) times 255 * 255 and a margin
+_FADE_BITS = 65  # the fade grid, 2**64
+
+
+def test_text_under_faded_layers_at_the_depth_and_layer_cap_is_judged_with_bounded_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = _count_backdrop_work(monkeypatch)
+    counted = []
+    for leaves in (1000, 4000):
+        work.update(dict.fromkeys(work, 0))
+        assert html_to_text(_faded(250, "<b></b>t" * leaves)).text.count("t") == leaves
+        counted.append(dict(work))
+    few, many = counted
+    assert few == many  # no backdrop work per text node: each element is judged once
+    assert many["under"] == 250 and many["most"] <= CAP
+    assert many["faint"] <= 2 * 250
+    assert many["bits"] <= _BITS and many["fade"] <= _FADE_BITS
+
+
+def test_text_under_faded_layers_at_the_depth_and_layer_cap_costs_linear_time() -> None:
+    assert_scales_linearly(lambda n: html_to_text(_faded(250, "<b></b>t" * n)), 1000, 4000)
+
+
+def test_layers_painted_under_deep_faded_groups_cost_no_more_than_under_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stops, leaves = CAP // 2, 1000
+    work = _count_backdrop_work(monkeypatch)
+    per_leaf = []
+    for depth in (1, 240):
+        work.update(dict.fromkeys(work, 0))
+        layered = '<b style="background:rgba(250,255,255,.02)">t</b>' * leaves
+        assert html_to_text(_faded(depth, layered, stops=stops)).text.count("t") == leaves
+        assert work["under"] == depth + leaves and work["most"] <= stops
+        assert work["bits"] <= _BITS and work["fade"] <= _FADE_BITS
+        per_leaf.append(work["layers"] - depth * stops)
+    assert per_leaf == [leaves * stops] * 2
