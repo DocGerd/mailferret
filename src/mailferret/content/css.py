@@ -341,6 +341,8 @@ class Props:
     letters: Flag | None = None  # letter spacing overlaps glyphs or pushes them apart
     words: Flag | None = None  # ... word spacing
     indent: Flag | None = None  # ``text-indent`` moves a line back
+    letter_length: Length | None = None  # the letter spacing, judged again at each font size
+    word_length: Length | None = None  # ... word spacing
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -364,6 +366,8 @@ class Props:
             override(self.letters, later.letters),
             override(self.words, later.words),
             override(self.indent, later.indent),
+            self.letter_length if later.letter_length is None else later.letter_length,
+            self.word_length if later.word_length is None else later.word_length,
         )
 
 
@@ -530,6 +534,16 @@ class Style:
     @property
     def words(self) -> Flag | None:
         return override(self.normal.words, self.important.words)
+
+    @property
+    def letter_length(self) -> Length | None:
+        important = self.important.letter_length
+        return self.normal.letter_length if important is None else important
+
+    @property
+    def word_length(self) -> Length | None:
+        important = self.important.word_length
+        return self.normal.word_length if important is None else important
 
     @property
     def indent(self) -> Flag | None:
@@ -2286,6 +2300,45 @@ def _length_flag(
 
 
 _NORMAL: Final = frozenset({"normal", "initial"})
+_NO_SPACING: Final[Length] = (Fraction(0), "px")
+
+
+def _spacing_length(value: str) -> Length | None:
+    """A ``letter-spacing`` or ``word-spacing`` in pixels or in ems (``normal`` as none), to
+    judge again at each font size it applies to; ``None`` for anything else."""
+    if value in _NORMAL:
+        return _NO_SPACING
+    length = _length(value)
+    if isinstance(length, str):
+        return None
+    if length[0] == 0:
+        return _NO_SPACING
+    return length if length[1] in _QUIRKS or length[1] in _SPACING_EMS else None
+
+
+def spacing_px(
+    length: Length | None, pixels: Fraction | None, inherited: Fraction | None
+) -> Fraction | None:
+    """The spacing in pixels an element's text gets: a declared one at the element's font size
+    (``None`` where an em is not known), else ``inherited``, the computed length."""
+    if length is None:
+        return inherited
+    value, unit = length
+    if unit in _QUIRKS:
+        return value * _QUIRKS[unit]
+    return None if pixels is None else value * _SPACING_EMS[unit] * pixels
+
+
+def spaced_apart(letters: Fraction | None, words: Fraction | None, pixels: Fraction | None) -> bool:
+    """Whether letter or word spacing in pixels overlaps glyphs or scatters them at a font size of
+    ``pixels``, by the range in ems a declaration in ems is judged by."""
+    if pixels is None:
+        return False
+    for spacing, ranges in ((letters, _LETTER_SPACING), (words, _WORD_SPACING)):
+        low, high = ranges[1]
+        if spacing is not None and not low * pixels <= spacing <= high * pixels:
+            return True
+    return False
 
 
 def _leading(value: str) -> Flag | None:
@@ -2706,6 +2759,8 @@ def _props(declarations: Declarations) -> Props:
     keeps_light = False
     size: FontSize | None = None
     leading = letters = words = indent = None
+    letter_length: Length | None = None
+    word_length: Length | None = None
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -2723,8 +2778,10 @@ def _props(declarations: Declarations) -> Props:
             leading = override(leading, _leading(value))
         elif name == "letter-spacing":
             letters = override(letters, _length_flag(value, _LETTER_SPACING, _NORMAL))
+            letter_length = _spacing_length(value) or letter_length
         elif name == "word-spacing":
             words = override(words, _length_flag(value, _WORD_SPACING, _NORMAL))
+            word_length = _spacing_length(value) or word_length
         elif name == "text-indent":
             indent = override(indent, _indent(value))
         elif name == "color":
@@ -2790,6 +2847,8 @@ def _props(declarations: Declarations) -> Props:
         letters,
         words,
         indent,
+        letter_length,
+        word_length,
     )
 
 
@@ -3128,9 +3187,9 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
     if props.leading is not None:
         singles.append(("leading", Props(leading=props.leading)))
     if props.letters is not None:
-        singles.append(("letters", Props(letters=props.letters)))
+        singles.append(("letters", Props(letters=props.letters, letter_length=props.letter_length)))
     if props.words is not None:
-        singles.append(("words", Props(words=props.words)))
+        singles.append(("words", Props(words=props.words, word_length=props.word_length)))
     if props.indent is not None:
         singles.append(("indent", Props(indent=props.indent)))
     if props.invisible is not None:
@@ -3414,6 +3473,8 @@ __all__ = [
     "selects_dark",
     "settle",
     "sized",
+    "spaced_apart",
+    "spacing_px",
     "strip_comments",
     "svg_transform",
     "too_small",
