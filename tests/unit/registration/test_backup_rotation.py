@@ -282,6 +282,28 @@ def test_a_failed_launcher_write_removes_no_older_backup(
 
 
 @unprivileged
+def test_a_launcher_that_fails_its_check_after_the_write_removes_no_older_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = _launcher(tmp_path)
+    seeded = _seed(launcher)
+    checked: list[Path] = []
+
+    def failing(path: Path, text: str) -> None:
+        checked.append(path)
+        raise RegistrationError("does not match what was written")
+
+    monkeypatch.setattr(desktop_module, "_check_script", failing)
+    with pytest.raises(RegistrationError, match="does not match"):
+        write_launcher(launcher, "#!/bin/sh\nexec b\n")
+    monkeypatch.undo()
+    assert checked == [launcher]
+    assert launcher.read_text() == "#!/bin/sh\nexec b\n"
+    assert set(seeded) <= set(_names(launcher))
+    assert len(_names(launcher)) == BACKUPS_KEPT + 1
+
+
+@unprivileged
 def test_a_successful_launcher_write_prunes_older_backups(tmp_path: Path) -> None:
     launcher = _launcher(tmp_path)
     seeded = _seed(launcher)
