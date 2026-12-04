@@ -88,6 +88,19 @@ def test_list_aliases_fetches_received_and_reports_the_weakest_trust(
     assert not listing.truncated
 
 
+def test_list_aliases_flags_a_confusable_address(server: FakeImapServer, opener: Opener) -> None:
+    messages = {
+        1: Msg(1, f"To: p{CYRILLIC_A}ypal@alias.test\r\n".encode()),
+        2: Msg(2, b"To: shop@alias.test\r\n"),
+    }
+    FakeMailbox(messages).install(server)
+    listing = list_aliases(opener(server), "INBOX", RULES, today=date(2024, 6, 1))
+    assert {a.address: a.confusable for a in listing.aliases} == {
+        f"p{CYRILLIC_A}ypal@alias.test": True,
+        "shop@alias.test": False,
+    }
+
+
 def test_search_does_not_fetch_received_and_list_aliases_does() -> None:
     built = build_criteria(SearchFilters(alias="shop@alias.test"), RULES)
     assert "Received" not in [k for k in built.keys if isinstance(k, str)]

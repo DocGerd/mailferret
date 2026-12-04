@@ -19,6 +19,7 @@ class AliasCount:
     address: str
     count: int
     trust: Trust = "claimed"
+    confusable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +38,12 @@ def aggregate_aliases(
 
     Stops after ``max_alias_scan`` (L-17) messages. ``truncated`` is set when more remain or a
     message's headers were cut by an input bound (L-04, L-05, L-30, L-31). An address is
-    ``trusted`` only if every message that counted it had it ``trusted``.
+    ``trusted`` only if every message that counted it had it ``trusted``, and ``confusable`` if any
+    did.
     """
     counts: Counter[str] = Counter()
     trust: dict[str, Trust] = {}
+    confusable: set[str] = set()
     scanned = 0
     truncated = False
     for headers in messages:
@@ -53,6 +56,10 @@ def aggregate_aliases(
         if resolution.alias is not None:
             address = resolution.alias.address
             counts[address] += 1
+            if resolution.alias.confusable:
+                confusable.add(address)
             trust[address] = weaker(trust.get(address, "trusted"), resolution.alias.trust)
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    return Aggregation([AliasCount(a, n, trust[a]) for a, n in ranked], scanned, truncated)
+    return Aggregation(
+        [AliasCount(a, n, trust[a], a in confusable) for a, n in ranked], scanned, truncated
+    )

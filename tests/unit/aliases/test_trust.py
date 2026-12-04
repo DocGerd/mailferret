@@ -13,6 +13,7 @@ from mailferret.aliases import (
 )
 from mailferret.aliases.idn import lower_adds_ascii
 from mailferret.aliases.received import received_by, received_for
+from mailferret.aliases.rules import validate_own_mta
 from mailferret.limits import MAX_RECEIVED, Limits
 from tests.unit.content.timing import assert_scales_linearly
 
@@ -99,8 +100,18 @@ def test_other_headers_above_the_boundary_are_claimed(name: str) -> None:
     [
         f"from {OWN} by other.example.net; Mon",
         f"from by (x) by other.example.net by {OWN}; Mon",
-        f"from x (by {OWN}) by other.example.net; Mon",
+        f"from x ( by {OWN} ) by other.example.net; Mon",
+        f'from x " by {OWN} " by other.example.net; Mon',
         f'from x by "{OWN}"; Mon',
+        'from h" (rdns [192.0.2.1]) by relay.example.net (Postfix) with ESMTP id X '
+        f'for <"a by {OWN} b"@example.com>; Mon',
+        "from h( (rdns [192.0.2.1]) by relay.example.net (Postfix) with ESMTP id X "
+        f'for <") by {OWN} ("@example.com>; Mon',
+        "from x()by()mx.example.com( (rdns [192.0.2.1]) by other.example.net with ESMTP; Mon",
+        f'from x by {OWN} "unterminated by other.example.net',
+        f"from x by {OWN} (unterminated by other.example.net",
+        f"from x by {OWN} for <a@example.com; by other.example.net",
+        "from x by with ESMTP; Mon",
         f"from x; by {OWN}",
         "from x by",
         f"from x by {OWN}.evil.example",
@@ -116,10 +127,30 @@ def test_by_compares_case_insensitively_and_in_a_label_form() -> None:
     assert trust_of([("Delivered-To", "shop@example.com"), ("Received", top)], rules) == "trusted"
 
 
-def test_a_cut_topmost_received_is_claimed() -> None:
-    fields = [("Delivered-To", "shop@example.com"), ("Received", TOP)]
-    assert trust_of(fields) == "trusted"
-    assert trust_of(fields, limits=Limits(max_header_value_chars=40)) == "claimed"
+def test_a_well_formed_comment_between_clauses_is_skipped() -> None:
+    top = f"from x ( by other.example.net ) by {OWN} (Postfix) with ESMTP; Mon"
+    assert trust_of([("Delivered-To", "shop@example.com"), ("Received", top)]) == "trusted"
+
+
+def test_a_topmost_received_cut_by_l04_is_claimed() -> None:
+    top = f"from x by {OWN}.backup.example.net with ESMTP; Mon"
+    cut = len(f"from x by {OWN}")
+    fields = [("Delivered-To", "shop@example.com"), ("Received", top)]
+    assert trust_of(fields) == "claimed"
+    uncut = [("Delivered-To", "shop@example.com"), ("Received", f"from x by {OWN} with ESMTP")]
+    assert trust_of(uncut) == "trusted"
+    assert trust_of(uncut, limits=Limits(max_header_value_chars=cut)) == "claimed"
+    short = Limits(max_header_value_chars=cut)
+    assert trust_of(fields, limits=short) == "claimed"
+    assert received_by(top[:cut]) == OWN
+
+
+def test_a_by_host_that_lowers_to_ascii_is_never_own() -> None:
+    rules = AliasRules.create(["example.com"], None, own_mta="kmail.example.com")
+    top = f"from x by {KELVIN}mail.example.com with ESMTP; Mon"
+    assert trust_of([("Delivered-To", "shop@example.com"), ("Received", top)], rules) == "claimed"
+    plain = "from x by kmail.example.com with ESMTP; Mon"
+    assert trust_of([("Delivered-To", "shop@example.com"), ("Received", plain)], rules) == "trusted"
 
 
 def test_postfix_style_forged_delivered_to_for_another_address_passes_as_claimed() -> None:
@@ -250,10 +281,17 @@ def test_the_topmost_received_decides_trust_whatever_the_count() -> None:
         ("from a by b.example.com with ESMTP; x", "b.example.com", None),
         ("from a (by evil) by b.example.com; x", "b.example.com", None),
         ("from a by b by c; x", None, None),
+        ("from a by with ESMTP; x", None, None),
+        ("from a by <b>; x", None, None),
+        ('from a by b for <"a>b"@example.com>; x', "b", '"a>b"@example.com'),
+        ('from a by b for <"a;b"@example.com>; x', None, None),
+        ('from a" by b; x', None, None),
+        ("from a( by b; x", None, None),
+        ("from a ( by x ) by b; x", "b", None),
         ("from a by b.example.com for <u@example.com>; x", "b.example.com", "u@example.com"),
         ("from a by b for u@example.com; x", "b", "u@example.com"),
         ('from a by b for <"u v"@example.com>; x', "b", '"u v"@example.com'),
-        ("from a by b for <u@example.com; x", "b", None),
+        ("from a by b for <u@example.com; x", None, None),
         ("from a by b for x; x", "b", None),
         ("from a\\ by b; x", "b", None),
     ],
@@ -266,7 +304,7 @@ def test_the_received_clauses(text: str, by: str | None, forward: str | None) ->
 def test_the_received_reader_is_linear_on_nested_comments_and_quotes() -> None:
     def work(n: int) -> None:
         received_by("from a " + "(" * n + ")" * n + " by b")
-        received_by("from " + '"\\' * n + " by b")
+        received_by("from a by b for <" + '"\\' * n + '"@x>')
         received_for("from a by b for <" + "<" * n + ">")
 
     assert_scales_linearly(work, 2_000, 16_000)
@@ -324,6 +362,23 @@ def test_an_idn_domain_alias_is_read_in_its_u_label_form() -> None:
     assert alias is not None and alias.confusable
 
 
-def test_a_pattern_with_a_kelvin_sign_is_refused() -> None:
+@pytest.mark.parametrize("char", [KELVIN, DOTTED_I])
+def test_a_pattern_with_a_character_that_lowers_to_ascii_is_refused(char: str) -> None:
     with pytest.raises(ValueError, match="lower-cases to ASCII"):
-        compile_pattern(f"{KELVIN}@example.com")
+        compile_pattern(f"{char}@example.com")
+
+
+@pytest.mark.parametrize(
+    "host", ["mx.example.com", "MX.Example.COM.", " mx.example.com ", "[192.0.2.1]"]
+)
+def test_own_mta_accepts_plain_host_names(host: str) -> None:
+    assert validate_own_mta(host) == host.strip()
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["", "mx example.com", "a@example.com", "mx<x>", "mx(c)", '"mx"', f"{KELVIN}mail.example.com"],
+)
+def test_own_mta_rejects_anything_but_a_plain_host_name(host: str) -> None:
+    with pytest.raises(ValueError, match="own_mta"):
+        validate_own_mta(host)
