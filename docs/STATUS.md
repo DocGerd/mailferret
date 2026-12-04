@@ -15,7 +15,7 @@ Phase: 0.1.4 is released on PyPI (tag `v0.1.4`); modules, CLI, plugin, evals, do
 - Changes are recorded as `changelog.d/` fragments (#319); ADR 0001 (write approval policy, `docs/adr/`) accepted (#322); alias trust model note (#321).
 - Hardening: aliases refuse Cs/Co/Cn in IDN labels (#313); one absolute end per call and a build slot per account (#315); escaped echoed names and a skipped lookup after a keyring error (#316); credentials test stabilisation, `read_only` allowlist and `SYSTEMROOT` handling (#318); unused `close_folder` removed (#320); layering allowlist for `content/` and `aliases/` (#323); envelope class table cap L-89 (#324).
 - 0.2.0 carries alias trust labels (#332), registration backup limits (#331) and new hidden-content classes (#334).
-- Hardening since 0.1.4: see `CHANGELOG.md` and `changelog.d/`.
+- Hardening since 0.1.4: see `CHANGELOG.md` section `[0.2.0]`.
 
 ## Next
 
