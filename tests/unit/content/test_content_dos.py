@@ -20,6 +20,7 @@ from mailferret.content import html as html_module
 from mailferret.content.css import (
     UNKNOWN,
     Backdrop,
+    Shade,
     evaluate,
     over,
     oversized,
@@ -193,15 +194,36 @@ def test_text_over_a_backdrop_past_the_cap_is_hidden_and_noted() -> None:
     assert CANARY in under.text and under.notes == ()
 
 
-def test_a_backdrop_at_the_cap_costs_a_bounded_amount_per_node() -> None:
+def _at_cap(children: int, *, behind: bool = True) -> str:
     side = int(CAP**0.5)
-    behind = _gradient(_opaque(side))
-    stops = _gradient(_translucent(side))
-    child = f'<span style="background:{stops}">x</span>'
-    source = f'<div style="background:{behind}">' + child * 3000 + "</div>"
-    with cpu_budget(4):
-        result = html_to_text(source)
+    child = f'<span style="background:{_gradient(_translucent(side))}">x</span>'
+    parent = f'<div style="background:{_gradient(_opaque(side))}">' if behind else "<div>"
+    return parent + child * children + "</div>"
+
+
+def test_a_backdrop_at_the_cap_costs_a_bounded_amount_per_node(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = {"blend": 0, "zone": 0}
+    real_blend, real_zone = html_module.blend, css._zone
+
+    def blend(top: tuple[int, ...], base: Shade) -> Shade:
+        counts["blend"] += 1
+        return real_blend(top, base)
+
+    def zone(backdrop: Shade) -> tuple[int, int]:
+        counts["zone"] += 1
+        return real_zone(backdrop)
+
+    monkeypatch.setattr(html_module, "blend", blend)
+    monkeypatch.setattr(css, "_zone", zone)
+    hostile, plain = _at_cap(1000), _at_cap(1000, behind=False)
+    result = html_to_text(hostile)
     assert result.text.count("x") > 0 or NOTE_HIDDEN in result.notes
+    assert 0 < counts["blend"] <= 1000 * CAP and 0 < counts["zone"] <= 1001 * CAP
+    monkeypatch.undo()
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 4)
+    assert_scales_linearly(lambda count: html_to_text(_at_cap(count)), 250, 1000)
 
 
 # --- judging text on many backdrop colours (#310) -------------------------------------------
