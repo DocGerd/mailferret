@@ -528,7 +528,7 @@ def test_inexact_opacity_math_that_stays_visible_does_not_hide() -> None:
     "value",
     [
         "calc(0.001 * (1em / 1em))",
-        "calc(1px / 1px * 0.001)",
+        "clamp(0, 1em / 1px, 1)",
         "min(1, 1em / 1px)",
         "max(0.001, 1vw / 1vw)",
         "calc(0.5 * 1em)",
