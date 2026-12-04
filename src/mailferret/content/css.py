@@ -2290,7 +2290,8 @@ def _exact_scale(text: str) -> Fraction:
 
 def _own_zoom(name: str, value: str) -> Zoom:
     """What a ``transform``, ``scale`` or ``zoom`` declaration scales by, where it does not hide;
-    ``none`` and the other keywords by one."""
+    ``none`` and the other keywords by one. Only ``zoom`` is credited with enlarging: the other
+    two have no effect on an inline box, so they count for at most one."""
     if value == "inherit":
         return Zoom(inherits=frozenset({name}))
     factor = ONE
@@ -2304,8 +2305,8 @@ def _own_zoom(name: str, value: str) -> Zoom:
     elif name == "zoom" and _plain_scale(value):
         factor = _exact_scale(value)
     if name == "transform":
-        return Zoom(transform=factor)
-    return Zoom(scale=factor) if name == "scale" else Zoom(zoom=factor)
+        return Zoom(transform=min(factor, ONE))
+    return Zoom(scale=min(factor, ONE)) if name == "scale" else Zoom(zoom=factor)
 
 
 _SIZE_KEYWORDS_BOX: Final = frozenset(

@@ -2569,3 +2569,6 @@ def test_zoom_declarations_take_the_lower_and_none_counts_as_one() -> None:
     )
     assert evaluate([("transform", "none", False)]).zoom.transform == 1
     assert evaluate([("transform", "scale(.5, 2)", False)]).zoom.transform == Fraction(1, 2)
+    assert evaluate([("transform", "scale(2)", False)]).zoom.transform == 1
+    assert evaluate([("scale", "1.5 2", False)]).zoom.scale == 1
+    assert evaluate([("zoom", "2", False)]).zoom.zoom == 2
