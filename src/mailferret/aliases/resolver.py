@@ -2,7 +2,7 @@
 
 Header values are untrusted. Addresses go through ``content.headers.format_address`` field
 by field; an address it had to rewrite, strip or cut is skipped, never repaired into a match.
-Each alias carries a ``trust`` label, decided by header position alone (A§2.6, T-XX1).
+Each alias carries a ``trust`` label, decided by header position alone (A§2.6, T-22).
 """
 
 from __future__ import annotations

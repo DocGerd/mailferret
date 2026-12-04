@@ -1,4 +1,4 @@
-"""Alias trust by header position, ``Received`` fallback and local-part folding (T-XX1 to T-XX3)."""
+"""Alias trust by header position, ``Received`` fallback and local-part folding (T-22 to T-24)."""
 
 from __future__ import annotations
 
