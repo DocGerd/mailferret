@@ -778,7 +778,8 @@ def _ratio(numerator: int, denominator: int) -> Exact:
 
 def blend(top: tuple[int, ...], base: Shade) -> Shade:
     """A translucent colour (red, green, blue, alpha) over an opaque one, exactly: the rounding a
-    browser does is left to ``faint``."""
+    browser does is left to ``faint``. A channel that needs a denominator past the grid is moved
+    onto it inside its 8-bit step (``_kept``)."""
     alpha = top[3]
     rest = 255 - alpha
     under_red, under_green, under_blue = base
@@ -789,10 +790,21 @@ def blend(top: tuple[int, ...], base: Shade) -> Shade:
             _ratio(top[2] * alpha + under_blue * rest, 255),
         )
     red, green, blue = (
-        _ratio(t * alpha * b.denominator + b.numerator * rest, 255 * b.denominator)
+        _kept(t * alpha * b.denominator + b.numerator * rest, 255 * b.denominator)
         for t, b in zip(top[:3], base, strict=True)
     )
     return red, green, blue
+
+
+def _kept(numerator: int, denominator: int) -> Exact:
+    """``numerator / denominator``, on the grid where the denominator is past it: rounded down but
+    never out of its 8-bit step, so that either rounding of it stays what it was."""
+    if denominator <= _GRID:
+        return _ratio(numerator, denominator)
+    step, rest = divmod(numerator, denominator)
+    if rest == 0:
+        return step
+    return Fraction(max(numerator * _GRID // denominator, step * _GRID + 1), _GRID)
 
 
 # --- contrast ------------------------------------------------------------------------------------
@@ -875,10 +887,16 @@ def painted(text: Shade, alpha: Exact, under: Shade, seen: Shade) -> Shade:
     return red, green, blue
 
 
-_Layer = tuple[int, int, int, int, int, int, int]
-_Row = tuple[int, int, int, int, int, int, int]
+# A colour as shown and as painted, as numerators over one denominator, each channel up to a
+# width above (``_settled``): denominator, shown red, green, blue, painted red, green, blue, and
+# the widths of the shown and the painted channels.
+_Layer = tuple[int, int, int, int, int, int, int, int, int]
+_Row = tuple[int, int, int, int, int, int, int, int]
 _UNITS: Final = _ABOVE * _BELOW
 _ALPHAS_KEPT: Final = 64  # text alphas a ``Backdrops`` keeps its rows for; a cache, not a limit
+# Layers stay exact up to this denominator and are rounded outward onto it past it, so their
+# integers stay small however many faded groups paint them.
+_LAYER_GRID: Final = 1 << 96
 
 
 def _layer(under: Shade, seen: Shade) -> _Layer:
@@ -886,15 +904,35 @@ def _layer(under: Shade, seen: Shade) -> _Layer:
     denominator = math.lcm(*(channel.denominator for channel in (*under, *seen)))
     shown_red, shown_green, shown_blue = _integers(seen, denominator)
     under_red, under_green, under_blue = _integers(under, denominator)
-    return denominator, shown_red, shown_green, shown_blue, under_red, under_green, under_blue
+    return _settled(
+        (denominator, shown_red, shown_green, shown_blue, under_red, under_green, under_blue, 0, 0)
+    )
 
 
-def _reduced(layer: _Layer) -> _Layer:
-    common = math.gcd(*layer)
-    if common == 1:
-        return layer
-    a, b, c, d, e, f, g = (value // common for value in layer)
-    return a, b, c, d, e, f, g
+def _settled(layer: _Layer) -> _Layer:
+    """``layer`` in lowest terms up to ``_LAYER_GRID``; past it, rounded outward onto it (each low
+    end down, each high end up), so the range of every channel only widens."""
+    denominator = layer[0]
+    if denominator <= _LAYER_GRID:
+        common = math.gcd(*layer)
+        if common == 1:
+            return layer
+        a, b, c, d, e, f, g, h, i = (value // common for value in layer)
+        return a, b, c, d, e, f, g, h, i
+    # a channel from v to v + w lies from floor(v') to at most floor(v') + ceil(w') + 1 on the grid
+    grid = _LAYER_GRID
+    _, shown_r, shown_g, shown_b, under_r, under_g, under_b, wide, deep = layer
+    return (
+        grid,
+        shown_r * grid // denominator,
+        shown_g * grid // denominator,
+        shown_b * grid // denominator,
+        under_r * grid // denominator,
+        under_g * grid // denominator,
+        under_b * grid // denominator,
+        1 - (-wide * grid // denominator),
+        1 - (-deep * grid // denominator),
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -919,13 +957,13 @@ class Backdrops:
 
     @property
     def pairs(self) -> tuple[tuple[Shade, Shade], ...]:
-        """Each colour as painted and as shown."""
+        """Each colour as painted and as shown (the low end of a range ``_settled`` made)."""
         return tuple(
             (
                 (_ratio(under_r, d), _ratio(under_g, d), _ratio(under_b, d)),
                 (_ratio(shown_r, d), _ratio(shown_g, d), _ratio(shown_b, d)),
             )
-            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in self.layers
+            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b, _, _ in self.layers
         )
 
     def under(self, layers: Iterable[tuple[Shade, int] | None], fade: Fraction) -> Backdrops:
@@ -941,47 +979,54 @@ class Backdrops:
             colour, alpha = layer
             scale = math.lcm(*(channel.denominator for channel in colour))
             red, green, blue = _integers(colour, scale)
-            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in self.layers:
-                # (c - u/d) as a fraction over scale * d, per channel
+            tint = alpha * share
+            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b, wide, deep in self.layers:
+                # (c - u/d) as a fraction over scale * d, per channel; what is shown is lowest
+                # where what was painted is highest
                 step_r = red * d - under_r * scale
                 step_g = green * d - under_g * scale
                 step_b = blue * d - under_b * scale
-                tint = alpha * share
+                low = tint * deep * scale
                 built[
-                    _reduced(
+                    _settled(
                         (
                             255 * whole * scale * d,
-                            shown_r * scale * 255 * whole + tint * step_r,
-                            shown_g * scale * 255 * whole + tint * step_g,
-                            shown_b * scale * 255 * whole + tint * step_b,
+                            shown_r * scale * 255 * whole + tint * step_r - low,
+                            shown_g * scale * 255 * whole + tint * step_g - low,
+                            shown_b * scale * 255 * whole + tint * step_b - low,
                             (under_r * scale * 255 + alpha * step_r) * whole,
                             (under_g * scale * 255 + alpha * step_g) * whole,
                             (under_b * scale * 255 + alpha * step_b) * whole,
+                            scale * (255 * whole * wide + tint * deep),
+                            scale * whole * (255 - alpha) * deep,
                         )
                     )
                 ] = None
         return _build(tuple(built))
 
     def _at(self, alpha: Exact) -> tuple[_Row, ...]:
-        """Per colour, for text at ``alpha``: each painted channel is ``(offset + step * text) /
-        unit`` exactly, and the text is faint where its luminance bounds pass the last two."""
+        """Per colour, for text at ``alpha``: each painted channel is from ``(offset + step *
+        text) / unit`` to ``widen`` more over ``unit``, and the text is faint where its luminance
+        bounds pass the last two."""
         rows = self._rows.get(alpha)
         if rows is not None:
             return rows
         share, whole = alpha.numerator, alpha.denominator
         rows = tuple(
             (
-                whole * shown_r - share * under_r,
-                whole * shown_g - share * under_g,
-                whole * shown_b - share * under_b,
+                whole * shown_r - share * (under_r + deep),
+                whole * shown_g - share * (under_g + deep),
+                whole * shown_b - share * (under_b + deep),
+                whole * wide + share * deep,
                 share * d,
                 whole * d,
                 start // _UNITS - _FLARE,
                 -(-end // _UNITS) - _FLARE,
             )
-            for (d, shown_r, shown_g, shown_b, under_r, under_g, under_b), (start, end) in zip(
-                self.layers, self.zones, strict=True
-            )
+            for (d, shown_r, shown_g, shown_b, under_r, under_g, under_b, wide, deep), (
+                start,
+                end,
+            ) in zip(self.layers, self.zones, strict=True)
         )
         if len(self._rows) >= _ALPHAS_KEPT:
             self._rows.clear()
@@ -989,18 +1034,19 @@ class Backdrops:
         return rows
 
     def faint(self, text: Shade, alpha: Exact) -> bool:
-        """``faint(painted(text, alpha, under, seen), seen)`` for any of the colours."""
+        """``faint(painted(text, alpha, under, seen), seen)`` for any of the colours, and for
+        any colour in the range of one ``_settled`` widened."""
         if alpha == 1 and self.starts is not None:
             low, high = _span(*_luminance_bounds(text))
             index = bisect.bisect_left(self.starts, high)
             return index > 0 and low < self.ends[index - 1]
         red, green, blue = text
-        for for_red, for_green, for_blue, step, unit, start, end in self._at(alpha):
+        for for_red, for_green, for_blue, widen, step, unit, start, end in self._at(alpha):
             r, g, b = for_red + step * red, for_green + step * green, for_blue + step * blue
             high = (
-                2126 * _channel(-(-r // unit))
-                + 7152 * _channel(-(-g // unit))
-                + 722 * _channel(-(-b // unit))
+                2126 * _channel(-(-(r + widen) // unit))
+                + 7152 * _channel(-(-(g + widen) // unit))
+                + 722 * _channel(-(-(b + widen) // unit))
             )
             if high > start:
                 low = (
@@ -1038,19 +1084,20 @@ def _plain_backdrops(
 def _build(layers: tuple[_Layer, ...]) -> Backdrops:
     zones = []
     plain = True
-    for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in layers:
+    for d, shown_r, shown_g, shown_b, under_r, under_g, under_b, wide, deep in layers:
         low = (
             2126 * _channel(shown_r // d)
             + 7152 * _channel(shown_g // d)
             + 722 * _channel(shown_b // d)
         )
         high = (
-            2126 * _channel(-(-shown_r // d))
-            + 7152 * _channel(-(-shown_g // d))
-            + 722 * _channel(-(-shown_b // d))
+            2126 * _channel(-(-(shown_r + wide) // d))
+            + 7152 * _channel(-(-(shown_g + wide) // d))
+            + 722 * _channel(-(-(shown_b + wide) // d))
         )
         zones.append((_BELOW * _BELOW * (low + _FLARE), _ABOVE * _ABOVE * (high + _FLARE)))
-        plain = plain and (shown_r, shown_g, shown_b) == (under_r, under_g, under_b)
+        same = (shown_r, shown_g, shown_b) == (under_r, under_g, under_b)
+        plain = plain and same and wide == deep == 0
     if plain:
         return _plain_backdrops(tuple(zones), built=layers)
     return Backdrops(tuple(zones), built=layers)

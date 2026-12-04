@@ -2512,6 +2512,75 @@ def test_backdrops_agree_with_painted_text_on_every_level_of_each_channel(
             assert table.faint(text, alpha) is expected, text
 
 
+_LEVEL = st.tuples(
+    st.lists(st.tuples(_EXACT_SHADE, st.integers(1, 255)), min_size=1, max_size=2), _ALPHA
+)
+
+
+def _within(value: Fraction | int, low: Fraction | int, width: Fraction) -> bool:
+    return low <= value <= low + width
+
+
+@settings(max_examples=150, deadline=None)
+@given(st.lists(_PAIR, min_size=1, max_size=3), st.lists(_LEVEL, min_size=2, max_size=6), SHADE)
+def test_layers_rounded_onto_the_grid_hold_every_exact_colour_and_judge_no_less_faint(
+    pairs: list[tuple[Shade, Shade]],
+    levels: list[tuple[list[tuple[Shade, int]], Fraction]],
+    text: Color,
+) -> None:
+    exact = set(pairs)
+    table = backdrops(pairs)
+    fade = Fraction(1)
+    for layers, step in levels:
+        fade = settle(fade * step)
+        exact = {
+            (
+                painted(colour, Fraction(alpha, 255), under, under),
+                painted(colour, Fraction(alpha, 255) * fade, under, seen),
+            )
+            for under, seen in exact
+            for colour, alpha in layers
+        }
+        table = table.under(layers, fade)
+    for under, seen in exact:
+        assert any(
+            all(
+                _within(u * d, lo_u, Fraction(deep))
+                for u, lo_u in zip(under, low[4:7], strict=True)
+            )
+            and all(
+                _within(c * d, lo_c, Fraction(wide)) for c, lo_c in zip(seen, low[1:4], strict=True)
+            )
+            for low in table.layers
+            for d, wide, deep in [(low[0], low[7], low[8])]
+        )
+    if any(faint(painted(text, fade, under, seen), seen) for under, seen in exact):
+        assert table.faint(text, fade)
+    assert all(abs(value).bit_length() <= 112 for layer in table.layers for value in layer)
+
+
+def test_a_layer_past_the_grid_is_widened_outward_and_an_exact_one_is_not() -> None:
+    grid = css_module._LAYER_GRID
+    exact = (255 * 7, 3, 5, 7, 11, 13, 17, 0, 0)
+    assert css_module._settled(exact) == exact
+    past = (3 * grid + 1, grid + 1, 2 * grid, 0, 5, grid - 1, 3 * grid, 0, 2)
+    settled = css_module._settled(past)
+    assert settled[0] == grid
+    widths = (past[7],) * 3 + (past[8],) * 3
+    kept = (settled[7],) * 3 + (settled[8],) * 3
+    for value, width, low, wider in zip(past[1:7], widths, settled[1:7], kept, strict=True):
+        assert Fraction(low, grid) <= Fraction(value, past[0])
+        assert Fraction(value + width, past[0]) <= Fraction(low + wider, grid)
+
+
+def test_a_blend_past_the_grid_stays_in_its_step() -> None:
+    base: Shade = (Fraction(1, 3**50), Fraction(255 * 3**50 - 1, 3**50), Fraction(7, 2))
+    for channel, kept in zip(base, blend((0, 0, 0, 1), base), strict=True):
+        exact = channel * Fraction(254, 255)
+        assert math.floor(kept) == math.floor(exact) and math.ceil(kept) == math.ceil(exact)
+        assert kept == exact or kept.denominator <= 2**64
+
+
 def test_merged_zones_agree_with_each_colour_on_every_grey() -> None:
     texts = [(level, level, level) for level in range(256)]
     for grey in range(0, 256, 7):

@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 import tracemalloc
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from fractions import Fraction
 from typing import Any
 
 import pytest
@@ -551,6 +552,12 @@ def _chain(depth: int, style: str, siblings: int) -> str:
         "transform:scale(1.0000001);zoom:.999999999",
         "font-size:1e300em;scale:1.0000001",
         "font-size:1.0000000001e-3em",
+        "opacity:.996",
+        "filter:opacity(.996)",
+        "fill-opacity:.996;opacity:.999",
+        "background:rgba(255,255,250,.01)",
+        "opacity:.996;background:rgba(255,255,250,.01)",
+        "opacity:.996;background:rgba(255,255,250,.01);color:rgba(0,0,0,.9)",
     ],
 )
 def test_sizes_and_scales_multiplied_down_a_deep_tree_cost_no_more_than_a_shallow_one(
@@ -559,3 +566,49 @@ def test_sizes_and_scales_multiplied_down_a_deep_tree_cost_no_more_than_a_shallo
     deep, shallow = _chain(250, style, 2000), _chain(1, style, 2000)
     assert html_to_text(deep).text.count("t") == (0 if "e-3" in style else 2000)
     assert_costs_at_most(lambda: html_to_text(deep), lambda: html_to_text(shallow), 2)
+
+
+# --- faded groups painting translucent layers, at the depth and layer cap (#310) -----------
+
+
+def _faded(depth: int, leaves: str, *, styled: bool = True, stops: int = CAP) -> str:
+    light = _gradient([f"rgb({128 + i},250,240)" for i in range(stops)])
+    top = f'<div style="background:{light}">' if styled else "<div>"
+    layer = '<div style="opacity:.995;background:rgba(255,250,255,.01)">' if styled else "<div>"
+    return top + layer * depth + leaves + "</div>" * (depth + 1)
+
+
+def test_text_under_faded_layers_at_the_depth_and_layer_cap_costs_a_bounded_multiple() -> None:
+    hostile, plain = _faded(250, "<b></b>t" * 4000), _faded(250, "<b></b>t" * 4000, styled=False)
+    assert html_to_text(hostile).text.count("t") == 4000
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 8)
+
+
+def test_layers_painted_under_deep_faded_groups_cost_no_more_than_under_one() -> None:
+    leaves = '<b style="background:rgba(250,255,255,.02)">t</b>' * 1000
+    deep, shallow = _faded(240, leaves, stops=CAP // 2), _faded(1, leaves, stops=CAP // 2)
+    assert html_to_text(deep).text.count("t") == 1000
+    assert_costs_at_most(lambda: html_to_text(deep), lambda: html_to_text(shallow), 4)
+
+
+def test_layers_and_fades_keep_their_integers_small_at_any_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    widest = {"layer": 0, "calls": 0, "fade": 0}
+    real_under = css.Backdrops.under
+
+    def under(
+        self: css.Backdrops, layers: Iterable[tuple[Shade, int] | None], fade: Fraction
+    ) -> css.Backdrops:
+        result = real_under(self, layers, fade)
+        widest["calls"] += 1
+        widest["fade"] = max(widest["fade"], fade.denominator.bit_length())
+        for layer in result.layers:
+            widest["layer"] = max(widest["layer"], *(abs(value).bit_length() for value in layer))
+        return result
+
+    monkeypatch.setattr(css.Backdrops, "under", under)
+    leaves = '<b style="background:rgba(250,255,255,.02)">t</b>' * 20
+    assert html_to_text(_faded(250, leaves)).text.count("t") == 20
+    assert widest["calls"] == 250 + 20
+    assert widest["layer"] <= 112 and widest["fade"] <= 65
