@@ -4811,3 +4811,14 @@ def test_a_hostile_number_is_read_without_failing_the_part(css: str) -> None:
 def test_a_huge_size_is_settled_below_and_still_shrinks_to_nothing() -> None:
     assert not _shown(_nested(["font-size:1e300px", "font-size:1e300em", "font-size:1e-300em"]))
     assert not _shown(_nested(["font-size:1e300px", "font-size:1e-300em", "font-size:.5em"]))
+
+
+BELOW_HALF_BLACK = ["", "background:#fff", "background:url(x.png)", "background:#fff url(x.png)"]
+
+
+@pytest.mark.parametrize("below", BELOW_HALF_BLACK)
+def test_mid_grey_on_half_black_is_hidden_wherever_it_rounds_and_black_kept(below: str) -> None:
+    html = '<div style="{}"><b style="background:rgba(0,0,0,.5);color:{}">{{c}}</b></div>'
+    for grey in ("#808080", "#7f7f7f"):
+        assert not _shown(html.format(below, grey)), grey
+    assert _shown(html.format(below, "#000"))
