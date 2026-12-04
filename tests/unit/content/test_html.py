@@ -4755,13 +4755,25 @@ COMPOUNDED_HIDDEN = {
     "all_inherit_chain": _nested(
         ["transform:scale(.8)", "all:inherit", "all:inherit", "all:inherit"]
     ),
+    # an enlarging transform has no effect on an inline box, so it never offsets a shrink
+    "grown_then_shrunk": _nested(["transform:scale(2)", "transform:scale(.6)", "zoom:.6"]),
+    "inline_transform_grows": '<p><span style="transform:scale(2)"><span style="zoom:.6">'
+    '<span style="zoom:.6">{c}</span></span></span></p>',
+    "inline_scale_grows": '<p><b style="scale:2"><b style="zoom:.6"><b style="zoom:.6">{c}'
+    "</b></b></b></p>",
+    "inline_transform_under_em_chain": '<p><a style="transform:scale(3)">'
+    + _nested(["font-size:.5em"] * 4).replace("div", "span")
+    + "</a></p>",
 }
 COMPOUNDED_KEPT = {
     "scale_one": '<p style="transform:scale(1);scale:1;zoom:1">{c}</p>',
     "slight": _nested(["transform:scale(.9)", "transform:scale(.95)"]),
     "hover_grow": '<a href="https://example.com/" style="transform:scale(1.05)">{c}</a>',
     "counter_scaled": _nested(["transform:scale(.6)", "transform:scale(1.5)"]),
-    "grown_then_shrunk": _nested(["transform:scale(2)", "transform:scale(.6)", "zoom:.6"]),
+    "zoom_grown_then_shrunk": _nested(["zoom:2", "transform:scale(.6)", "zoom:.6"]),
+    "inline_zoom_grows": '<p><span style="zoom:2"><span style="zoom:.6">'
+    '<span style="zoom:.6">{c}</span></span></span></p>',
+    "inline_transform_alone": '<p><span style="transform:scale(2)">{c}</span></p>',
     "zoom_normal": _nested(["zoom:normal", "zoom:.8"]),
     "nested_ninety": _nested(["font-size:.9em"] * 4),
     "small_once": "<p><small>{c}</small></p>",
