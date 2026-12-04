@@ -19,6 +19,7 @@ pv = load_script("plugin_versions")
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "plugin_versions.py"
 VERSION = json.loads((REPO / "plugin/.claude-plugin/plugin.json").read_text("utf-8"))["version"]
+NEXT = ".".join([VERSION.split(".")[0], str(int(VERSION.split(".")[1]) + 1), "0"])
 LOCK_ENTRY = 'name = "annotated-types"\nversion = "'
 
 
@@ -511,10 +512,10 @@ def test_flow_style_exclude_fails_by_name(case: Case) -> None:
 
 
 def release_2(case: Case) -> None:
-    """Tag v0.2.0 on a commit with a bumped project, a 3.16 matrix leg and a changed lock."""
+    """Tag the next release: bumped project, a 3.16 matrix leg, a changed lock."""
     pyproject = case.path("pyproject.toml")
     pyproject.write_text(
-        re.sub(r'(?m)^version = ".*"$', 'version = "0.2.0"', pyproject.read_text("utf-8")),
+        re.sub(r'(?m)^version = ".*"$', f'version = "{NEXT}"', pyproject.read_text("utf-8")),
         encoding="utf-8",
         newline="\n",
     )
@@ -522,7 +523,7 @@ def release_2(case: Case) -> None:
     case.bump_lock()
     case.git("tag", f"v{VERSION}")
     case.commit()
-    case.git("tag", "v0.2.0")
+    case.git("tag", f"v{NEXT}")
 
 
 def test_generate_version_retargets_pins_cap_and_constraints(case: Case) -> None:
@@ -535,25 +536,25 @@ def test_generate_version_retargets_pins_cap_and_constraints(case: Case) -> None
     )
     case.commit()
     release_2(case)
-    res = case.script("generate", None, "--version", "0.2.0")
+    res = case.script("generate", None, "--version", NEXT)
     assert res.returncode == 0, res.stderr
-    assert '"version": "0.2.0"' in case.path("plugin/.claude-plugin/plugin.json").read_text()
+    assert f'"version": "{NEXT}"' in case.path("plugin/.claude-plugin/plugin.json").read_text()
     mcp = case.path("plugin/.mcp.json").read_text()
-    assert "mailferret==0.2.0" in mcp
+    assert f"mailferret=={NEXT}" in mcp
     assert ">=3.13,<3.17" in mcp
     text = skill.read_text()
-    assert "mailferret==0.2.0" in text
-    assert "mailferret@0.2.0" in text
+    assert f"mailferret=={NEXT}" in text
+    assert f"mailferret@{NEXT}" in text
     assert "mailferret@mailferret" in text
     assert b"annotated-types==99.0.0" in case.path("plugin/constraints.txt").read_bytes()
     checked = case.script("check")
     assert checked.returncode == 0, checked.stderr
-    assert "lock source: tag v0.2.0" in checked.stdout
+    assert f"lock source: tag v{NEXT}" in checked.stdout
 
 
 def test_generate_version_retargets_the_doctor_skill_range(case: Case) -> None:
     release_2(case)
-    res = case.script("generate", None, "--version", "0.2.0")
+    res = case.script("generate", None, "--version", NEXT)
     assert res.returncode == 0, res.stderr
     text = case.path(SKILL).read_text(encoding="utf-8")
     assert ">=3.13,<3.17" in text
@@ -576,7 +577,7 @@ def test_generate_version_then_check_round_trips_every_form(case: Case, form: st
     case.edit(SKILL, LAUNCH, form)
     case.commit()
     release_2(case)
-    res = case.script("generate", None, "--version", "0.2.0")
+    res = case.script("generate", None, "--version", NEXT)
     assert res.returncode == 0, res.stderr
     text = case.path(SKILL).read_text(encoding="utf-8")
     assert ">=3.13,<3.17" in text
@@ -589,7 +590,7 @@ def test_generate_version_leaves_a_divergent_range_to_check(case: Case) -> None:
     case.edit(SKILL, LAUNCH, '--python "3.12"')
     case.commit()
     release_2(case)
-    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert case.script("generate", None, "--version", NEXT).returncode == 0
     assert '--python "3.12"' in case.path(SKILL).read_text(encoding="utf-8")
     case.assert_fails(f"{SKILL}: --python range")
 
@@ -610,9 +611,9 @@ def test_generate_version_refuses_to_go_back(case: Case) -> None:
 
 def test_generate_version_needs_the_release_tag(case: Case) -> None:
     case.git("tag", f"v{VERSION}")
-    res = case.script("generate", None, "--version", "0.2.0")
+    res = case.script("generate", None, "--version", NEXT)
     assert res.returncode == 2
-    assert "tag v0.2.0 not found" in res.stderr
+    assert f"tag v{NEXT} not found" in res.stderr
 
 
 def test_check_takes_no_version(case: Case) -> None:
@@ -657,7 +658,7 @@ def test_generate_version_retargets_backtick_and_single_quote_forms(case: Case, 
     case.edit(SKILL, LAUNCH, form)
     case.commit()
     release_2(case)
-    res = case.script("generate", None, "--version", "0.2.0")
+    res = case.script("generate", None, "--version", NEXT)
     assert res.returncode == 0, res.stderr
     text = case.path(SKILL).read_text(encoding="utf-8")
     assert ">=3.13,<3.17" in text
@@ -671,7 +672,7 @@ def test_an_unterminated_quote_is_flagged_and_never_rewritten(case: Case, form: 
     case.edit(SKILL, LAUNCH, form)
     case.commit()
     release_2(case)
-    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert case.script("generate", None, "--version", NEXT).returncode == 0
     assert form in case.path(SKILL).read_text(encoding="utf-8")
     case.assert_fails(f"{SKILL}: --python range")
 
@@ -751,7 +752,7 @@ def test_generate_version_retargets_a_json_escaped_range(case: Case) -> None:
     case.edit(SKILL, LAUNCH, ESCAPED)
     case.commit()
     release_2(case)
-    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert case.script("generate", None, "--version", NEXT).returncode == 0
     assert "<3.17" in case.path(SKILL).read_text(encoding="utf-8")
     checked = case.script("check")
     assert checked.returncode == 0, checked.stderr
@@ -809,7 +810,7 @@ def test_a_json_escaped_space_separated_range_passes_and_retargets(case: Case) -
     assert checked.returncode == 0, checked.stderr
     case.commit()
     release_2(case)
-    assert case.script("generate", None, "--version", "0.2.0").returncode == 0
+    assert case.script("generate", None, "--version", NEXT).returncode == 0
     assert "<3.17" in case.path(SKILL).read_text(encoding="utf-8")
 
 
