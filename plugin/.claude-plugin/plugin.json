@@ -1,6 +1,6 @@
 {
   "name": "mailferret",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Read-only IMAP mail access for Claude Code through the mailferret MCP server",
   "author": {"name": "mailferret contributors"},
   "homepage": "https://github.com/DocGerd/mailferret",
