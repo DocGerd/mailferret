@@ -103,7 +103,7 @@ DOCTOR_VALUE_CHARS: Final = 120
 # L-60: characters of one `doctor` finding line before it is cut. Not a [limits] key.
 DOCTOR_LINE_CHARS: Final = 600
 
-# L-61 to L-90. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
+# L-61 to L-91. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
 # L-61: loop turns between two looks at the caller's L-13 deadline in the CSS and HTML walks.
 CHECK_INTERVAL: Final = 256
 # L-62: nesting depth of a CSS math expression; past it the value fails closed.
@@ -170,7 +170,7 @@ REOPEN_BASE: Final = 1000
 # L-89: entries in the per-process code-point class table of the envelope escape; past it the table
 # is emptied and refilled on demand.
 ENVELOPE_CLASS_ENTRIES: Final = 131_072
-# L-90: backups of one client config `register` keeps; the oldest beyond it are removed.
+# L-91: backups of one client config `register` keeps; the oldest beyond it are removed.
 BACKUPS_KEPT: Final = 3
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
