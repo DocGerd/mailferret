@@ -2403,13 +2403,15 @@ def test_backdrops_judge_as_the_painted_text_would(
 @settings(max_examples=200, deadline=None)
 @given(
     st.lists(_PAIR, min_size=1, max_size=4),
-    st.lists(st.one_of(st.none(), st.tuples(SHADE, st.integers(0, 255))), min_size=1, max_size=3),
+    st.lists(
+        st.one_of(st.none(), st.tuples(_EXACT_SHADE, st.integers(0, 255))), min_size=1, max_size=3
+    ),
     _ALPHA,
     SHADE,
 )
 def test_a_layer_in_a_faded_group_shows_as_painted_exactly(
     pairs: list[tuple[Shade, Shade]],
-    layers: list[tuple[Color, int] | None],
+    layers: list[tuple[Shade, int] | None],
     fade: Fraction,
     text: Color,
 ) -> None:
