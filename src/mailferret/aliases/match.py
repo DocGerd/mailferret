@@ -6,7 +6,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
-from mailferret.aliases.idn import UNPRINTABLE_CATEGORIES, to_ascii, to_unicode
+from mailferret.aliases.idn import UNPRINTABLE_CATEGORIES, lower_adds_ascii, to_ascii, to_unicode
 from mailferret.limits import MIN_PREFILTER_CHARS, Limits
 
 _DEFAULT_LIMITS: Final = Limits()
@@ -45,7 +45,7 @@ def compile_pattern(raw: str, limits: Limits = _DEFAULT_LIMITS) -> Pattern:
     text = raw.lower()
     if len(text) > limits.max_query_chars:
         raise PatternTooLongError("alias pattern is too long")
-    if any(not c.isascii() and c.lower().isascii() for c in raw):
+    if lower_adds_ascii(raw):
         raise ValueError("alias pattern has a character that lower-cases to ASCII")
     return Pattern(text, "*" in text or "?" in text)
 
