@@ -31,6 +31,7 @@ Phase: 0.1.4 is released on PyPI (tag `v0.1.4`); modules, CLI, plugin, evals, do
 - Write features, issues #206 to #210 and #214 to #216: follow ADR 0001 (`docs/adr/`); first release scope is flag, move and create-folder; the decision issues remain open.
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures).
+- Hidden-content follow-ups after #334: issue #335 (viewport-unit font-size math read by its upper bound, fail-open) and issue #337 (math dimension typing, `cq*` shrink reset, spacing quirk tests).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.
 - The Claude Code CLI pin (`plugin-validate`, `plugin-evals`) is bumped by hand; Dependabot does not cover it.
