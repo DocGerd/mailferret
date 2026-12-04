@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mailferret.aliases import (
     AliasRules,
@@ -111,6 +113,19 @@ def test_other_headers_above_the_boundary_are_claimed(name: str) -> None:
         f'from x by {OWN} "unterminated by other.example.net',
         f"from x by {OWN} (unterminated by other.example.net",
         f"from x by {OWN} for <a@example.com; by other.example.net",
+        # comment depth changed by HELO and a quoted RCPT local part (review threads)
+        "from h( (rdns [192.0.2.1]) by relay.example.net (Postfix) with ESMTP id X "
+        f'for <") by {OWN};"@example.com>; Mon',
+        "from ( (rdns [192.0.2.1]) by relay.example.net (Postfix) with ESMTP id X "
+        f'for <") by {OWN};"@example.com>; Mon',
+        "from h ([192.0.2.1] helo=x)by()mx.example.com(() by other.example.net "
+        'with esmtp id X for ");"@example.com; Mon',
+        "from h( (rdns [192.0.2.1]) by relay.example.net (Postfix) with ESMTP id X "
+        f'for <") by {OWN} <\\""@example.com>; Mon',
+        "from h( (rdns [192.0.2.1]) by relay.example.net with ESMTP id X "
+        f'for <") by {OWN} <x\\" y\\""@example.com>; Mon',
+        f"from x(y) by {OWN} with ESMTP; Mon",
+        f"from x (y)z by {OWN} with ESMTP; Mon",
         "from x by with ESMTP; Mon",
         f"from x; by {OWN}",
         "from x by",
@@ -127,8 +142,64 @@ def test_by_compares_case_insensitively_and_in_a_label_form() -> None:
     assert trust_of([("Delivered-To", "shop@example.com"), ("Received", top)], rules) == "trusted"
 
 
+BENIGN = [
+    "from mail.example.net (mail.example.net [192.0.2.10]) by {by} (Postfix) with ESMTPS id 4F1 "
+    "for <user@example.com>; Mon, 1 Jan 2024 10:00:00 +0000 (UTC)",
+    "from relay.example.net (relay.example.net [192.0.2.10]) (using TLSv1.3 with cipher "
+    "TLS_AES_256_GCM_SHA384 (256/256 bits) key-exchange X25519) (No client certificate "
+    "requested) by {by} (Postfix) with ESMTPS id 4F1 for <user@example.com>; Mon",
+    "from [192.0.2.10] (helo=client) by {by} with esmtps (TLS1.3) tls TLS_AES_256_GCM_SHA384 "
+    "(Exim 4.96) (envelope-from <b@example.net>) id 1abc-000 for user@example.com; Mon",
+    'from x (x [192.0.2.1]) by {by} (Postfix) with ESMTP id 1 for <"u v"@example.com>; Mon',
+    "by {by} with SMTP id a1csp1; Mon, 1 Jan 2024 02:00:00 -0800 (PST)",
+]
+
+
+@pytest.mark.parametrize("template", BENIGN)
+def test_ordinary_postfix_and_exim_received_lines_still_read(template: str) -> None:
+    line = template.format(by=OWN)
+    assert received_by(line) == OWN
+    assert trust_of([("Delivered-To", "shop@example.com"), ("Received", line)]) == "trusted"
+
+
+@pytest.mark.parametrize(
+    "text", ["from a by b for <a;b@example.com>; x", "from a by b for <a;b@example.com>"]
+)
+def test_a_semicolon_inside_the_angle_path_is_unreadable(text: str) -> None:
+    assert received_for(text) is None
+    assert received_by(text) is None
+
+
+SHAPES = [
+    "from {helo} (rdns [192.0.2.1]) by relay.example.net (Postfix) with ESMTP id X "
+    "for <{rcpt}>; Mon",
+    "from {helo} ([192.0.2.1] helo={helo}) by relay.example.net with esmtp (Exim 4.96) "
+    "(envelope-from <{mail}>) id X for {rcpt}; Mon",
+]
+SENDER_TEXT = st.lists(
+    st.one_of(
+        st.sampled_from(
+            [*'()"\\;< >@.abmx', "by mx.example.com", " by mx.example.com ", ") by", "( by"]
+        ),
+    ),
+    max_size=14,
+).map("".join)
+
+
+@settings(max_examples=3000, deadline=None, derandomize=True)
+@given(st.sampled_from(SHAPES), SENDER_TEXT, SENDER_TEXT, SENDER_TEXT)
+def test_sender_text_never_makes_a_foreign_received_read_as_own(
+    shape: str, helo: str, mail: str, rcpt: str
+) -> None:
+    line = shape.format(helo=helo, mail=mail, rcpt=rcpt)
+    by = received_by(line)
+    assert by is None or by.lower() != OWN
+    fields = [("Delivered-To", "shop@example.com"), ("Received", line)]
+    assert trust_of(fields) == "claimed"
+
+
 def test_a_well_formed_comment_between_clauses_is_skipped() -> None:
-    top = f"from x ( by other.example.net ) by {OWN} (Postfix) with ESMTP; Mon"
+    top = f"from x (relay note) by (own) {OWN} (Postfix) with ESMTP; Mon"
     assert trust_of([("Delivered-To", "shop@example.com"), ("Received", top)]) == "trusted"
 
 
@@ -137,12 +208,11 @@ def test_a_topmost_received_cut_by_l04_is_claimed() -> None:
     cut = len(f"from x by {OWN}")
     fields = [("Delivered-To", "shop@example.com"), ("Received", top)]
     assert trust_of(fields) == "claimed"
-    uncut = [("Delivered-To", "shop@example.com"), ("Received", f"from x by {OWN} with ESMTP")]
+    uncut = [("Delivered-To", "shop@example.com"), ("Received", f"from x by {OWN} with ESMTP; Mon")]
     assert trust_of(uncut) == "trusted"
     assert trust_of(uncut, limits=Limits(max_header_value_chars=cut)) == "claimed"
     short = Limits(max_header_value_chars=cut)
     assert trust_of(fields, limits=short) == "claimed"
-    assert received_by(top[:cut]) == OWN
 
 
 def test_a_by_host_that_lowers_to_ascii_is_never_own() -> None:
@@ -279,7 +349,8 @@ def test_the_topmost_received_decides_trust_whatever_the_count() -> None:
     ("text", "by", "forward"),
     [
         ("from a by b.example.com with ESMTP; x", "b.example.com", None),
-        ("from a (by evil) by b.example.com; x", "b.example.com", None),
+        ("from a (by evil) by b.example.com; x", None, None),
+        ("from a (note) by b.example.com; x", "b.example.com", None),
         ("from a by b by c; x", None, None),
         ("from a by with ESMTP; x", None, None),
         ("from a by <b>; x", None, None),
@@ -287,7 +358,8 @@ def test_the_topmost_received_decides_trust_whatever_the_count() -> None:
         ('from a by b for <"a;b"@example.com>; x', None, None),
         ('from a" by b; x', None, None),
         ("from a( by b; x", None, None),
-        ("from a ( by x ) by b; x", "b", None),
+        ("from a by (note) b; x", "b", None),
+        ("from a ( by x ) by b; x", None, None),
         ("from a by b.example.com for <u@example.com>; x", "b.example.com", "u@example.com"),
         ("from a by b for u@example.com; x", "b", "u@example.com"),
         ('from a by b for <"u v"@example.com>; x', "b", '"u v"@example.com'),
