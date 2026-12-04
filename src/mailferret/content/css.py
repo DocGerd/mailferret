@@ -410,12 +410,14 @@ NO_FADE: Final = Fade()
 @dataclass(frozen=True, slots=True)
 class FontSize:
     """A declared font size: ``px``, or ``factor`` times the parent's (the root's where
-    ``root``), or the parent's but at most ``cap`` pixels; none of them where not evaluated."""
+    ``root``), or the parent's but at most ``cap`` pixels, or a math function ``relative`` to the
+    parent's or the root's; none of them where not evaluated."""
 
     px: Fraction | None = None
     factor: Fraction | None = None
     root: bool = False
     cap: Fraction | None = None
+    relative: str | None = None
 
 
 KEEP_SIZE: Final = FontSize(factor=ONE)
@@ -1442,15 +1444,26 @@ def _nonfinite(value: _Val) -> bool:
 class _MathParser:
     """Evaluates ``calc()``, ``min()``, ``max()`` and ``clamp()`` over constants only.
 
-    ``%`` (unless ``percent`` gives its scale), ``em`` and ``rem`` are unknown. ``min()`` and
-    ``clamp()`` still give an upper bound, which is all the hiding checks
-    need. Any other function fails closed.
+    ``%`` (unless ``percent`` gives its scale) and the units relative to the font (unless ``em``
+    and ``root`` give the pixels of an em and a root em; each unit at the least share of one it
+    can be) are unknown, and ``unresolved`` records that one was read. ``min()`` and ``clamp()``
+    still give an upper bound, which is all the hiding checks need. Any other function fails
+    closed.
     """
 
-    def __init__(self, tokens: list[_Token], percent: float | None) -> None:
+    def __init__(
+        self,
+        tokens: list[_Token],
+        percent: float | None,
+        em: float | None = None,
+        root: float | None = None,
+    ) -> None:
         self.tokens = tokens
         self.index = 0
         self.percent = percent
+        self.em = em
+        self.root = root
+        self.unresolved = False
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -1533,7 +1546,14 @@ class _MathParser:
             return number * _ABSOLUTE_UNITS[unit], True
         if unit == "%" and self.percent is not None:
             return number * self.percent, True
-        return (0.0, True) if number == 0 else _UNKNOWN
+        if unit in _FONT_UNITS and self.em is not None:
+            return number * float(_FONT_UNITS[unit]) * self.em, True
+        if unit in _ROOT_UNITS and self.root is not None:
+            return number * float(_ROOT_UNITS[unit]) * self.root, True
+        if number == 0:
+            return 0.0, True
+        self.unresolved = self.unresolved or unit in _RELATIVE_UNITS
+        return _UNKNOWN
 
     def _call(self, name: str, depth: int) -> _Val:
         args = [self.total(depth)]
@@ -1563,9 +1583,17 @@ class _MathParser:
         return _UNKNOWN
 
 
-def _math_result(value: str, percent: float | None = None) -> _Val:
+def _math_result(
+    value: str,
+    percent: float | None = None,
+    em: float | None = None,
+    root: float | None = None,
+    *,
+    resolved: bool = False,
+) -> _Val:
     """The value of a constant math function and whether it is exact (else an upper bound);
-    ``_UNKNOWN`` if not understood.
+    ``_UNKNOWN`` if not understood, or (with ``resolved``) where it reads a unit relative to the
+    font or a percentage that ``em``, ``root`` and ``percent`` do not give.
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
     non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
@@ -1578,16 +1606,22 @@ def _math_result(value: str, percent: float | None = None) -> _Val:
     tokens = _math_tokens(value)
     if tokens is None:
         return _UNKNOWN
-    parser = _MathParser(tokens, percent)
+    parser = _MathParser(tokens, percent, em, root)
     try:
         result = parser.total(0)
     except _FailClosed:
         return _DEEP, True
     except _Bail:
         return _UNKNOWN
-    if not parser.done() or result[0] is None:
+    if not parser.done() or result[0] is None or (resolved and parser.unresolved):
         return _UNKNOWN
     return result if math.isfinite(result[0]) else (_DEEP, True)
+
+
+def _font_relative(value: str) -> bool:
+    """Whether a math function reads a unit relative to the font, or a percentage."""
+    tokens = _math_tokens(value) or []
+    return any(kind == "num" and unit in _RELATIVE_UNITS for kind, _, unit in tokens)
 
 
 def _math_value(value: str, percent: float | None = None) -> float | None:
@@ -2058,6 +2092,7 @@ _FONT_UNITS: Final = {
     "lh": Fraction(1, 2),
 }
 _ROOT_UNITS: Final = {f"r{unit}": factor for unit, factor in _FONT_UNITS.items()}
+_RELATIVE_UNITS: Final = frozenset({"%", *_FONT_UNITS, *_ROOT_UNITS})
 _VIEWPORT_UNITS: Final = frozenset(
     {f"{size}{axis}" for size in ("", "s", "l", "d") for axis in ("vw", "vh", "vi", "vb")}
     | {f"{size}{bound}" for size in ("", "s", "l", "d") for bound in ("vmin", "vmax")}
@@ -2092,9 +2127,14 @@ def _length(value: str) -> Length | str:
     return Fraction(number), match.group(2)
 
 
+def _pixels(bound: float) -> Fraction:
+    return settle(Fraction(min(max(bound, 0), _GRID)))
+
+
 def font_size(value: str) -> FontSize | None:
     """What a ``font-size`` value sets; ``None`` where a browser ignores it. A unit relative to the
-    font is read as the least it can be, a bare number or a math function as at most its pixels."""
+    font is read as the least it can be, a bare number or a math function as at most its pixels;
+    one that reads the font or a percentage is evaluated against the parent's size (``sized``)."""
     if not value:
         return None
     if value in _KEYWORD_PX:
@@ -2107,10 +2147,12 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
     length = _length(value)
     if length == "function":
+        if _font_relative(value):
+            return FontSize(relative=value)
         bound = _math_value(value)
         if bound is None or math.isnan(bound):
             return UNKNOWN_SIZE
-        return FontSize(cap=settle(Fraction(min(max(bound, 0), _GRID))))
+        return FontSize(cap=_pixels(bound))
     if isinstance(length, str):
         return None
     size, unit = length
@@ -2155,6 +2197,8 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
         return parent
     if declared.px is not None:
         return declared.px, None
+    if declared.relative is not None:
+        return _relative_size(declared.relative, parent, root)
     pixels, shrunk = root if declared.root else parent
     if declared.cap is not None:
         return _lower(pixels, declared.cap), shrunk
@@ -2164,6 +2208,26 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
         None if pixels is None else settle(pixels * declared.factor),
         None if shrunk is None else settle(shrunk * declared.factor),
     )
+
+
+def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
+    """A math font size that reads the font or a percentage, with the parent's size as its em
+    and the root's as its root em; where one it reads is not known, it may be any size, so it is
+    read as shrunk to nothing."""
+    pixels, shrunk = parent
+    em = None if pixels is None else float(pixels)
+    result, exact = _math_result(
+        value,
+        None if em is None else em / 100,
+        em,
+        None if root[0] is None else float(root[0]),
+        resolved=True,
+    )
+    if result is None or math.isnan(result):
+        return None, Fraction(0)
+    if exact:
+        return _pixels(result), None
+    return _lower(pixels, _pixels(result)), shrunk
 
 
 def too_small(size: Sized, scale: Fraction) -> bool:

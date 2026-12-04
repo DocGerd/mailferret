@@ -29,6 +29,7 @@ from mailferret.content.css import (
     Props,
     Scope,
     Shade,
+    Sized,
     Style,
     Zoom,
     admits_dark,
@@ -2535,9 +2536,31 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size(".5rem") == FontSize(factor=Fraction(1, 2), root=True)
     assert font_size("smaller") == FontSize(factor=Fraction(5, 6))
     assert font_size("2") == FontSize(cap=Fraction(2))  # pixels where a mail is in quirks mode
-    assert font_size("4vw") == font_size("calc(1em)") == FontSize()
+    assert font_size("4vw") == font_size("calc(1vw)") == FontSize()
+    assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
+
+
+@pytest.mark.parametrize(
+    ("value", "parent", "expected"),
+    [
+        ("min(.5em, 100px)", (Fraction(16), None), (Fraction(8), None)),
+        ("clamp(0px, .5em, 100px)", (Fraction(8), None), (Fraction(4), None)),
+        ("min(50%, 100px)", (Fraction(4), None), (Fraction(2), None)),
+        ("clamp(12px, 1em, 18px)", (Fraction(40), None), (Fraction(18), None)),
+        ("min(.5rem, 100px)", (Fraction(2), None), (Fraction(8), None)),
+        ("min(.5em, 10vw)", (Fraction(16), ONE), (Fraction(8), ONE)),  # at most half the parent
+        ("min(.5em, 100px)", (None, ONE), (None, Fraction(0))),  # any size: read as nothing
+        ("calc(1px + 1em)", (None, Fraction(1, 2)), (None, Fraction(0))),
+    ],
+)
+def test_a_math_size_that_reads_the_font_is_evaluated_against_the_parent(
+    value: str, parent: Sized, expected: Sized
+) -> None:
+    declared = font_size(value)
+    assert declared == FontSize(relative=value)
+    assert sized(declared, parent, MEDIUM) == expected
 
 
 def test_a_bare_number_never_raises_a_size_it_only_caps() -> None:
