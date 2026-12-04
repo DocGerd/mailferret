@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Added
+
+- Aliases carry a `trusted` or `claimed` label (`aliases.own_mta`), `Received ... for` is read as a claimed fallback, non-NFC and case-folding look-alike local parts are skipped, and mixed-script aliases get a note (#332)
+
+### Changed
+
+- Registration keeps only the newest 3 backups of a client config, takes none of the project-scope .mcp.json, and refuses a dangling Windows directory junction like a dangling symlink (#331)
+
+### Fixed
+
+- Tool calls end at one absolute deadline covering reload and result build, an overrun result build blocks only its own account, and a reload with only unusable accounts no longer replaces the running runtime (#315)
+- Registration and doctor errors escape echoed names and keys within the length cap, and doctor skips the secret lookup after a keyring error or timeout (#316)
+
+### Security
+
+- The envelope escape's code-point class table is capped (L-89) and refilled on demand (#309)
+- Aliases refuse surrogate, private-use and unassigned codepoints in IDN labels, alias patterns and alias domains (#313)
+
 ## [0.1.4] - 2026-12-03
 
 ### Security
@@ -113,7 +133,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DocGerd/mailferret/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/DocGerd/mailferret/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/DocGerd/mailferret/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/DocGerd/mailferret/compare/v0.1.1...v0.1.2
