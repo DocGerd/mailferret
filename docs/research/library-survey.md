@@ -25,6 +25,7 @@ Snapshot taken **2026-11-27** from PyPI JSON, pypistats.org, api.osv.dev, endofl
 | Lint | `ruff` | 0.17.6 (2026-11-19) | MIT | |
 | Types | `mypy --strict` | 2.4.1 (2026-10-28) | MIT | `ty` is still 0.0.x beta |
 | Tests | `pytest` | 9.2.0 (2026-10-27) | MIT | |
+| Unicode data (UCD scripts, UTS #39 confusables) | generated `aliases/uts39_data.py`, no runtime package | 16.0.0 | Unicode License v3 | `scripts/gen_confusables.py` pins the sha256 of each source file; the notice ships in the data module |
 
 Sources: pypi.org/pypi/<pkg>/json, endoflife.date/api/python.json, py.sdk.modelcontextprotocol.io (migration, structured-output), docs.astral.sh/uv/guides/tools, docs.python.org/3.14/library/imaplib.html, pypdf.readthedocs.io/en/stable/user/security.html, hub.docker.com greenmail/standalone, github.com/mjs/imapclient.
 
