@@ -643,3 +643,32 @@ def test_layers_painted_under_deep_faded_groups_cost_no_more_than_under_one(
         assert work["bits"] <= _BITS and work["fade"] <= _FADE_BITS
         per_leaf.append(work["layers"] - depth * stops)
     assert per_leaf == [leaves * stops] * 2
+
+
+def _translucent_chain(depth: int, leaves: int) -> str:
+    light = _gradient([f"rgb({128 + i},250,240)" for i in range(CAP // 2)])
+    layers = "".join(
+        f'<div style="background:rgba(255,255,{i % 9 + 1}0,.01)">' for i in range(depth)
+    )
+    leaf = '<b style="background:rgba(250,255,255,.02)">t</b>'
+    return f'<div style="background:{light}">' + layers + leaf * leaves + "</div>" * (depth + 1)
+
+
+def test_translucent_backgrounds_blended_down_a_deep_tree_keep_their_integers_small(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = {"blend": 0, "bits": 0}
+    real_blend = css.blend
+
+    def blend(top: tuple[int, ...], base: Shade) -> Shade:
+        result = real_blend(top, base)
+        work["blend"] += 1
+        work["bits"] = max(work["bits"], *(Fraction(c).denominator.bit_length() for c in result))
+        return result
+
+    monkeypatch.setattr(css, "blend", blend)
+    monkeypatch.setattr(html_module, "blend", blend)
+    depth, leaves = 240, 200
+    assert html_to_text(_translucent_chain(depth, leaves)).text.count("t") == leaves
+    assert work["blend"] >= (depth + leaves) * (CAP // 2)  # every colour of every layer
+    assert work["bits"] <= _FADE_BITS
