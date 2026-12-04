@@ -4483,6 +4483,30 @@ def test_a_faded_backdrop_over_what_is_not_known_is_unknown() -> None:
     assert _shown(faded)
 
 
+LIGHT_DARK_ROOT = '<html style="color-scheme:light dark"><body>'
+OVER_THE_CANVAS = '<div style="background:rgba(0,0,0,.5)">{}</div>'  # its night shade not known
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        '<div style="opacity:.05;background:#fff;color:#000">{c}</div>',
+        '<div style="opacity:.05;background:#fff"><p style="color:#000">{c}</p></div>',
+        '<div style="opacity:.05;background:#fff"><p style="background:#eee">'
+        '<b style="color:#000">{c}</b></p></div>',
+        '<div style="opacity:.5"><div style="opacity:.1;background:#fff;color:#000">{c}</div>'
+        "</div>",
+    ],
+)
+def test_a_faded_backdrop_known_only_on_the_light_canvas_is_unknown_on_the_dark(
+    inner: str,
+) -> None:
+    assert not _shown(LIGHT_DARK_ROOT + OVER_THE_CANVAS.replace("{}", inner))
+    assert _shown(OVER_THE_CANVAS.replace("{}", inner))  # light only: judged on the light canvas
+    known = OVER_THE_CANVAS.replace("rgba(0,0,0,.5)", "#777")
+    assert _shown(LIGHT_DARK_ROOT + known.replace("{}", inner))
+
+
 def test_unset_text_on_a_dark_canvas_is_not_evaluated_once_faded() -> None:
     dark = '<html style="color-scheme:dark"><body>'
     assert _shown(dark + "<p>{c}</p>")

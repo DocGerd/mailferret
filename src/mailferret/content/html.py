@@ -478,6 +478,7 @@ class _State:
     blur: Fraction = Fraction(0)  # every ``filter`` blur above and at this element, added up
     dimmed: Backdrops | str | None = None  # once a faded group paints a backdrop
     dimmed_canvas: bool = False  # ... starting from the canvas
+    dimmed_light: bool = False  # ... from a backdrop known only in light, so unknown at night
     judge: Backdrops | None = None  # ``background`` built for judging; built on demand if None
     alt: tuple[_State, ...] = ()  # other contexts this element may sit in; hidden in any is hidden
 
@@ -500,20 +501,32 @@ class _State:
             return True
         if self.small or (self.clipping and self.indent) or self.blur > BLUR_PX:
             return True
-        if self._faint(self.background, self.dark_only, self.canvas_dark, self.canvas_may_be_dark):
+        if self._faint(
+            self.background,
+            self.dark_only,
+            self.canvas_dark,
+            self.canvas_may_be_dark,
+            self.dimmed,
+        ):
             return True
         return self.dark and self._faint(
             UNKNOWN if self.night_unknown else self.background,
             True,
             self.night_canvas_dark,
             self.night_may_be_dark,
+            UNKNOWN if self.dimmed_light and self.dimmed is not None else self.dimmed,
         )
 
     def _faint(
-        self, background: ColorValue, dark_only: bool, canvas_dark: bool, may_be_dark: bool
+        self,
+        background: ColorValue,
+        dark_only: bool,
+        canvas_dark: bool,
+        may_be_dark: bool,
+        dimmed: Backdrops | str | None = None,
     ) -> bool:
-        """Whether some text colour is too faint to read, with the backdrop and scheme of one
-        preference (light, or dark)."""
+        """Whether some text colour is too faint to read, with the backdrop, faded backdrop and
+        scheme of one preference (light, or dark)."""
 
         def judge(color: ColorValue, fade: Fraction) -> bool:
             return _camouflaged(
@@ -524,7 +537,7 @@ class _State:
                 canvas_dark,
                 may_be_dark,
                 fade=fade,
-                dimmed=self.dimmed,
+                dimmed=dimmed,
                 dimmed_canvas=self.dimmed_canvas,
                 judge=self.judge if background is self.background else None,
             )
@@ -821,8 +834,10 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
         fade, fill_fade = fade * own_fade.group, fill_fade * own_fade.fill
         blur = min(blur + own_fade.blur, BLURRED)
     dimmed, dimmed_canvas = inherited.dimmed, inherited.dimmed_canvas
+    dimmed_light = inherited.dimmed_light and dimmed is not None
     if fade != 1 and declared is not None and declared != "transparent":
         dimmed, dimmed_canvas = _dim(declared, inherited, fade)
+        dimmed_light = dimmed_light or inherited.night_unknown
     color = inherited.color if style.color in (None, INHERITED) else style.color
     if tag == "a" and "href" in attrs and style.color is None:
         color = _link_color(color, walk.link_colors)
@@ -882,6 +897,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             blur=blur,
             dimmed=dimmed,
             dimmed_canvas=dimmed_canvas,
+            dimmed_light=dimmed_light,
             judge=None
             if dimmed is not None
             else inherited.judge
