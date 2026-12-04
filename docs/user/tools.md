@@ -47,5 +47,5 @@ Size and time bounds are the L-table in [SECURITY](../SECURITY.md#5-limits-requi
 
 `list_aliases` (`trust`) and `get_message` (a note on the `alias` block, `alias_trusted` or `alias_claimed`) label each alias; the label is set by the server, never mail text.
 `trusted` means the address was added by your own mail server (see `aliases.own_mta` in the configuration reference); `claimed` means the sender could have written it.
-`list_aliases` shows `trusted` for an address only if every message that counted it was trusted.
+`list_aliases` shows `trusted` for an address only if every message that counted it was trusted, and a note `alias_confusable` on the address when any did.
 Notes: `alias_conflict` (a trusted alias differs from a claimed one), `alias_confusable` (mixed scripts or ASCII look-alike characters; matching is unchanged).
