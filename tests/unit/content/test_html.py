@@ -4730,6 +4730,38 @@ def _nested(styles: list[str], inner: str = "{c}") -> str:
     return html
 
 
+BLURS_HIDDEN = {
+    "two_nested": _nested(["filter:blur(.6px)", "filter:blur(.6px)"]),
+    "four_nested": _nested(["filter:blur(1px)"] * 4),
+    "many_nested": _nested(["filter:blur(1px)"] * 30),
+    "em_nested": _nested(["filter:blur(.06em)"] * 30),
+    "prefixed_nested": _nested(["-webkit-filter:blur(1px)", "filter:blur(1px)"]),
+    "with_opacity": _nested(["filter:opacity(.9) blur(.75pt)", "filter:blur(1px)"]),
+    "inherit": _nested(["filter:blur(.6px)", "filter:inherit"]),
+    "all_inherit": _nested(["filter:blur(.6px)", "all:inherit"]),
+    "sheet_and_inline": "<style>.k{filter:blur(1px)}</style>"
+    '<div class=k><p style="filter:blur(1px)">{c}</p></div>',
+    "svg_groups": '<svg><g filter="blur(1px)"><text filter="blur(1px)">{c}</text></g></svg>',
+}
+BLURS_KEPT = {
+    "one": _nested(["filter:blur(1px)"]),
+    "two_halves": _nested(["filter:blur(.5px)", "filter:blur(.5px)"]),
+    "siblings": '<div style="filter:blur(1px)">{c}</div><div style="filter:blur(1px)">x</div>',
+    "reset_inherit_chain": _nested(["filter:blur(.6px)", "filter:none"]),
+    "shadow_blur": _nested(["filter:drop-shadow(0 0 3px #000)"] * 4),
+}
+
+
+@pytest.mark.parametrize("name", sorted(BLURS_HIDDEN))
+def test_nested_blurs_that_add_up_past_a_pixel_hide_the_text(name: str) -> None:
+    assert not _shown(BLURS_HIDDEN[name])
+
+
+@pytest.mark.parametrize("name", sorted(BLURS_KEPT))
+def test_blurs_that_add_up_to_a_pixel_at_most_keep_the_text(name: str) -> None:
+    assert _shown(BLURS_KEPT[name])
+
+
 COMPOUNDED_HIDDEN = {
     "scale_properties": '<p style="transform:scale(.8);scale:.8;zoom:.7">{c}</p>',
     "scale_ancestors": _nested(["transform:scale(.6)", "transform:scale(.6)"]),

@@ -11,8 +11,9 @@ Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale`
 ``zoom``, ``filter``, ``backdrop-filter`` and the blend modes are an allowlist: a value is kept
 only when it is on a short list of benign forms (zero, a keyword, a length within a hundred pixels
 (a margin reaches further ahead), a relative length within its tier, one plain rotation, a scale
-between half and double; a filter of at most one each of ``opacity()``, a blur within a pixel and
-``drop-shadow()``; the blend mode ``normal``); anything else, functions included, hides. A colour
+between half and double; a filter of at most one each of ``opacity()``, a blur within a pixel
+(nested blurs add up to it) and ``drop-shadow()``; the blend mode ``normal``); anything else,
+functions included, hides. A colour
 filter (``brightness()``, ``grayscale()`` and the rest) changes text and backdrop apart, which is
 not modelled, so it hides too.
 Nothing estimates a box, a viewport or a composed transform.
@@ -369,14 +370,16 @@ class Props:
 @dataclass(frozen=True, slots=True)
 class Fade:
     """What an element's own declarations multiply its opacity by, per property, each read to an
-    8-bit step. Declarations that disagree take the lower; ``inherits`` names those declared
-    ``inherit``, which apply the parent's own value again. ``fill`` (``fill-opacity``) fades
-    the SVG fill only."""
+    8-bit step, and the radius in pixels its ``filter`` blurs by (``blur``, which nested blurs
+    add to). Declarations that disagree take the lower opacity and the larger blur; ``inherits``
+    names those declared ``inherit``, which apply the parent's own value again. ``fill``
+    (``fill-opacity``) fades the SVG fill only."""
 
     opacity: Fraction = ONE
     filter: Fraction = ONE
     fill: Fraction = ONE
     inherits: frozenset[str] = frozenset()
+    blur: Fraction = Fraction(0)
 
     def merge(self, later: Fade) -> Fade:
         if later is NO_FADE:
@@ -388,6 +391,7 @@ class Fade:
             min(self.filter, later.filter),
             min(self.fill, later.fill),
             self.inherits | later.inherits,
+            max(self.blur, later.blur),
         )
 
     def resolve(self, parent: Fade) -> Fade:
@@ -395,8 +399,10 @@ class Fade:
         if not self.inherits:
             return self
         opacity = min(self.opacity, parent.opacity) if "opacity" in self.inherits else self.opacity
-        filtered = min(self.filter, parent.filter) if "filter" in self.inherits else self.filter
-        return Fade(opacity, filtered, self.fill)
+        filtered, blur = self.filter, self.blur
+        if "filter" in self.inherits:
+            filtered, blur = min(filtered, parent.filter), max(blur, parent.blur)
+        return Fade(opacity, filtered, self.fill, blur=blur)
 
     @property
     def group(self) -> Fraction:
@@ -1945,21 +1951,28 @@ def _opacity(value: str) -> Fraction:
     return _alpha_step(constant)
 
 
-_BLUR_PX: Final = 1.0  # a blur radius that leaves text readable
+# A blur radius that leaves text readable; nested blurs add up to it (a sum is no less than
+# what blurs compose to).
+BLUR_PX: Final = Fraction(1)
+BLURRED: Final = 2 * BLUR_PX  # where a sum of blurs stops counting
 
 
-def _blur_benign(argument: str) -> bool:
+def _blur_radius(argument: str) -> Fraction | None:
+    """A ``blur()`` radius in pixels (an em counted as 16), or ``None`` where it is not read or
+    blurs past ``BLUR_PX`` on its own."""
     if not argument:
-        return True
-    number = _number(argument)
-    if number is None or not math.isfinite(number[0]) or number[0] < 0:
-        return False
-    radius, unit = number
-    if unit in _ABSOLUTE_UNITS:
-        return radius * _ABSOLUTE_UNITS[unit] <= _BLUR_PX
-    if unit in ("em", "rem"):
-        return radius * _EM_PX <= _BLUR_PX
-    return radius == 0
+        return Fraction(0)
+    length = _length(argument)
+    if isinstance(length, str) or length[0] < 0:
+        return None
+    radius, unit = length
+    if unit in _EXACT_UNITS:
+        radius *= _EXACT_UNITS[unit]
+    elif unit in ("em", "rem"):
+        radius *= int(_EM_PX)
+    elif radius != 0:
+        return None
+    return radius if radius <= BLUR_PX else None
 
 
 def _shadow_benign(argument: str) -> bool:
@@ -1979,15 +1992,15 @@ def _shadow_benign(argument: str) -> bool:
     return 2 <= lengths <= 3 and colours <= 1
 
 
-def _filter_opacity(value: str) -> Fraction | None:
-    """The opacity a ``filter`` composites with (0 under one alpha step), or ``None`` when it may
-    hide text another way. Read are ``none``, a CSS-wide keyword, and at most one each of
-    ``opacity()``, a ``blur()`` within a pixel and ``drop-shadow()``. A colour function
-    (``brightness()``, ``grayscale()``, ``hue-rotate()``...) changes the text and its backdrop
-    apart, which is not modelled, so it is ``None``, as are ``url()`` and the rest."""
+def _filter_effect(value: str) -> tuple[Fraction, Fraction] | None:
+    """The opacity a ``filter`` composites with (0 under one alpha step) and the radius it blurs
+    by, or ``None`` when it may hide text another way. Read are ``none``, a CSS-wide keyword, and
+    at most one each of ``opacity()``, a ``blur()`` within ``BLUR_PX`` and ``drop-shadow()``. A
+    colour function (``brightness()``, ``grayscale()``, ``hue-rotate()``...) changes the text and
+    its backdrop apart, which is not modelled, so it is ``None``, as are ``url()`` and the rest."""
     if not value or value in _NO_EFFECT:
-        return ONE
-    fade = ONE
+        return ONE, Fraction(0)
+    fade, blur = ONE, Fraction(0)
     seen: set[str] = set()
     for token in _tokens(value):
         match = _FUNCTION.match(token)
@@ -2005,19 +2018,22 @@ def _filter_opacity(value: str) -> Fraction | None:
                 return None
             amount = number[0] / (100 if number[1] == "%" else 1)
             fade = Fraction(0) if amount < _ALPHA_STEP else _alpha_step(amount)
-        elif not (
-            (name == "blur" and _blur_benign(argument))
-            or (name == "drop-shadow" and _shadow_benign(argument))
-        ):
+        elif name == "blur":
+            radius = _blur_radius(argument)
+            if radius is None:
+                return None
+            blur = radius
+        elif not (name == "drop-shadow" and _shadow_benign(argument)):
             return None
-    return fade
+    return fade, blur
 
 
 def _own_fade(name: str, value: str) -> Fade:
     if value == "inherit":
         return Fade(inherits=frozenset({name})) if name in ("opacity", "filter") else NO_FADE
     if name == "filter":
-        return Fade(filter=_filter_opacity(value) or ONE)
+        fade, blur = _filter_effect(value) or (ONE, Fraction(0))
+        return Fade(filter=fade, blur=blur)
     if name == "opacity":
         return Fade(opacity=_opacity(value))
     return Fade(fill=_opacity(value))
@@ -2443,7 +2459,8 @@ def _hides(name: str, value: str) -> bool:
     if name in ("opacity", "fill-opacity"):
         return _transparent(value)
     if name == "filter":
-        return not _filter_opacity(value)
+        effect = _filter_effect(value)
+        return effect is None or not effect[0]
     if name == "backdrop-filter":
         return bool(value) and value not in _NO_EFFECT
     if name in ("mix-blend-mode", "background-blend-mode"):
@@ -3334,6 +3351,8 @@ def parse_stylesheet(
 
 
 __all__ = [
+    "BLURRED",
+    "BLUR_PX",
     "CANVAS_TEXT",
     "CURRENT",
     "INHERITED",

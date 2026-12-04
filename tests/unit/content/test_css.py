@@ -2249,11 +2249,30 @@ def test_a_fade_from_a_style_sheet_reaches_the_element() -> None:
     assert sheet.style_for("div", [], None).fade == Fade()
 
 
+@pytest.mark.parametrize(
+    ("css", "blur"),
+    [
+        ("filter:blur(1px)", 1),
+        ("filter:blur(.75pt)", 1),
+        ("filter:blur(.05em)", 0.8),
+        ("filter:blur()", 0),
+        ("filter:opacity(.5) blur(.5px)", Fraction(1, 2)),
+        ("filter:blur(.5px);filter:blur(1px)", 1),  # a conflict takes the larger
+        ("filter:none", 0),
+        ("filter:blur(2px)", 0),  # hidden on its own instead
+    ],
+)
+def test_the_blur_an_element_declares(css: str, blur: float) -> None:
+    assert float(evaluate(parse_declarations(css)[0]).fade.blur) == pytest.approx(blur)
+
+
 def test_inherit_applies_the_parents_own_fade_again() -> None:
     own = evaluate(parse_declarations("opacity:inherit;filter:inherit")[0]).fade
     parent = Fade(opacity=Fraction(1, 2), filter=Fraction(1, 3), fill=Fraction(1, 5))
     assert own.resolve(parent) == Fade(opacity=Fraction(1, 2), filter=Fraction(1, 3))
     assert evaluate(parse_declarations("fill-opacity:inherit")[0]).fade == Fade()
+    blurred = Fade(blur=Fraction(3, 5))
+    assert own.resolve(blurred).blur == Fraction(3, 5)
 
 
 @pytest.mark.parametrize(
