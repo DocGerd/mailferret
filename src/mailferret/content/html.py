@@ -56,6 +56,7 @@ from mailferret.content.css import (
     NO_FADE,
     NO_ZOOM,
     ONE,
+    REVERT_SIZE,
     SMALLER,
     UNKNOWN,
     VISITED_DEFAULT,
@@ -262,6 +263,7 @@ class _Writer:
     def __init__(self, budget: int) -> None:
         self.parts: list[str] = []
         self.length = 0
+        self.inked = 0  # how many times text, or an image, was shown
         self.full = False
         self._budget = budget
         self._newlines = 0
@@ -287,6 +289,7 @@ class _Writer:
         if text:
             self._push(text)
             self._line_start = text.endswith("\n")
+            self.inked += not text.isspace()
         if self.length >= self._budget:
             self.full = True
 
@@ -571,7 +574,7 @@ class _Walk:
     pre_depth: int = 0
     lists: list[list[Any]] = field(default_factory=list)
     rows: list[list[int | None]] = field(default_factory=list)
-    links: list[tuple[str | None, int, int, bool]] = field(default_factory=list)
+    links: list[tuple[str | None, int, int, bool, int]] = field(default_factory=list)
     carries: dict[Any, _Carry] = field(default_factory=dict)
     pending: dict[Any, _State] = field(default_factory=dict)  # may be hoisted at its end
     source: str = ""
@@ -613,6 +616,7 @@ _AGENT_SIZES: Final = {
     "sup": FontSize(factor=SMALLER),
     "h5": FontSize(factor=Fraction(83, 100)),
     "h6": FontSize(factor=Fraction(67, 100)),
+    "rt": FontSize(factor=Fraction(1, 2)),
 }
 _LEGACY_SIZE: Final = re.compile(r"[\t\n\f\r ]*([+-]?)(\d+)")
 _LEGACY_PX: Final = (10, 13, 16, 18, 24, 32, 48)
@@ -822,7 +826,10 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
-    size = sized(style.size, inherited.size, inherited.root_size)
+    declared_size = style.size
+    if declared_size is REVERT_SIZE:
+        declared_size = _AGENT_SIZES.get(tag)
+    size = sized(declared_size, inherited.size, inherited.root_size)
     own_zoom = style.zoom.resolve(inherited.own_zoom)
     scale = inherited.scale
     if own_zoom is not NO_ZOOM:
@@ -1346,8 +1353,9 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.rows[-1][0] = writer.length
     elif tag == "a":
         url = None if soft else _safe_url(el.get("href", ""))
-        walk.links.append((url, writer.length, len(writer.parts), garbled))
+        walk.links.append((url, writer.length, len(writer.parts), garbled, writer.inked))
     elif tag == "img":
+        writer.inked += not soft
         alt = _WHITESPACE.sub(" ", el.get("alt", "")).strip()[:HTML_ALT_CHARS]
         if alt:
             walk.text(f" [image: {alt}] ", soft)
@@ -1411,9 +1419,9 @@ def _exit(el: Any, walk: _Walk) -> None:
     elif tag == "tr" and walk.rows:
         walk.rows.pop()
     elif tag == "a" and walk.links:
-        url, start, index, garbled = walk.links.pop()
-        if url is None or (garbled and not any(part.strip() for part in writer.parts[index:])):
-            return  # a link whose text cannot be read keeps its address only for an image
+        url, start, index, garbled, inked = walk.links.pop()
+        if url is None or (garbled and writer.inked == inked):
+            return  # a link whose text cannot be read keeps its address for what else it shows
         label = "".join(writer.parts[index:]) if writer.length - start <= HTML_URL_CHARS else ""
         if label.strip() in (url, url.split(":", 1)[1].lstrip("/")):
             return

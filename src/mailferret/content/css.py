@@ -420,6 +420,7 @@ class FontSize:
 
 KEEP_SIZE: Final = FontSize(factor=ONE)
 UNKNOWN_SIZE: Final = FontSize()
+REVERT_SIZE: Final = FontSize(root=True)  # the user agent's size for the element
 
 
 def _lower(first: Fraction | None, second: Fraction | None) -> Fraction | None:
@@ -2028,46 +2029,85 @@ def settle(value: Fraction) -> Fraction:
     return Fraction(value.numerator * _GRID // value.denominator, _GRID)
 
 
-def _exact(token: str) -> tuple[Fraction, str] | None:
-    """A finite number and its unit, exactly as the nearest double reads it."""
-    number = _number(token)
-    if number is None or not math.isfinite(number[0]):
-        return None
-    return Fraction(number[0]), number[1]
+_STRICT_NUMBER: Final = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?")
+# Units relative to the font, as the least they can be of an em; prefixed with r, of the root's.
+_FONT_UNITS: Final = {
+    "em": ONE,
+    "ex": Fraction(1, 2),
+    "ch": Fraction(1, 2),
+    "cap": Fraction(1, 2),
+    "ic": Fraction(1, 2),
+    "lh": Fraction(1, 2),
+}
+_ROOT_UNITS: Final = {f"r{unit}": factor for unit, factor in _FONT_UNITS.items()}
+_VIEWPORT_UNITS: Final = frozenset(
+    {f"{size}{axis}" for size in ("", "s", "l", "d") for axis in ("vw", "vh", "vi", "vb")}
+    | {f"{size}{bound}" for size in ("", "s", "l", "d") for bound in ("vmin", "vmax")}
+    | {f"cq{axis}" for axis in ("w", "h", "i", "b", "min", "max")}
+)
+_SPACING_EMS: Final = {
+    "%": Fraction(1, 100),
+    **dict.fromkeys(("em", "ex", "ch", "cap", "ic", "rem", "rex", "rch", "rcap", "ric"), ONE),
+}
+_LEADING_UNITS: Final = {
+    "": ONE,
+    "%": Fraction(1, 100),
+    **{unit: factor for unit, factor in {**_FONT_UNITS, **_ROOT_UNITS}.items() if "lh" not in unit},
+}
+_KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
+Length = tuple[Fraction, str]
 
 
-def _evaluable(value: str) -> bool:
-    """Not a number or function the reader failed to evaluate: a word a browser ignores."""
-    return _function_name(value) is None and _NUMBER.fullmatch(value) is None
+def _length(value: str) -> Length | str:
+    """A number CSS accepts and its unit, exactly as the nearest double reads it (one too large
+    for a double at the grid); otherwise ``"malformed"`` for a number CSS rejects, ``"function"``
+    or ``"word"``."""
+    match = _NUMBER.fullmatch(value)
+    if match is None:
+        return "function" if _function_name(value) is not None else "word"
+    if _STRICT_NUMBER.fullmatch(match.group(1)) is None:
+        return "malformed"
+    number = float(match.group(1))
+    if math.isinf(number):
+        return Fraction(_GRID if number > 0 else -_GRID), match.group(2)
+    return Fraction(number), match.group(2)
 
 
 def font_size(value: str) -> FontSize | None:
-    """What a ``font-size`` value sets; ``None`` where a browser ignores it. ``ex`` and ``ch``
-    are half an em, as the floors of one declaration read them; a bare number is at most as
-    many pixels."""
+    """What a ``font-size`` value sets; ``None`` where a browser ignores it. A unit relative to the
+    font is read as the least it can be, a bare number or a math function as at most its pixels."""
     if not value:
         return None
     if value in _KEYWORD_PX:
         return FontSize(px=Fraction(_KEYWORD_PX[value]))
+    if value in ("revert", "revert-layer"):
+        return REVERT_SIZE
     if value in _RESET_KEYWORDS:
         return KEEP_SIZE
     if value in ("smaller", "larger"):
         return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
-    number = _exact(value)
-    if number is None:
-        return None if _evaluable(value) else UNKNOWN_SIZE
-    size, unit = number
+    length = _length(value)
+    if length == "function":
+        bound = _math_value(value)
+        if bound is None or math.isnan(bound):
+            return UNKNOWN_SIZE
+        return FontSize(cap=settle(Fraction(min(max(bound, 0), _GRID))))
+    if isinstance(length, str):
+        return None
+    size, unit = length
     if size < 0:
         return None
     if unit in _EXACT_UNITS:
         return FontSize(px=settle(size * _EXACT_UNITS[unit]))
     if unit == "":
         return FontSize(cap=settle(size))
-    if unit in ("em", "%", "ex", "ch"):
-        return FontSize(factor=size / {"em": 1, "%": 100, "ex": 2, "ch": 2}[unit])
-    if unit == "rem":
-        return FontSize(factor=size, root=True)
-    return UNKNOWN_SIZE
+    if unit == "%":
+        return FontSize(factor=size / 100)
+    if unit in _FONT_UNITS:
+        return FontSize(factor=size * _FONT_UNITS[unit])
+    if unit in _ROOT_UNITS:
+        return FontSize(factor=size * _ROOT_UNITS[unit], root=True)
+    return UNKNOWN_SIZE if unit in _VIEWPORT_UNITS else None
 
 
 def _shorthand_font_size(value: str) -> FontSize | None:
@@ -2084,64 +2124,66 @@ def _shorthand_font_size(value: str) -> FontSize | None:
     return None
 
 
-Sized = tuple[Fraction | None, Fraction]
-MEDIUM: Final[Sized] = (Fraction(16), ONE)
+# A font size: at most so many pixels where that is known, and what it has shrunk by since a
+# size that is not known (``None`` where every size above is).
+Sized = tuple[Fraction | None, Fraction | None]
+MEDIUM: Final[Sized] = (Fraction(16), None)
 
 
 def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
-    """An element's font size from its parent's (or the root's): its pixels where known (at
-    most), and what it has shrunk by since the last size that was known."""
+    """An element's font size from its parent's (or the root's)."""
     if declared is None or declared is KEEP_SIZE:
         return parent
     if declared.px is not None:
-        return declared.px, ONE
+        return declared.px, None
     pixels, shrunk = root if declared.root else parent
     if declared.cap is not None:
         return _lower(pixels, declared.cap), shrunk
     if declared.factor is None:
         return None, ONE
-    if pixels is not None:
-        pixels = settle(pixels * declared.factor)
-    return pixels, settle(shrunk * declared.factor)
+    return (
+        None if pixels is None else settle(pixels * declared.factor),
+        None if shrunk is None else settle(shrunk * declared.factor),
+    )
 
 
 def too_small(size: Sized, scale: Fraction) -> bool:
     """Text below a point once every size and scale above it is multiplied in, scaled below
-    half, or shrunk below a tenth of the last size known."""
+    half, or shrunk below a tenth of a size that is not known."""
     pixels, shrunk = size
-    if scale < MIN_SCALE or shrunk * scale < _FLOOR:
+    if scale < MIN_SCALE:
         return True
-    return pixels is not None and pixels * scale <= TINY_PX
-
-
-def _within(size: Fraction, unit: str, ranges: tuple[tuple[Fraction, Fraction], ...]) -> bool:
-    """Whether a length lies in the first range in pixels (a bare number too) or the second in
-    ems; a relative unit is read at its largest, a percentage as of an em."""
-    if unit in _QUIRKS:
-        low, high = ranges[0]
-        return low <= size * _QUIRKS[unit] <= high
-    relative = {"em": 1, "rem": 1, "ex": 1, "ch": 1, "%": 100}.get(unit)
-    if relative is None:
-        return size == 0
-    low, high = ranges[1]
-    return low <= size / relative <= high
+    if pixels is not None and pixels * scale <= TINY_PX:
+        return True
+    return shrunk is not None and shrunk * scale < _FLOOR
 
 
 def _length_flag(
     value: str, ranges: tuple[tuple[Fraction, Fraction], ...], clear: frozenset[str]
 ) -> Flag | None:
-    """``OFF`` for a keyword in ``clear`` or a length ``_within`` the ranges, ``ON`` for any
-    other length or a value not evaluated; a reset keyword or ignored word keeps the parent's."""
+    """``OFF`` for a keyword in ``clear`` or a length within the first range in pixels or the
+    second in ems; ``ON`` for any other length or a value not evaluated. A reset keyword, a value
+    a browser ignores, or a bare number (pixels only in quirks mode) never clears."""
     if not value:
         return None
     if value in clear:
         return Flag.OFF
     if value in _RESET_KEYWORDS:
         return Flag.INHERIT
-    number = _exact(value)
-    if number is None:
-        return Flag.INHERIT if _evaluable(value) else Flag.ON
-    return Flag.OFF if _within(*number, ranges) else Flag.ON
+    length = _length(value)
+    if isinstance(length, str):
+        return Flag.ON if length == "function" else Flag.INHERIT
+    size, unit = length
+    if unit in _QUIRKS:
+        low, high = ranges[0]
+        if not low <= size * _QUIRKS[unit] <= high:
+            return Flag.ON
+        return Flag.OFF if unit or size == 0 else Flag.INHERIT
+    ems = _SPACING_EMS.get(unit)
+    if ems is None:
+        return Flag.OFF if size == 0 and unit in _KNOWN_UNITS else Flag.ON
+    low, high = ranges[1]
+    return Flag.OFF if low <= size * ems <= high else Flag.ON
 
 
 _NORMAL: Final = frozenset({"normal", "initial"})
@@ -2149,25 +2191,25 @@ _NORMAL: Final = frozenset({"normal", "initial"})
 
 def _leading(value: str) -> Flag | None:
     """``ON`` for a line height of half an em or less, or one not evaluated; a bare number is a
-    multiple of the font size, ``ex`` and ``ch`` half an em."""
+    multiple of the font size."""
     if not value:
         return None
     if value in _NORMAL:
         return Flag.OFF
     if value in _RESET_KEYWORDS:
         return Flag.INHERIT
-    number = _exact(value)
-    if number is None:
-        return Flag.INHERIT if _evaluable(value) else Flag.ON
-    size, unit = number
+    length = _length(value)
+    if isinstance(length, str):
+        return Flag.ON if length == "function" else Flag.INHERIT
+    size, unit = length
     if size < 0:
         return Flag.INHERIT
     if unit in _EXACT_UNITS:
         return Flag.ON if size * _EXACT_UNITS[unit] <= _CLIPPING_PX else Flag.OFF
-    relative = {"": 1, "em": 1, "rem": 1, "ex": 2, "ch": 2, "%": 100}.get(unit)
-    if relative is None:
+    factor = _LEADING_UNITS.get(unit)
+    if factor is None:
         return Flag.ON
-    return Flag.ON if size / relative <= _CLIPPING_EM else Flag.OFF
+    return Flag.ON if size * factor <= _CLIPPING_EM else Flag.OFF
 
 
 def _shorthand_leading(value: str) -> Flag | None:
@@ -2182,30 +2224,38 @@ def _shorthand_leading(value: str) -> Flag | None:
 
 
 def _indent(value: str) -> Flag | None:
-    """``ON`` for a ``text-indent`` that moves a line back, or one not evaluated."""
+    """``ON`` for a ``text-indent`` that moves a line back, or one not evaluated; a value a
+    browser ignores, or a bare number, never clears."""
     if not value:
         return None
     if value == "initial":
         return Flag.OFF
     if value in _RESET_KEYWORDS:
         return Flag.INHERIT
+    flag = Flag.OFF
     for token in _tokens(value):
         if token in ("hanging", "each-line"):
             continue
-        number = _exact(token)
-        if number is None or number[0] < 0:
+        length = _length(token)
+        if isinstance(length, str):
+            if length != "malformed":
+                return Flag.ON
+            flag = Flag.INHERIT
+        elif length[0] < 0 or length[1] not in _KNOWN_UNITS:
             return Flag.ON
-    return Flag.OFF
+        elif length[0] != 0 and length[1] == "":
+            flag = Flag.INHERIT
+    return flag
 
 
 def _narrow_size(value: str) -> bool:
     """A box dimension of half an em or less, or one ``empty_size`` reads as none."""
     if empty_size(value):
         return True
-    number = _exact(value)
-    if number is None:
+    length = _length(value)
+    if isinstance(length, str):
         return False
-    size, unit = number
+    size, unit = length
     if unit in _QUIRKS:
         return size * _QUIRKS[unit] <= _CLIPPING_PX
     return unit in ("em", "rem") and size <= _CLIPPING_EM
@@ -2213,10 +2263,10 @@ def _narrow_size(value: str) -> bool:
 
 def _exact_scale(text: str) -> Fraction:
     """A scale ``_plain_scale`` admits, exactly."""
-    number = _exact(text)
-    if number is None:
+    length = _length(text)
+    if isinstance(length, str):
         return MIN_SCALE
-    value, unit = number
+    value, unit = length
     return abs(value) / (100 if unit == "%" else 1)
 
 
@@ -3202,6 +3252,7 @@ __all__ = [
     "NO_FADE",
     "NO_ZOOM",
     "ONE",
+    "REVERT_SIZE",
     "SMALLER",
     "SYSTEM_PREFIX",
     "TINY_PX",

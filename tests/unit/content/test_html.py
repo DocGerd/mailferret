@@ -4813,6 +4813,49 @@ def test_a_huge_size_is_settled_below_and_still_shrinks_to_nothing() -> None:
     assert not _shown(_nested(["font-size:1e300px", "font-size:1e-300em", "font-size:.5em"]))
 
 
+IGNORED_VALUES = {
+    "letter-spacing:-2em": ["2", "1.px", "0foo", "2.px"],
+    "word-spacing:-2em": ["2", "1.px", "0foo"],
+    "text-indent:-2em;overflow:hidden": ["2", "1.px", "0foo"],
+    "line-height:0;overflow:hidden": ["20.px", "20foo"],
+}
+
+
+@pytest.mark.parametrize("parent", sorted(IGNORED_VALUES))
+def test_a_value_a_browser_ignores_never_clears_what_the_parent_hides(parent: str) -> None:
+    prop = parent.split(":")[0]
+    for value in IGNORED_VALUES[parent]:
+        assert not _shown(_nested([parent, f"{prop}:{value}"])), value
+
+
+@pytest.mark.parametrize("value", ["20.px", "5foo", "20pxx", "1e1", "min(.3em, 20px)"])
+def test_a_size_a_browser_ignores_or_caps_never_resets_a_shrinking_chain(value: str) -> None:
+    assert not _shown(_nested(["font-size:.3em"] * 3 + [f"font-size:{value}"]))
+
+
+@pytest.mark.parametrize("css", ["font-size:revert", "all:revert", "font:revert"])
+def test_revert_gives_an_element_the_agent_size_again(css: str) -> None:
+    assert not _shown(f'<small style="{css}">' * 14 + "{c}" + "</small>" * 14)
+    assert _shown('<small style="font-size:inherit">' * 14 + "{c}" + "</small>" * 14)
+
+
+def test_ruby_text_is_half_its_base() -> None:
+    assert not _shown("<ruby>" + "<rt>" * 4 + "{c}" + "</rt>" * 4 + "</ruby>")
+    assert _shown("<ruby>base<rt>{c}</rt></ruby>")
+
+
+def test_a_known_size_is_judged_by_its_pixels_not_by_how_far_it_shrank() -> None:
+    assert _shown(_nested(["font-size:100px", "font-size:.3em", "font-size:.3em"]))
+
+
+def test_a_link_on_an_image_without_alt_keeps_its_address_under_a_tight_line() -> None:
+    html = (
+        '<div style="line-height:0;overflow:hidden"><a href="https://example.com/x">'
+        '<img src="https://example.com/x.png"></a></div>'
+    )
+    assert "https://example.com/x" in _text(html)
+
+
 BELOW_HALF_BLACK = ["", "background:#fff", "background:url(x.png)", "background:#fff url(x.png)"]
 
 

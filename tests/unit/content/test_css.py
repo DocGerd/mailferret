@@ -2506,7 +2506,7 @@ def test_a_chain_of_relative_sizes_never_reads_larger_than_its_exact_product(
         size = sized(FontSize(factor=factor), size, MEDIUM)
         exact *= factor
     pixels, shrunk = size
-    assert pixels is not None and pixels <= exact and shrunk <= exact / 16
+    assert pixels is not None and pixels <= exact and shrunk is None
 
 
 def test_font_size_values_read_as_a_browser_does() -> None:
@@ -2529,8 +2529,13 @@ def test_a_bare_number_never_raises_a_size_it_only_caps() -> None:
 
 
 def test_too_small_takes_size_and_scale_together() -> None:
-    assert too_small((Fraction(2), ONE), Fraction(2, 3))
-    assert not too_small((Fraction(2), ONE), Fraction(3, 4))
+    assert too_small((Fraction(2), None), Fraction(2, 3))
+    assert not too_small((Fraction(2), None), Fraction(3, 4))
+    third = FontSize(factor=Fraction(3, 10))
+    known = sized(third, sized(third, (Fraction(100), None), MEDIUM), MEDIUM)
+    assert known[0] == 9 and not too_small(known, ONE)  # a known size is not judged by its shrink
+    unknown = sized(third, sized(third, (None, ONE), MEDIUM), MEDIUM)
+    assert too_small(unknown, ONE)
     assert too_small((None, Fraction(1, 6)), Fraction(1, 2))
     assert not too_small((None, Fraction(1, 5)), ONE)
     assert too_small(MEDIUM, Fraction(49, 100))
