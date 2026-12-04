@@ -2984,13 +2984,6 @@ def test_an_undeclared_text_colour_is_unknown_where_dark_is_declared_at_the_root
 
 ROOT_LIGHT = {
     "nothing": UNDECLARED_ON_WHITE,
-    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
-    "meta_supported_light_dark": '<meta name="supported-color-schemes" content="light dark">'
-    + UNDECLARED_ON_WHITE,
-    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
-    + UNDECLARED_ON_WHITE,
-    "root_style_light_dark": '<html style="color-scheme:light dark"><body>' + UNDECLARED_ON_WHITE,
-    "unmodelled_rule_light_dark": "<style>*{color-scheme:light dark}</style>" + UNDECLARED_ON_WHITE,
     "scheme_inherit": '<div style="color-scheme:inherit;background:#fff">{c}</div>',
     "light": '<div style="color-scheme:light;background:#fff">{c}</div>',
     "normal": '<div style="color-scheme:normal;background:#fff">{c}</div>',
@@ -3026,6 +3019,30 @@ def test_an_undeclared_text_colour_stays_black_without_dark_or_with_its_own_colo
     name: str,
 ) -> None:
     assert _shown(ROOT_LIGHT[name])
+
+
+# Where dark is preferred these pages are dark, and their unset text the user agent's light one.
+ROOT_LIGHT_AND_DARK = {
+    "meta_light_dark": META.format("light dark") + UNDECLARED_ON_WHITE,
+    "meta_dark_light": META.format("dark light") + UNDECLARED_ON_WHITE,
+    "meta_upper_case": META.format("LIGHT DARK") + UNDECLARED_ON_WHITE,
+    "meta_supported_light_dark": '<meta name="supported-color-schemes" content="light dark">'
+    + UNDECLARED_ON_WHITE,
+    "root_rule_light_dark": "<style>:root { color-scheme: light dark }</style>"
+    + UNDECLARED_ON_WHITE,
+    "root_style_light_dark": '<html style="color-scheme:light dark"><body>' + UNDECLARED_ON_WHITE,
+    "root_style_dark_light": '<html style="COLOR-SCHEME:Dark Light"><body>' + UNDECLARED_ON_WHITE,
+    "unmodelled_rule_light_dark": "<style>*{color-scheme:light dark}</style>" + UNDECLARED_ON_WHITE,
+    "element_light_dark": '<div style="color-scheme:light dark;background:#fff">{c}</div>',
+    "element_over_the_light_canvas": '<div style="color-scheme:light dark">{c}</div>',
+    "unreadable_with_light": '<div style="color-scheme:light foo;background:#fff">{c}</div>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(ROOT_LIGHT_AND_DARK))
+def test_a_scheme_that_admits_light_and_dark_is_judged_on_the_dark_canvas_too(name: str) -> None:
+    assert not _shown(ROOT_LIGHT_AND_DARK[name])
+    assert _shown(re.sub("(?i)dark|foo", "light", ROOT_LIGHT_AND_DARK[name]))
 
 
 SCHEME_PER_ELEMENT = {
@@ -3263,18 +3280,21 @@ def test_a_backdrop_over_an_opaque_colour_is_kept_where_the_canvas_may_be_dark(d
     assert _shown(div)
 
 
-LIGHT_ADMITTING_ROOTS = [
+LIGHT_ROOTS = [
     "",
     META.format("light"),
     META.format("normal"),
+    '<html style="color-scheme:light"><body>',
+]
+LIGHT_AND_DARK_ROOTS = [
     META.format("light dark"),
     META.format("dark light"),
     '<meta name="supported-color-schemes" content="light dark">',
     "<style>:root{color-scheme:light dark}</style>",
     "<style>html{color-scheme:light dark}</style>",
     '<html style="color-scheme:light dark"><body>',
-    '<html style="color-scheme:light"><body>',
 ]
+LIGHT_ADMITTING_ROOTS = LIGHT_ROOTS + LIGHT_AND_DARK_ROOTS
 LIGHT_ADMITTING_BODIES = [
     '<p style="color:#333">{c}</p>',
     '<p><font color="#333">{c}</font></p>',
@@ -3297,10 +3317,39 @@ LIGHT_ADMITTING_BODIES = [
 ]
 
 
-@pytest.mark.parametrize("body", LIGHT_ADMITTING_BODIES)
-@pytest.mark.parametrize("root", LIGHT_ADMITTING_ROOTS)
-def test_a_root_that_admits_light_is_judged_against_the_light_canvas(root: str, body: str) -> None:
+# What a dark canvas, not evaluated, leaves readable: colours that all come from the mail, and
+# the user agent's own text and link colours on its own canvas.
+READ_ON_BOTH_CANVASES = [
+    '<div style="background:#fff;color:#000">{c}</div>',
+    '<p><a href="https://example.com/">{c}</a></p>',
+    "<p>{c}</p>",
+    '<table bgcolor="#ffffff"><tr><td><font color="#333333">{c}</font></td></tr></table>',
+    '<div style="background:#1e1e1e;color:#eeeeee">{c}</div>',
+]
+
+
+@pytest.mark.parametrize("body", LIGHT_ADMITTING_BODIES + READ_ON_BOTH_CANVASES)
+@pytest.mark.parametrize("root", LIGHT_ROOTS)
+def test_a_root_that_admits_only_light_is_judged_against_the_light_canvas(
+    root: str, body: str
+) -> None:
     assert _shown(root + body)
+
+
+@pytest.mark.parametrize("body", READ_ON_BOTH_CANVASES)
+@pytest.mark.parametrize("root", LIGHT_AND_DARK_ROOTS)
+def test_a_root_that_admits_light_and_dark_keeps_what_reads_on_both(root: str, body: str) -> None:
+    assert _shown(root + body)
+
+
+@pytest.mark.parametrize(
+    "body", [b for b in LIGHT_ADMITTING_BODIES if b not in READ_ON_BOTH_CANVASES]
+)
+@pytest.mark.parametrize("root", LIGHT_AND_DARK_ROOTS)
+def test_a_root_that_admits_light_and_dark_hides_what_the_dark_canvas_may_hide(
+    root: str, body: str
+) -> None:
+    assert not _shown(root + body)
 
 
 @pytest.mark.parametrize("root", LIGHT_ADMITTING_ROOTS[1:])
@@ -3334,7 +3383,8 @@ def test_a_legacy_background_image_leaves_the_dark_canvas_open(name: str) -> Non
     assert not _shown(META.format("dark") + html)
     assert not _shown('<html style="color-scheme:dark"><body>' + html)
     assert _shown(html)
-    assert _shown(META.format("light dark") + html)
+    assert _shown(META.format("light") + html)
+    assert not _shown(META.format("light dark") + html)
     assert _shown(META.format("dark") + html.replace('background="x.png"', 'bgcolor="#fff"'))
     assert _shown(
         META.format("dark")
@@ -3353,7 +3403,8 @@ STYLE_SHEET_IMAGES = [
 def test_an_image_from_a_style_sheet_rule_leaves_the_dark_canvas_open(declared: str) -> None:
     html = f'<style>.k{{{declared}}}</style><div class="k" style="color:#000">{{c}}</div>'
     assert not _shown(META.format("dark") + html)
-    assert _shown(META.format("light dark") + html)
+    assert not _shown(META.format("light dark") + html)
+    assert _shown(META.format("light") + html)
     assert _shown(html)
     opaque = f"<style>.k{{background:#fff {declared.split(':', 1)[1]}}}</style>"
     assert _shown(META.format("dark") + opaque + '<div class="k" style="color:#000">{c}</div>')
@@ -3388,7 +3439,7 @@ def test_a_root_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: str) ->
         '<body><p style="color:#000">{c}</p>'
     )
     assert not _shown(html)
-    assert _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert not _shown(html.replace('content="dark"', 'content="light dark"'))
     assert _shown(html.replace('content="dark"', 'content="light"'))
     assert _shown(html.replace("<head>", "<head><!--").replace("</head>", "--></head>"))
 
@@ -3428,7 +3479,8 @@ def test_a_root_rule_that_resets_its_scheme_defers_to_a_dark_only_meta(reset: st
         '<body><p style="color:#000">{c}</p>'
     )
     assert not _shown(html)
-    assert _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert not _shown(html.replace('content="dark"', 'content="light dark"'))
+    assert _shown(html.replace('content="dark"', 'content="light"'))
     assert _shown(html.replace(f":root{{color-scheme:{reset}}}", ":root{color-scheme:light}"))
 
 
@@ -4290,3 +4342,526 @@ def test_the_text_of_an_element_a_slash_and_blanks_may_close_is_renamed_too(
     assert html_module._unend(f"{open_tag}c</body>d</{name}>") == (
         f"{open_tag}c</x-body>d</{name}>"
     )
+
+
+# --- text too faint to read on its backdrop (#310) ---------------------------------------------
+
+FAINT = {
+    "near_white_on_white": "background:#fff;color:#fefefe",
+    "whitesmoke_on_white": "background:#fff;color:#f5f5f5",
+    "near_black_on_black": "background:#000;color:#0a0a0a",
+    "dark_grey_on_black": "background:#000;color:#111",
+    "rgb_alpha_percent": "color:rgb(0 0 0 / 1%)",
+    "rgba_legacy": "color:rgba(0,0,0,.04)",
+    "hsla": "color:hsla(0,0%,0%,.02)",
+    "hsl_slash": "color:hsl(0 0% 0% / 3%)",
+    "hex_rgba": "background:#000;color:#fff1",
+    "hex_rrggbbaa": "color:#0000000d",
+    "opacity": "opacity:.05",
+    "opacity_percent": "opacity:5%",
+    "opacity_calc": "opacity:calc(5%)",
+    "filter_opacity": "filter:opacity(.05)",
+    "filter_opacity_percent": "filter:opacity(5%)",
+    "webkit_filter_opacity": "-webkit-filter:opacity(5%)",
+    "opacity_times_alpha": "opacity:.5;color:rgba(0,0,0,.1)",
+    "opacity_times_filter": "opacity:.25;filter:opacity(.2)",
+    "own_background_faded_too": "opacity:.05;background:#000;color:#fff",
+    "text_fill_alpha": "-webkit-text-fill-color:rgba(0,0,0,.03)",
+    "light_text_faint_on_black": "background:#000;color:rgba(255,255,255,.06)",
+    "translucent_backdrop_near_the_text": "background:rgba(0,0,0,.5);color:#7d7d7d",
+}
+READABLE = {
+    "light_grey_on_white": "background:#fff;color:#eee",
+    "grey_on_white": "background:#fff;color:#999",
+    "pale_grey_on_white": "background:#fff;color:#ccc",
+    "dark_grey_on_black": "background:#000;color:#1a1a1a",
+    "opacity": "opacity:.6",
+    "opacity_percent": "opacity:60%",
+    "opacity_just_above": "opacity:.06",
+    "filter_opacity": "filter:opacity(.6)",
+    "half_alpha": "color:rgba(0,0,0,.5)",
+    "hex_rgba": "color:#0008",
+    "own_background_faded_too": "opacity:.6;background:#f4f4f4;color:#333",
+    "translucent_backdrop": "background:rgba(0,0,0,.5);color:#fff",
+}
+
+
+def _three_ways(css: str) -> list[str]:
+    return [
+        f'<span style="{css}">{{c}}</span>',
+        f"<style>.k{{{css}}}</style><span class=k>{{c}}</span>",
+        f'<style>p{{{css}}}</style><div><p style="font-size:14px">{{c}}</p></div>',
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(FAINT))
+def test_text_too_faint_on_its_backdrop_is_hidden(name: str) -> None:
+    for html in _three_ways(FAINT[name]):
+        result = html_to_text(html.replace("{c}", CANARY))
+        assert CANARY not in result.text and NOTE_HIDDEN in result.notes, html
+
+
+@pytest.mark.parametrize("name", sorted(READABLE))
+def test_readable_text_near_the_threshold_is_kept(name: str) -> None:
+    for html in _three_ways(READABLE[name]):
+        assert _shown(html), html
+
+
+SVG_FAINT = [
+    '<svg><text opacity=".05">{c}</text></svg>',
+    '<svg><text fill-opacity=".05">{c}</text></svg>',
+    '<svg><g fill-opacity=".2"><text fill-opacity=".2">{c}</text></g></svg>',
+    '<svg><text fill="rgba(0,0,0,.03)">{c}</text></svg>',
+    '<svg><text filter="opacity(5%)">{c}</text></svg>',
+    '<svg><g opacity=".2"><text opacity=".2">{c}</text></g></svg>',
+    '<svg><text fill="#fefefe">{c}</text></svg>',
+]
+SVG_READABLE = [
+    '<svg><text opacity=".6">{c}</text></svg>',
+    '<svg><text fill-opacity=".6">{c}</text></svg>',
+    '<svg><text fill="#999">{c}</text></svg>',
+    '<svg><text filter="opacity(60%)">{c}</text></svg>',
+    '<svg><g opacity=".8"><text opacity=".8">{c}</text></g></svg>',
+]
+
+
+@pytest.mark.parametrize("html", SVG_FAINT)
+def test_faint_svg_text_is_hidden(html: str) -> None:
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize("html", SVG_READABLE)
+def test_readable_svg_text_is_kept(html: str) -> None:
+    assert _shown(html)
+
+
+def test_fill_opacity_fades_the_svg_fill_only() -> None:
+    assert _shown('<div style="fill-opacity:.05"><p>{c}</p></div>')
+    assert not _shown('<div style="fill-opacity:.05"><svg><text>{c}</text></svg></div>')
+
+
+def test_opacity_compounds_down_the_tree() -> None:
+    assert not _shown('<div style="opacity:.2"><p style="opacity:.2">{c}</p></div>')
+    assert not _shown("<style>.k{opacity:.2}</style><div class=k><p class=k>{c}</p></div>")
+    assert not _shown(
+        '<div style="opacity:.5"><p style="filter:opacity(.3)"><b style="opacity:.3">{c}</b>'
+        "</p></div>"
+    )
+    assert _shown('<div style="opacity:.6"><p style="opacity:.6">{c}</p></div>')
+
+
+def test_a_faded_backdrop_is_judged_as_shown_not_as_painted() -> None:
+    # White painted at 6% over black shows near black: black text on it is faint, though black
+    # on white at 6% would not be.
+    assert not _shown(
+        '<div style="background:#000"><div style="opacity:.06;background:#fff;color:#000">{c}'
+        "</div></div>"
+    )
+    assert not _shown(
+        '<div style="opacity:.05"><p style="background:#000;color:#fff">{c}</p></div>'
+    )
+    assert _shown(
+        '<div style="background:#000"><div style="opacity:.6;background:#fff;color:#000">{c}'
+        "</div></div>"
+    )
+
+
+def test_a_backdrop_painted_between_two_fades_is_composed_exactly() -> None:
+    outer = '<div style="opacity:.5;background:#000">'
+    hidden = '<div style="opacity:.05;background:#fff"><p style="color:#000">{c}</p></div>'
+    assert not _shown(outer + hidden + "</div>")
+    assert _shown(outer + hidden.replace("opacity:.05", "opacity:.3") + "</div>")
+
+
+def test_a_faded_backdrop_over_what_is_not_known_is_unknown() -> None:
+    unknown = '<div style="background:oklch(70% .1 200)">{}</div>'
+    inner = '<div style="background:#fff;color:#000">{c}</div>'
+    faded = inner.replace("background", "opacity:.6;background")
+    assert _shown(unknown.replace("{}", inner))
+    assert not _shown(unknown.replace("{}", faded))
+    assert not _shown(META.format("dark") + faded)
+    assert _shown(faded)
+
+
+def test_unset_text_on_a_dark_canvas_is_not_evaluated_once_faded() -> None:
+    dark = '<html style="color-scheme:dark"><body>'
+    assert _shown(dark + "<p>{c}</p>")
+    assert not _shown(dark + '<p style="opacity:.6">{c}</p>')
+    assert not _shown(META.format("light dark") + '<p style="opacity:.6">{c}</p>')
+    assert _shown(META.format("light") + '<p style="opacity:.6">{c}</p>')
+
+
+def test_faint_link_text_is_hidden_against_every_link_colour() -> None:
+    assert not _shown('<div style="opacity:.05"><a href="https://example.com/">{c}</a></div>')
+    assert _shown('<div style="opacity:.6"><a href="https://example.com/">{c}</a></div>')
+
+
+# --- filters and blend modes (#310) ------------------------------------------------------------
+
+FILTER_HIDDEN = {
+    "brightness_zero": "color:#fff;background:#000;filter:brightness(0)",
+    "brightness_mild": "color:#d5d5d5;filter:brightness(1.2)",  # white on white
+    "contrast_zero": "filter:contrast(0)",
+    "invert": "filter:invert(1)",
+    "grayscale_onto_its_grey": "color:#0f0;filter:grayscale(1)",
+    "hue_rotate": "color:#f00;filter:hue-rotate(180deg)",
+    "large_blur": "filter:blur(5px)",
+    "url": "filter:url(#f)",
+    "unknown_function": "filter:wobble(1)",
+    "repeated_opacity": "filter:opacity(.5) opacity(.5)",
+    "unresolved_variable": "filter:var(--f)",
+    "screen": "mix-blend-mode:screen",
+    "difference": "mix-blend-mode:difference",
+    "blend_variable": "mix-blend-mode:var(--m)",
+    "background_multiply": "background-blend-mode:multiply",
+    "backdrop_invert": "backdrop-filter:invert(1)",
+    "webkit_backdrop_invert": "-webkit-backdrop-filter:invert(1)",
+}
+FILTER_KEPT = {
+    "none": "filter:none",
+    "small_blur": "filter:blur(1px)",
+    "drop_shadow": "filter:drop-shadow(1px 1px 2px #000)",
+    "opacity_and_shadow": "filter:opacity(.8) drop-shadow(0 0 1px #333)",
+    "normal": "mix-blend-mode:normal",
+    "blend_variable_normal": "--m:normal;mix-blend-mode:var(--m)",
+    "background_normal": "background-blend-mode:normal",
+    "no_backdrop_filter": "backdrop-filter:none",
+    "isolation": "isolation:isolate",
+}
+
+
+@pytest.mark.parametrize("name", sorted(FILTER_HIDDEN))
+def test_a_filter_or_blend_mode_that_may_hide_text_hides_it(name: str) -> None:
+    css = FILTER_HIDDEN[name]
+    assert not _shown(f'<div style="background:#fff"><span style="{css}">{{c}}</span></div>')
+    if "var(" not in css:
+        assert not _shown(f"<style>.k{{{css}}}</style><span class=k>{{c}}</span>")
+
+
+@pytest.mark.parametrize("name", sorted(FILTER_KEPT))
+def test_a_benign_filter_or_blend_mode_keeps_text(name: str) -> None:
+    css = FILTER_KEPT[name]
+    assert _shown(f'<div style="background:#fff"><span style="{css}">{{c}}</span></div>')
+    if "var(" not in css:
+        assert _shown(f"<style>.k{{{css}}}</style><span class=k>{{c}}</span>")
+
+
+def test_the_alt_text_of_a_filtered_image_follows_the_filter() -> None:
+    image = '<img src="https://example.com/a.png" alt="{c}" style="filter:FILTER">'
+    assert _shown(image.replace("FILTER", "blur(1px)"))
+    assert not _shown(image.replace("FILTER", "grayscale(1)"))
+
+
+# --- clipped boxes and lines, spacing, compounding sizes and scales ----------------------------
+
+CLIPPED_HIDDEN = {
+    "two_px_box": "width:2px;height:2px;overflow:hidden",
+    "short_box": "height:3px;overflow:hidden",
+    "half_em_box": "height:.5em;overflow:hidden",
+    "eight_px_box": "height:8px;overflow:hidden",
+    "narrow_column": "width:6pt;overflow:hidden",
+    "max_height": "max-height:2px;overflow:hidden",
+    "bare_number_box": "height:1;overflow:hidden",
+    "scrolling_box": "height:4px;overflow:auto",
+    "line_height_zero": "line-height:0;overflow:hidden",
+    "line_height_px": "line-height:8px;overflow:hidden",
+    "line_height_half": "line-height:.5;overflow:hidden",
+    "line_height_percent": "line-height:20%;overflow:hidden",
+    "line_height_viewport": "line-height:1vh;overflow:hidden",
+    "line_height_calc": "line-height:calc(1px + 1px);overflow:hidden",
+    "font_line_height": "font:12px/0 a;overflow:hidden",
+    "font_line_height_spaced": "font:12px / 0 a;overflow:hidden",
+    "negative_indent": "text-indent:-2em;overflow:hidden",
+    "indent_calc": "text-indent:calc(1em - 3em);overflow:hidden",
+    "sr_only": (
+        "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;"
+        "clip:rect(0,0,0,0);white-space:nowrap;border:0"
+    ),
+    "sr_only_without_clip": "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden",
+    "clip_rect": "position:absolute;clip:rect(0 0 0 0)",
+    "clip_path_circle": "clip-path:circle(0)",
+    "clip_path_inset": "clip-path:inset(100%)",
+    "clip_path_polygon": "clip-path:polygon(0 0,0 0,0 0)",
+    "text_fill_transparent": "-webkit-text-fill-color:transparent",
+}
+CLIPPED_KEPT = {
+    "tall_box": "height:20px;overflow:hidden",
+    "capped_box": "max-height:40px;overflow:hidden",
+    "line_height_zero_unclipped": "line-height:0",
+    "line_height_clipped": "line-height:1.4;overflow:hidden",
+    "line_height_px_clipped": "line-height:20px;overflow:hidden",
+    "indent_unclipped": "text-indent:-2em",
+    "positive_indent_clipped": "text-indent:2em;overflow:hidden",
+    "small_margin": "margin:-1px",
+    "absolute": "position:absolute",
+    "clip_path_none": "clip-path:none",
+    "clip_auto": "clip:auto",
+}
+
+
+@pytest.mark.parametrize("name", sorted(CLIPPED_HIDDEN))
+def test_text_clipped_away_is_hidden(name: str) -> None:
+    css = CLIPPED_HIDDEN[name]
+    assert not _shown(f'<div style="{css}">{{c}}</div>')
+    assert not _shown(f"<style>.k{{{css}}}</style><div class=k>{{c}}</div>")
+
+
+@pytest.mark.parametrize("name", sorted(CLIPPED_KEPT))
+def test_text_a_box_does_not_clip_away_is_kept(name: str) -> None:
+    css = CLIPPED_KEPT[name]
+    assert _shown(f'<div style="{css}">{{c}}</div>')
+    assert _shown(f"<style>.k{{{css}}}</style><div class=k>{{c}}</div>")
+
+
+@pytest.mark.parametrize("css", ["line-height:0", "text-indent:-50px"])
+def test_a_tight_line_or_indent_is_inherited_and_clipped_by_any_box_above(css: str) -> None:
+    assert not _shown(f'<div style="overflow:hidden"><p style="{css}">{{c}}</p></div>')
+    assert not _shown(f'<div style="{css};overflow:hidden"><p>{{c}}</p></div>')
+    reset = "line-height:1.5" if "line" in css else "text-indent:0"
+    assert _shown(f'<div style="{css};overflow:hidden"><p style="{reset}">{{c}}</p></div>')
+    assert _shown(f'<div style="{css}"><p>{{c}}</p></div>')
+
+
+def test_a_tight_line_keeps_the_image_and_the_link_it_wraps() -> None:
+    html = (
+        '<div style="line-height:0;overflow:hidden"><a href="https://example.com/x">'
+        '<img src="https://example.com/x.png" alt="{c}"></a></div>'
+    )
+    text = _text(html.replace("{c}", CANARY))
+    assert CANARY in text and "https://example.com/x" in text
+
+
+@pytest.mark.parametrize("css", ["letter-spacing:-1em", "line-height:0;overflow:hidden"])
+@pytest.mark.parametrize("inner", ["{c}", " <b>{c}</b> ", "<br>{c}<br>"])
+def test_a_link_whose_text_cannot_be_read_loses_its_address(css: str, inner: str) -> None:
+    html = f'<div style="{css}"><a href="https://example.com/x">{inner}</a></div>'
+    text = _text(html.replace("{c}", CANARY))
+    assert CANARY not in text and "example.com" not in text
+
+
+def test_spacing_that_cannot_be_read_still_parts_the_words_around_it() -> None:
+    reset = '<span style="letter-spacing:normal">{}</span>'
+    html = (
+        f'<div style="letter-spacing:-.31em">{reset.format("left")} {reset.format("right")}</div>'
+    )
+    assert "left right" in _text(html)
+
+
+SPACING_HIDDEN = {
+    "overlapping_letters": "letter-spacing:-1em",
+    "overlapping_px": "letter-spacing:-4px",
+    "letters_far_apart": "letter-spacing:1000px",
+    "letters_two_em": "letter-spacing:2em",
+    "letters_bare_number": "letter-spacing:1000",
+    "letters_percent": "letter-spacing:-30%",
+    "letters_viewport": "letter-spacing:5vw",
+    "letters_calc": "letter-spacing:calc(1px * 1000)",
+    "letters_variable": "letter-spacing:var(--s)",
+    "letters_ch": "letter-spacing:-.3ch",
+    "words_far_apart": "word-spacing:1000px",
+    "words_overlapping": "word-spacing:-1em",
+    "words_three_em": "word-spacing:3em",
+    "words_calc": "word-spacing:calc(100vw)",
+}
+SPACING_KEPT = {
+    "letters_normal": "letter-spacing:normal",
+    "letters_zero": "letter-spacing:0",
+    "letters_tight_heading": "letter-spacing:-1px",
+    "letters_tight_em": "letter-spacing:-0.02em",
+    "letters_tightest": "letter-spacing:-3px",
+    "letters_caps": "letter-spacing:.2em",
+    "letters_wide": "letter-spacing:16px",
+    "letters_percent": "letter-spacing:10%",
+    "letters_unknown_word": "letter-spacing:wide",
+    "words_wide": "word-spacing:2px",
+    "words_inline_block_gap": "word-spacing:-4px",
+    "words_em": "word-spacing:.5em",
+    "words_initial": "word-spacing:initial",
+}
+
+
+@pytest.mark.parametrize("name", sorted(SPACING_HIDDEN))
+def test_spacing_that_overlaps_or_scatters_glyphs_hides_the_text(name: str) -> None:
+    css = SPACING_HIDDEN[name]
+    assert not _shown(f'<p style="{css}">{{c}}</p>')
+    if "var(" not in css:
+        assert not _shown(f"<style>.k{{{css}}}</style><p class=k>{{c}}</p>")
+        assert not _shown(f'<div style="{css}"><p style="font-size:14px">{{c}}</p></div>')
+
+
+@pytest.mark.parametrize("name", sorted(SPACING_KEPT))
+def test_ordinary_spacing_keeps_the_text(name: str) -> None:
+    css = SPACING_KEPT[name]
+    assert _shown(f'<p style="{css}">{{c}}</p>')
+    assert _shown(f"<style>.k{{{css}}}</style><p class=k>{{c}}</p>")
+
+
+@pytest.mark.parametrize("prop", ["letter-spacing", "word-spacing"])
+def test_spacing_is_inherited_until_a_child_resets_it(prop: str) -> None:
+    outer = f'<div style="{prop}:-2em">{{}}</div>'
+    assert _shown(outer.format(f'<p style="{prop}:normal">{{c}}</p>'))
+    assert _shown(outer.format(f'<p style="{prop}:initial">{{c}}</p>'))
+    for kept in ("inherit", "unset", "revert", "wobble"):
+        assert not _shown(outer.format(f'<p style="{prop}:{kept}">{{c}}</p>')), kept
+
+
+def _nested(styles: list[str], inner: str = "{c}") -> str:
+    html = inner
+    for style in reversed(styles):
+        html = f'<div style="{style}">{html}</div>'
+    return html
+
+
+COMPOUNDED_HIDDEN = {
+    "scale_properties": '<p style="transform:scale(.8);scale:.8;zoom:.7">{c}</p>',
+    "scale_ancestors": _nested(["transform:scale(.6)", "transform:scale(.6)"]),
+    "zoom_ancestors": _nested(["zoom:.6", "zoom:.6"]),
+    "scale_property_ancestors": _nested(["scale:.6", "scale:.6 1"]),
+    "mixed_ancestors": _nested(["transform:scale(.7)", "zoom:.7"]),
+    "one_axis_ancestors": _nested(["transform:scalex(.6)", "transform:scale(1, .6)"]),
+    "prefixed_ancestors": _nested(["-webkit-transform:scale(.6)", "-webkit-transform:scale(.6)"]),
+    "rotated_and_scaled": _nested(["transform:rotate(10deg) scale(.6)", "transform:scale(.6)"]),
+    "svg_groups": (
+        '<svg><g transform="scale(.6)"><g transform="scale(.6)"><text>{c}</text></g></g></svg>'
+    ),
+    "sheet_and_inline": "<style>.k{transform:scale(.6)}</style>"
+    '<div class=k><p style="transform:scale(.6)">{c}</p></div>',
+    "size_times_scale": '<p style="font-size:2px;transform:scale(.6)">{c}</p>',
+    "size_times_ancestor_zoom": _nested(["zoom:.5", "font-size:2.6px"]),
+    "em_times_scale": _nested(["font-size:.12em", "transform:scale(.6)"]),
+    "em_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:.3em"]),
+    "percent_chain": _nested(["font-size:50%"] * 4),
+    "smaller_chain": _nested(["font-size:smaller"] * 14),
+    "small_elements": "<small>" * 14 + "{c}" + "</small>" * 14,
+    "sub_and_h6": "<h6>" + "<sub>" * 12 + "{c}" + "</sub>" * 12 + "</h6>",
+    "root_rem": '<html style="font-size:2px"><p style="font-size:.6rem">{c}</p></html>',
+    "legacy_font_size": '<font size="1"><span style="font-size:.12em">{c}</span></font>',
+    "relative_legacy_size": '<font size="-5"><span style="font-size:.12em">{c}</span></font>',
+    "bare_number_caps_size": _nested(["font-size:1", "font-size:.9em"]),
+    "unknown_size_then_em": _nested(["font-size:4vw", "font-size:.3em", "font-size:.3em"]),
+    "font_shorthand_chain": _nested(["font:.3em a", "font:.3em/1 a", "font:italic .3em a"]),
+    "transform_inherit": _nested(["transform:scale(.6)", "transform:inherit"]),
+    "none_does_not_undo": "<style>.b{transform:scale(1.6)}</style>"
+    + _nested(["transform:none", "transform:scale(.6)", "transform:scale(.6)"]).replace(
+        "<div ", "<div class=b ", 1
+    ),
+    "important_sheet_scale": "<style>.k{transform:scale(.6)!important}</style>"
+    '<div class=k style="transform:scale(1.5)"><p style="transform:scale(.6)">{c}</p></div>',
+    "all_inherit_opacity": _nested(["opacity:.2", "all:inherit"]),
+    "all_inherit_filter": _nested(["filter:opacity(.2)", "all:inherit"]),
+    "all_inherit_scale": _nested(["transform:scale(.6)", "all:inherit"]),
+    "all_inherit_zoom": _nested(["zoom:.6", "all:inherit"]),
+    "all_inherit_scale_property": _nested(["scale:.6", "all:inherit"]),
+    "all_inherit_chain": _nested(
+        ["transform:scale(.8)", "all:inherit", "all:inherit", "all:inherit"]
+    ),
+}
+COMPOUNDED_KEPT = {
+    "scale_one": '<p style="transform:scale(1);scale:1;zoom:1">{c}</p>',
+    "slight": _nested(["transform:scale(.9)", "transform:scale(.95)"]),
+    "hover_grow": '<a href="https://example.com/" style="transform:scale(1.05)">{c}</a>',
+    "counter_scaled": _nested(["transform:scale(.6)", "transform:scale(1.5)"]),
+    "grown_then_shrunk": _nested(["transform:scale(2)", "transform:scale(.6)", "zoom:.6"]),
+    "zoom_normal": _nested(["zoom:normal", "zoom:.8"]),
+    "nested_ninety": _nested(["font-size:.9em"] * 4),
+    "small_once": "<p><small>{c}</small></p>",
+    "subscript": "<p>H<sub>{c}</sub></p>",
+    "h6": "<h6>{c}</h6>",
+    "legacy_font": '<font size="1">{c}</font>',
+    "reset_after_zero": _nested(["font-size:0;line-height:0", "font-size:14px;line-height:20px"]),
+    "absolute_resets_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:14px"]),
+    "unknown_size": _nested(["font-size:4vw", "font-size:.8em"]),
+    "keyword_size": _nested(["font-size:.3em", "font-size:small"]),
+    "all_unset": _nested(["opacity:.6;transform:scale(.6)", "all:unset"]),
+    "all_initial": _nested(["zoom:.6", "all:initial"]),
+    "svg_text": '<svg><g transform="scale(.8)"><text>{c}</text></g></svg>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(COMPOUNDED_HIDDEN))
+def test_sizes_and_scales_that_multiply_below_the_floor_hide_the_text(name: str) -> None:
+    assert not _shown(COMPOUNDED_HIDDEN[name])
+
+
+@pytest.mark.parametrize("name", sorted(COMPOUNDED_KEPT))
+def test_sizes_and_scales_that_stay_readable_keep_the_text(name: str) -> None:
+    assert _shown(COMPOUNDED_KEPT[name])
+
+
+HOSTILE_NUMBERS = [
+    "font-size:1e-999999999em",
+    "font-size:1e999999999px",
+    "font-size:." + "9" * 5000 + "em",
+    "font-size:" + "1" * 5000 + "px",
+    "letter-spacing:" + "1" * 5000 + "px",
+    "line-height:." + "0" * 5000 + "1;overflow:hidden",
+    "transform:scale(." + "9" * 5000 + ")",
+    "zoom:1e-999999999",
+]
+
+
+@pytest.mark.parametrize("css", HOSTILE_NUMBERS)
+def test_a_hostile_number_is_read_without_failing_the_part(css: str) -> None:
+    with cpu_budget(1):
+        result = html_to_text(_nested([css, "font-size:.9em"]).replace("{c}", CANARY))
+    assert NOTE_HIDDEN in result.notes or CANARY in result.text
+    assert all("fail" not in note for note in result.notes)
+
+
+def test_a_huge_size_is_settled_below_and_still_shrinks_to_nothing() -> None:
+    assert not _shown(_nested(["font-size:1e300px", "font-size:1e300em", "font-size:1e-300em"]))
+    assert not _shown(_nested(["font-size:1e300px", "font-size:1e-300em", "font-size:.5em"]))
+
+
+IGNORED_VALUES = {
+    "letter-spacing:-2em": ["2", "1.px", "0foo", "2.px"],
+    "word-spacing:-2em": ["2", "1.px", "0foo"],
+    "text-indent:-2em;overflow:hidden": ["2", "1.px", "0foo"],
+    "line-height:0;overflow:hidden": ["20.px", "20foo"],
+}
+
+
+@pytest.mark.parametrize("parent", sorted(IGNORED_VALUES))
+def test_a_value_a_browser_ignores_never_clears_what_the_parent_hides(parent: str) -> None:
+    prop = parent.split(":")[0]
+    for value in IGNORED_VALUES[parent]:
+        assert not _shown(_nested([parent, f"{prop}:{value}"])), value
+
+
+@pytest.mark.parametrize("value", ["20.px", "5foo", "20pxx", "1e1", "min(.3em, 20px)"])
+def test_a_size_a_browser_ignores_or_caps_never_resets_a_shrinking_chain(value: str) -> None:
+    assert not _shown(_nested(["font-size:.3em"] * 3 + [f"font-size:{value}"]))
+
+
+@pytest.mark.parametrize("css", ["font-size:revert", "all:revert", "font:revert"])
+def test_revert_gives_an_element_the_agent_size_again(css: str) -> None:
+    assert not _shown(f'<small style="{css}">' * 14 + "{c}" + "</small>" * 14)
+    assert _shown('<small style="font-size:inherit">' * 14 + "{c}" + "</small>" * 14)
+
+
+def test_ruby_text_is_half_its_base() -> None:
+    assert not _shown("<ruby>" + "<rt>" * 4 + "{c}" + "</rt>" * 4 + "</ruby>")
+    assert _shown("<ruby>base<rt>{c}</rt></ruby>")
+
+
+def test_a_known_size_is_judged_by_its_pixels_not_by_how_far_it_shrank() -> None:
+    assert _shown(_nested(["font-size:100px", "font-size:.3em", "font-size:.3em"]))
+
+
+def test_a_link_on_an_image_without_alt_keeps_its_address_under_a_tight_line() -> None:
+    html = (
+        '<div style="line-height:0;overflow:hidden"><a href="https://example.com/x">'
+        '<img src="https://example.com/x.png"></a></div>'
+    )
+    assert "https://example.com/x" in _text(html)
+
+
+BELOW_HALF_BLACK = ["", "background:#fff", "background:url(x.png)", "background:#fff url(x.png)"]
+
+
+@pytest.mark.parametrize("below", BELOW_HALF_BLACK)
+def test_mid_grey_on_half_black_is_hidden_wherever_it_rounds_and_black_kept(below: str) -> None:
+    html = '<div style="{}"><b style="background:rgba(0,0,0,.5);color:{}">{{c}}</b></div>'
+    for grey in ("#808080", "#7f7f7f"):
+        assert not _shown(html.format(below, grey)), grey
+    assert _shown(html.format(below, "#000"))

@@ -2,16 +2,19 @@
 
 Pure and linear in the input: comments, strings and escapes are scanned once with regexes whose
 alternatives cannot overlap, and no value is skipped for being long. Only what hides text is
-understood: ``display``, ``visibility``, ``opacity``, font size, text and background colour,
-clipping, zero-size boxes, offsets (``left``, ``margin``, ``inset``, ``translate``), ``transform``
-and ``zoom``, plus single tag, class, id or ``tag.class`` rules from stylesheets. Everything else
-is ignored.
+understood: ``display``, ``visibility``, ``opacity``, ``filter``, blend modes, font size, text
+and background colour, clipping, zero-size boxes, offsets (``left``, ``margin``, ``inset``,
+``translate``), ``transform`` and ``zoom``, plus single tag, class, id or ``tag.class`` rules from
+stylesheets. Everything else is ignored.
 
-Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale``, ``rotate`` and
-``zoom`` are an allowlist: a value is kept only when it is on a short list of benign forms (zero,
-a keyword, a length within a hundred pixels (a margin reaches further ahead), a relative length
-within its tier, one plain rotation, a scale between half and double); anything else, functions
-included, hides.
+Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform``, ``scale``, ``rotate``,
+``zoom``, ``filter``, ``backdrop-filter`` and the blend modes are an allowlist: a value is kept
+only when it is on a short list of benign forms (zero, a keyword, a length within a hundred pixels
+(a margin reaches further ahead), a relative length within its tier, one plain rotation, a scale
+between half and double; a filter of at most one each of ``opacity()``, a blur within a pixel and
+``drop-shadow()``; the blend mode ``normal``); anything else, functions included, hides. A colour
+filter (``brightness()``, ``grayscale()`` and the rest) changes text and backdrop apart, which is
+not modelled, so it hides too.
 Nothing estimates a box, a viewport or a composed transform.
 
 Cascade: for the inherited properties an ``!important`` declaration beats a normal one from any
@@ -19,9 +22,12 @@ origin, otherwise the later wins; ``display`` and the other subtree-hiding prope
 so a conflict hides. An unquoted ``url(`` is one token (CSS Syntax 4.3.6); a quote inside it, or an
 unclosed comment, or an escape inside a function name, makes the caller treat the element as
 hidden. Input is preprocessed first (CR, CRLF and FF become LF). A background is the set of opaque
-colours it paints (the fallback colour, every gradient stop); text must differ from all of them. A
-transparent or translucent stop, a translucent colour over an image and any colour not evaluated
-make the backdrop ``UNKNOWN``, which hides; an image without a fallback colour counts as white.
+colours it paints (the fallback colour, every gradient stop, translucent ones blended over what is
+behind). Text is hidden where its WCAG contrast with any of them is below ``_MIN_CONTRAST``, once
+its alpha and every group's ``opacity`` and ``filter: opacity()`` are composited over it; blends
+are exact, and a channel between two 8-bit steps may round either way. A translucent colour over
+an image and any colour not evaluated make the backdrop ``UNKNOWN``, which hides; an image without
+a fallback colour counts as white.
 
 Hiding states inherit through a ``Flag`` allowlist: only a recognised value (an absolute size above
 one point, a size keyword, ``visible``, ``initial``) clears an inherited state. Relative sizes,
@@ -60,12 +66,15 @@ size, colours); a value other than a CSS-wide keyword is read as ``revert-layer`
 
 from __future__ import annotations
 
+import bisect
 import enum
+import functools
 import math
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Final
 
 from mailferret.limits import (
@@ -79,7 +88,10 @@ from mailferret.limits import (
 )
 
 Color = tuple[int, int, int]
+Exact = Fraction | int
+Shade = tuple[Exact, Exact, Exact]  # a colour as painted, channels 0..255, never rounded
 Translucent = tuple[int, int, int, int]  # red, green, blue and an 8-bit alpha below near-opaque
+ONE: Final = Fraction(1)
 # None: not declared. "transparent": fully transparent. A frozenset: a backdrop that is any of
 # several opaque colours (gradient stops, a fallback). UNKNOWN: declared but not evaluated, or an
 # image without a fallback colour, so it fails closed. CURRENT: ``currentcolor``. INHERITED: a
@@ -92,7 +104,7 @@ class Backdrop:
     """What a background paints, as alternatives: any of the ``opaque`` colours, any of the
     ``overlays`` over whatever is behind the element, or (``clear``) that backdrop itself."""
 
-    opaque: frozenset[Color] = frozenset()
+    opaque: frozenset[Shade] = frozenset()
     overlays: frozenset[Translucent] = frozenset()
     clear: bool = False
 
@@ -101,7 +113,7 @@ class Expired(Exception):
     """The caller's deadline passed while a long loop ran (L-13)."""
 
 
-ColorValue = Color | Translucent | frozenset[Color] | str | Backdrop | None
+ColorValue = Shade | Translucent | frozenset[Shade] | str | Backdrop | None
 UNKNOWN: Final = "unknown"
 CURRENT: Final = "currentcolor"
 INHERITED: Final = "inherited"
@@ -219,6 +231,13 @@ def admits_only_dark(value: str) -> bool:
     return admits_dark(value) and "light" not in value.split()
 
 
+def selects_dark(value: str) -> bool:
+    """Whether a ``color-scheme`` or ``<meta>`` value surely selects dark where dark is
+    preferred: it names dark and nothing but ``light`` and ``only`` beside it."""
+    words = set(value.split())
+    return "dark" in words and words <= {"light", "dark", "only"}
+
+
 def admits_dark(value: str) -> bool:
     """Whether a ``color-scheme`` or ``<meta>`` value may select dark: anything but the
     ``light``, ``normal`` and ``only`` words, so a ``var()`` or an odd spelling counts."""
@@ -315,6 +334,12 @@ class Props:
     scheme_light: bool = False  # a declared ``color-scheme`` admits light
     dark_only: bool = False  # a declared ``color-scheme`` admits dark and no light
     scheme_reset: bool = False  # a declared ``color-scheme`` is ``normal`` or a CSS-wide keyword
+    keeps_light: bool = False  # a declared ``color-scheme`` may keep light where dark is preferred
+    size: FontSize | None = None  # the font size, which ``tiny`` judges alone
+    leading: Flag | None = None  # the line height is half an em or less
+    letters: Flag | None = None  # letter spacing overlaps glyphs or pushes them apart
+    words: Flag | None = None  # ... word spacing
+    indent: Flag | None = None  # ``text-indent`` moves a line back
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -332,7 +357,120 @@ class Props:
             self.scheme_light or later.scheme_light,
             self.dark_only or later.dark_only,
             self.scheme_reset or later.scheme_reset,
+            self.keeps_light or later.keeps_light,
+            self.size if later.size is None else later.size,
+            override(self.leading, later.leading),
+            override(self.letters, later.letters),
+            override(self.words, later.words),
+            override(self.indent, later.indent),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Fade:
+    """What an element's own declarations multiply its opacity by, per property, each read to an
+    8-bit step. Declarations that disagree take the lower; ``inherits`` names those declared
+    ``inherit``, which apply the parent's own value again. ``fill`` (``fill-opacity``) fades
+    the SVG fill only."""
+
+    opacity: Fraction = ONE
+    filter: Fraction = ONE
+    fill: Fraction = ONE
+    inherits: frozenset[str] = frozenset()
+
+    def merge(self, later: Fade) -> Fade:
+        if later is NO_FADE:
+            return self
+        if self is NO_FADE:
+            return later
+        return Fade(
+            min(self.opacity, later.opacity),
+            min(self.filter, later.filter),
+            min(self.fill, later.fill),
+            self.inherits | later.inherits,
+        )
+
+    def resolve(self, parent: Fade) -> Fade:
+        """This element's own fade, ``inherit`` read from the parent's own."""
+        if not self.inherits:
+            return self
+        opacity = min(self.opacity, parent.opacity) if "opacity" in self.inherits else self.opacity
+        filtered = min(self.filter, parent.filter) if "filter" in self.inherits else self.filter
+        return Fade(opacity, filtered, self.fill)
+
+    @property
+    def group(self) -> Fraction:
+        """What the element and all it paints are composited with."""
+        return self.opacity * self.filter
+
+
+NO_FADE: Final = Fade()
+
+
+@dataclass(frozen=True, slots=True)
+class FontSize:
+    """A declared font size: ``px``, or ``factor`` times the parent's (the root's where
+    ``root``), or the parent's but at most ``cap`` pixels; none of them where not evaluated."""
+
+    px: Fraction | None = None
+    factor: Fraction | None = None
+    root: bool = False
+    cap: Fraction | None = None
+
+
+KEEP_SIZE: Final = FontSize(factor=ONE)
+UNKNOWN_SIZE: Final = FontSize()
+REVERT_SIZE: Final = FontSize(root=True)  # the user agent's size for the element
+
+
+def _lower(first: Fraction | None, second: Fraction | None) -> Fraction | None:
+    return second if first is None else first if second is None else min(first, second)
+
+
+@dataclass(frozen=True, slots=True)
+class Zoom:
+    """How much an element's own declarations scale it and all it holds, per property (``None``
+    where not declared): the smaller axis, so that a product never overstates what is left.
+    Declarations that disagree take the lower; ``inherits`` names those declared ``inherit``,
+    which apply the parent's own value again."""
+
+    transform: Fraction | None = None
+    scale: Fraction | None = None
+    zoom: Fraction | None = None
+    inherits: frozenset[str] = frozenset()
+
+    def merge(self, later: Zoom) -> Zoom:
+        if later is NO_ZOOM:
+            return self
+        if self is NO_ZOOM:
+            return later
+        return Zoom(
+            _lower(self.transform, later.transform),
+            _lower(self.scale, later.scale),
+            _lower(self.zoom, later.zoom),
+            self.inherits | later.inherits,
+        )
+
+    def resolve(self, parent: Zoom) -> Zoom:
+        """This element's own scale, ``inherit`` read from the parent's own."""
+        if not self.inherits:
+            return self
+        return Zoom(
+            _lower(self.transform, parent.transform if "transform" in self.inherits else None),
+            _lower(self.scale, parent.scale if "scale" in self.inherits else None),
+            _lower(self.zoom, parent.zoom if "zoom" in self.inherits else None),
+        )
+
+    @property
+    def group(self) -> Fraction:
+        product = ONE
+        for factor in (self.transform, self.scale, self.zoom):
+            if factor is not None:
+                product *= factor
+        return product
+
+
+NO_ZOOM: Final = Zoom()
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,11 +486,14 @@ class Style:
     empty: bool = False  # a zero-size box
     normal: Props = Props()
     important: Props = Props()
+    fade: Fade = NO_FADE  # not inherited: the caller multiplies it down the tree
+    narrow: bool = False  # a box of half an em or less
+    zoom: Zoom = NO_ZOOM  # like ``fade``
 
     @property
     def hidden(self) -> bool:
         """The whole subtree is gone, whatever its children declare."""
-        return self.direct or (self.clipped and self.empty)
+        return self.direct or (self.clipped and (self.empty or self.narrow))
 
     def merge(self, later: Style) -> Style:
         return Style(
@@ -361,7 +502,30 @@ class Style:
             self.empty or later.empty,
             self.normal.merge(later.normal),
             self.important.merge(later.important),
+            self.fade.merge(later.fade),
+            self.narrow or later.narrow,
+            self.zoom.merge(later.zoom),
         )
+
+    @property
+    def size(self) -> FontSize | None:
+        return self.normal.size if self.important.size is None else self.important.size
+
+    @property
+    def leading(self) -> Flag | None:
+        return override(self.normal.leading, self.important.leading)
+
+    @property
+    def letters(self) -> Flag | None:
+        return override(self.normal.letters, self.important.letters)
+
+    @property
+    def words(self) -> Flag | None:
+        return override(self.normal.words, self.important.words)
+
+    @property
+    def indent(self) -> Flag | None:
+        return override(self.normal.indent, self.important.indent)
 
     @property
     def tiny(self) -> Flag | None:
@@ -421,6 +585,10 @@ class Style:
     @property
     def scheme_light(self) -> bool:
         return self.normal.scheme_light or self.important.scheme_light
+
+    @property
+    def keeps_light(self) -> bool:
+        return self.normal.keeps_light or self.important.keeps_light
 
     @property
     def scheme_bg(self) -> bool:
@@ -581,11 +749,298 @@ def _tiny(number: float, unit: str) -> bool:
 WHITE: Final = (255, 255, 255)
 
 
-def blend(top: tuple[int, ...], base: tuple[int, ...]) -> Color:
-    """A translucent colour (red, green, blue, alpha) over an opaque one."""
-    alpha = top[3] / 255
-    red, green, blue = (round(t * alpha + b * (1 - alpha)) for t, b in zip(top, base, strict=False))
+def _ratio(numerator: int, denominator: int) -> Exact:
+    whole, rest = divmod(numerator, denominator)
+    return whole if rest == 0 else Fraction(numerator, denominator)
+
+
+def blend(top: tuple[int, ...], base: Shade) -> Shade:
+    """A translucent colour (red, green, blue, alpha) over an opaque one, exactly: the rounding a
+    browser does is left to ``faint``."""
+    alpha = top[3]
+    rest = 255 - alpha
+    under_red, under_green, under_blue = base
+    if type(under_red) is int and type(under_green) is int and type(under_blue) is int:
+        return (
+            _ratio(top[0] * alpha + under_red * rest, 255),
+            _ratio(top[1] * alpha + under_green * rest, 255),
+            _ratio(top[2] * alpha + under_blue * rest, 255),
+        )
+    red, green, blue = (
+        _ratio(t * alpha * b.denominator + b.numerator * rest, 255 * b.denominator)
+        for t, b in zip(top[:3], base, strict=True)
+    )
     return red, green, blue
+
+
+# --- contrast ------------------------------------------------------------------------------------
+
+# Text is hidden below this WCAG contrast ratio with its backdrop: black at 5% opacity on white is
+# under it, #eee on white over it.
+_MIN_CONTRAST: Final = Fraction(9, 8)
+_LUMINANCE_SCALE: Final = 10**9
+_WEIGHTS: Final = (2126, 7152, 722)  # WCAG relative luminance, in ten-thousandths; also inlined
+_FLARE: Final = 500 * _LUMINANCE_SCALE  # the 0.05 of the WCAG ratio, in the same units
+
+
+def _linear(channel: int) -> int:
+    value = channel / 255
+    linear = value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+    return round(linear * _LUMINANCE_SCALE)
+
+
+# Integers, so a comparison is exact for the table: equal colours compare equal.
+_LINEAR: Final = tuple(_linear(channel) for channel in range(256))
+
+
+def _channel(value: int) -> int:
+    return _LINEAR[min(max(value, 0), 255)]
+
+
+def _luminance_bounds(shade: Shade) -> tuple[int, int]:
+    """The luminance of ``shade`` with every channel rounded down, and rounded up."""
+    red, green, blue = shade
+    if type(red) is int and type(green) is int and type(blue) is int:
+        exact = 2126 * _channel(red) + 7152 * _channel(green) + 722 * _channel(blue)
+        return exact, exact
+    low = high = 0
+    for weight, channel in zip(_WEIGHTS, shade, strict=True):
+        numerator, denominator = channel.numerator, channel.denominator
+        low += weight * _channel(numerator // denominator)
+        high += weight * _channel(-(-numerator // denominator))
+    return low, high
+
+
+_ABOVE: Final = _MIN_CONTRAST.numerator
+_BELOW: Final = _MIN_CONTRAST.denominator
+
+
+def _span(low: int, high: int) -> tuple[int, int]:
+    """Text luminance bounds, in the units of ``_zone``."""
+    return _ABOVE * _BELOW * (low + _FLARE), _ABOVE * _BELOW * (high + _FLARE)
+
+
+def _zone(backdrop: Shade) -> tuple[int, int]:
+    """The open range, in the units of ``_span``, that text luminance is faint in on
+    ``backdrop``: under the ratio from below its darkest rounding to above its lightest."""
+    low, high = _luminance_bounds(backdrop)
+    return _BELOW * _BELOW * (low + _FLARE), _ABOVE * _ABOVE * (high + _FLARE)
+
+
+def faint(text: Shade, backdrop: Shade) -> bool:
+    """Whether text painted ``text`` over ``backdrop`` is below the contrast that shows. Each
+    channel may round either way; if any rounding is faint, so is the text."""
+    low, high = _span(*_luminance_bounds(text))
+    start, end = _zone(backdrop)
+    return high > start and low < end
+
+
+def painted(text: Shade, alpha: Exact, under: Shade, seen: Shade) -> Shade:
+    """Text at ``alpha`` (its own times every group opacity above it) as shown over a backdrop
+    that a translucent group turned from ``under`` into ``seen``; ``under`` is ``seen`` where no
+    group fades a backdrop."""
+    if alpha == 1 and under == seen:
+        return text
+    share, whole = alpha.numerator, alpha.denominator
+    red, green, blue = (
+        _ratio(
+            s.numerator * whole * t.denominator * u.denominator
+            + share * (t.numerator * u.denominator - u.numerator * t.denominator) * s.denominator,
+            s.denominator * whole * t.denominator * u.denominator,
+        )
+        for t, u, s in zip(text, under, seen, strict=True)
+    )
+    return red, green, blue
+
+
+_Layer = tuple[int, int, int, int, int, int, int]
+_Row = tuple[int, int, int, int, int, int, int]
+_UNITS: Final = _ABOVE * _BELOW
+_ALPHAS_KEPT: Final = 64  # text alphas a ``Backdrops`` keeps its rows for; a cache, not a limit
+
+
+def _layer(under: Shade, seen: Shade) -> _Layer:
+    """A colour as painted and as shown, as numerators over one denominator."""
+    denominator = math.lcm(*(channel.denominator for channel in (*under, *seen)))
+    shown_red, shown_green, shown_blue = _integers(seen, denominator)
+    under_red, under_green, under_blue = _integers(under, denominator)
+    return denominator, shown_red, shown_green, shown_blue, under_red, under_green, under_blue
+
+
+def _reduced(layer: _Layer) -> _Layer:
+    common = math.gcd(*layer)
+    if common == 1:
+        return layer
+    a, b, c, d, e, f, g = (value // common for value in layer)
+    return a, b, c, d, e, f, g
+
+
+@dataclass(frozen=True, eq=False)
+class Backdrops:
+    """Backdrop colours ready to judge text on, built once for all the text on them: each as
+    shown and as painted (see ``painted``) in integers over one denominator (``layers``), with
+    the zone in which text is faint on it. Where every colour is shown as painted, ``starts``
+    and ``ends`` are those zones merged and sorted."""
+
+    zones: tuple[tuple[int, int], ...]
+    starts: tuple[int, ...] | None = None
+    ends: tuple[int, ...] = ()
+    built: tuple[_Layer, ...] | None = None
+    colours: tuple[tuple[Shade, Shade], ...] = ()  # where not ``built``, as painted and as shown
+    _rows: dict[Exact, tuple[_Row, ...]] = field(default_factory=dict, init=False, repr=False)
+
+    @functools.cached_property
+    def layers(self) -> tuple[_Layer, ...]:
+        if self.built is not None:
+            return self.built
+        return tuple(_layer(under, seen) for under, seen in self.colours)
+
+    @property
+    def pairs(self) -> tuple[tuple[Shade, Shade], ...]:
+        """Each colour as painted and as shown."""
+        return tuple(
+            (
+                (_ratio(under_r, d), _ratio(under_g, d), _ratio(under_b, d)),
+                (_ratio(shown_r, d), _ratio(shown_g, d), _ratio(shown_b, d)),
+            )
+            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in self.layers
+        )
+
+    def under(self, layers: Iterable[tuple[Shade, int] | None], fade: Fraction) -> Backdrops:
+        """These colours once a layer painted inside translucent groups (``fade``) covers them:
+        each of its colours at an alpha in 255ths, or ``None`` where it leaves them. The groups
+        mix the layer with what is behind them, and the text with it."""
+        share, whole = fade.numerator, fade.denominator
+        built: dict[_Layer, None] = {}
+        for layer in layers:
+            if layer is None:
+                built.update(dict.fromkeys(self.layers))
+                continue
+            colour, alpha = layer
+            scale = math.lcm(*(channel.denominator for channel in colour))
+            red, green, blue = _integers(colour, scale)
+            for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in self.layers:
+                # (c - u/d) as a fraction over scale * d, per channel
+                step_r = red * d - under_r * scale
+                step_g = green * d - under_g * scale
+                step_b = blue * d - under_b * scale
+                tint = alpha * share
+                built[
+                    _reduced(
+                        (
+                            255 * whole * scale * d,
+                            shown_r * scale * 255 * whole + tint * step_r,
+                            shown_g * scale * 255 * whole + tint * step_g,
+                            shown_b * scale * 255 * whole + tint * step_b,
+                            (under_r * scale * 255 + alpha * step_r) * whole,
+                            (under_g * scale * 255 + alpha * step_g) * whole,
+                            (under_b * scale * 255 + alpha * step_b) * whole,
+                        )
+                    )
+                ] = None
+        return _build(tuple(built))
+
+    def _at(self, alpha: Exact) -> tuple[_Row, ...]:
+        """Per colour, for text at ``alpha``: each painted channel is ``(offset + step * text) /
+        unit`` exactly, and the text is faint where its luminance bounds pass the last two."""
+        rows = self._rows.get(alpha)
+        if rows is not None:
+            return rows
+        share, whole = alpha.numerator, alpha.denominator
+        rows = tuple(
+            (
+                whole * shown_r - share * under_r,
+                whole * shown_g - share * under_g,
+                whole * shown_b - share * under_b,
+                share * d,
+                whole * d,
+                start // _UNITS - _FLARE,
+                -(-end // _UNITS) - _FLARE,
+            )
+            for (d, shown_r, shown_g, shown_b, under_r, under_g, under_b), (start, end) in zip(
+                self.layers, self.zones, strict=True
+            )
+        )
+        if len(self._rows) >= _ALPHAS_KEPT:
+            self._rows.clear()
+        self._rows[alpha] = rows
+        return rows
+
+    def faint(self, text: Shade, alpha: Exact) -> bool:
+        """``faint(painted(text, alpha, under, seen), seen)`` for any of the colours."""
+        if alpha == 1 and self.starts is not None:
+            low, high = _span(*_luminance_bounds(text))
+            index = bisect.bisect_left(self.starts, high)
+            return index > 0 and low < self.ends[index - 1]
+        red, green, blue = text
+        for for_red, for_green, for_blue, step, unit, start, end in self._at(alpha):
+            r, g, b = for_red + step * red, for_green + step * green, for_blue + step * blue
+            high = (
+                2126 * _channel(-(-r // unit))
+                + 7152 * _channel(-(-g // unit))
+                + 722 * _channel(-(-b // unit))
+            )
+            if high > start:
+                low = (
+                    2126 * _channel(r // unit)
+                    + 7152 * _channel(g // unit)
+                    + 722 * _channel(b // unit)
+                )
+                if low < end:
+                    return True
+        return False
+
+
+def _integers(shade: Shade, denominator: int) -> tuple[int, int, int]:
+    red, green, blue = (c.numerator * (denominator // c.denominator) for c in shade)
+    return red, green, blue
+
+
+def _plain_backdrops(
+    zones: tuple[tuple[int, int], ...],
+    built: tuple[_Layer, ...] | None = None,
+    colours: tuple[tuple[Shade, Shade], ...] = (),
+) -> Backdrops:
+    """``Backdrops`` whose colours are all shown as painted."""
+    starts: list[int] = []
+    ends: list[int] = []
+    for start, end in sorted(zones):
+        if ends and start < ends[-1]:
+            ends[-1] = max(ends[-1], end)
+        else:
+            starts.append(start)
+            ends.append(end)
+    return Backdrops(zones, tuple(starts), tuple(ends), built, colours)
+
+
+def _build(layers: tuple[_Layer, ...]) -> Backdrops:
+    zones = []
+    plain = True
+    for d, shown_r, shown_g, shown_b, under_r, under_g, under_b in layers:
+        low = (
+            2126 * _channel(shown_r // d)
+            + 7152 * _channel(shown_g // d)
+            + 722 * _channel(shown_b // d)
+        )
+        high = (
+            2126 * _channel(-(-shown_r // d))
+            + 7152 * _channel(-(-shown_g // d))
+            + 722 * _channel(-(-shown_b // d))
+        )
+        zones.append((_BELOW * _BELOW * (low + _FLARE), _ABOVE * _ABOVE * (high + _FLARE)))
+        plain = plain and (shown_r, shown_g, shown_b) == (under_r, under_g, under_b)
+    if plain:
+        return _plain_backdrops(tuple(zones), built=layers)
+    return Backdrops(tuple(zones), built=layers)
+
+
+def backdrops(colours: Iterable[tuple[Shade, Shade]]) -> Backdrops:
+    """``Backdrops`` for colours as painted and as shown."""
+    pairs = tuple(colours)
+    zones = tuple(_zone(seen) for _, seen in pairs)
+    if any(under != seen for under, seen in pairs):
+        return Backdrops(zones, colours=pairs)
+    return _plain_backdrops(zones, colours=pairs)
 
 
 def _half_up(value: float) -> int:
@@ -1422,6 +1877,419 @@ def _transparent(value: str) -> bool:
     return constant is not None and constant < _ALPHA_STEP
 
 
+def _alpha_step(amount: float) -> Fraction:
+    """An opacity as the 8-bit step a browser composites with."""
+    amount = 0.0 if math.isnan(amount) else min(max(amount, 0.0), 1.0)
+    return Fraction(_half_up(amount * 255), 255)
+
+
+def _opacity(value: str) -> Fraction:
+    """What an ``opacity`` or ``fill-opacity`` value multiplies by: a math function by its upper
+    bound, a keyword or garbage (which a browser ignores) by one."""
+    number = _number(value)
+    if number is not None:
+        return _alpha_step(number[0] / (100 if number[1] == "%" else 1))
+    constant = _math_value(value, 0.01)
+    return ONE if constant is None else _alpha_step(constant)
+
+
+_BLUR_PX: Final = 1.0  # a blur radius that leaves text readable
+
+
+def _blur_benign(argument: str) -> bool:
+    if not argument:
+        return True
+    number = _number(argument)
+    if number is None or not math.isfinite(number[0]) or number[0] < 0:
+        return False
+    radius, unit = number
+    if unit in _ABSOLUTE_UNITS:
+        return radius * _ABSOLUTE_UNITS[unit] <= _BLUR_PX
+    if unit in ("em", "rem"):
+        return radius * _EM_PX <= _BLUR_PX
+    return radius == 0
+
+
+def _shadow_benign(argument: str) -> bool:
+    """A ``drop-shadow()`` of two or three plain lengths and at most one colour: it paints a
+    shadow under the text and takes nothing away."""
+    lengths = colours = 0
+    for token in _tokens(argument):
+        number = _number(token)
+        if number is not None and math.isfinite(number[0]) and (number[1] or number[0] == 0):
+            lengths += 1
+            if lengths == 3 and number[0] < 0:
+                return False
+        elif _color(token) is not None:
+            colours += 1
+        else:
+            return False
+    return 2 <= lengths <= 3 and colours <= 1
+
+
+def _filter_opacity(value: str) -> Fraction | None:
+    """The opacity a ``filter`` composites with (0 under one alpha step), or ``None`` when it may
+    hide text another way. Read are ``none``, a CSS-wide keyword, and at most one each of
+    ``opacity()``, a ``blur()`` within a pixel and ``drop-shadow()``. A colour function
+    (``brightness()``, ``grayscale()``, ``hue-rotate()``...) changes the text and its backdrop
+    apart, which is not modelled, so it is ``None``, as are ``url()`` and the rest."""
+    if not value or value in _NO_EFFECT:
+        return ONE
+    fade = ONE
+    seen: set[str] = set()
+    for token in _tokens(value):
+        match = _FUNCTION.match(token)
+        if match is None or match.group(1):
+            return None
+        name = match.group(2)
+        arguments, end = _arguments(token, match.end())
+        if end != len(token) or name in seen or len(arguments) != 1:
+            return None
+        seen.add(name)
+        argument = arguments[0].strip()
+        if name == "opacity":
+            number = _number(argument) if argument else (1.0, "")
+            if number is None or number[1] not in ("", "%") or not number[0] >= 0:
+                return None
+            amount = number[0] / (100 if number[1] == "%" else 1)
+            fade = Fraction(0) if amount < _ALPHA_STEP else _alpha_step(amount)
+        elif not (
+            (name == "blur" and _blur_benign(argument))
+            or (name == "drop-shadow" and _shadow_benign(argument))
+        ):
+            return None
+    return fade
+
+
+def _own_fade(name: str, value: str) -> Fade:
+    if value == "inherit":
+        return Fade(inherits=frozenset({name})) if name in ("opacity", "filter") else NO_FADE
+    if name == "filter":
+        return Fade(filter=_filter_opacity(value) or ONE)
+    if name == "opacity":
+        return Fade(opacity=_opacity(value))
+    return Fade(fill=_opacity(value))
+
+
+# Compositing a layer with anything but ``normal`` can turn its text into its backdrop's colour.
+_BLEND_BENIGN: Final = frozenset({"normal", "initial", "unset", "revert"})
+
+
+# --- sizes, spacing and scale, exactly -----------------------------------------------------------
+
+_EXACT_UNITS: Final = {
+    "px": Fraction(1),
+    "pt": Fraction(4, 3),
+    "pc": Fraction(16),
+    "in": Fraction(96),
+    "cm": Fraction(9600, 254),
+    "mm": Fraction(960, 254),
+    "q": Fraction(240, 254),
+}
+# Where a mail without a doctype renders in quirks mode, a bare number is pixels.
+_QUIRKS: Final = {**_EXACT_UNITS, "": Fraction(1)}
+# A clipped box, or a line, no taller or wider than half an em hides what it holds: less than
+# the height of a lower-case letter.
+_CLIPPING_PX: Final = Fraction(8)
+_CLIPPING_EM: Final = Fraction(1, 2)
+# Spacing that keeps glyphs (and words) apart without overlapping them or pushing them away.
+_LETTER_SPACING: Final = ((Fraction(-3), Fraction(16)), (Fraction(-1, 5), ONE))
+_WORD_SPACING: Final = ((Fraction(-8), Fraction(32)), (Fraction(-1, 2), Fraction(2)))
+# The floors one declaration has, for what many multiply to: a point, a tenth of the size last
+# known, half the scale.
+TINY_PX: Final = Fraction(4, 3)
+_FLOOR: Final = Fraction(1, 10)
+MIN_SCALE: Final = Fraction(1, 2)
+# Products are rounded down onto this grid and kept below it, so their integers stay small;
+# rounding down can only hide more.
+_GRID: Final = 1 << 64
+_KEYWORD_PX: Final = {
+    "xx-small": 9,
+    "x-small": 10,
+    "small": 13,
+    "medium": 16,
+    "large": 18,
+    "x-large": 24,
+    "xx-large": 32,
+    "xxx-large": 48,
+    "initial": 16,
+}
+SMALLER: Final = Fraction(5, 6)
+_SYSTEM_FONTS: Final = frozenset(
+    {"caption", "icon", "menu", "message-box", "small-caption", "status-bar"}
+)
+
+
+def settle(value: Fraction) -> Fraction:
+    """``value`` (not negative) on the grid, rounded down."""
+    if value >= _GRID:
+        return Fraction(_GRID)
+    if value.denominator <= _GRID:
+        return value
+    return Fraction(value.numerator * _GRID // value.denominator, _GRID)
+
+
+_STRICT_NUMBER: Final = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?")
+# Units relative to the font, as the least they can be of an em; prefixed with r, of the root's.
+_FONT_UNITS: Final = {
+    "em": ONE,
+    "ex": Fraction(1, 2),
+    "ch": Fraction(1, 2),
+    "cap": Fraction(1, 2),
+    "ic": Fraction(1, 2),
+    "lh": Fraction(1, 2),
+}
+_ROOT_UNITS: Final = {f"r{unit}": factor for unit, factor in _FONT_UNITS.items()}
+_VIEWPORT_UNITS: Final = frozenset(
+    {f"{size}{axis}" for size in ("", "s", "l", "d") for axis in ("vw", "vh", "vi", "vb")}
+    | {f"{size}{bound}" for size in ("", "s", "l", "d") for bound in ("vmin", "vmax")}
+    | {f"cq{axis}" for axis in ("w", "h", "i", "b", "min", "max")}
+)
+_SPACING_EMS: Final = {
+    "%": Fraction(1, 100),
+    **dict.fromkeys(("em", "ex", "ch", "cap", "ic", "rem", "rex", "rch", "rcap", "ric"), ONE),
+}
+_LEADING_UNITS: Final = {
+    "": ONE,
+    "%": Fraction(1, 100),
+    **{unit: factor for unit, factor in {**_FONT_UNITS, **_ROOT_UNITS}.items() if "lh" not in unit},
+}
+_KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
+Length = tuple[Fraction, str]
+
+
+def _length(value: str) -> Length | str:
+    """A number CSS accepts and its unit, exactly as the nearest double reads it (one too large
+    for a double at the grid); otherwise ``"malformed"`` for a number CSS rejects, ``"function"``
+    or ``"word"``."""
+    match = _NUMBER.fullmatch(value)
+    if match is None:
+        return "function" if _function_name(value) is not None else "word"
+    if _STRICT_NUMBER.fullmatch(match.group(1)) is None:
+        return "malformed"
+    number = float(match.group(1))
+    if math.isinf(number):
+        return Fraction(_GRID if number > 0 else -_GRID), match.group(2)
+    return Fraction(number), match.group(2)
+
+
+def font_size(value: str) -> FontSize | None:
+    """What a ``font-size`` value sets; ``None`` where a browser ignores it. A unit relative to the
+    font is read as the least it can be, a bare number or a math function as at most its pixels."""
+    if not value:
+        return None
+    if value in _KEYWORD_PX:
+        return FontSize(px=Fraction(_KEYWORD_PX[value]))
+    if value in ("revert", "revert-layer"):
+        return REVERT_SIZE
+    if value in _RESET_KEYWORDS:
+        return KEEP_SIZE
+    if value in ("smaller", "larger"):
+        return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
+    length = _length(value)
+    if length == "function":
+        bound = _math_value(value)
+        if bound is None or math.isnan(bound):
+            return UNKNOWN_SIZE
+        return FontSize(cap=settle(Fraction(min(max(bound, 0), _GRID))))
+    if isinstance(length, str):
+        return None
+    size, unit = length
+    if size < 0:
+        return None
+    if unit in _EXACT_UNITS:
+        return FontSize(px=settle(size * _EXACT_UNITS[unit]))
+    if unit == "":
+        return FontSize(cap=settle(size))
+    if unit == "%":
+        return FontSize(factor=size / 100)
+    if unit in _FONT_UNITS:
+        return FontSize(factor=size * _FONT_UNITS[unit])
+    if unit in _ROOT_UNITS:
+        return FontSize(factor=size * _ROOT_UNITS[unit], root=True)
+    return UNKNOWN_SIZE if unit in _VIEWPORT_UNITS else None
+
+
+def _shorthand_font_size(value: str) -> FontSize | None:
+    """The size a ``font`` shorthand sets, the token before any ``/``."""
+    if not value:
+        return None
+    if value in _RESET_KEYWORDS:
+        return font_size(value)
+    if value in _SYSTEM_FONTS:
+        return UNKNOWN_SIZE
+    for head in map(_before_slash, _tokens(value)):
+        if _is_size(head) or _function_name(head) is not None:
+            return font_size(head) or UNKNOWN_SIZE
+    return None
+
+
+# A font size: at most so many pixels where that is known, and what it has shrunk by since a
+# size that is not known (``None`` where every size above is).
+Sized = tuple[Fraction | None, Fraction | None]
+MEDIUM: Final[Sized] = (Fraction(16), None)
+
+
+def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
+    """An element's font size from its parent's (or the root's)."""
+    if declared is None or declared is KEEP_SIZE:
+        return parent
+    if declared.px is not None:
+        return declared.px, None
+    pixels, shrunk = root if declared.root else parent
+    if declared.cap is not None:
+        return _lower(pixels, declared.cap), shrunk
+    if declared.factor is None:
+        return None, ONE
+    return (
+        None if pixels is None else settle(pixels * declared.factor),
+        None if shrunk is None else settle(shrunk * declared.factor),
+    )
+
+
+def too_small(size: Sized, scale: Fraction) -> bool:
+    """Text below a point once every size and scale above it is multiplied in, scaled below
+    half, or shrunk below a tenth of a size that is not known."""
+    pixels, shrunk = size
+    if scale < MIN_SCALE:
+        return True
+    if pixels is not None and pixels * scale <= TINY_PX:
+        return True
+    return shrunk is not None and shrunk * scale < _FLOOR
+
+
+def _length_flag(
+    value: str, ranges: tuple[tuple[Fraction, Fraction], ...], clear: frozenset[str]
+) -> Flag | None:
+    """``OFF`` for a keyword in ``clear`` or a length within the first range in pixels or the
+    second in ems; ``ON`` for any other length or a value not evaluated. A reset keyword, a value
+    a browser ignores, or a bare number (pixels only in quirks mode) never clears."""
+    if not value:
+        return None
+    if value in clear:
+        return Flag.OFF
+    if value in _RESET_KEYWORDS:
+        return Flag.INHERIT
+    length = _length(value)
+    if isinstance(length, str):
+        return Flag.ON if length == "function" else Flag.INHERIT
+    size, unit = length
+    if unit in _QUIRKS:
+        low, high = ranges[0]
+        if not low <= size * _QUIRKS[unit] <= high:
+            return Flag.ON
+        return Flag.OFF if unit or size == 0 else Flag.INHERIT
+    ems = _SPACING_EMS.get(unit)
+    if ems is None:
+        return Flag.OFF if size == 0 and unit in _KNOWN_UNITS else Flag.ON
+    low, high = ranges[1]
+    return Flag.OFF if low <= size * ems <= high else Flag.ON
+
+
+_NORMAL: Final = frozenset({"normal", "initial"})
+
+
+def _leading(value: str) -> Flag | None:
+    """``ON`` for a line height of half an em or less, or one not evaluated; a bare number is a
+    multiple of the font size."""
+    if not value:
+        return None
+    if value in _NORMAL:
+        return Flag.OFF
+    if value in _RESET_KEYWORDS:
+        return Flag.INHERIT
+    length = _length(value)
+    if isinstance(length, str):
+        return Flag.ON if length == "function" else Flag.INHERIT
+    size, unit = length
+    if size < 0:
+        return Flag.INHERIT
+    if unit in _EXACT_UNITS:
+        return Flag.ON if size * _EXACT_UNITS[unit] <= _CLIPPING_PX else Flag.OFF
+    factor = _LEADING_UNITS.get(unit)
+    if factor is None:
+        return Flag.ON
+    return Flag.ON if size * factor <= _CLIPPING_EM else Flag.OFF
+
+
+def _shorthand_leading(value: str) -> Flag | None:
+    """A ``font`` shorthand may set a tight line height, after its size, but never clears one."""
+    if not value or value in _RESET_KEYWORDS:
+        return None
+    head = _before_slash(value)
+    rest = value[len(head) + 1 :].split()
+    if head != value and rest and _leading(rest[0]) is Flag.ON:
+        return Flag.ON
+    return Flag.INHERIT
+
+
+def _indent(value: str) -> Flag | None:
+    """``ON`` for a ``text-indent`` that moves a line back, or one not evaluated; a value a
+    browser ignores, or a bare number, never clears."""
+    if not value:
+        return None
+    if value == "initial":
+        return Flag.OFF
+    if value in _RESET_KEYWORDS:
+        return Flag.INHERIT
+    flag = Flag.OFF
+    for token in _tokens(value):
+        if token in ("hanging", "each-line"):
+            continue
+        length = _length(token)
+        if isinstance(length, str):
+            if length != "malformed":
+                return Flag.ON
+            flag = Flag.INHERIT
+        elif length[0] < 0 or length[1] not in _KNOWN_UNITS:
+            return Flag.ON
+        elif length[0] != 0 and length[1] == "":
+            flag = Flag.INHERIT
+    return flag
+
+
+def _narrow_size(value: str) -> bool:
+    """A box dimension of half an em or less, or one ``empty_size`` reads as none."""
+    if empty_size(value):
+        return True
+    length = _length(value)
+    if isinstance(length, str):
+        return False
+    size, unit = length
+    if unit in _QUIRKS:
+        return size * _QUIRKS[unit] <= _CLIPPING_PX
+    return unit in ("em", "rem") and size <= _CLIPPING_EM
+
+
+def _exact_scale(text: str) -> Fraction:
+    """A scale ``_plain_scale`` admits, exactly."""
+    length = _length(text)
+    if isinstance(length, str):
+        return MIN_SCALE
+    value, unit = length
+    return abs(value) / (100 if unit == "%" else 1)
+
+
+def _own_zoom(name: str, value: str) -> Zoom:
+    """What a ``transform``, ``scale`` or ``zoom`` declaration scales by, where it does not hide;
+    ``none`` and the other keywords by one."""
+    if value == "inherit":
+        return Zoom(inherits=frozenset({name}))
+    factor = ONE
+    if name == "transform" and not _transform_hides(value) and value not in _NO_EFFECT:
+        for function, arguments in _calls(value):
+            if function in ("scale", "scalex", "scaley"):
+                axes = [_exact_scale(argument) for argument in arguments]
+                factor *= min(axes) if function == "scale" else min(axes[0], ONE)
+    elif name == "scale" and not _scale_hides(value) and value not in _NO_EFFECT:
+        factor = min(_exact_scale(token) for token in value.split())
+    elif name == "zoom" and _plain_scale(value):
+        factor = _exact_scale(value)
+    if name == "transform":
+        return Zoom(transform=factor)
+    return Zoom(scale=factor) if name == "scale" else Zoom(zoom=factor)
+
+
 _SIZE_KEYWORDS_BOX: Final = frozenset(
     {"auto", "none", "normal", "stretch", "fit-content", "min-content", "max-content"}
     | _RESET_KEYWORDS
@@ -1483,7 +2351,11 @@ def _hides(name: str, value: str) -> bool:
     if name in ("opacity", "fill-opacity"):
         return _transparent(value)
     if name == "filter":
+        return not _filter_opacity(value)
+    if name == "backdrop-filter":
         return bool(value) and value not in _NO_EFFECT
+    if name in ("mix-blend-mode", "background-blend-mode"):
+        return bool(value) and any(p.strip() not in _BLEND_BENIGN for p in value.split(","))
     if name == "mso-hide":
         return bool(value) and value not in _NO_EFFECT
     if name in _OFFSET_PROPERTIES:
@@ -1619,7 +2491,7 @@ def _gradient_backdrop(token: str) -> Backdrop | str:
     if match is None:
         return UNKNOWN
     arguments, _ = _arguments(token, match.end())
-    opaque: set[Color] = set()
+    opaque: set[Shade] = set()
     overlays: set[Translucent] = set()
     clear = False
     for argument in arguments:
@@ -1722,6 +2594,9 @@ def _props(declarations: Declarations) -> Props:
     fill: ColorValue = None
     text_fill: ColorValue = None
     dark = scheme_set = scheme_light = only_dark = reset = layer_named = images_named = False
+    keeps_light = False
+    size: FontSize | None = None
+    leading = letters = words = indent = None
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -1729,8 +2604,20 @@ def _props(declarations: Declarations) -> Props:
         if name == "visibility" and value:
             invisible = override(invisible, _visibility(value))
         elif name in ("font-size", "font"):
-            size = _font_size(value) if name == "font-size" else _shorthand_size(value)
-            tiny = override(tiny, size)
+            shorthand = name == "font"
+            tiny = override(tiny, _shorthand_size(value) if shorthand else _font_size(value))
+            sets = _shorthand_font_size(value) if shorthand else font_size(value)
+            size = size if sets is None else sets
+            if shorthand:
+                leading = override(leading, _shorthand_leading(value))
+        elif name == "line-height":
+            leading = override(leading, _leading(value))
+        elif name == "letter-spacing":
+            letters = override(letters, _length_flag(value, _LETTER_SPACING, _NORMAL))
+        elif name == "word-spacing":
+            words = override(words, _length_flag(value, _WORD_SPACING, _NORMAL))
+        elif name == "text-indent":
+            indent = override(indent, _indent(value))
         elif name == "color":
             declared = _declared_text(value, initial=CANVAS_TEXT, current=INHERITED)
             color = color if declared is None else declared
@@ -1764,6 +2651,7 @@ def _props(declarations: Declarations) -> Props:
                 only_dark = only_dark or admits_only_dark(value)
                 reset = reset or value == "normal" or value in _SCHEME_RESETS
                 scheme_light = scheme_light or not admits_only_dark(value)
+                keeps_light = keeps_light or not selects_dark(value)
         elif name in ("background-clip", "-webkit-background-clip") and (
             value == _FAILED or "text" in value.split()
         ):
@@ -1787,6 +2675,12 @@ def _props(declarations: Declarations) -> Props:
         scheme_light,
         only_dark,
         reset,
+        keeps_light,
+        size,
+        leading,
+        letters,
+        words,
+        indent,
     )
 
 
@@ -1818,9 +2712,15 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "fill",
         "fill-opacity",
         "filter",
+        "backdrop-filter",
+        "mix-blend-mode",
+        "background-blend-mode",
         "overflow",
         "overflow-x",
         "overflow-y",
+        "line-height",
+        "letter-spacing",
+        "word-spacing",
         *_OFFSET_PROPERTIES,
         *_SIZE_PROPERTIES,
     }
@@ -2018,6 +2918,7 @@ _ALIASES: Final = {
     ),
     "-webkit-clip-path": "clip-path",
     "-webkit-filter": "filter",
+    "-webkit-backdrop-filter": "backdrop-filter",
     **dict.fromkeys(("-moz-opacity", "-khtml-opacity"), "opacity"),
 }
 
@@ -2027,10 +2928,16 @@ _ALIASES: Final = {
 _ALL_LONGHANDS: Final = (
     "visibility",
     "font-size",
+    "line-height",
+    "letter-spacing",
+    "word-spacing",
+    "text-indent",
     "color",
     "background",
     "-webkit-text-fill-color",
 )
+# ``all: inherit`` also applies the parent's own value of these again, which compounds.
+_ALL_COMPOUNDING: Final = ("opacity", "filter", "transform", "scale", "zoom")
 # ``all`` on the SVG ``fill``: a name no style sheet can spell (NUL is replaced while reading), as
 # the initial fill is black in SVG and means nothing in HTML.
 _ALL_FILL: Final = "\x00all-fill"
@@ -2046,6 +2953,8 @@ def _expand_all(declarations: Declarations) -> Declarations:
             word = value if value in _RESET_KEYWORDS else "revert-layer"
             expanded.extend((longhand, word, important) for longhand in _ALL_LONGHANDS)
             expanded.append((_ALL_FILL, word, important))
+            if word == "inherit":
+                expanded.extend((name, word, important) for name in _ALL_COMPOUNDING)
         else:
             expanded.append((name, value, important))
     return expanded
@@ -2062,8 +2971,14 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         _expand_all([(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations]),
         scope,
     )
-    direct = clipped = empty = False
+    direct = clipped = empty = narrow = False
+    fade = NO_FADE
+    zoom = NO_ZOOM
     for name, value, _ in declarations:
+        if name in ("opacity", "filter", "fill-opacity") and value:
+            fade = fade.merge(_own_fade(name, value))
+        elif name in ("transform", "scale", "zoom") and value:
+            zoom = zoom.merge(_own_zoom(name, value))
         if _hides(name, value):
             direct = True
         elif name in ("overflow", "overflow-x", "overflow-y"):
@@ -2072,12 +2987,16 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
             )
         elif name in _SIZE_PROPERTIES:
             empty = empty or empty_size(value)
+            narrow = narrow or _narrow_size(value)
     return Style(
         direct,
         clipped,
         empty,
         _props([d for d in declarations if not d[2]]),
         _props([d for d in declarations if d[2]]),
+        fade,
+        narrow,
+        zoom,
     )
 
 
@@ -2095,8 +3014,16 @@ _Entries = dict[tuple[bool, str], tuple[int, Props]]
 def _single_properties(props: Props) -> list[tuple[str, Props]]:
     """One ``Props`` per declared property, so each can carry the position of its last rule."""
     singles: list[tuple[str, Props]] = []
-    if props.tiny is not None:
-        singles.append(("tiny", Props(tiny=props.tiny)))
+    if props.tiny is not None or props.size is not None:
+        singles.append(("tiny", Props(tiny=props.tiny, size=props.size)))
+    if props.leading is not None:
+        singles.append(("leading", Props(leading=props.leading)))
+    if props.letters is not None:
+        singles.append(("letters", Props(letters=props.letters)))
+    if props.words is not None:
+        singles.append(("words", Props(words=props.words)))
+    if props.indent is not None:
+        singles.append(("indent", Props(indent=props.indent)))
     if props.invisible is not None:
         singles.append(("invisible", Props(invisible=props.invisible)))
     if props.color is not None:
@@ -2128,6 +3055,7 @@ def _single_properties(props: Props) -> list[tuple[str, Props]]:
                     scheme_light=props.scheme_light,
                     dark_only=props.dark_only,
                     scheme_reset=props.scheme_reset,
+                    keeps_light=props.keeps_light,
                 ),
             )
         )
@@ -2169,7 +3097,14 @@ class Sheet:
     def add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         """One rule for every key of its selector list. What the rule says is built once and
         shared by all its keys (never changed in place), so a long list costs a few bytes a key."""
-        flags = Style(style.direct, style.clipped, style.empty)
+        flags = Style(
+            style.direct,
+            style.clipped,
+            style.empty,
+            fade=style.fade,
+            narrow=style.narrow,
+            zoom=style.zoom,
+        )
         slots: _Entries = {}
         for important, props in ((False, style.normal), (True, style.important)):
             for name, single in _single_properties(props):
@@ -2218,7 +3153,7 @@ class Sheet:
                 important_props = important_props.merge(props)
             else:
                 normal = normal.merge(props)
-        return Style(flags.direct, flags.clipped, flags.empty, normal, important_props)
+        return replace(flags, normal=normal, important=important_props)
 
 
 def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
@@ -2310,29 +3245,49 @@ __all__ = [
     "CANVAS_TEXT",
     "CURRENT",
     "INHERITED",
+    "KEEP_SIZE",
     "LINK_DEFAULT",
+    "MEDIUM",
+    "MIN_SCALE",
+    "NO_FADE",
+    "NO_ZOOM",
+    "ONE",
+    "REVERT_SIZE",
+    "SMALLER",
     "SYSTEM_PREFIX",
+    "TINY_PX",
     "UNKNOWN",
+    "UNKNOWN_SIZE",
     "VISITED_DEFAULT",
     "WHITE",
     "Backdrop",
+    "Backdrops",
     "Color",
     "ColorValue",
     "Declarations",
+    "Exact",
     "Expired",
+    "Fade",
     "Flag",
+    "FontSize",
     "Props",
     "Scope",
+    "Shade",
     "Sheet",
+    "Sized",
     "Style",
+    "Zoom",
     "admits_dark",
     "admits_only_dark",
+    "backdrops",
     "blend",
     "compose",
     "custom_properties",
     "empty_size",
     "evaluate",
+    "faint",
     "first_color",
+    "font_size",
     "is_system_text",
     "legacy_color",
     "light_text",
@@ -2341,9 +3296,14 @@ __all__ = [
     "over",
     "override",
     "oversized",
+    "painted",
     "parse_declarations",
     "parse_stylesheet",
     "preprocess",
+    "selects_dark",
+    "settle",
+    "sized",
     "strip_comments",
     "svg_transform",
+    "too_small",
 ]

@@ -20,6 +20,7 @@ from mailferret.content import html as html_module
 from mailferret.content.css import (
     UNKNOWN,
     Backdrop,
+    Shade,
     evaluate,
     over,
     oversized,
@@ -38,7 +39,7 @@ from mailferret.content.html_notes import HTML_NOTES
 from mailferret.content.mime import PartInfo
 from mailferret.limits import CHECK_INTERVAL, MAX_BACKDROP_COLOURS
 from mailferret.query.message_text import Notes, render_part
-from tests.unit.content.timing import assert_costs_at_most, cpu_budget
+from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly, cpu_budget
 
 CAP = MAX_BACKDROP_COLOURS
 CORNERS = [(r, g, b) for r in (0, 255) for g in (0, 255) for b in (0, 255)]
@@ -193,15 +194,96 @@ def test_text_over_a_backdrop_past_the_cap_is_hidden_and_noted() -> None:
     assert CANARY in under.text and under.notes == ()
 
 
-def test_a_backdrop_at_the_cap_costs_a_bounded_amount_per_node() -> None:
+def _at_cap(children: int, *, behind: bool = True) -> str:
     side = int(CAP**0.5)
-    behind = _gradient(_opaque(side))
-    stops = _gradient(_translucent(side))
-    child = f'<span style="background:{stops}">x</span>'
-    source = f'<div style="background:{behind}">' + child * 3000 + "</div>"
-    with cpu_budget(4):
-        result = html_to_text(source)
+    child = f'<span style="background:{_gradient(_translucent(side))}">x</span>'
+    parent = f'<div style="background:{_gradient(_opaque(side))}">' if behind else "<div>"
+    return parent + child * children + "</div>"
+
+
+def test_a_backdrop_at_the_cap_costs_a_bounded_amount_per_node(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = {"blend": 0, "zone": 0}
+    real_blend, real_zone = html_module.blend, css._zone
+
+    def blend(top: tuple[int, ...], base: Shade) -> Shade:
+        counts["blend"] += 1
+        return real_blend(top, base)
+
+    def zone(backdrop: Shade) -> tuple[int, int]:
+        counts["zone"] += 1
+        return real_zone(backdrop)
+
+    monkeypatch.setattr(html_module, "blend", blend)
+    monkeypatch.setattr(css, "_zone", zone)
+    hostile, plain = _at_cap(1000), _at_cap(1000, behind=False)
+    result = html_to_text(hostile)
     assert result.text.count("x") > 0 or NOTE_HIDDEN in result.notes
+    assert 0 < counts["blend"] <= 1000 * CAP and 0 < counts["zone"] <= 1001 * CAP
+    monkeypatch.undo()
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 4)
+    assert_scales_linearly(lambda count: html_to_text(_at_cap(count)), 250, 1000)
+
+
+# --- judging text on many backdrop colours (#310) -------------------------------------------
+
+
+def _light(count: int) -> str:
+    return _gradient([f"rgb({192 + i % 64},{255 - i % 64},{224 + i % 32})" for i in range(count)])
+
+
+def _spans(count: int, colour: Callable[[int], str] | None = None) -> str:
+    paint = colour or (lambda i: f"#{i % 64:02x}{i // 64 % 64:02x}00")
+    return "".join(f'<span style="color:{paint(i)}">t</span>' for i in range(count))
+
+
+def _siblings(count: int, own: str) -> str:
+    return "".join(
+        f'<p style="{own.format(i % 9)}background:rgba(255,255,{i % 256},.3)">t</p>'
+        for i in range(count)
+    )
+
+
+def test_text_on_a_wide_gradient_costs_no_more_than_on_none() -> None:
+    plain = _spans(4000)
+    wide = f'<div style="background:{_light(CAP - 8)}">{plain}</div>'
+    assert html_to_text(wide).text.count("t") == 4000
+    assert_costs_at_most(lambda: html_to_text(wide), lambda: html_to_text(plain), 2)
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        '<div style="opacity:.99;background:rgba(255,250,255,.2)">{}</div>',
+        "{}",
+    ],
+)
+def test_faded_or_translucent_text_on_a_wide_gradient_costs_a_bounded_multiple(
+    wrap: str,
+) -> None:
+    def alpha(i: int) -> str:
+        return f"rgba(0,0,{i % 256},.{50 + i % 49})"
+
+    plain = _spans(4000)
+    text = plain if "opacity" in wrap else _spans(4000, alpha)
+    hostile = f'<div style="background:{_light(CAP // 2)}">' + wrap.format(text) + "</div>"
+    assert html_to_text(hostile).text.count("t") == 4000
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 4)
+
+
+@pytest.mark.parametrize("own", ["opacity:.9{};", ""])
+def test_layers_that_each_fade_or_tint_a_wide_gradient_cost_a_bounded_multiple(own: str) -> None:
+    hostile = f'<div style="background:{_light(CAP // 2)}">{_siblings(2000, own)}</div>'
+    plain = _siblings(2000, "")
+    assert html_to_text(hostile).text.count("t") == 2000
+    assert_costs_at_most(lambda: html_to_text(hostile), lambda: html_to_text(plain), 8)
+
+    def work(count: int) -> object:
+        backdrop = _light(CAP // 2)
+        return html_to_text(f'<div style="background:{backdrop}">{_siblings(count, own)}</div>')
+
+    assert_scales_linearly(work, 500, 2000)
 
 
 # --- numbers and blank runs -----------------------------------------------------------------
@@ -455,3 +537,25 @@ def test_the_backdrop_cap_is_the_l46_row_and_not_a_config_key() -> None:
 
     assert limits.MAX_BACKDROP_COLOURS == 128
     assert "max_backdrop_colours" not in limits.Limits.model_fields
+
+
+def _chain(depth: int, style: str, siblings: int) -> str:
+    inner = f'<p style="{style}">t</p>' * siblings
+    return f'<div style="{style}">' * depth + inner + "</div>" * depth
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "font-size:.999999999em",
+        "transform:scale(1.0000001);zoom:.999999999",
+        "font-size:1e300em;scale:1.0000001",
+        "font-size:1.0000000001e-3em",
+    ],
+)
+def test_sizes_and_scales_multiplied_down_a_deep_tree_cost_no_more_than_a_shallow_one(
+    style: str,
+) -> None:
+    deep, shallow = _chain(250, style, 2000), _chain(1, style, 2000)
+    assert html_to_text(deep).text.count("t") == (0 if "e-3" in style else 2000)
+    assert_costs_at_most(lambda: html_to_text(deep), lambda: html_to_text(shallow), 2)

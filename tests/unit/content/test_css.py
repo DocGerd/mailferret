@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import itertools
+import math
 import tracemalloc
+from fractions import Fraction
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mailferret.content import css as css_module
 from mailferret.content.css import (
@@ -10,28 +15,44 @@ from mailferret.content.css import (
     CANVAS_TEXT,
     CURRENT,
     INHERITED,
+    MEDIUM,
+    ONE,
     SYSTEM_PREFIX,
     UNKNOWN,
     WHITE,
     Backdrop,
+    Color,
     ColorValue,
+    Fade,
     Flag,
+    FontSize,
     Props,
     Scope,
+    Shade,
     Style,
+    Zoom,
     admits_dark,
     admits_only_dark,
+    backdrops,
+    blend,
     compose,
     custom_name_sets,
     custom_properties,
     evaluate,
+    faint,
+    font_size,
     legacy_color,
     over,
     override,
+    painted,
     parse_declarations,
     parse_stylesheet,
     preprocess,
+    selects_dark,
+    settle,
+    sized,
     svg_transform,
+    too_small,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
 from mailferret.limits import (
@@ -1886,11 +1907,13 @@ def test_an_svg_transform_attribute_is_read_as_css(value: str, expected: str) ->
         ("fill-opacity:0.5", False),
         ("fill-opacity:1", False),
         ("filter:none", False),
-        ("filter:blur(1px)", True),
+        ("filter:blur(1px)", False),
+        ("filter:blur(2px)", True),
         ("filter:opacity(0)", True),
         ("filter:var(--f)", True),
         ("-webkit-filter:none", False),
-        ("-webkit-filter:blur(1px)", True),
+        ("-webkit-filter:blur(1px)", False),
+        ("-webkit-filter:blur(2px)", True),
         ("-webkit-filter:var(--f)", True),
     ],
 )
@@ -2117,3 +2140,414 @@ def test_a_scheme_reset_is_tracked(value: str) -> None:
     assert evaluate(parse_declarations(f"color-scheme:{value}")[0]).scheme_reset
     assert not evaluate(parse_declarations("color-scheme:light")[0]).scheme_reset
     assert not evaluate(parse_declarations("color-scheme:dark")[0]).scheme_reset
+
+
+# --- contrast, fades, filters and blend modes (#310, #311) ------------------------------------
+
+GREY = st.integers(0, 255)
+SHADE = st.tuples(GREY, GREY, GREY)
+
+
+@settings(max_examples=300, deadline=None)
+@given(SHADE, SHADE)
+def test_faint_is_symmetric_and_an_equal_colour_is_faint(one: Color, other: Color) -> None:
+    assert faint(one, other) is faint(other, one)
+    assert faint(one, one)
+
+
+@pytest.mark.parametrize(
+    ("text", "backdrop", "hidden"),
+    [
+        ((254, 254, 254), WHITE, True),
+        ((245, 245, 245), WHITE, True),
+        ((238, 238, 238), WHITE, False),  # #eee on white: the nearest ordinary grey kept
+        ((153, 153, 153), WHITE, False),
+        ((17, 17, 17), (0, 0, 0), True),
+        ((26, 26, 26), (0, 0, 0), False),
+        ((255, 0, 0), (0, 0, 0), False),
+    ],
+)
+def test_faint_compares_by_the_wcag_contrast_ratio(
+    text: Color, backdrop: Color, hidden: bool
+) -> None:
+    assert faint(text, backdrop) is hidden
+
+
+def test_a_channel_between_two_steps_is_faint_if_either_rounding_is() -> None:
+    assert faint((Fraction(255, 2),) * 3, (128, 128, 128))  # 127.5 may round onto 128
+    assert faint((Fraction(255, 2),) * 3, (127, 127, 127))
+    assert not faint((Fraction(255, 2),) * 3, (255, 255, 255))
+
+
+def test_the_threshold_sits_between_a_five_percent_fade_and_light_grey() -> None:
+    black = (0, 0, 0)
+    assert faint(painted(black, Fraction(13, 255), WHITE, WHITE), WHITE)  # opacity .05
+    assert not faint(painted(black, Fraction(15, 255), WHITE, WHITE), WHITE)  # opacity .06
+    assert not faint((238, 238, 238), WHITE)
+
+
+def test_painted_text_moves_toward_the_backdrop_with_its_alpha() -> None:
+    assert painted((0, 0, 0), 1, WHITE, WHITE) == (0, 0, 0)
+    assert painted((0, 0, 0), Fraction(1, 2), WHITE, WHITE) == (Fraction(255, 2),) * 3
+    # a faded group paints white as 127.5 over black: the text moves from there, not from white
+    seen = (Fraction(255, 2),) * 3
+    assert painted((0, 0, 0), Fraction(1, 2), WHITE, seen) == (0, 0, 0)
+
+
+def test_a_blend_is_exact_until_it_is_compared() -> None:
+    assert blend((0, 0, 0, 100), (1, 1, 1)) == (Fraction(31, 51),) * 3
+    assert blend((0, 0, 0, 128), WHITE) == (127, 127, 127)
+    assert all(type(c) is int for c in blend((0, 0, 0, 128), WHITE))
+
+
+@pytest.mark.parametrize(
+    ("css", "opacity", "filtered", "fill"),
+    [
+        ("opacity:.5", Fraction(128, 255), 1, 1),
+        ("opacity:50%", Fraction(128, 255), 1, 1),
+        ("opacity:calc(5%)", Fraction(13, 255), 1, 1),
+        ("opacity:2", 1, 1, 1),
+        ("opacity:junk", 1, 1, 1),
+        ("filter:opacity(.05)", 1, Fraction(13, 255), 1),
+        ("-webkit-filter:opacity(5%) blur(1px)", 1, Fraction(13, 255), 1),
+        ("filter:opacity(150%)", 1, 1, 1),
+        ("filter:opacity()", 1, 1, 1),
+        ("fill-opacity:.2", 1, 1, Fraction(51, 255)),
+        ("opacity:.5;opacity:1", Fraction(128, 255), 1, 1),  # a conflict takes the lower
+    ],
+)
+def test_the_fade_an_element_declares(
+    css: str, opacity: Fraction, filtered: Fraction, fill: Fraction
+) -> None:
+    fade = evaluate(parse_declarations(css)[0]).fade
+    assert (fade.opacity, fade.filter, fade.fill) == (opacity, filtered, fill)
+
+
+def test_a_fade_from_a_style_sheet_reaches_the_element() -> None:
+    sheet = parse_stylesheet(".k{opacity:.05}p{filter:opacity(.5)}")
+    fade = sheet.style_for("p", ["k"], None).fade
+    assert fade.group == Fraction(13, 255) * Fraction(128, 255)
+    assert sheet.style_for("div", [], None).fade == Fade()
+
+
+def test_inherit_applies_the_parents_own_fade_again() -> None:
+    own = evaluate(parse_declarations("opacity:inherit;filter:inherit")[0]).fade
+    parent = Fade(opacity=Fraction(1, 2), filter=Fraction(1, 3), fill=Fraction(1, 5))
+    assert own.resolve(parent) == Fade(opacity=Fraction(1, 2), filter=Fraction(1, 3))
+    assert evaluate(parse_declarations("fill-opacity:inherit")[0]).fade == Fade()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "none",
+        "initial",
+        "blur(1px)",
+        "blur(0)",
+        "blur()",
+        "blur(.75pt)",
+        "blur(.05em)",
+        "opacity(.6)",
+        "drop-shadow(1px 1px 2px #000)",
+        "drop-shadow(rgba(0,0,0,.5) 0 0)",
+        "opacity(.8) blur(1px) drop-shadow(1px 1px #333)",
+        "opacity(.5",  # closed by the end of the declaration
+    ],
+)
+def test_a_benign_filter_is_kept(value: str) -> None:
+    assert not _direct(f"filter:{value}")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "brightness(0)",
+        "brightness(1.2)",
+        "contrast(0)",
+        "invert(1)",
+        "grayscale(1)",
+        "sepia(1)",
+        "saturate(0)",
+        "hue-rotate(180deg)",
+        "blur(2px)",
+        "blur(.5em)",
+        "blur(1vw)",
+        "blur(-1px)",
+        "blur(calc(1px))",
+        "url(#f)",
+        "custom(1)",
+        "opacity(.5) opacity(.5)",
+        "blur(1px) blur(1px)",
+        "opacity(-1)",
+        "opacity(.5px)",
+        "opacity(.5, .5)",
+        "opacity(.5)blur(1px)",
+        "-webkit-opacity(.5)",
+        "drop-shadow(1px)",
+        "drop-shadow(1px 1px -2px #000)",
+        "drop-shadow(1px 1px #000 #fff)",
+        "drop-shadow(1px 1px 1px 1px)",
+        "opacity(0.001)",
+        "garbage",
+    ],
+)
+def test_any_other_filter_hides(value: str) -> None:
+    assert _direct(f"filter:{value}")
+
+
+@pytest.mark.parametrize(
+    ("css", "hides"),
+    [
+        ("mix-blend-mode:normal", False),
+        ("mix-blend-mode:initial", False),
+        ("mix-blend-mode:unset", False),
+        ("mix-blend-mode:revert", False),
+        ("mix-blend-mode:screen", True),
+        ("mix-blend-mode:difference", True),
+        ("mix-blend-mode:multiply", True),
+        ("mix-blend-mode:inherit", True),
+        ("mix-blend-mode:revert-layer", True),
+        ("mix-blend-mode:var(--m)", True),
+        ("background-blend-mode:normal", False),
+        ("background-blend-mode:normal, normal", False),
+        ("background-blend-mode:normal, multiply", True),
+        ("backdrop-filter:none", False),
+        ("backdrop-filter:invert(1)", True),
+        ("backdrop-filter:blur(2px)", True),
+        ("-webkit-backdrop-filter:invert(1)", True),
+        ("isolation:isolate", False),
+    ],
+)
+def test_a_blend_mode_or_backdrop_filter_other_than_normal_hides(css: str, hides: bool) -> None:
+    assert _direct(css) is hides
+
+
+@pytest.mark.parametrize(
+    ("value", "dark"),
+    [
+        ("light dark", True),
+        ("dark light", True),
+        ("only dark", True),
+        ("dark", True),
+        ("light", False),
+        ("normal", False),
+        ("inherit", False),
+        ("light foo", False),
+        ("var(--s)", False),
+        ("", False),
+    ],
+)
+def test_a_scheme_surely_selects_dark_only_when_it_names_nothing_else(
+    value: str, dark: bool
+) -> None:
+    assert selects_dark(value) is dark
+
+
+def test_a_scheme_that_may_keep_light_is_tracked_from_a_style_sheet() -> None:
+    sheet = parse_stylesheet(":root{color-scheme:light dark}html{color-scheme:light}")
+    assert sheet.style_for("html", [], None).keeps_light
+    assert (
+        not parse_stylesheet(":root{color-scheme:light dark}")
+        .style_for("html", [], None)
+        .keeps_light
+    )
+
+
+# The integer judge against the formulas it stands for.
+
+_STEP = st.integers(0, 255).map(lambda n: Fraction(n, 255))
+_ALPHA = st.lists(st.integers(1, 255), min_size=1, max_size=3).map(
+    lambda steps: math.prod((Fraction(step, 255) for step in steps), start=Fraction(1))
+)
+_EXACT = st.one_of(
+    GREY,
+    st.builds(
+        lambda n, k: Fraction(n, 255**k), st.integers(0, 255 * 255**3), st.integers(1, 3)
+    ).map(lambda value: min(value, Fraction(255))),
+)
+_EXACT_SHADE = st.tuples(_EXACT, _EXACT, _EXACT)
+_PAIR = st.one_of(
+    _EXACT_SHADE.map(lambda shade: (shade, shade)), st.tuples(_EXACT_SHADE, _EXACT_SHADE)
+)
+
+
+def _contrast_faint(text: tuple[Fraction | int, ...], backdrop: tuple[Fraction | int, ...]) -> bool:
+    """The WCAG ratio over every rounding of every channel, in exact rationals."""
+
+    def luminance(shade: tuple[int, ...]) -> Fraction:
+        return sum(
+            (Fraction(w, 10_000) * Fraction(css_module._LINEAR[c], 10**9))
+            for w, c in zip((2126, 7152, 722), shade, strict=True)
+        )
+
+    def roundings(shade: tuple[Fraction | int, ...]) -> list[tuple[int, ...]]:
+        return list(itertools.product(*({math.floor(c), math.ceil(c)} for c in shade)))
+
+    flare = Fraction(1, 20)
+    for one in roundings(text):
+        for other in roundings(backdrop):
+            dark, light = sorted((luminance(one), luminance(other)))
+            if (light + flare) / (dark + flare) < Fraction(9, 8):
+                return True
+    return False
+
+
+@settings(max_examples=300, deadline=None)
+@given(_EXACT_SHADE, _EXACT_SHADE)
+def test_faint_is_the_wcag_ratio_under_any_rounding(text: Shade, backdrop: Shade) -> None:
+    assert faint(text, backdrop) is _contrast_faint(text, backdrop)
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(_PAIR, min_size=1, max_size=6), SHADE, st.one_of(st.just(Fraction(1)), _ALPHA))
+def test_backdrops_judge_as_the_painted_text_would(
+    pairs: list[tuple[Shade, Shade]], text: Color, alpha: Fraction
+) -> None:
+    expected = any(faint(painted(text, alpha, under, seen), seen) for under, seen in pairs)
+    assert backdrops(pairs).faint(text, alpha) is expected
+    assert backdrops(pairs).faint(text, _exact(alpha)) is expected
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    st.lists(_PAIR, min_size=1, max_size=4),
+    st.lists(
+        st.one_of(st.none(), st.tuples(_EXACT_SHADE, st.integers(0, 255))), min_size=1, max_size=3
+    ),
+    _ALPHA,
+    SHADE,
+)
+def test_a_layer_in_a_faded_group_shows_as_painted_exactly(
+    pairs: list[tuple[Shade, Shade]],
+    layers: list[tuple[Shade, int] | None],
+    fade: Fraction,
+    text: Color,
+) -> None:
+    expected: set[tuple[Shade, Shade]] = set()
+    for under, seen in pairs:
+        for layer in layers:
+            if layer is None:
+                expected.add((under, seen))
+                continue
+            colour, alpha = layer
+            share = Fraction(alpha, 255)
+            expected.add(
+                (painted(colour, share, under, under), painted(colour, share * fade, under, seen))
+            )
+    dimmed = backdrops(pairs).under(layers, fade)
+    assert set(dimmed.pairs) == expected
+    assert dimmed.faint(text, fade) is any(
+        faint(painted(text, fade, under, seen), seen) for under, seen in expected
+    )
+
+
+def _exact(value: Fraction) -> Fraction | int:
+    return value.numerator if value.denominator == 1 else value
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [(WHITE, WHITE)],
+        [((0, 0, 0), (0, 0, 0))],
+        [((Fraction(255, 2),) * 3, (Fraction(255, 2),) * 3)],
+        [(WHITE, (Fraction(1000, 51), Fraction(40, 3), 7))],
+    ],
+)
+@pytest.mark.parametrize("alpha", [Fraction(13, 255), Fraction(128, 255), Fraction(2600, 65025)])
+def test_backdrops_agree_with_painted_text_on_every_level_of_each_channel(
+    pairs: list[tuple[Shade, Shade]], alpha: Fraction
+) -> None:
+    table = backdrops(pairs)
+    for level in range(256):
+        # one channel varied against the others at full: each rounding of it reaches the threshold
+        for text in (
+            (level, level, level),
+            (level, 0, 0),
+            (level, 255, 255),
+            (255, level, 255),
+            (255, 255, level),
+            (0, level, 0),
+            (0, 0, level),
+        ):
+            expected = any(faint(painted(text, alpha, u, s), s) for u, s in pairs)
+            assert table.faint(text, alpha) is expected, text
+
+
+def test_merged_zones_agree_with_each_colour_on_every_grey() -> None:
+    texts = [(level, level, level) for level in range(256)]
+    for grey in range(0, 256, 7):
+        pairs: list[tuple[Shade, Shade]] = [((0, 0, 0), (0, 0, 0)), ((grey,) * 3, (grey,) * 3)]
+        pairs.append(((grey, 255 - grey, 128),) * 2)
+        table = backdrops(pairs)
+        for text in texts:
+            assert table.faint(text, 1) is any(faint(text, seen) for _, seen in pairs), text
+
+
+# --- sizes and scales multiplied down the tree -------------------------------------------------
+
+GRID = Fraction(1, 2**64)
+
+
+@given(st.fractions(min_value=0, max_value=2**70))
+def test_a_settled_value_is_rounded_down_onto_the_grid(value: Fraction) -> None:
+    settled = settle(value)
+    assert settled <= value and settled.denominator <= 2**64
+    assert value - settled < GRID or settled == 2**64
+
+
+@given(st.lists(st.fractions(min_value=Fraction(1, 10**6), max_value=10**6, max_denominator=10**6)))
+def test_a_chain_of_relative_sizes_never_reads_larger_than_its_exact_product(
+    factors: list[Fraction],
+) -> None:
+    size, exact = MEDIUM, MEDIUM[0]
+    assert exact is not None
+    for factor in factors:
+        size = sized(FontSize(factor=factor), size, MEDIUM)
+        exact *= factor
+    pixels, shrunk = size
+    assert pixels is not None and pixels <= exact and shrunk is None
+
+
+def test_font_size_values_read_as_a_browser_does() -> None:
+    assert font_size("12px") == FontSize(px=Fraction(12))
+    assert font_size("9pt") == FontSize(px=Fraction(12))
+    assert font_size("small") == FontSize(px=Fraction(13))
+    assert font_size("90%") == FontSize(factor=Fraction(9, 10))
+    assert font_size(".5rem") == FontSize(factor=Fraction(1, 2), root=True)
+    assert font_size("smaller") == FontSize(factor=Fraction(5, 6))
+    assert font_size("2") == FontSize(cap=Fraction(2))  # pixels where a mail is in quirks mode
+    assert font_size("4vw") == font_size("calc(1em)") == FontSize()
+    assert font_size("-1px") is None and font_size("wobble") is None
+    assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
+
+
+def test_a_bare_number_never_raises_a_size_it_only_caps() -> None:
+    assert sized(FontSize(cap=Fraction(20)), (Fraction(10), ONE), MEDIUM)[0] == 10
+    assert sized(FontSize(cap=Fraction(2)), (Fraction(10), ONE), MEDIUM)[0] == 2
+    assert sized(FontSize(cap=Fraction(2)), (None, Fraction(1, 2)), MEDIUM) == (2, Fraction(1, 2))
+
+
+def test_too_small_takes_size_and_scale_together() -> None:
+    assert too_small((Fraction(2), None), Fraction(2, 3))
+    assert not too_small((Fraction(2), None), Fraction(3, 4))
+    third = FontSize(factor=Fraction(3, 10))
+    known = sized(third, sized(third, (Fraction(100), None), MEDIUM), MEDIUM)
+    assert known[0] == 9 and not too_small(known, ONE)  # a known size is not judged by its shrink
+    unknown = sized(third, sized(third, (None, ONE), MEDIUM), MEDIUM)
+    assert too_small(unknown, ONE)
+    assert too_small((None, Fraction(1, 6)), Fraction(1, 2))
+    assert not too_small((None, Fraction(1, 5)), ONE)
+    assert too_small(MEDIUM, Fraction(49, 100))
+
+
+def test_zoom_declarations_take_the_lower_and_none_counts_as_one() -> None:
+    grown = Zoom(transform=Fraction(3, 2))
+    assert grown.merge(Zoom(transform=ONE)).group == 1
+    assert Zoom(transform=Fraction(1, 2)).merge(Zoom(zoom=Fraction(1, 2))).group == Fraction(1, 4)
+    inherits = Zoom(inherits=frozenset({"zoom"}))
+    assert inherits.resolve(Zoom(zoom=Fraction(3, 5), transform=Fraction(1, 2))).group == Fraction(
+        3, 5
+    )
+    assert evaluate([("transform", "none", False)]).zoom.transform == 1
+    assert evaluate([("transform", "scale(.5, 2)", False)]).zoom.transform == Fraction(1, 2)
