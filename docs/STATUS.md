@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.1.4 is released on PyPI (tag `v0.1.4`); modules, CLI, plugin, evals, docs and the release workflow are merged. 0.2.0 is prepared on main (version, changelog); the tag follows once main CI is green.
+Phase: 0.2.0 is released on PyPI (tag `v0.2.0`); modules, CLI, plugin, evals, docs and the release workflow are merged.
 
 ## Done
 
@@ -19,7 +19,7 @@ Phase: 0.1.4 is released on PyPI (tag `v0.1.4`); modules, CLI, plugin, evals, do
 
 ## Next
 
-1. Tag and publish 0.2.0 (release flow in `CLAUDE.md`).
+1. Follow-ups: hidden-content gaps #335 and #337, alias provider presets #333.
 2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
