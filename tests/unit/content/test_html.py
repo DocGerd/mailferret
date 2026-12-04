@@ -4754,6 +4754,39 @@ def _nested(styles: list[str], inner: str = "{c}") -> str:
     return html
 
 
+# Spacing within the pixel range is still judged in ems against the font size it applies to.
+SPACING_AT_SIZE_HIDDEN = {
+    "px_half_an_em": '<p style="font-size:6px;letter-spacing:-3px">{c}</p>',
+    "px_on_smaller_text": '<p style="font-size:5px;letter-spacing:-3px">{c}</p>',
+    "px_words_on_small_text": '<p style="font-size:6px;word-spacing:-8px">{c} x</p>',
+    "px_wide_on_small_text": '<p style="font-size:8px;letter-spacing:12px">{c}</p>',
+    "px_inherited_into_small_text": _nested(["letter-spacing:-3px", "font-size:6px"]),
+    "px_from_a_sheet": "<style>.k{letter-spacing:-3px}</style>"
+    '<p class=k style="font-size:6px">{c}</p>',
+    "em_inherited_as_pixels": _nested(["font-size:100px;letter-spacing:-.19em", "font-size:10px"]),
+    "words_em_inherited": _nested(["font-size:64px;word-spacing:-.4em", "font-size:8px"]),
+    "em_after_a_shrink": _nested(["font-size:6px", "letter-spacing:-2px"]),
+}
+SPACING_AT_SIZE_KEPT = {
+    "px_on_large_text": '<h1 style="font-size:32px;letter-spacing:-3px">{c}</h1>',
+    "px_tracking_on_small_caps": '<p style="font-size:11px;letter-spacing:2px">{c}</p>',
+    "em_on_large_text": '<h1 style="font-size:64px;letter-spacing:-.05em">{c}</h1>',
+    "em_inherited_into_larger_text": _nested(["letter-spacing:-.19em", "font-size:20px"]),
+    "reset_in_small_text": _nested(["letter-spacing:-3px", "font-size:6px;letter-spacing:0"]),
+    "px_under_unknown_size": _nested(["font-size:4vw", "letter-spacing:-1px"]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SPACING_AT_SIZE_HIDDEN))
+def test_spacing_out_of_range_at_the_font_size_hides_the_text(name: str) -> None:
+    assert not _shown(SPACING_AT_SIZE_HIDDEN[name])
+
+
+@pytest.mark.parametrize("name", sorted(SPACING_AT_SIZE_KEPT))
+def test_spacing_in_range_at_the_font_size_keeps_the_text(name: str) -> None:
+    assert _shown(SPACING_AT_SIZE_KEPT[name])
+
+
 BLURS_HIDDEN = {
     "two_nested": _nested(["filter:blur(.6px)", "filter:blur(.6px)"]),
     "four_nested": _nested(["filter:blur(1px)"] * 4),
