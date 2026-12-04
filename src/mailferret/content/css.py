@@ -2175,9 +2175,10 @@ _VIEWPORT_UNITS: Final = frozenset(
     | {f"{size}{bound}" for size in ("", "s", "l", "d") for bound in ("vmin", "vmax")}
     | {f"cq{axis}" for axis in ("w", "h", "i", "b", "min", "max")}
 )
+_SPACING_ROOT: Final = frozenset({"rem", "rex", "rch", "rcap", "ric"})
 _SPACING_EMS: Final = {
     "%": Fraction(1, 100),
-    **dict.fromkeys(("em", "ex", "ch", "cap", "ic", "rem", "rex", "rch", "rcap", "ric"), ONE),
+    **dict.fromkeys(("em", "ex", "ch", "cap", "ic", *_SPACING_ROOT), ONE),
 }
 _LEADING_UNITS: Final = {
     "": ONE,
@@ -2364,26 +2365,32 @@ def _spacing_length(value: str) -> Length | None:
 
 
 def spacing_px(
-    length: Length | None, pixels: Fraction | None, inherited: Fraction | None
+    length: Length | None,
+    pixels: Fraction | None,
+    root: Fraction | None,
+    inherited: Fraction | None,
 ) -> Fraction | None:
-    """The spacing in pixels an element's text gets: a declared one at the element's font size
-    (``None`` where an em is not known), else ``inherited``, the computed length."""
+    """The spacing in pixels an element's text gets: a declared one at the element's font size,
+    or the root's for a root unit (``None`` where that size is not known), else ``inherited``,
+    the computed length."""
     if length is None:
         return inherited
     value, unit = length
     if unit in _QUIRKS:
         return value * _QUIRKS[unit]
-    return None if pixels is None else value * _SPACING_EMS[unit] * pixels
+    size = root if unit in _SPACING_ROOT else pixels
+    return None if size is None else value * _SPACING_EMS[unit] * size
 
 
 def spaced_apart(letters: Fraction | None, words: Fraction | None, pixels: Fraction | None) -> bool:
     """Whether letter or word spacing in pixels overlaps glyphs or scatters them at a font size of
-    ``pixels``, by the range in ems a declaration in ems is judged by."""
+    ``pixels``, by the range in ems a declaration in ems is judged by. A spacing not known may be
+    any length, so it does, wherever the font size is known."""
     if pixels is None:
         return False
     for spacing, ranges in ((letters, _LETTER_SPACING), (words, _WORD_SPACING)):
         low, high = ranges[1]
-        if spacing is not None and not low * pixels <= spacing <= high * pixels:
+        if spacing is None or not low * pixels <= spacing <= high * pixels:
             return True
     return False
 

@@ -461,8 +461,9 @@ class _State:
     indent: bool = False  # ``text-indent`` moves a line back
     letters: bool = False  # letter spacing overlaps glyphs or pushes them apart
     words: bool = False  # ... word spacing
-    letter_px: Fraction | None = None  # the letter spacing in pixels, judged at each font size
-    word_px: Fraction | None = None  # ... word spacing
+    # the letter spacing in pixels, judged at each font size; ``None`` where not known
+    letter_px: Fraction | None = Fraction(0)
+    word_px: Fraction | None = Fraction(0)  # ... word spacing
     spaced: bool = False  # either is out of its range in ems at this font size
     svg: bool = False  # inside <svg>, outside any foreignObject
     svg_text: bool = False  # inside <text>: the only place SVG draws character data
@@ -871,8 +872,9 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     small = inherited.small
     if size is not inherited.size or scale is not inherited.scale:
         small = too_small(size, scale)
-    letter_px = spacing_px(style.letter_length, size[0], inherited.letter_px)
-    word_px = spacing_px(style.word_length, size[0], inherited.word_px)
+    root_size = size if el.getparent() is None else inherited.root_size
+    letter_px = spacing_px(style.letter_length, size[0], root_size[0], inherited.letter_px)
+    word_px = spacing_px(style.word_length, size[0], root_size[0], inherited.word_px)
     spaced = inherited.spaced
     if (letter_px, word_px, size) != (inherited.letter_px, inherited.word_px, inherited.size):
         spaced = spaced_apart(letter_px, word_px, size[0])
@@ -888,7 +890,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             tiny=tiny,
             invisible=invisible,
             size=size,
-            root_size=size if el.getparent() is None else inherited.root_size,
+            root_size=root_size,
             scale=scale,
             own_zoom=own_zoom,
             small=small,
