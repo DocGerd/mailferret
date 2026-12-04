@@ -26,11 +26,13 @@ stylesheet rules are evaluated. Content hidden by a descendant selector, ``@medi
 external stylesheet or the user agent's own colours is kept; a ``color-scheme`` in such a rule
 only makes the document dark. Contrast is judged on one exact composite with one rounding, where
 a renderer rounds each layer: under many stacked translucent layers the shown colour can sit a
-few 8-bit steps from it. Two translucent colours over each other are composed to 8 bits.
-Sizes, scales and opacities are multiplied down the tree, ``all: inherit`` included, from each
-number's nearest double and rounded down, and blurs are added up; offsets are not summed. A
-clipped box or line is judged by its declared size alone, not against its font, and only where it
-is declared.
+few 8-bit steps from it. Past a fixed grid a faded layer is rounded outward onto it (its range
+only widens) and a blended colour onto it inside its 8-bit step, so the work per element stays
+bounded. Two translucent colours over each other are composed to 8 bits. Sizes, scales and
+opacities are multiplied down the tree, ``all: inherit`` included, from each number's nearest
+double and rounded down, and blurs are added up; offsets are not summed. A clipped box or line is
+judged by its declared size alone, not against its font, and only where it is declared; one sized
+in ``%`` is not judged.
 """
 
 from __future__ import annotations
@@ -477,7 +479,9 @@ class _State:
     night_canvas_dark: bool = False
     night_may_be_dark: bool = False
     night_unknown: bool = False
-    fade: Fraction = ONE  # the opacity of every group above and at this element, multiplied
+    fade: Fraction = (
+        ONE  # the opacity of every group above and at this element, multiplied, settled
+    )
     fill_fade: Fraction = ONE  # fill-opacity, multiplied down the tree
     own_fade: Fade = NO_FADE  # what this element declares, which ``inherit`` applies again
     blur: Fraction = Fraction(0)  # every ``filter`` blur above and at this element, added up
@@ -486,10 +490,14 @@ class _State:
     dimmed_light: bool = False  # ... from a backdrop known only in light, so unknown at night
     judge: Backdrops | None = None  # ``background`` built for judging; built on demand if None
     alt: tuple[_State, ...] = ()  # other contexts this element may sit in; hidden in any is hidden
+    # ``soft_hidden`` once judged: every text node and tail under the element asks again
+    verdict: list[bool] = field(default_factory=list, init=False, compare=False, repr=False)
 
     @property
     def soft_hidden(self) -> bool:
-        return self._soft or any(other._soft for other in self.alt)
+        if not self.verdict:
+            self.verdict.append(self._soft or any(other._soft for other in self.alt))
+        return self.verdict[0]
 
     @property
     def garbled(self) -> bool:
@@ -836,7 +844,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     fade, fill_fade = inherited.fade, inherited.fill_fade
     blur = inherited.blur
     if own_fade is not NO_FADE:
-        fade, fill_fade = fade * own_fade.group, fill_fade * own_fade.fill
+        fade, fill_fade = settle(fade * own_fade.group), settle(fill_fade * own_fade.fill)
         blur = min(blur + own_fade.blur, BLURRED)
     dimmed, dimmed_canvas = inherited.dimmed, inherited.dimmed_canvas
     dimmed_light = inherited.dimmed_light and dimmed is not None
@@ -1347,12 +1355,16 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
     if tag in MARKERS:
         walk.shelved[el] = walk.reopened
         walk.reopened = _Reopened()
-    soft = state.soft_hidden or reopened_soft
     garbled = state.garbled or reopened_garbled
+    inside: tuple[_State, ...] = ()
+    forced = False
     if walk.reopened:  # what the element holds sits inside the reopened elements too
         inside, forced = _inject(walk, state)
-        soft = soft or forced or any(c.soft_hidden for c in inside)
         garbled = garbled or any(c.garbled for c in inside)
+    # judged only where the element itself shows text, a link or an image
+    soft = (bool(el.text) or tag in ("a", "img")) and (
+        reopened_soft or forced or state.soft_hidden or any(c.soft_hidden for c in inside)
+    )
     if tag == "details" and "open" not in el.attrib:
         _collapse_details(el, walk.flags)
     elif tag == "select":
