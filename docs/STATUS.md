@@ -10,7 +10,7 @@ Phase: 0.1.4 is released on PyPI (tag `v0.1.4`); modules, CLI, plugin, evals, do
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
-- Releases 0.1.0 to 0.1.4 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
+- Releases 0.1.0 to 0.2.0 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
 - Changes are recorded as `changelog.d/` fragments (#319); ADR 0001 (write approval policy, `docs/adr/`) accepted (#322); alias trust model note (#321).
 - Hardening: aliases refuse Cs/Co/Cn in IDN labels (#313); one absolute end per call and a build slot per account (#315); escaped echoed names and a skipped lookup after a keyring error (#316); credentials test stabilisation, `read_only` allowlist and `SYSTEMROOT` handling (#318); unused `close_folder` removed (#320); layering allowlist for `content/` and `aliases/` (#323); envelope class table cap L-89 (#324).

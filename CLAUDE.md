@@ -31,7 +31,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Run: `uv run mailferret serve`
 - Integration tests start their own GreenMail container (Docker); under xdist they need `--dist loadgroup`.
 - Plugin validate: `claude plugin validate --strict plugin` and `claude plugin validate --strict .` (repo root).
-- Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z; once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI. The Claude CLI pin (`CLAUDE_PKG` + sha512 in `ci.yml` and `plugin-evals.yml`) is bumped by hand.
+- Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z and folds the fragments with `python3 -I scripts/changelog.py --release X.Y.Z` (a fragment merged before it lands means rebuilding that PR); once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI. The Claude CLI pin (`CLAUDE_PKG` + sha512 in `ci.yml` and `plugin-evals.yml`) is bumped by hand.
 - PII scan: `python3 scripts/pii_check.py` (tracked files) or `--staged`
 - Test helpers: fake IMAP server `tests/support/imap_fake` (fixtures `fake_imap`, `fake_imap_tls`); MIME/charset/PDF corpus `tests/fixtures`; Hypothesis strategies `tests/strategies`. TLS tests need the `openssl` CLI (skipped locally, fail in CI).
 
@@ -43,6 +43,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Parallel tasks that each add dependencies conflict on `pyproject.toml`/`uv.lock`: merge one, then rebuild the other as a fresh PR (new branch from main, cherry-pick, `uv lock`) and have the same reviewers confirm it with `git range-diff`.
 - A PR whose CI failed because of a bug since fixed on main needs a fresh merge ref: close+reopen or push a new commit; re-running CI reuses the old one.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
+- User-visible changes add a `changelog.d/<n>.<category>.md` fragment (`changelog.d/README.md`); never edit `CHANGELOG.md` directly.
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
 - Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1`: the bodies still run, only the `cpu_budget` and `assert_costs_at_most` comparisons are skipped (`assert_scales_linearly` still asserts). Exception: deadline tests asserting that a timeout fires keep a wall-clock bound.
 - Monkeypatched stubs must match the real signature, and the test must assert the code path ran (e.g. no parse-failed note); otherwise it passes vacuously.
@@ -65,7 +66,8 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - One `mf-shepherd` per PR owns implementation → gate → merge (its rules: `.claude/agents/mf-shepherd.md`) and hands back only "merged" or a user decision; the main session relays reports but never drives review rounds.
 - The main session starts tasks, decides, and asks the user via AskUserQuestion; no merge watchers, fix briefs or commits there except CLAUDE.md edits. Exception: a PR whose gate passed and has green CI, with an idle shepherd, gets merged by the main session with `gh pr merge <n> --rebase --match-head-commit <sha>`, `<sha>` being the head the gate passed on; any later commit goes back through the gate.
 - Run at most 8 shepherds at once: each one's hooks and tests compete for the cores.
-- New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks.
+- New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks; put the assigned numbers in the shepherd brief and repeat them in every relay, since shepherds otherwise pick their own.
+- Shepherd briefs grant push permission explicitly and tell the shepherd to pass it to its children; without it implementers refuse to push.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Scratch worktrees and probe dirs: unique path per agent (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
@@ -90,6 +92,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Threads are for defects only; hardening ideas go in a "For task owners" list in the review body and are collected on issue #14.
 - Re-verify fixes by resuming the reviewer that raised threads (SendMessage) on the delta, not a fresh one; the other reviewer's approve carries over only on a docs-only delta, else it is resumed too.
 - Merge on each reviewer's latest verdict, not GitHub's review state: a posted approve is void if that reviewer later reports a reproduced defect.
+- Before merging past the round cap with scan findings still open, probe each on origin/main: a non-regression goes to a follow-up issue, a regression blocks the merge.
 - Fixers never merge main into a PR branch: the merge commit makes `gh pr merge --rebase` fail ("can't be rebased"). On a conflict, stop and decide (normally a fresh PR, as above); the ruleset allows rebase merges only.
 
 ## PII guard
