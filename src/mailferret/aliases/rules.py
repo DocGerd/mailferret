@@ -46,7 +46,7 @@ def normalize_host(host: str) -> str:
 def validate_own_mta(host: str) -> str:
     """A plain host name: no whitespace, ``@``, angle brackets or control characters."""
     lowered = host.strip().lower().rstrip(".")
-    if not _plain_domain(lowered) or any(c in '<>()[]"' for c in lowered) or lower_adds_ascii(host):
+    if not _plain_domain(lowered) or any(c in '<>()"' for c in lowered) or lower_adds_ascii(host):
         raise ValueError("own_mta must be a plain host name")
     return host.strip()
 

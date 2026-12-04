@@ -380,7 +380,13 @@ def alias_list(account: str, result: AliasListing) -> AliasList:
         account=account,
         aliases=[
             AliasInfo(
-                address=Untrusted(kind="address", text=a.address), count=a.count, trust=a.trust
+                address=Untrusted(
+                    kind="address",
+                    text=a.address,
+                    notes=[ResultNote(kind="alias_confusable")] if a.confusable else [],
+                ),
+                count=a.count,
+                trust=a.trust,
             )
             for a in result.aliases
         ],

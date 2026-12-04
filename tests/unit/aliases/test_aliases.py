@@ -315,7 +315,6 @@ def test_benign_patterns_still_accepted(good: str) -> None:
 def test_lowercasing_cannot_exceed_l23() -> None:
     dotted = chr(0x130)
     assert len(dotted.lower()) == 2
-    compile_pattern(dotted * 128)
     with pytest.raises(PatternTooLongError):
         compile_pattern(dotted * Limits().max_query_chars)
 

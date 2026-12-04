@@ -167,3 +167,7 @@ def test_list_aliases_rows_carry_trust() -> None:
     assert [(a.address.text, a.count, a.trust) for a in out.aliases] == [
         ("shop@example.com", 2, "trusted")
     ]
+    assert out.aliases[0].address.notes == []
+    flagged = AliasListing((AliasCount("shop@example.com", 1, "claimed", True),), 1, False, ())
+    note = outputs.alias_list("work", flagged).aliases[0].address.notes
+    assert [n.kind for n in note] == ["alias_confusable"]
