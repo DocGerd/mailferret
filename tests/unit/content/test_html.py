@@ -4773,6 +4773,11 @@ COMPOUNDED_HIDDEN = {
     "all_inherit_chain": _nested(
         ["transform:scale(.8)", "all:inherit", "all:inherit", "all:inherit"]
     ),
+    "relative_min_chain": _nested(["font-size:min(.5em,100px)"] * 4),
+    "relative_clamp_chain": _nested(["font-size:clamp(0px,.5em,100px)"] * 4),
+    "percent_min_chain": _nested(["font-size:min(50%,100px)"] * 4),
+    "font_shorthand_min_chain": _nested(["font:min(.5em,100px) a"] * 4),
+    "relative_math_after_unknown_size": _nested(["font-size:4vw", "font-size:min(.5em,9px)"]),
     # an enlarging transform has no effect on an inline box, so it never offsets a shrink
     "grown_then_shrunk": _nested(["transform:scale(2)", "transform:scale(.6)", "zoom:.6"]),
     "inline_transform_grows": '<p><span style="transform:scale(2)"><span style="zoom:.6">'
@@ -4788,6 +4793,9 @@ COMPOUNDED_KEPT = {
     "slight": _nested(["transform:scale(.9)", "transform:scale(.95)"]),
     "hover_grow": '<a href="https://example.com/" style="transform:scale(1.05)">{c}</a>',
     "counter_scaled": _nested(["transform:scale(.6)", "transform:scale(1.5)"]),
+    "relative_min_twice": _nested(["font-size:min(.5em,100px)"] * 2),
+    "clamped_relative_chain": _nested(["font-size:clamp(12px,1em,18px)"] * 4),
+    "root_relative_min_chain": _nested(["font-size:min(.5rem,100px)"] * 4),
     "zoom_grown_then_shrunk": _nested(["zoom:2", "transform:scale(.6)", "zoom:.6"]),
     "inline_zoom_grows": '<p><span style="zoom:2"><span style="zoom:.6">'
     '<span style="zoom:.6">{c}</span></span></span></p>',
