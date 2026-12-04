@@ -4583,6 +4583,17 @@ CLIPPED_HIDDEN = {
     "clip_path_inset": "clip-path:inset(100%)",
     "clip_path_polygon": "clip-path:polygon(0 0,0 0,0 0)",
     "text_fill_transparent": "-webkit-text-fill-color:transparent",
+    **{
+        f"short_box_{unit}": f"height:.3{unit};overflow:hidden"
+        for unit in ("ex", "ch", "cap", "ic", "rex", "rch", "rcap", "ric", "rem")
+    },
+    "thin_column_ch": "width:.1ch;overflow:hidden",
+    "one_ex_box": "height:1ex;overflow:hidden",
+    "part_of_a_line": "height:.9lh;overflow:hidden",
+    "root_lines": "max-height:4rlh;overflow:hidden",
+    "viewport_box": "height:40vh;overflow:hidden",
+    "small_viewport_box": "max-width:1svw;overflow:hidden",
+    "container_box": "width:50cqw;overflow:hidden",
 }
 CLIPPED_KEPT = {
     "tall_box": "height:20px;overflow:hidden",
@@ -4596,6 +4607,13 @@ CLIPPED_KEPT = {
     "absolute": "position:absolute",
     "clip_path_none": "clip-path:none",
     "clip_auto": "clip:auto",
+    **{
+        f"tall_box_{unit}": f"height:3{unit};overflow:hidden"
+        for unit in ("ex", "ch", "cap", "ic", "rex", "rch", "rcap", "ric", "rem", "em")
+    },
+    "one_line": "max-height:1lh;overflow:hidden",
+    "percent_box": "width:100%;overflow:hidden",
+    "viewport_unclipped": "height:1vh",
 }
 
 

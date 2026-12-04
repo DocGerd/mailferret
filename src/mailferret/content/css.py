@@ -2073,6 +2073,7 @@ _LEADING_UNITS: Final = {
     **{unit: factor for unit, factor in {**_FONT_UNITS, **_ROOT_UNITS}.items() if "lh" not in unit},
 }
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
+_BOX_EMS: Final = {unit: f for unit, f in {**_FONT_UNITS, **_ROOT_UNITS}.items() if unit != "rlh"}
 Length = tuple[Fraction, str]
 
 
@@ -2267,7 +2268,10 @@ def _indent(value: str) -> Flag | None:
 
 
 def _narrow_size(value: str) -> bool:
-    """A box dimension of half an em or less, or one ``empty_size`` reads as none."""
+    """A box dimension of half an em or less, or one ``empty_size`` reads as none. A unit relative
+    to the font counts as the least it can be of an em; ``lh`` as just over half an em, as a
+    tighter line hides on its own; a viewport or container unit, or ``rlh``, which nothing here
+    measures, as narrow. A percentage of a box that is not modelled is not."""
     if empty_size(value):
         return True
     length = _length(value)
@@ -2276,7 +2280,12 @@ def _narrow_size(value: str) -> bool:
     size, unit = length
     if unit in _QUIRKS:
         return size * _QUIRKS[unit] <= _CLIPPING_PX
-    return unit in ("em", "rem") and size <= _CLIPPING_EM
+    if unit == "%":
+        return False
+    if unit == "lh":
+        return size * _FONT_UNITS[unit] < _CLIPPING_EM
+    factor = _BOX_EMS.get(unit)
+    return factor is None or size * factor <= _CLIPPING_EM
 
 
 def _exact_scale(text: str) -> Fraction:
