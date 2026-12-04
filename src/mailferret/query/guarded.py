@@ -33,7 +33,7 @@ def guarded_resolve_alias(
 
 
 def alias_notes(resolution: Resolution) -> list[Note]:
-    """Facts about one resolved alias that are not an incomplete scan (A§2.6, T-XX1, T-XX2)."""
+    """Facts about one resolved alias that are not an incomplete scan (A§2.6, T-22, T-23)."""
     found: list[Note] = []
     if resolution.conflict:
         found.append(Note("alias_conflict"))

@@ -1,4 +1,4 @@
-"""Mixed-script and ASCII look-alike detection after UTS #39 (A§2.6, T-XX2).
+"""Mixed-script and ASCII look-alike detection after UTS #39 (A§2.6, T-23).
 
 A note only: the result never changes matching or trust. The tables are generated from the
 Unicode data files by ``scripts/gen_confusables.py`` (``uts39_data``); nothing is read at run

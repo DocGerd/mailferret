@@ -1,4 +1,4 @@
-"""Alias trust through the query layer: fetch list, ``get_message`` labels and notes (T-XX1)."""
+"""Alias trust through the query layer: fetch list, ``get_message`` labels and notes (T-22)."""
 
 from __future__ import annotations
 
