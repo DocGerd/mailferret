@@ -28,8 +28,9 @@ only makes the document dark. Contrast is judged on one exact composite with one
 a renderer rounds each layer: under many stacked translucent layers the shown colour can sit a
 few 8-bit steps from it. Two translucent colours over each other are composed to 8 bits.
 Sizes, scales and opacities are multiplied down the tree, ``all: inherit`` included, from each
-number's nearest double and rounded down; offsets and blurs are not summed. A clipped box or line
-is judged by its declared size alone, not against its font, and only where it is declared.
+number's nearest double and rounded down, and blurs are added up; offsets are not summed. A
+clipped box or line is judged by its declared size alone, not against its font, and only where it
+is declared.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ from lxml import etree
 from mailferret.content.charset import decode_text
 from mailferret.content.css import (
     ALL_NAMES,
+    BLUR_PX,
+    BLURRED,
     CANVAS_TEXT,
     CURRENT,
     FILL_INITIAL,
@@ -472,6 +475,7 @@ class _State:
     fade: Fraction = ONE  # the opacity of every group above and at this element, multiplied
     fill_fade: Fraction = ONE  # fill-opacity, multiplied down the tree
     own_fade: Fade = NO_FADE  # what this element declares, which ``inherit`` applies again
+    blur: Fraction = Fraction(0)  # every ``filter`` blur above and at this element, added up
     dimmed: Backdrops | str | None = None  # once a faded group paints a backdrop
     dimmed_canvas: bool = False  # ... starting from the canvas
     judge: Backdrops | None = None  # ``background`` built for judging; built on demand if None
@@ -494,7 +498,7 @@ class _State:
     def _soft(self) -> bool:
         if self.tiny or self.invisible or (self.svg and not self.svg_text):
             return True
-        if self.small or (self.clipping and self.indent):
+        if self.small or (self.clipping and self.indent) or self.blur > BLUR_PX:
             return True
         if self._faint(self.background, self.dark_only, self.canvas_dark, self.canvas_may_be_dark):
             return True
@@ -812,8 +816,10 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
         )
     own_fade = style.fade.resolve(inherited.own_fade)
     fade, fill_fade = inherited.fade, inherited.fill_fade
+    blur = inherited.blur
     if own_fade is not NO_FADE:
         fade, fill_fade = fade * own_fade.group, fill_fade * own_fade.fill
+        blur = min(blur + own_fade.blur, BLURRED)
     dimmed, dimmed_canvas = inherited.dimmed, inherited.dimmed_canvas
     if fade != 1 and declared is not None and declared != "transparent":
         dimmed, dimmed_canvas = _dim(declared, inherited, fade)
@@ -873,6 +879,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             fade=fade,
             fill_fade=fill_fade,
             own_fade=own_fade,
+            blur=blur,
             dimmed=dimmed,
             dimmed_canvas=dimmed_canvas,
             judge=None
