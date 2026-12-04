@@ -932,3 +932,74 @@ def test_a_tree_that_does_not_pair_with_the_source_hides_what_follows_a_styled_l
     monkeypatch.setattr(html_module, "_parse", reads_an_a)
     assert _is_hidden(html)
     assert parsed
+
+
+# --- colour schemes, fades and filters (#310, #311) ----------------------------------------
+
+UNREADABLE_SCHEMES = ["var(--s)", "light foo", "dark-ish", "light dark var(--s)"]
+
+
+@pytest.mark.parametrize("value", UNREADABLE_SCHEMES)
+def test_an_unreadable_colour_scheme_is_judged_on_both_canvases(value: str) -> None:
+    assert _is_hidden(f'<div style="color-scheme:{value};background:#fff">{{c}}</div>')
+    assert _is_hidden(
+        f'<meta name="color-scheme" content="{value}"><div style="background:#fff">{{c}}</div>'
+    )
+    assert _kept(f'<div style="color-scheme:{value};background:#fff;color:#000">{{c}}</div>')
+
+
+def test_an_element_that_keeps_light_on_a_dark_canvas_is_judged_there() -> None:
+    meta = '<meta name="color-scheme" content="light dark">'
+    assert _is_hidden(meta + '<div style="color-scheme:light"><p>{c}</p></div>')
+    assert _kept(meta + "<div><p>{c}</p></div>")
+    assert _kept('<div style="color-scheme:light"><p>{c}</p></div>')
+
+
+@pytest.mark.parametrize(
+    ("root", "sure"),
+    [
+        (
+            '<html style="color-scheme:light dark;color-scheme:light"><body>',
+            '<html style="color-scheme:light dark"><body>',
+        ),
+        (
+            '<style>:root{color-scheme:light dark}</style><html style="color-scheme:light"><body>',
+            "<style>:root{color-scheme:light dark}</style>",
+        ),
+        (
+            '<meta name="color-scheme" content="light dark">'
+            '<meta name="color-scheme" content="light">',
+            '<meta name="color-scheme" content="light dark">' * 2,
+        ),
+    ],
+)
+def test_a_root_that_may_keep_light_is_not_read_as_surely_dark(root: str, sure: str) -> None:
+    assert _is_hidden(root + "<p>{c}</p>")
+    assert _kept(sure + "<p>{c}</p>")
+
+
+@pytest.mark.parametrize(
+    ("parent", "hidden"),
+    [("opacity:.2", True), ("filter:opacity(.2)", True), ("opacity:.6", False)],
+)
+def test_inherit_applies_the_parents_fade_again(parent: str, hidden: bool) -> None:
+    name = parent.split(":")[0]
+    html = f'<div style="{parent}"><p style="{name}:inherit">{{c}}</p></div>'
+    assert _is_hidden(html) is hidden
+    assert _kept(html.replace(f"{name}:inherit", f"{name}:initial"))
+
+
+@pytest.mark.parametrize(
+    ("declared", "hidden"),
+    [
+        ("filter:var(--f, opacity(.05))", True),
+        ("filter:var(--f, blur(1px))", False),
+        ("--f:opacity(5%);filter:var(--f)", True),
+        ("mix-blend-mode:var(--m, screen)", True),
+        ("mix-blend-mode:var(--m, normal)", False),
+        ("opacity:var(--o, .05)", True),
+        ("--o:.6;opacity:var(--o)", False),
+    ],
+)
+def test_a_variable_resolves_into_the_fade_and_filter_rules(declared: str, hidden: bool) -> None:
+    assert _is_hidden(f'<span style="{declared}">{{c}}</span>') is hidden
