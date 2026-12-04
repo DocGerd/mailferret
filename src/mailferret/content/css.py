@@ -1563,30 +1563,42 @@ class _MathParser:
         return _UNKNOWN
 
 
-def _math_value(value: str, percent: float | None = None) -> float | None:
-    """The value (or an upper bound) of a constant math function, ``None`` if not understood.
+def _math_result(value: str, percent: float | None = None) -> _Val:
+    """The value of a constant math function and whether it is exact (else an upper bound);
+    ``_UNKNOWN`` if not understood.
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
     non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
     """
     name = _function_name(value)
     if name is None:
-        return None
+        return _UNKNOWN
     if name not in _MATH_FUNCTIONS:
-        return _DEEP
+        return _DEEP, True
     tokens = _math_tokens(value)
     if tokens is None:
-        return None
+        return _UNKNOWN
     parser = _MathParser(tokens, percent)
     try:
         result = parser.total(0)
     except _FailClosed:
-        return _DEEP
+        return _DEEP, True
     except _Bail:
-        return None
+        return _UNKNOWN
     if not parser.done() or result[0] is None:
-        return None
-    return result[0] if math.isfinite(result[0]) else _DEEP
+        return _UNKNOWN
+    return result if math.isfinite(result[0]) else (_DEEP, True)
+
+
+def _math_value(value: str, percent: float | None = None) -> float | None:
+    """The value (or an upper bound) of a constant math function, ``None`` if not understood."""
+    return _math_result(value, percent)[0]
+
+
+def _math_exact(value: str, percent: float | None = None) -> float | None:
+    """The value of a constant math function, ``None`` where it is not exactly known."""
+    result, exact = _math_result(value, percent)
+    return result if exact else None
 
 
 _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+")
@@ -1869,12 +1881,15 @@ def _rotate_hides(value: str) -> bool:
 
 
 def _transparent(value: str) -> bool:
-    """Whether an ``opacity`` value renders as nothing (below one 8-bit alpha step)."""
+    """Whether an ``opacity`` value renders as nothing (below one 8-bit alpha step); a function
+    that is not evaluated may, so it does too."""
     number = _number(value)
     if number is not None:
         return number[0] / (100 if number[1] == "%" else 1) < _ALPHA_STEP
-    constant = _math_value(value, 0.01)
-    return constant is not None and constant < _ALPHA_STEP
+    constant = _math_exact(value, 0.01)
+    if constant is None:
+        return _function_name(value) is not None
+    return constant < _ALPHA_STEP
 
 
 def _alpha_step(amount: float) -> Fraction:
@@ -1884,13 +1899,16 @@ def _alpha_step(amount: float) -> Fraction:
 
 
 def _opacity(value: str) -> Fraction:
-    """What an ``opacity`` or ``fill-opacity`` value multiplies by: a math function by its upper
-    bound, a keyword or garbage (which a browser ignores) by one."""
+    """What an ``opacity`` or ``fill-opacity`` value multiplies by: a math function by its value
+    (zero where that is not exactly known), a keyword or garbage (which a browser ignores) by
+    one."""
     number = _number(value)
     if number is not None:
         return _alpha_step(number[0] / (100 if number[1] == "%" else 1))
-    constant = _math_value(value, 0.01)
-    return ONE if constant is None else _alpha_step(constant)
+    constant = _math_exact(value, 0.01)
+    if constant is None:
+        return Fraction(0) if _function_name(value) is not None else ONE
+    return _alpha_step(constant)
 
 
 _BLUR_PX: Final = 1.0  # a blur radius that leaves text readable

@@ -524,6 +524,24 @@ def test_inexact_opacity_math_that_stays_visible_does_not_hide() -> None:
 
 
 @pytest.mark.parametrize(
+    "value",
+    [
+        "calc(0.001 * (1em / 1em))",
+        "calc(1px / 1px * 0.001)",
+        "min(1, 1em / 1px)",
+        "max(0.001, 1vw / 1vw)",
+        "calc(0.5 * 1em)",
+    ],
+)
+@pytest.mark.parametrize("name", ["opacity", "fill-opacity"])
+def test_opacity_math_not_evaluated_hides_and_fades_to_nothing(name: str, value: str) -> None:
+    style = evaluate(parse_declarations(f"{name}:{value}")[0])
+    assert style.hidden
+    assert (style.fade.fill if name == "fill-opacity" else style.fade.opacity) == 0
+    assert not evaluate(parse_declarations(f"{name}:calc(0.5 * 1)")[0]).hidden
+
+
+@pytest.mark.parametrize(
     ("css", "expected"),
     [
         ("font-size:calc(1px * 1e308 * 10)", Flag.ON),
