@@ -4550,3 +4550,264 @@ def test_the_alt_text_of_a_filtered_image_follows_the_filter() -> None:
     image = '<img src="https://example.com/a.png" alt="{c}" style="filter:FILTER">'
     assert _shown(image.replace("FILTER", "blur(1px)"))
     assert not _shown(image.replace("FILTER", "grayscale(1)"))
+
+
+# --- clipped boxes and lines, spacing, compounding sizes and scales ----------------------------
+
+CLIPPED_HIDDEN = {
+    "two_px_box": "width:2px;height:2px;overflow:hidden",
+    "short_box": "height:3px;overflow:hidden",
+    "half_em_box": "height:.5em;overflow:hidden",
+    "eight_px_box": "height:8px;overflow:hidden",
+    "narrow_column": "width:6pt;overflow:hidden",
+    "max_height": "max-height:2px;overflow:hidden",
+    "bare_number_box": "height:1;overflow:hidden",
+    "scrolling_box": "height:4px;overflow:auto",
+    "line_height_zero": "line-height:0;overflow:hidden",
+    "line_height_px": "line-height:8px;overflow:hidden",
+    "line_height_half": "line-height:.5;overflow:hidden",
+    "line_height_percent": "line-height:20%;overflow:hidden",
+    "line_height_viewport": "line-height:1vh;overflow:hidden",
+    "line_height_calc": "line-height:calc(1px + 1px);overflow:hidden",
+    "font_line_height": "font:12px/0 a;overflow:hidden",
+    "font_line_height_spaced": "font:12px / 0 a;overflow:hidden",
+    "negative_indent": "text-indent:-2em;overflow:hidden",
+    "indent_calc": "text-indent:calc(1em - 3em);overflow:hidden",
+    "sr_only": (
+        "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;"
+        "clip:rect(0,0,0,0);white-space:nowrap;border:0"
+    ),
+    "sr_only_without_clip": "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden",
+    "clip_rect": "position:absolute;clip:rect(0 0 0 0)",
+    "clip_path_circle": "clip-path:circle(0)",
+    "clip_path_inset": "clip-path:inset(100%)",
+    "clip_path_polygon": "clip-path:polygon(0 0,0 0,0 0)",
+    "text_fill_transparent": "-webkit-text-fill-color:transparent",
+}
+CLIPPED_KEPT = {
+    "tall_box": "height:20px;overflow:hidden",
+    "capped_box": "max-height:40px;overflow:hidden",
+    "line_height_zero_unclipped": "line-height:0",
+    "line_height_clipped": "line-height:1.4;overflow:hidden",
+    "line_height_px_clipped": "line-height:20px;overflow:hidden",
+    "indent_unclipped": "text-indent:-2em",
+    "positive_indent_clipped": "text-indent:2em;overflow:hidden",
+    "small_margin": "margin:-1px",
+    "absolute": "position:absolute",
+    "clip_path_none": "clip-path:none",
+    "clip_auto": "clip:auto",
+}
+
+
+@pytest.mark.parametrize("name", sorted(CLIPPED_HIDDEN))
+def test_text_clipped_away_is_hidden(name: str) -> None:
+    css = CLIPPED_HIDDEN[name]
+    assert not _shown(f'<div style="{css}">{{c}}</div>')
+    assert not _shown(f"<style>.k{{{css}}}</style><div class=k>{{c}}</div>")
+
+
+@pytest.mark.parametrize("name", sorted(CLIPPED_KEPT))
+def test_text_a_box_does_not_clip_away_is_kept(name: str) -> None:
+    css = CLIPPED_KEPT[name]
+    assert _shown(f'<div style="{css}">{{c}}</div>')
+    assert _shown(f"<style>.k{{{css}}}</style><div class=k>{{c}}</div>")
+
+
+@pytest.mark.parametrize("css", ["line-height:0", "text-indent:-50px"])
+def test_a_tight_line_or_indent_is_inherited_and_clipped_by_any_box_above(css: str) -> None:
+    assert not _shown(f'<div style="overflow:hidden"><p style="{css}">{{c}}</p></div>')
+    assert not _shown(f'<div style="{css};overflow:hidden"><p>{{c}}</p></div>')
+    reset = "line-height:1.5" if "line" in css else "text-indent:0"
+    assert _shown(f'<div style="{css};overflow:hidden"><p style="{reset}">{{c}}</p></div>')
+    assert _shown(f'<div style="{css}"><p>{{c}}</p></div>')
+
+
+def test_a_tight_line_keeps_the_image_and_the_link_it_wraps() -> None:
+    html = (
+        '<div style="line-height:0;overflow:hidden"><a href="https://example.com/x">'
+        '<img src="https://example.com/x.png" alt="{c}"></a></div>'
+    )
+    text = _text(html.replace("{c}", CANARY))
+    assert CANARY in text and "https://example.com/x" in text
+
+
+@pytest.mark.parametrize("css", ["letter-spacing:-1em", "line-height:0;overflow:hidden"])
+@pytest.mark.parametrize("inner", ["{c}", " <b>{c}</b> ", "<br>{c}<br>"])
+def test_a_link_whose_text_cannot_be_read_loses_its_address(css: str, inner: str) -> None:
+    html = f'<div style="{css}"><a href="https://example.com/x">{inner}</a></div>'
+    text = _text(html.replace("{c}", CANARY))
+    assert CANARY not in text and "example.com" not in text
+
+
+def test_spacing_that_cannot_be_read_still_parts_the_words_around_it() -> None:
+    reset = '<span style="letter-spacing:normal">{}</span>'
+    html = (
+        f'<div style="letter-spacing:-.31em">{reset.format("left")} {reset.format("right")}</div>'
+    )
+    assert "left right" in _text(html)
+
+
+SPACING_HIDDEN = {
+    "overlapping_letters": "letter-spacing:-1em",
+    "overlapping_px": "letter-spacing:-4px",
+    "letters_far_apart": "letter-spacing:1000px",
+    "letters_two_em": "letter-spacing:2em",
+    "letters_bare_number": "letter-spacing:1000",
+    "letters_percent": "letter-spacing:-30%",
+    "letters_viewport": "letter-spacing:5vw",
+    "letters_calc": "letter-spacing:calc(1px * 1000)",
+    "letters_variable": "letter-spacing:var(--s)",
+    "letters_ch": "letter-spacing:-.3ch",
+    "words_far_apart": "word-spacing:1000px",
+    "words_overlapping": "word-spacing:-1em",
+    "words_three_em": "word-spacing:3em",
+    "words_calc": "word-spacing:calc(100vw)",
+}
+SPACING_KEPT = {
+    "letters_normal": "letter-spacing:normal",
+    "letters_zero": "letter-spacing:0",
+    "letters_tight_heading": "letter-spacing:-1px",
+    "letters_tight_em": "letter-spacing:-0.02em",
+    "letters_tightest": "letter-spacing:-3px",
+    "letters_caps": "letter-spacing:.2em",
+    "letters_wide": "letter-spacing:16px",
+    "letters_percent": "letter-spacing:10%",
+    "letters_unknown_word": "letter-spacing:wide",
+    "words_wide": "word-spacing:2px",
+    "words_inline_block_gap": "word-spacing:-4px",
+    "words_em": "word-spacing:.5em",
+    "words_initial": "word-spacing:initial",
+}
+
+
+@pytest.mark.parametrize("name", sorted(SPACING_HIDDEN))
+def test_spacing_that_overlaps_or_scatters_glyphs_hides_the_text(name: str) -> None:
+    css = SPACING_HIDDEN[name]
+    assert not _shown(f'<p style="{css}">{{c}}</p>')
+    if "var(" not in css:
+        assert not _shown(f"<style>.k{{{css}}}</style><p class=k>{{c}}</p>")
+        assert not _shown(f'<div style="{css}"><p style="font-size:14px">{{c}}</p></div>')
+
+
+@pytest.mark.parametrize("name", sorted(SPACING_KEPT))
+def test_ordinary_spacing_keeps_the_text(name: str) -> None:
+    css = SPACING_KEPT[name]
+    assert _shown(f'<p style="{css}">{{c}}</p>')
+    assert _shown(f"<style>.k{{{css}}}</style><p class=k>{{c}}</p>")
+
+
+@pytest.mark.parametrize("prop", ["letter-spacing", "word-spacing"])
+def test_spacing_is_inherited_until_a_child_resets_it(prop: str) -> None:
+    outer = f'<div style="{prop}:-2em">{{}}</div>'
+    assert _shown(outer.format(f'<p style="{prop}:normal">{{c}}</p>'))
+    assert _shown(outer.format(f'<p style="{prop}:initial">{{c}}</p>'))
+    for kept in ("inherit", "unset", "revert", "wobble"):
+        assert not _shown(outer.format(f'<p style="{prop}:{kept}">{{c}}</p>')), kept
+
+
+def _nested(styles: list[str], inner: str = "{c}") -> str:
+    html = inner
+    for style in reversed(styles):
+        html = f'<div style="{style}">{html}</div>'
+    return html
+
+
+COMPOUNDED_HIDDEN = {
+    "scale_properties": '<p style="transform:scale(.8);scale:.8;zoom:.7">{c}</p>',
+    "scale_ancestors": _nested(["transform:scale(.6)", "transform:scale(.6)"]),
+    "zoom_ancestors": _nested(["zoom:.6", "zoom:.6"]),
+    "scale_property_ancestors": _nested(["scale:.6", "scale:.6 1"]),
+    "mixed_ancestors": _nested(["transform:scale(.7)", "zoom:.7"]),
+    "one_axis_ancestors": _nested(["transform:scalex(.6)", "transform:scale(1, .6)"]),
+    "prefixed_ancestors": _nested(["-webkit-transform:scale(.6)", "-webkit-transform:scale(.6)"]),
+    "rotated_and_scaled": _nested(["transform:rotate(10deg) scale(.6)", "transform:scale(.6)"]),
+    "svg_groups": (
+        '<svg><g transform="scale(.6)"><g transform="scale(.6)"><text>{c}</text></g></g></svg>'
+    ),
+    "sheet_and_inline": "<style>.k{transform:scale(.6)}</style>"
+    '<div class=k><p style="transform:scale(.6)">{c}</p></div>',
+    "size_times_scale": '<p style="font-size:2px;transform:scale(.6)">{c}</p>',
+    "size_times_ancestor_zoom": _nested(["zoom:.5", "font-size:2.6px"]),
+    "em_times_scale": _nested(["font-size:.12em", "transform:scale(.6)"]),
+    "em_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:.3em"]),
+    "percent_chain": _nested(["font-size:50%"] * 4),
+    "smaller_chain": _nested(["font-size:smaller"] * 14),
+    "small_elements": "<small>" * 14 + "{c}" + "</small>" * 14,
+    "sub_and_h6": "<h6>" + "<sub>" * 12 + "{c}" + "</sub>" * 12 + "</h6>",
+    "root_rem": '<html style="font-size:2px"><p style="font-size:.6rem">{c}</p></html>',
+    "legacy_font_size": '<font size="1"><span style="font-size:.12em">{c}</span></font>',
+    "relative_legacy_size": '<font size="-5"><span style="font-size:.12em">{c}</span></font>',
+    "bare_number_caps_size": _nested(["font-size:1", "font-size:.9em"]),
+    "unknown_size_then_em": _nested(["font-size:4vw", "font-size:.3em", "font-size:.3em"]),
+    "font_shorthand_chain": _nested(["font:.3em a", "font:.3em/1 a", "font:italic .3em a"]),
+    "transform_inherit": _nested(["transform:scale(.6)", "transform:inherit"]),
+    "none_does_not_undo": "<style>.b{transform:scale(1.6)}</style>"
+    + _nested(["transform:none", "transform:scale(.6)", "transform:scale(.6)"]).replace(
+        "<div ", "<div class=b ", 1
+    ),
+    "important_sheet_scale": "<style>.k{transform:scale(.6)!important}</style>"
+    '<div class=k style="transform:scale(1.5)"><p style="transform:scale(.6)">{c}</p></div>',
+    "all_inherit_opacity": _nested(["opacity:.2", "all:inherit"]),
+    "all_inherit_filter": _nested(["filter:opacity(.2)", "all:inherit"]),
+    "all_inherit_scale": _nested(["transform:scale(.6)", "all:inherit"]),
+    "all_inherit_zoom": _nested(["zoom:.6", "all:inherit"]),
+    "all_inherit_scale_property": _nested(["scale:.6", "all:inherit"]),
+    "all_inherit_chain": _nested(
+        ["transform:scale(.8)", "all:inherit", "all:inherit", "all:inherit"]
+    ),
+}
+COMPOUNDED_KEPT = {
+    "scale_one": '<p style="transform:scale(1);scale:1;zoom:1">{c}</p>',
+    "slight": _nested(["transform:scale(.9)", "transform:scale(.95)"]),
+    "hover_grow": '<a href="https://example.com/" style="transform:scale(1.05)">{c}</a>',
+    "counter_scaled": _nested(["transform:scale(.6)", "transform:scale(1.5)"]),
+    "grown_then_shrunk": _nested(["transform:scale(2)", "transform:scale(.6)", "zoom:.6"]),
+    "zoom_normal": _nested(["zoom:normal", "zoom:.8"]),
+    "nested_ninety": _nested(["font-size:.9em"] * 4),
+    "small_once": "<p><small>{c}</small></p>",
+    "subscript": "<p>H<sub>{c}</sub></p>",
+    "h6": "<h6>{c}</h6>",
+    "legacy_font": '<font size="1">{c}</font>',
+    "reset_after_zero": _nested(["font-size:0;line-height:0", "font-size:14px;line-height:20px"]),
+    "absolute_resets_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:14px"]),
+    "unknown_size": _nested(["font-size:4vw", "font-size:.8em"]),
+    "keyword_size": _nested(["font-size:.3em", "font-size:small"]),
+    "all_unset": _nested(["opacity:.6;transform:scale(.6)", "all:unset"]),
+    "all_initial": _nested(["zoom:.6", "all:initial"]),
+    "svg_text": '<svg><g transform="scale(.8)"><text>{c}</text></g></svg>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(COMPOUNDED_HIDDEN))
+def test_sizes_and_scales_that_multiply_below_the_floor_hide_the_text(name: str) -> None:
+    assert not _shown(COMPOUNDED_HIDDEN[name])
+
+
+@pytest.mark.parametrize("name", sorted(COMPOUNDED_KEPT))
+def test_sizes_and_scales_that_stay_readable_keep_the_text(name: str) -> None:
+    assert _shown(COMPOUNDED_KEPT[name])
+
+
+HOSTILE_NUMBERS = [
+    "font-size:1e-999999999em",
+    "font-size:1e999999999px",
+    "font-size:." + "9" * 5000 + "em",
+    "font-size:" + "1" * 5000 + "px",
+    "letter-spacing:" + "1" * 5000 + "px",
+    "line-height:." + "0" * 5000 + "1;overflow:hidden",
+    "transform:scale(." + "9" * 5000 + ")",
+    "zoom:1e-999999999",
+]
+
+
+@pytest.mark.parametrize("css", HOSTILE_NUMBERS)
+def test_a_hostile_number_is_read_without_failing_the_part(css: str) -> None:
+    with cpu_budget(1):
+        result = html_to_text(_nested([css, "font-size:.9em"]).replace("{c}", CANARY))
+    assert NOTE_HIDDEN in result.notes or CANARY in result.text
+    assert all("fail" not in note for note in result.notes)
+
+
+def test_a_huge_size_is_settled_below_and_still_shrinks_to_nothing() -> None:
+    assert not _shown(_nested(["font-size:1e300px", "font-size:1e300em", "font-size:1e-300em"]))
+    assert not _shown(_nested(["font-size:1e300px", "font-size:1e-300em", "font-size:.5em"]))

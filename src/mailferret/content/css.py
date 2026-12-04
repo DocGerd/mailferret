@@ -73,7 +73,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Final
 
@@ -335,6 +335,11 @@ class Props:
     dark_only: bool = False  # a declared ``color-scheme`` admits dark and no light
     scheme_reset: bool = False  # a declared ``color-scheme`` is ``normal`` or a CSS-wide keyword
     keeps_light: bool = False  # a declared ``color-scheme`` may keep light where dark is preferred
+    size: FontSize | None = None  # the font size, which ``tiny`` judges alone
+    leading: Flag | None = None  # the line height is half an em or less
+    letters: Flag | None = None  # letter spacing overlaps glyphs or pushes them apart
+    words: Flag | None = None  # ... word spacing
+    indent: Flag | None = None  # ``text-indent`` moves a line back
 
     def merge(self, later: Props) -> Props:
         return Props(
@@ -353,6 +358,11 @@ class Props:
             self.dark_only or later.dark_only,
             self.scheme_reset or later.scheme_reset,
             self.keeps_light or later.keeps_light,
+            self.size if later.size is None else later.size,
+            override(self.leading, later.leading),
+            override(self.letters, later.letters),
+            override(self.words, later.words),
+            override(self.indent, later.indent),
         )
 
 
@@ -398,6 +408,71 @@ NO_FADE: Final = Fade()
 
 
 @dataclass(frozen=True, slots=True)
+class FontSize:
+    """A declared font size: ``px``, or ``factor`` times the parent's (the root's where
+    ``root``), or the parent's but at most ``cap`` pixels; none of them where not evaluated."""
+
+    px: Fraction | None = None
+    factor: Fraction | None = None
+    root: bool = False
+    cap: Fraction | None = None
+
+
+KEEP_SIZE: Final = FontSize(factor=ONE)
+UNKNOWN_SIZE: Final = FontSize()
+
+
+def _lower(first: Fraction | None, second: Fraction | None) -> Fraction | None:
+    return second if first is None else first if second is None else min(first, second)
+
+
+@dataclass(frozen=True, slots=True)
+class Zoom:
+    """How much an element's own declarations scale it and all it holds, per property (``None``
+    where not declared): the smaller axis, so that a product never overstates what is left.
+    Declarations that disagree take the lower; ``inherits`` names those declared ``inherit``,
+    which apply the parent's own value again."""
+
+    transform: Fraction | None = None
+    scale: Fraction | None = None
+    zoom: Fraction | None = None
+    inherits: frozenset[str] = frozenset()
+
+    def merge(self, later: Zoom) -> Zoom:
+        if later is NO_ZOOM:
+            return self
+        if self is NO_ZOOM:
+            return later
+        return Zoom(
+            _lower(self.transform, later.transform),
+            _lower(self.scale, later.scale),
+            _lower(self.zoom, later.zoom),
+            self.inherits | later.inherits,
+        )
+
+    def resolve(self, parent: Zoom) -> Zoom:
+        """This element's own scale, ``inherit`` read from the parent's own."""
+        if not self.inherits:
+            return self
+        return Zoom(
+            _lower(self.transform, parent.transform if "transform" in self.inherits else None),
+            _lower(self.scale, parent.scale if "scale" in self.inherits else None),
+            _lower(self.zoom, parent.zoom if "zoom" in self.inherits else None),
+        )
+
+    @property
+    def group(self) -> Fraction:
+        product = ONE
+        for factor in (self.transform, self.scale, self.zoom):
+            if factor is not None:
+                product *= factor
+        return product
+
+
+NO_ZOOM: Final = Zoom()
+
+
+@dataclass(frozen=True, slots=True)
 class Style:
     """What declarations say about visibility; an important value beats a normal one.
 
@@ -411,11 +486,13 @@ class Style:
     normal: Props = Props()
     important: Props = Props()
     fade: Fade = NO_FADE  # not inherited: the caller multiplies it down the tree
+    narrow: bool = False  # a box of half an em or less
+    zoom: Zoom = NO_ZOOM  # like ``fade``
 
     @property
     def hidden(self) -> bool:
         """The whole subtree is gone, whatever its children declare."""
-        return self.direct or (self.clipped and self.empty)
+        return self.direct or (self.clipped and (self.empty or self.narrow))
 
     def merge(self, later: Style) -> Style:
         return Style(
@@ -425,7 +502,29 @@ class Style:
             self.normal.merge(later.normal),
             self.important.merge(later.important),
             self.fade.merge(later.fade),
+            self.narrow or later.narrow,
+            self.zoom.merge(later.zoom),
         )
+
+    @property
+    def size(self) -> FontSize | None:
+        return self.normal.size if self.important.size is None else self.important.size
+
+    @property
+    def leading(self) -> Flag | None:
+        return override(self.normal.leading, self.important.leading)
+
+    @property
+    def letters(self) -> Flag | None:
+        return override(self.normal.letters, self.important.letters)
+
+    @property
+    def words(self) -> Flag | None:
+        return override(self.normal.words, self.important.words)
+
+    @property
+    def indent(self) -> Flag | None:
+        return override(self.normal.indent, self.important.indent)
 
     @property
     def tiny(self) -> Flag | None:
@@ -1875,6 +1974,272 @@ def _own_fade(name: str, value: str) -> Fade:
 _BLEND_BENIGN: Final = frozenset({"normal", "initial", "unset", "revert"})
 
 
+# --- sizes, spacing and scale, exactly -----------------------------------------------------------
+
+_EXACT_UNITS: Final = {
+    "px": Fraction(1),
+    "pt": Fraction(4, 3),
+    "pc": Fraction(16),
+    "in": Fraction(96),
+    "cm": Fraction(9600, 254),
+    "mm": Fraction(960, 254),
+    "q": Fraction(240, 254),
+}
+# Where a mail without a doctype renders in quirks mode, a bare number is pixels.
+_QUIRKS: Final = {**_EXACT_UNITS, "": Fraction(1)}
+# A clipped box, or a line, no taller or wider than half an em hides what it holds: less than
+# the height of a lower-case letter.
+_CLIPPING_PX: Final = Fraction(8)
+_CLIPPING_EM: Final = Fraction(1, 2)
+# Spacing that keeps glyphs (and words) apart without overlapping them or pushing them away.
+_LETTER_SPACING: Final = ((Fraction(-3), Fraction(16)), (Fraction(-1, 5), ONE))
+_WORD_SPACING: Final = ((Fraction(-8), Fraction(32)), (Fraction(-1, 2), Fraction(2)))
+# The floors one declaration has, for what many multiply to: a point, a tenth of the size last
+# known, half the scale.
+TINY_PX: Final = Fraction(4, 3)
+_FLOOR: Final = Fraction(1, 10)
+MIN_SCALE: Final = Fraction(1, 2)
+# Products are rounded down onto this grid and kept below it, so their integers stay small;
+# rounding down can only hide more.
+_GRID: Final = 1 << 64
+_KEYWORD_PX: Final = {
+    "xx-small": 9,
+    "x-small": 10,
+    "small": 13,
+    "medium": 16,
+    "large": 18,
+    "x-large": 24,
+    "xx-large": 32,
+    "xxx-large": 48,
+    "initial": 16,
+}
+SMALLER: Final = Fraction(5, 6)
+_SYSTEM_FONTS: Final = frozenset(
+    {"caption", "icon", "menu", "message-box", "small-caption", "status-bar"}
+)
+
+
+def settle(value: Fraction) -> Fraction:
+    """``value`` (not negative) on the grid, rounded down."""
+    if value >= _GRID:
+        return Fraction(_GRID)
+    if value.denominator <= _GRID:
+        return value
+    return Fraction(value.numerator * _GRID // value.denominator, _GRID)
+
+
+def _exact(token: str) -> tuple[Fraction, str] | None:
+    """A finite number and its unit, exactly as the nearest double reads it."""
+    number = _number(token)
+    if number is None or not math.isfinite(number[0]):
+        return None
+    return Fraction(number[0]), number[1]
+
+
+def _evaluable(value: str) -> bool:
+    """Not a number or function the reader failed to evaluate: a word a browser ignores."""
+    return _function_name(value) is None and _NUMBER.fullmatch(value) is None
+
+
+def font_size(value: str) -> FontSize | None:
+    """What a ``font-size`` value sets; ``None`` where a browser ignores it. ``ex`` and ``ch``
+    are half an em, as the floors of one declaration read them; a bare number is at most as
+    many pixels."""
+    if not value:
+        return None
+    if value in _KEYWORD_PX:
+        return FontSize(px=Fraction(_KEYWORD_PX[value]))
+    if value in _RESET_KEYWORDS:
+        return KEEP_SIZE
+    if value in ("smaller", "larger"):
+        return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
+    number = _exact(value)
+    if number is None:
+        return None if _evaluable(value) else UNKNOWN_SIZE
+    size, unit = number
+    if size < 0:
+        return None
+    if unit in _EXACT_UNITS:
+        return FontSize(px=settle(size * _EXACT_UNITS[unit]))
+    if unit == "":
+        return FontSize(cap=settle(size))
+    if unit in ("em", "%", "ex", "ch"):
+        return FontSize(factor=size / {"em": 1, "%": 100, "ex": 2, "ch": 2}[unit])
+    if unit == "rem":
+        return FontSize(factor=size, root=True)
+    return UNKNOWN_SIZE
+
+
+def _shorthand_font_size(value: str) -> FontSize | None:
+    """The size a ``font`` shorthand sets, the token before any ``/``."""
+    if not value:
+        return None
+    if value in _RESET_KEYWORDS:
+        return font_size(value)
+    if value in _SYSTEM_FONTS:
+        return UNKNOWN_SIZE
+    for head in map(_before_slash, _tokens(value)):
+        if _is_size(head) or _function_name(head) is not None:
+            return font_size(head) or UNKNOWN_SIZE
+    return None
+
+
+Sized = tuple[Fraction | None, Fraction]
+MEDIUM: Final[Sized] = (Fraction(16), ONE)
+
+
+def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
+    """An element's font size from its parent's (or the root's): its pixels where known (at
+    most), and what it has shrunk by since the last size that was known."""
+    if declared is None or declared is KEEP_SIZE:
+        return parent
+    if declared.px is not None:
+        return declared.px, ONE
+    pixels, shrunk = root if declared.root else parent
+    if declared.cap is not None:
+        return _lower(pixels, declared.cap), shrunk
+    if declared.factor is None:
+        return None, ONE
+    if pixels is not None:
+        pixels = settle(pixels * declared.factor)
+    return pixels, settle(shrunk * declared.factor)
+
+
+def too_small(size: Sized, scale: Fraction) -> bool:
+    """Text below a point once every size and scale above it is multiplied in, scaled below
+    half, or shrunk below a tenth of the last size known."""
+    pixels, shrunk = size
+    if scale < MIN_SCALE or shrunk * scale < _FLOOR:
+        return True
+    return pixels is not None and pixels * scale <= TINY_PX
+
+
+def _within(size: Fraction, unit: str, ranges: tuple[tuple[Fraction, Fraction], ...]) -> bool:
+    """Whether a length lies in the first range in pixels (a bare number too) or the second in
+    ems; a relative unit is read at its largest, a percentage as of an em."""
+    if unit in _QUIRKS:
+        low, high = ranges[0]
+        return low <= size * _QUIRKS[unit] <= high
+    relative = {"em": 1, "rem": 1, "ex": 1, "ch": 1, "%": 100}.get(unit)
+    if relative is None:
+        return size == 0
+    low, high = ranges[1]
+    return low <= size / relative <= high
+
+
+def _length_flag(
+    value: str, ranges: tuple[tuple[Fraction, Fraction], ...], clear: frozenset[str]
+) -> Flag | None:
+    """``OFF`` for a keyword in ``clear`` or a length ``_within`` the ranges, ``ON`` for any
+    other length or a value not evaluated; a reset keyword or ignored word keeps the parent's."""
+    if not value:
+        return None
+    if value in clear:
+        return Flag.OFF
+    if value in _RESET_KEYWORDS:
+        return Flag.INHERIT
+    number = _exact(value)
+    if number is None:
+        return Flag.INHERIT if _evaluable(value) else Flag.ON
+    return Flag.OFF if _within(*number, ranges) else Flag.ON
+
+
+_NORMAL: Final = frozenset({"normal", "initial"})
+
+
+def _leading(value: str) -> Flag | None:
+    """``ON`` for a line height of half an em or less, or one not evaluated; a bare number is a
+    multiple of the font size, ``ex`` and ``ch`` half an em."""
+    if not value:
+        return None
+    if value in _NORMAL:
+        return Flag.OFF
+    if value in _RESET_KEYWORDS:
+        return Flag.INHERIT
+    number = _exact(value)
+    if number is None:
+        return Flag.INHERIT if _evaluable(value) else Flag.ON
+    size, unit = number
+    if size < 0:
+        return Flag.INHERIT
+    if unit in _EXACT_UNITS:
+        return Flag.ON if size * _EXACT_UNITS[unit] <= _CLIPPING_PX else Flag.OFF
+    relative = {"": 1, "em": 1, "rem": 1, "ex": 2, "ch": 2, "%": 100}.get(unit)
+    if relative is None:
+        return Flag.ON
+    return Flag.ON if size / relative <= _CLIPPING_EM else Flag.OFF
+
+
+def _shorthand_leading(value: str) -> Flag | None:
+    """A ``font`` shorthand may set a tight line height, after its size, but never clears one."""
+    if not value or value in _RESET_KEYWORDS:
+        return None
+    head = _before_slash(value)
+    rest = value[len(head) + 1 :].split()
+    if head != value and rest and _leading(rest[0]) is Flag.ON:
+        return Flag.ON
+    return Flag.INHERIT
+
+
+def _indent(value: str) -> Flag | None:
+    """``ON`` for a ``text-indent`` that moves a line back, or one not evaluated."""
+    if not value:
+        return None
+    if value == "initial":
+        return Flag.OFF
+    if value in _RESET_KEYWORDS:
+        return Flag.INHERIT
+    for token in _tokens(value):
+        if token in ("hanging", "each-line"):
+            continue
+        number = _exact(token)
+        if number is None or number[0] < 0:
+            return Flag.ON
+    return Flag.OFF
+
+
+def _narrow_size(value: str) -> bool:
+    """A box dimension of half an em or less, or one ``empty_size`` reads as none."""
+    if empty_size(value):
+        return True
+    number = _exact(value)
+    if number is None:
+        return False
+    size, unit = number
+    if unit in _QUIRKS:
+        return size * _QUIRKS[unit] <= _CLIPPING_PX
+    return unit in ("em", "rem") and size <= _CLIPPING_EM
+
+
+def _exact_scale(text: str) -> Fraction:
+    """A scale ``_plain_scale`` admits, exactly."""
+    number = _exact(text)
+    if number is None:
+        return MIN_SCALE
+    value, unit = number
+    return abs(value) / (100 if unit == "%" else 1)
+
+
+def _own_zoom(name: str, value: str) -> Zoom:
+    """What a ``transform``, ``scale`` or ``zoom`` declaration scales by, where it does not hide;
+    ``none`` and the other keywords by one."""
+    if value == "inherit":
+        return Zoom(inherits=frozenset({name}))
+    factor = ONE
+    if name == "transform" and not _transform_hides(value) and value not in _NO_EFFECT:
+        for function, arguments in _calls(value):
+            if function in ("scale", "scalex", "scaley"):
+                axes = [_exact_scale(argument) for argument in arguments]
+                factor *= min(axes) if function == "scale" else min(axes[0], ONE)
+    elif name == "scale" and not _scale_hides(value) and value not in _NO_EFFECT:
+        factor = min(_exact_scale(token) for token in value.split())
+    elif name == "zoom" and _plain_scale(value):
+        factor = _exact_scale(value)
+    if name == "transform":
+        return Zoom(transform=factor)
+    return Zoom(scale=factor) if name == "scale" else Zoom(zoom=factor)
+
+
 _SIZE_KEYWORDS_BOX: Final = frozenset(
     {"auto", "none", "normal", "stretch", "fit-content", "min-content", "max-content"}
     | _RESET_KEYWORDS
@@ -2180,6 +2545,8 @@ def _props(declarations: Declarations) -> Props:
     text_fill: ColorValue = None
     dark = scheme_set = scheme_light = only_dark = reset = layer_named = images_named = False
     keeps_light = False
+    size: FontSize | None = None
+    leading = letters = words = indent = None
     layer: ColorValue = None
     images: list[Backdrop | None] | str = []
     clip_text = image = False
@@ -2187,8 +2554,20 @@ def _props(declarations: Declarations) -> Props:
         if name == "visibility" and value:
             invisible = override(invisible, _visibility(value))
         elif name in ("font-size", "font"):
-            size = _font_size(value) if name == "font-size" else _shorthand_size(value)
-            tiny = override(tiny, size)
+            shorthand = name == "font"
+            tiny = override(tiny, _shorthand_size(value) if shorthand else _font_size(value))
+            sets = _shorthand_font_size(value) if shorthand else font_size(value)
+            size = size if sets is None else sets
+            if shorthand:
+                leading = override(leading, _shorthand_leading(value))
+        elif name == "line-height":
+            leading = override(leading, _leading(value))
+        elif name == "letter-spacing":
+            letters = override(letters, _length_flag(value, _LETTER_SPACING, _NORMAL))
+        elif name == "word-spacing":
+            words = override(words, _length_flag(value, _WORD_SPACING, _NORMAL))
+        elif name == "text-indent":
+            indent = override(indent, _indent(value))
         elif name == "color":
             declared = _declared_text(value, initial=CANVAS_TEXT, current=INHERITED)
             color = color if declared is None else declared
@@ -2247,6 +2626,11 @@ def _props(declarations: Declarations) -> Props:
         only_dark,
         reset,
         keeps_light,
+        size,
+        leading,
+        letters,
+        words,
+        indent,
     )
 
 
@@ -2284,6 +2668,9 @@ _VARIABLE_PROPERTIES: Final = frozenset(
         "overflow",
         "overflow-x",
         "overflow-y",
+        "line-height",
+        "letter-spacing",
+        "word-spacing",
         *_OFFSET_PROPERTIES,
         *_SIZE_PROPERTIES,
     }
@@ -2491,10 +2878,16 @@ _ALIASES: Final = {
 _ALL_LONGHANDS: Final = (
     "visibility",
     "font-size",
+    "line-height",
+    "letter-spacing",
+    "word-spacing",
+    "text-indent",
     "color",
     "background",
     "-webkit-text-fill-color",
 )
+# ``all: inherit`` also applies the parent's own value of these again, which compounds.
+_ALL_COMPOUNDING: Final = ("opacity", "filter", "transform", "scale", "zoom")
 # ``all`` on the SVG ``fill``: a name no style sheet can spell (NUL is replaced while reading), as
 # the initial fill is black in SVG and means nothing in HTML.
 _ALL_FILL: Final = "\x00all-fill"
@@ -2510,6 +2903,8 @@ def _expand_all(declarations: Declarations) -> Declarations:
             word = value if value in _RESET_KEYWORDS else "revert-layer"
             expanded.extend((longhand, word, important) for longhand in _ALL_LONGHANDS)
             expanded.append((_ALL_FILL, word, important))
+            if word == "inherit":
+                expanded.extend((name, word, important) for name in _ALL_COMPOUNDING)
         else:
             expanded.append((name, value, important))
     return expanded
@@ -2526,11 +2921,14 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         _expand_all([(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations]),
         scope,
     )
-    direct = clipped = empty = False
+    direct = clipped = empty = narrow = False
     fade = NO_FADE
+    zoom = NO_ZOOM
     for name, value, _ in declarations:
         if name in ("opacity", "filter", "fill-opacity") and value:
             fade = fade.merge(_own_fade(name, value))
+        elif name in ("transform", "scale", "zoom") and value:
+            zoom = zoom.merge(_own_zoom(name, value))
         if _hides(name, value):
             direct = True
         elif name in ("overflow", "overflow-x", "overflow-y"):
@@ -2539,6 +2937,7 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
             )
         elif name in _SIZE_PROPERTIES:
             empty = empty or empty_size(value)
+            narrow = narrow or _narrow_size(value)
     return Style(
         direct,
         clipped,
@@ -2546,6 +2945,8 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         _props([d for d in declarations if not d[2]]),
         _props([d for d in declarations if d[2]]),
         fade,
+        narrow,
+        zoom,
     )
 
 
@@ -2563,8 +2964,16 @@ _Entries = dict[tuple[bool, str], tuple[int, Props]]
 def _single_properties(props: Props) -> list[tuple[str, Props]]:
     """One ``Props`` per declared property, so each can carry the position of its last rule."""
     singles: list[tuple[str, Props]] = []
-    if props.tiny is not None:
-        singles.append(("tiny", Props(tiny=props.tiny)))
+    if props.tiny is not None or props.size is not None:
+        singles.append(("tiny", Props(tiny=props.tiny, size=props.size)))
+    if props.leading is not None:
+        singles.append(("leading", Props(leading=props.leading)))
+    if props.letters is not None:
+        singles.append(("letters", Props(letters=props.letters)))
+    if props.words is not None:
+        singles.append(("words", Props(words=props.words)))
+    if props.indent is not None:
+        singles.append(("indent", Props(indent=props.indent)))
     if props.invisible is not None:
         singles.append(("invisible", Props(invisible=props.invisible)))
     if props.color is not None:
@@ -2638,7 +3047,14 @@ class Sheet:
     def add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         """One rule for every key of its selector list. What the rule says is built once and
         shared by all its keys (never changed in place), so a long list costs a few bytes a key."""
-        flags = Style(style.direct, style.clipped, style.empty, fade=style.fade)
+        flags = Style(
+            style.direct,
+            style.clipped,
+            style.empty,
+            fade=style.fade,
+            narrow=style.narrow,
+            zoom=style.zoom,
+        )
         slots: _Entries = {}
         for important, props in ((False, style.normal), (True, style.important)):
             for name, single in _single_properties(props):
@@ -2687,7 +3103,7 @@ class Sheet:
                 important_props = important_props.merge(props)
             else:
                 normal = normal.merge(props)
-        return Style(flags.direct, flags.clipped, flags.empty, normal, important_props, flags.fade)
+        return replace(flags, normal=normal, important=important_props)
 
 
 def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
@@ -2779,11 +3195,18 @@ __all__ = [
     "CANVAS_TEXT",
     "CURRENT",
     "INHERITED",
+    "KEEP_SIZE",
     "LINK_DEFAULT",
+    "MEDIUM",
+    "MIN_SCALE",
     "NO_FADE",
+    "NO_ZOOM",
     "ONE",
+    "SMALLER",
     "SYSTEM_PREFIX",
+    "TINY_PX",
     "UNKNOWN",
+    "UNKNOWN_SIZE",
     "VISITED_DEFAULT",
     "WHITE",
     "Backdrop",
@@ -2795,11 +3218,14 @@ __all__ = [
     "Expired",
     "Fade",
     "Flag",
+    "FontSize",
     "Props",
     "Scope",
     "Shade",
     "Sheet",
+    "Sized",
     "Style",
+    "Zoom",
     "admits_dark",
     "admits_only_dark",
     "backdrops",
@@ -2810,6 +3236,7 @@ __all__ = [
     "evaluate",
     "faint",
     "first_color",
+    "font_size",
     "is_system_text",
     "legacy_color",
     "light_text",
@@ -2823,6 +3250,9 @@ __all__ = [
     "parse_stylesheet",
     "preprocess",
     "selects_dark",
+    "settle",
+    "sized",
     "strip_comments",
     "svg_transform",
+    "too_small",
 ]

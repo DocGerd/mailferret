@@ -15,6 +15,8 @@ from mailferret.content.css import (
     CANVAS_TEXT,
     CURRENT,
     INHERITED,
+    MEDIUM,
+    ONE,
     SYSTEM_PREFIX,
     UNKNOWN,
     WHITE,
@@ -23,10 +25,12 @@ from mailferret.content.css import (
     ColorValue,
     Fade,
     Flag,
+    FontSize,
     Props,
     Scope,
     Shade,
     Style,
+    Zoom,
     admits_dark,
     admits_only_dark,
     backdrops,
@@ -36,6 +40,7 @@ from mailferret.content.css import (
     custom_properties,
     evaluate,
     faint,
+    font_size,
     legacy_color,
     over,
     override,
@@ -44,7 +49,10 @@ from mailferret.content.css import (
     parse_stylesheet,
     preprocess,
     selects_dark,
+    settle,
+    sized,
     svg_transform,
+    too_small,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
 from mailferret.limits import (
@@ -2474,3 +2482,67 @@ def test_merged_zones_agree_with_each_colour_on_every_grey() -> None:
         table = backdrops(pairs)
         for text in texts:
             assert table.faint(text, 1) is any(faint(text, seen) for _, seen in pairs), text
+
+
+# --- sizes and scales multiplied down the tree -------------------------------------------------
+
+GRID = Fraction(1, 2**64)
+
+
+@given(st.fractions(min_value=0, max_value=2**70))
+def test_a_settled_value_is_rounded_down_onto_the_grid(value: Fraction) -> None:
+    settled = settle(value)
+    assert settled <= value and settled.denominator <= 2**64
+    assert value - settled < GRID or settled == 2**64
+
+
+@given(st.lists(st.fractions(min_value=Fraction(1, 10**6), max_value=10**6, max_denominator=10**6)))
+def test_a_chain_of_relative_sizes_never_reads_larger_than_its_exact_product(
+    factors: list[Fraction],
+) -> None:
+    size, exact = MEDIUM, MEDIUM[0]
+    assert exact is not None
+    for factor in factors:
+        size = sized(FontSize(factor=factor), size, MEDIUM)
+        exact *= factor
+    pixels, shrunk = size
+    assert pixels is not None and pixels <= exact and shrunk <= exact / 16
+
+
+def test_font_size_values_read_as_a_browser_does() -> None:
+    assert font_size("12px") == FontSize(px=Fraction(12))
+    assert font_size("9pt") == FontSize(px=Fraction(12))
+    assert font_size("small") == FontSize(px=Fraction(13))
+    assert font_size("90%") == FontSize(factor=Fraction(9, 10))
+    assert font_size(".5rem") == FontSize(factor=Fraction(1, 2), root=True)
+    assert font_size("smaller") == FontSize(factor=Fraction(5, 6))
+    assert font_size("2") == FontSize(cap=Fraction(2))  # pixels where a mail is in quirks mode
+    assert font_size("4vw") == font_size("calc(1em)") == FontSize()
+    assert font_size("-1px") is None and font_size("wobble") is None
+    assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
+
+
+def test_a_bare_number_never_raises_a_size_it_only_caps() -> None:
+    assert sized(FontSize(cap=Fraction(20)), (Fraction(10), ONE), MEDIUM)[0] == 10
+    assert sized(FontSize(cap=Fraction(2)), (Fraction(10), ONE), MEDIUM)[0] == 2
+    assert sized(FontSize(cap=Fraction(2)), (None, Fraction(1, 2)), MEDIUM) == (2, Fraction(1, 2))
+
+
+def test_too_small_takes_size_and_scale_together() -> None:
+    assert too_small((Fraction(2), ONE), Fraction(2, 3))
+    assert not too_small((Fraction(2), ONE), Fraction(3, 4))
+    assert too_small((None, Fraction(1, 6)), Fraction(1, 2))
+    assert not too_small((None, Fraction(1, 5)), ONE)
+    assert too_small(MEDIUM, Fraction(49, 100))
+
+
+def test_zoom_declarations_take_the_lower_and_none_counts_as_one() -> None:
+    grown = Zoom(transform=Fraction(3, 2))
+    assert grown.merge(Zoom(transform=ONE)).group == 1
+    assert Zoom(transform=Fraction(1, 2)).merge(Zoom(zoom=Fraction(1, 2))).group == Fraction(1, 4)
+    inherits = Zoom(inherits=frozenset({"zoom"}))
+    assert inherits.resolve(Zoom(zoom=Fraction(3, 5), transform=Fraction(1, 2))).group == Fraction(
+        3, 5
+    )
+    assert evaluate([("transform", "none", False)]).zoom.transform == 1
+    assert evaluate([("transform", "scale(.5, 2)", False)]).zoom.transform == Fraction(1, 2)

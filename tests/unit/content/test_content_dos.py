@@ -515,3 +515,25 @@ def test_the_backdrop_cap_is_the_l46_row_and_not_a_config_key() -> None:
 
     assert limits.MAX_BACKDROP_COLOURS == 128
     assert "max_backdrop_colours" not in limits.Limits.model_fields
+
+
+def _chain(depth: int, style: str, siblings: int) -> str:
+    inner = f'<p style="{style}">t</p>' * siblings
+    return f'<div style="{style}">' * depth + inner + "</div>" * depth
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "font-size:.999999999em",
+        "transform:scale(1.0000001);zoom:.999999999",
+        "font-size:1e300em;scale:1.0000001",
+        "font-size:1.0000000001e-3em",
+    ],
+)
+def test_sizes_and_scales_multiplied_down_a_deep_tree_cost_no_more_than_a_shallow_one(
+    style: str,
+) -> None:
+    deep, shallow = _chain(250, style, 2000), _chain(1, style, 2000)
+    assert html_to_text(deep).text.count("t") == (0 if "e-3" in style else 2000)
+    assert_costs_at_most(lambda: html_to_text(deep), lambda: html_to_text(shallow), 2)

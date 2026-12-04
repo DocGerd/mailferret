@@ -27,6 +27,9 @@ external stylesheet or the user agent's own colours is kept; a ``color-scheme`` 
 only makes the document dark. Contrast is judged on one exact composite with one rounding, where
 a renderer rounds each layer: under many stacked translucent layers the shown colour can sit a
 few 8-bit steps from it. Two translucent colours over each other are composed to 8 bits.
+Sizes, scales and opacities are multiplied down the tree, ``all: inherit`` included, from each
+number's nearest double and rounded down; offsets and blurs are not summed. A clipped box or line
+is judged by its declared size alone, not against its font, and only where it is declared.
 """
 
 from __future__ import annotations
@@ -49,8 +52,11 @@ from mailferret.content.css import (
     FILL_INITIAL,
     INHERITED,
     LINK_DEFAULT,
+    MEDIUM,
     NO_FADE,
+    NO_ZOOM,
     ONE,
+    SMALLER,
     UNKNOWN,
     VISITED_DEFAULT,
     WHITE,
@@ -62,11 +68,14 @@ from mailferret.content.css import (
     Expired,
     Fade,
     Flag,
+    FontSize,
     Props,
     Scope,
     Shade,
     Sheet,
+    Sized,
     Style,
+    Zoom,
     admits_dark,
     admits_only_dark,
     backdrops,
@@ -82,7 +91,10 @@ from mailferret.content.css import (
     parse_declarations,
     parse_stylesheet,
     selects_dark,
+    settle,
+    sized,
     svg_transform,
+    too_small,
 )
 from mailferret.content.hoisting import BENIGN_CLOSE as _BENIGN_CLOSE
 from mailferret.content.hoisting import (
@@ -429,6 +441,16 @@ class _State:
     fill: ColorValue = None  # the SVG fill
     tiny: bool = False
     invisible: bool = False
+    size: Sized = MEDIUM  # the font size, from every size above multiplied in
+    root_size: Sized = MEDIUM  # ... of the root, which ``rem`` reads
+    scale: Fraction = ONE  # every scale above and at this element, multiplied
+    own_zoom: Zoom = NO_ZOOM  # what this element declares, which ``inherit`` applies again
+    small: bool = False  # ``size`` and ``scale`` together are too small to read
+    clipping: bool = False  # this element or one above clips what overflows it
+    leading: bool = False  # the line height is half an em or less
+    indent: bool = False  # ``text-indent`` moves a line back
+    letters: bool = False  # letter spacing overlaps glyphs or pushes them apart
+    words: bool = False  # ... word spacing
     svg: bool = False  # inside <svg>, outside any foreignObject
     svg_text: bool = False  # inside <text>: the only place SVG draws character data
     scope: Scope | None = None  # the custom properties in effect
@@ -457,8 +479,19 @@ class _State:
         return self._soft or any(other._soft for other in self.alt)
 
     @property
+    def garbled(self) -> bool:
+        """Its characters cannot be read, though an image or a link it holds can be seen."""
+        return self._garbled or any(other._garbled for other in self.alt)
+
+    @property
+    def _garbled(self) -> bool:
+        return self.letters or self.words or (self.clipping and self.leading)
+
+    @property
     def _soft(self) -> bool:
         if self.tiny or self.invisible or (self.svg and not self.svg_text):
+            return True
+        if self.small or (self.clipping and self.indent):
             return True
         if self._faint(self.background, self.dark_only, self.canvas_dark, self.canvas_may_be_dark):
             return True
@@ -538,7 +571,7 @@ class _Walk:
     pre_depth: int = 0
     lists: list[list[Any]] = field(default_factory=list)
     rows: list[list[int | None]] = field(default_factory=list)
-    links: list[tuple[str | None, int, int]] = field(default_factory=list)
+    links: list[tuple[str | None, int, int, bool]] = field(default_factory=list)
     carries: dict[Any, _Carry] = field(default_factory=dict)
     pending: dict[Any, _State] = field(default_factory=dict)  # may be hoisted at its end
     source: str = ""
@@ -559,10 +592,11 @@ class _Walk:
     reopen_work: int = 0
     clones: dict[tuple[Any, _State], tuple[bool, _State]] = field(default_factory=dict)
 
-    def text(self, raw: str, soft: bool) -> None:
+    def text(self, raw: str, soft: bool, garbled: bool = False) -> None:
+        """Write character data; garbled whitespace still parts the words around it."""
         if not raw:
             return
-        if soft:
+        if soft or (garbled and raw.strip()):
             if raw.strip():
                 self.flags.hidden = True
             return
@@ -570,6 +604,30 @@ class _Walk:
             self.writer.pre(raw)
         else:
             self.writer.text(raw)
+
+
+# What the user agent's own sheet shrinks text by, below any presentation attribute.
+_AGENT_SIZES: Final = {
+    "small": FontSize(factor=SMALLER),
+    "sub": FontSize(factor=SMALLER),
+    "sup": FontSize(factor=SMALLER),
+    "h5": FontSize(factor=Fraction(83, 100)),
+    "h6": FontSize(factor=Fraction(67, 100)),
+}
+_LEGACY_SIZE: Final = re.compile(r"[\t\n\f\r ]*([+-]?)(\d+)")
+_LEGACY_PX: Final = (10, 13, 16, 18, 24, 32, 48)
+
+
+def _legacy_size(value: str) -> FontSize | None:
+    """A ``<font size>`` as HTML reads it: 1 to 7, or relative to 3."""
+    match = _LEGACY_SIZE.match(value)
+    if match is None:
+        return None
+    sign, digits = match.groups()
+    number = int(digits) if len(digits) <= 2 else 99  # any larger number clamps the same
+    if sign:
+        number = 3 + number if sign == "+" else 3 - number
+    return FontSize(px=Fraction(_LEGACY_PX[min(max(number, 1), 7) - 1]))
 
 
 def _attribute_style(el: Any) -> Style:
@@ -581,9 +639,15 @@ def _attribute_style(el: Any) -> Style:
         color = legacy_color(attrs.get("color", ""))
     elif el.tag == "body" and "text" in attrs:
         color = legacy_color(attrs.get("text", ""))
+    size = _AGENT_SIZES.get(el.tag)
+    if el.tag == "font" and "size" in attrs:
+        size = _legacy_size(attrs.get("size", "")) or size
     return Style(
         normal=Props(
-            color=color, background=background, image=bool(attrs.get("background", "").strip())
+            color=color,
+            background=background,
+            image=bool(attrs.get("background", "").strip()),
+            size=size,
         )
     )
 
@@ -758,6 +822,14 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     text_fill = inherited.text_fill if style.text_fill in (None, INHERITED) else style.text_fill
     tiny = _resolve(style.tiny, inherited.tiny)
     invisible = _resolve(style.invisible, inherited.invisible)
+    size = sized(style.size, inherited.size, inherited.root_size)
+    own_zoom = style.zoom.resolve(inherited.own_zoom)
+    scale = inherited.scale
+    if own_zoom is not NO_ZOOM:
+        scale = settle(scale * own_zoom.group)
+    small = inherited.small
+    if size is not inherited.size or scale is not inherited.scale:
+        small = too_small(size, scale)
     svg = in_svg and tag != "foreignobject"
     svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
     return (
@@ -769,6 +841,16 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             fill=fill,
             tiny=tiny,
             invisible=invisible,
+            size=size,
+            root_size=size if el.getparent() is None else inherited.root_size,
+            scale=scale,
+            own_zoom=own_zoom,
+            small=small,
+            clipping=inherited.clipping or style.clipped,
+            leading=_resolve(style.leading, inherited.leading),
+            indent=_resolve(style.indent, inherited.indent),
+            letters=_resolve(style.letters, inherited.letters),
+            words=_resolve(style.words, inherited.words),
             svg=svg,
             svg_text=svg_text,
             scope=scope,
@@ -1196,13 +1278,14 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
             _schedule(el, walk, True)
             return
     structural, hidden, state = _classify(el, walk, inherited)
-    reopened_soft = False
+    reopened_soft = reopened_garbled = False
     if not structural:
         walk.reopen_work += len(extra)
         for context in extra:  # the element and what it holds, inside the reopened elements
             _, other_hidden, other = _classify(el, walk, context)
             hidden = hidden or other_hidden
             reopened_soft = reopened_soft or other.soft_hidden
+            reopened_garbled = reopened_garbled or other.garbled
     if not structural:
         if hidden:
             if (chain := _chain(el, walk)) is not None:
@@ -1222,9 +1305,11 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.shelved[el] = walk.reopened
         walk.reopened = _Reopened()
     soft = state.soft_hidden or reopened_soft
+    garbled = state.garbled or reopened_garbled
     if walk.reopened:  # what the element holds sits inside the reopened elements too
         inside, forced = _inject(walk, state)
         soft = soft or forced or any(c.soft_hidden for c in inside)
+        garbled = garbled or any(c.garbled for c in inside)
     if tag == "details" and "open" not in el.attrib:
         _collapse_details(el, walk.flags)
     elif tag == "select":
@@ -1261,12 +1346,12 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.rows[-1][0] = writer.length
     elif tag == "a":
         url = None if soft else _safe_url(el.get("href", ""))
-        walk.links.append((url, writer.length, len(writer.parts)))
+        walk.links.append((url, writer.length, len(writer.parts), garbled))
     elif tag == "img":
         alt = _WHITESPACE.sub(" ", el.get("alt", "")).strip()[:HTML_ALT_CHARS]
         if alt:
             walk.text(f" [image: {alt}] ", soft)
-    walk.text(el.text or "", soft)
+    walk.text(el.text or "", soft, garbled)
     stack.append((_EXIT, el, state))
     for child in reversed(el):
         stack.append((_ENTER, child, state))
@@ -1326,9 +1411,9 @@ def _exit(el: Any, walk: _Walk) -> None:
     elif tag == "tr" and walk.rows:
         walk.rows.pop()
     elif tag == "a" and walk.links:
-        url, start, index = walk.links.pop()
-        if url is None:
-            return
+        url, start, index, garbled = walk.links.pop()
+        if url is None or (garbled and not any(part.strip() for part in writer.parts[index:])):
+            return  # a link whose text cannot be read keeps its address only for an image
         label = "".join(writer.parts[index:]) if writer.length - start <= HTML_URL_CHARS else ""
         if label.strip() in (url, url.split(":", 1)[1].lstrip("/")):
             return
@@ -1398,11 +1483,12 @@ def _walk(
         elif kind == _EXIT:
             _exit(el, walk)
         elif el is not root:
-            soft = state.soft_hidden
+            soft, garbled = state.soft_hidden, state.garbled
             if walk.reopened:
                 extra, forced = _inject(walk, state)
                 soft = soft or forced or any(c.soft_hidden for c in extra)
-            walk.text(el.tail or "", soft)
+                garbled = garbled or any(c.garbled for c in extra)
+            walk.text(el.tail or "", soft, garbled)
     return "".join(walk.writer.parts), walk.flags, walk.writer.full
 
 
