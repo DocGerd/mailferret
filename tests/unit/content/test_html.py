@@ -4766,6 +4766,25 @@ SPACING_AT_SIZE_HIDDEN = {
     "em_inherited_as_pixels": _nested(["font-size:100px;letter-spacing:-.19em", "font-size:10px"]),
     "words_em_inherited": _nested(["font-size:64px;word-spacing:-.4em", "font-size:8px"]),
     "em_after_a_shrink": _nested(["font-size:6px", "letter-spacing:-2px"]),
+    "rem_on_small_text": '<p style="font-size:6px;letter-spacing:-.18rem">{c}</p>',
+    "rem_wide_on_small_text": '<p style="font-size:6px;letter-spacing:1rem">{c}</p>',
+    "rex_on_small_text": '<p style="font-size:6px;letter-spacing:-.18rex">{c}</p>',
+    "rch_on_small_text": '<p style="font-size:6px;letter-spacing:-.18rch">{c}</p>',
+    "rcap_on_small_text": '<p style="font-size:6px;letter-spacing:-.18rcap">{c}</p>',
+    "ric_wide_on_small_text": '<p style="font-size:6px;letter-spacing:1ric">{c}</p>',
+    "rem_words_on_small_text": '<p style="font-size:6px;word-spacing:-.25rem">{c} x</p>',
+    "rem_words_wide": '<p style="font-size:6px;word-spacing:1rem">{c} x</p>',
+    "rem_of_a_large_root": '<html style="font-size:40px"><body>'
+    '<p style="font-size:10px;letter-spacing:.5rem">{c}</p></body></html>',
+    "rem_of_a_root_sheet": "<style>:root{font-size:40px}</style>"
+    '<p style="font-size:10px;letter-spacing:.5rem">{c}</p>',
+    "rem_inherited_into_small_text": _nested(
+        ["font-size:10px;letter-spacing:.5rem", "font-size:6px"]
+    ),
+    "rem_of_an_unknown_root": '<html style="font-size:2vw"><body>'
+    '<p style="font-size:10px;letter-spacing:.05rem">{c}</p></body></html>',
+    "em_of_an_unknown_size": _nested(["font-size:4vw;letter-spacing:.05em", "font-size:10px"]),
+    "words_em_of_an_unknown_size": _nested(["font-size:4vw;word-spacing:.1em", "font-size:10px"]),
 }
 SPACING_AT_SIZE_KEPT = {
     "px_on_large_text": '<h1 style="font-size:32px;letter-spacing:-3px">{c}</h1>',
@@ -4774,6 +4793,21 @@ SPACING_AT_SIZE_KEPT = {
     "em_inherited_into_larger_text": _nested(["letter-spacing:-.19em", "font-size:20px"]),
     "reset_in_small_text": _nested(["letter-spacing:-3px", "font-size:6px;letter-spacing:0"]),
     "px_under_unknown_size": _nested(["font-size:4vw", "letter-spacing:-1px"]),
+    "rem_on_large_text": '<h1 style="font-size:32px;letter-spacing:-.1rem">{c}</h1>',
+    "rem_at_the_root_size": '<p style="letter-spacing:.1rem">{c}</p>',
+    "rem_of_a_small_root": '<html style="font-size:10px"><body>'
+    '<p style="font-size:10px;letter-spacing:.5rem">{c}</p></body></html>',
+    "rem_of_a_small_root_sheet": "<style>:root{font-size:10px}</style>"
+    '<p style="font-size:10px;letter-spacing:.5rem">{c}</p>',
+    "rem_on_the_root_itself": '<html style="font-size:30px;letter-spacing:.5rem"><body>'
+    "<p>{c}</p></body></html>",
+    "ric_on_large_text": '<h1 style="font-size:32px;letter-spacing:.5ric">{c}</h1>',
+    "rem_words_on_large_text": '<p style="font-size:24px;word-spacing:1rem">{c} x</p>',
+    "em_of_an_unknown_size_kept_relative": _nested(
+        ["font-size:4vw;letter-spacing:.05em", "font-size:1.2em"]
+    ),
+    "px_of_an_unknown_root": '<html style="font-size:2vw"><body>'
+    '<p style="font-size:10px;letter-spacing:.5px">{c}</p></body></html>',
 }
 
 
