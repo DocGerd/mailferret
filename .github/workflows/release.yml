@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.12" # equals pyproject `required-version`; a test keeps them equal
+          version: "0.13.12" # exact uv for CI and release, inside pyproject `required-version`; bump by hand
       - if: github.ref_type == 'tag'
         run: python3 -I scripts/release_check.py --tag "$GITHUB_REF_NAME"
       - run: python3 -I scripts/plugin_versions.py check
@@ -45,6 +45,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
       - run: uv build
       - run: python3 -I scripts/check_dist.py
       - run: python3 -I scripts/wheel_coverage.py
@@ -92,6 +94,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
       - name: Export the constraints (project uv)
         run: |
           set -eu
@@ -217,6 +221,8 @@ jobs:
         with:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"
       - name: Launch from PyPI
         run: |
           set -eu
@@ -271,7 +277,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.12" # equals pyproject `required-version`; a test keeps them equal
+          version: "0.13.12"
       - name: Retarget the plugin to the release
         run: |
           set -eu
