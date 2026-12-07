@@ -90,9 +90,19 @@ def needs(job: list[str]) -> set[str]:
     return set()
 
 
-def project_uv() -> str:
-    required = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["tool"]["uv"]
-    return str(required["required-version"]).removeprefix("==")
+def project_uv_range() -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """`required-version` as (inclusive lower, exclusive upper); any other form fails loudly."""
+    required = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["tool"]["uv"][
+        "required-version"
+    ]
+    m = re.fullmatch(r">=(\d+(?:\.\d+)*),<(\d+(?:\.\d+)*)", str(required).replace(" ", ""))
+    assert m, f"unsupported required-version form: {required!r}"
+    return _version(m[1]), _version(m[2])
+
+
+def _version(text: str) -> tuple[int, ...]:
+    parts = tuple(int(p) for p in text.split("."))
+    return parts + (0,) * (3 - len(parts))
 
 
 @pytest.mark.parametrize("name", ALL_WORKFLOWS)
@@ -517,14 +527,42 @@ def test_the_floor_smoke_installs_one_interpreter_and_forbids_downloads() -> Non
         assert "--expect-uv" in job
 
 
-def pinned_uv_versions(text: str, job: str) -> list[str]:
-    return re.findall(r'^\s+version: "([0-9.]+)"', "\n".join(jobs(text)[job]), re.M)
+def setup_uv_versions() -> list[tuple[str, str, str | None]]:
+    """(workflow, job, `version` input) for every setup-uv step of every workflow."""
+    found = []
+    for name in ALL_WORKFLOWS:
+        for job, lines in jobs((WORKFLOWS / name).read_text("utf-8")).items():
+            for i, line in enumerate(lines):
+                m = re.match(r"^(\s*)(?:- )?uses: astral-sh/setup-uv@", line)
+                if not m:
+                    continue
+                step = []
+                base = len(m[1]) - (0 if line.lstrip().startswith("- ") else 2)
+                for nxt in lines[i + 1 :]:
+                    if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= base:
+                        break
+                    step.append(nxt)
+                v = re.search(r"^\s+version: (.*?)\s*(?:#.*)?$", "\n".join(step), re.M)
+                found.append((name, job, v[1] if v else None))
+    return found
 
 
-def test_uv_is_pinned_to_the_project_version_where_exports_are_compared() -> None:
-    assert pinned_uv_versions(CI, "checks") == [project_uv()]
-    assert pinned_uv_versions(RELEASE, "verify") == [project_uv()]
-    assert pinned_uv_versions(RELEASE, "bump") == [project_uv()]
+def test_every_setup_uv_step_states_the_exact_project_uv_or_the_floor() -> None:
+    steps = setup_uv_versions()
+    assert [s for s in steps if s[2] is None] == []
+    floor = [s for s in steps if s[2] == "${{ env.UV_FLOOR }}"]
+    assert floor
+    assert {s[1] for s in floor} == {"uv-floor"}
+    exact = [s for s in steps if s not in floor]
+    assert exact
+    versions = {s[2] for s in exact}
+    assert len(versions) == 1, exact
+    (quoted,) = versions
+    assert quoted is not None
+    m = re.fullmatch(r'"(\d+\.\d+\.\d+)"', quoted)
+    assert m, f"setup-uv version must be one quoted exact version: {quoted}"
+    lower, upper = project_uv_range()
+    assert lower <= _version(m[1]) < upper
 
 
 def test_ci_triggers_are_exactly_these() -> None:

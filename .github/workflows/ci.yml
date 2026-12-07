@@ -79,6 +79,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.12"
           python-version: ${{ matrix.python }}
           enable-cache: true
       - if: runner.os == 'Linux'
@@ -108,6 +109,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.12"
           python-version: ${{ matrix.python }}
           enable-cache: true
       - if: runner.os == 'Linux'
@@ -129,6 +131,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.12"
           python-version: 3.15t
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
@@ -146,6 +149,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.12"
           python-version: "3.13"
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
@@ -168,7 +172,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.12" # equals pyproject `required-version` (a test keeps them equal); uv export output is version-bound
+          version: "0.13.12" # exact uv for CI and release, inside pyproject `required-version`; bump by hand
           enable-cache: true
       - name: lock
         run: uv lock --check
@@ -213,6 +217,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.12"
           enable-cache: true
       - name: Build, check the dist, export the constraints (project uv)
         run: |
@@ -257,6 +262,7 @@ jobs:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.12"
           enable-cache: false
       - name: Build and install the dist into a fresh venv
         run: |
