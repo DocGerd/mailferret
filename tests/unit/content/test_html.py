@@ -316,6 +316,14 @@ HIDDEN_VECTORS = {
         '<p style="font-size:2px;font-size:max(14px,0foo);transform:scale(.6)">{c}</p>'
     ),
     "math_min_unknown_word": '<span style="font-size:min(100px,foo)">{c}</span>',
+    "math_infinite_calc_letters": _wide_spacing("calc(1e999px)", "letter-spacing:.1em"),
+    "math_infinite_product_letters": _wide_spacing("calc(infinity*1px)", "letter-spacing:.1em"),
+    "math_infinite_product_words": _wide_spacing("calc(infinity*1px)", "word-spacing:2em"),
+    "math_unimplemented_letters": _wide_spacing("round(100px,1px)", "letter-spacing:.1em"),
+    "math_unimplemented_letters_tight": _wide_spacing("round(100px,1px)", "letter-spacing:-.1em"),
+    "math_unimplemented_in_min_words": _wide_spacing(
+        "min(100px,round(100px,1px))", "word-spacing:2em"
+    ),
     "math_max_infinite_floor": '<span style="font-size:max(1e999px,1vw)">{c}</span>',
     "math_max_infinity_floor": '<span style="font-size:max(calc(infinity * 1px),1vw)">{c}</span>',
     "math_max_spacing_unknown_size": (
@@ -1240,6 +1248,8 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:1.2cqw">{c}</span>',
         '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
         '<p style="font-size:2px;font-size:max(14px,0vw);transform:scale(.6)">{c}</p>',
+        '<div style="font-size:min(1e999px,100px);letter-spacing:.02em">'
+        '<p style="font-size:14px">{c}</p></div>',
         '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
         '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
         '<span style="font-size:clamp(14px,1.5vw + 8px,20px)">{c}</span>',
