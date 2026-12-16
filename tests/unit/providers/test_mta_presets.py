@@ -161,3 +161,27 @@ def test_a_forged_header_below_a_foreign_received_stays_claimed() -> None:
     account = _applied("mta-postfix", f'[accounts.a.aliases]\nown_mta = "{OWN}"')
     fields: Fields = [("Received", FORGED), ("X-Original-To", "forged@example.com")]
     assert _resolve(account, fields) == ("forged@example.com", "claimed")
+
+
+DISPLACED: Fields = [
+    ("Delivered-To", "shop@example.com"),
+    ("Received", TOP),
+    ("X-Original-To", "forged@example.com"),
+]
+
+
+def test_a_forged_header_below_the_boundary_displaces_the_genuine_one_but_stays_claimed() -> None:
+    own = f'[accounts.a.aliases]\nown_mta = "{OWN}"'
+    postfix = _resolve(_applied("mta-postfix", own), DISPLACED)
+    generic = _resolve(_applied("generic", own), DISPLACED)
+    assert postfix == ("forged@example.com", "claimed")
+    assert generic == ("shop@example.com", "trusted")
+
+
+def test_the_displacement_adds_no_conflict_note_without_own_mta() -> None:
+    account = _applied("mta-postfix")
+    rules = AliasRules.create(["example.com"], None, account.aliases.header_priority, None)
+    result = resolve_alias(DISPLACED, rules, Limits())
+    assert result.alias is not None
+    assert (result.alias.address, result.alias.trust) == ("forged@example.com", "claimed")
+    assert not result.conflict

@@ -195,9 +195,6 @@ class Disabled(_Strict):
         return enabled
 
 
-_MAX_SOURCE = 2048
-
-
 class Preset(_Strict):
     description: str = ""
     host: str | None = Field(default=None, min_length=1)
@@ -205,7 +202,7 @@ class Preset(_Strict):
     tls: Literal["implicit", "starttls"] | None = None
     login_is_address: bool = False
     header_priority: list[str] | None = Field(default=None, min_length=1)
-    source: str | None = Field(default=None, min_length=1, max_length=_MAX_SOURCE)
+    source: str | None = Field(default=None, min_length=1)
 
     _plain_host = field_validator("host")(_no_control_chars)
 
@@ -218,6 +215,7 @@ class Preset(_Strict):
         try:
             parts = urlsplit(value)
             host = parts.hostname
+            parts.port  # noqa: B018 - raises ValueError on a non-numeric port
         except ValueError:
             raise ValueError("source must be an https URL") from None
         if (
