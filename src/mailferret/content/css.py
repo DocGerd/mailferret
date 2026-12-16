@@ -1623,6 +1623,7 @@ class _MathParser:
         if known is not None:
             return known, True
         if number == 0:
+            self.opaque = self.opaque or unit not in _KNOWN_UNITS
             return 0.0, True
         if unit in ("%", "em", "rem"):
             self.unresolved = True
@@ -1708,7 +1709,7 @@ def _math_read(
     try:
         result = parser.total(0)
     except _FailClosed:
-        return _Read(_DEEP, True, False)
+        return _Read(_DEEP, True, parser.opaque)
     except _Bail:
         return _UNREAD
     if not parser.done() or (result[0] is None and not parser.opaque):
@@ -1716,7 +1717,7 @@ def _math_read(
     if resolved and parser.unresolved:
         return _Read(None, False, parser.opaque)
     if result[0] is not None and not math.isfinite(result[0]):
-        return _Read(_DEEP, True, False)
+        return _Read(_DEEP, True, parser.opaque)
     return _Read(result[0], result[1], parser.opaque)
 
 
@@ -2318,7 +2319,8 @@ def _shorthand_font_size(value: str) -> FontSize | None:
 
 
 # A font size: at most so many pixels where that is known, and what it has shrunk by since a
-# size that is not known (``None`` where every size above is).
+# size that is not known (``None`` where every size above is). A viewport or container size
+# carries the shrink above it (never more than one); any other size that is not known restarts it.
 Sized = tuple[Fraction | None, Fraction | None]
 _ORDINARY: Final = Fraction(16)
 MEDIUM: Final[Sized] = (_ORDINARY, None)
@@ -2349,7 +2351,7 @@ def _carried(parent: Sized) -> Fraction:
     """What a size not known keeps of the shrink above it: the least of the parent's shrink and its
     known size against an ordinary one."""
     pixels, shrunk = parent
-    kept = ONE if shrunk is None else shrunk
+    kept = ONE if shrunk is None else min(shrunk, ONE)
     return kept if pixels is None else min(kept, pixels / _ORDINARY)
 
 

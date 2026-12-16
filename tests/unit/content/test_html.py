@@ -65,6 +65,11 @@ def _vector(name: str) -> str:
 
 # --- hidden content (T-04) -------------------------------------------------------------------
 
+
+def _wide_spacing(size: str, spacing: str) -> str:
+    return f'<div style="font-size:{size};{spacing}"><p style="font-size:14px">{{c}} x</p></div>'
+
+
 HIDDEN_VECTORS = {
     "display": '<span style="display:none">{c}</span>',
     "display_case_space": '<span style="DISPLAY : None !important">{c}</span>',
@@ -266,6 +271,37 @@ HIDDEN_VECTORS = {
         '<div style="font-size:50vw;word-spacing:2em">'
         '<span style="font-size:max(14px,1vw)">{c} x</span></div>'
     ),
+    "math_infinite_ex_letters": _wide_spacing("min(1e999px,50ex)", "letter-spacing:.1em"),
+    "math_infinite_ex_words": _wide_spacing("min(1e999px,50ex)", "word-spacing:2em"),
+    "math_infinite_ch_letters": _wide_spacing(
+        "min(calc(infinity*1px),50ch)", "letter-spacing:.1em"
+    ),
+    "math_infinite_ch_words": _wide_spacing("min(calc(infinity*1px),50ch)", "word-spacing:2em"),
+    "math_infinite_lh_letters": _wide_spacing("min(1e999px,20lh)", "letter-spacing:.1em"),
+    "math_infinite_lh_words": _wide_spacing("min(1e999px,20lh)", "word-spacing:2em"),
+    "math_infinite_clamp_ex_letters": _wide_spacing(
+        "clamp(1px,50ex,1e999px)", "letter-spacing:.1em"
+    ),
+    "math_infinite_clamp_ex_words": _wide_spacing("clamp(1px,50ex,1e999px)", "word-spacing:2em"),
+    "math_infinite_vw_letters": _wide_spacing("min(1e999px,50vw)", "letter-spacing:.1em"),
+    "math_infinite_vw_words": _wide_spacing("min(1e999px,50vw)", "word-spacing:2em"),
+    "math_infinite_ex_letters_tight": _wide_spacing("min(1e999px,50ex)", "letter-spacing:-.1em"),
+    "math_cascade_zero_foo": (
+        '<p style="font-size:2px;font-size:max(14px,0foo);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_zero_deg": (
+        '<p style="font-size:2px;font-size:max(14px,0deg);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_zero_sum_deg": (
+        '<p style="font-size:2px;font-size:calc(14px + 0deg);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_zero_max_deg": (
+        '<p style="font-size:2px;font-size:max(14px,0deg);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_zero_max_foo": (
+        '<p style="font-size:2px;font-size:max(14px,0foo);transform:scale(.6)">{c}</p>'
+    ),
+    "math_min_unknown_word": '<span style="font-size:min(100px,foo)">{c}</span>',
     "math_max_infinite_floor": '<span style="font-size:max(1e999px,1vw)">{c}</span>',
     "math_max_infinity_floor": '<span style="font-size:max(calc(infinity * 1px),1vw)">{c}</span>',
     "math_max_spacing_unknown_size": (
@@ -1189,6 +1225,9 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:2vw">{c}</span>',
         '<span style="font-size:1.2cqw">{c}</span>',
         '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
+        '<p style="font-size:2px;font-size:max(14px,0vw);transform:scale(.6)">{c}</p>',
+        '<p style="font-size:2px;font-size:calc(14px + 0px);transform:scale(.6)">{c}</p>',
+        '<div style="font-size:40px;letter-spacing:.02em"><p style="font-size:14px">{c}</p></div>',
         '<span style="font-size:calc(2 * (7px + 1px))">{c}</span>',
         '<span style="padding:var(--x)">{c}</span>',
         '<span style="--font-size:0;--opacity:0;font-size:12px">{c}</span>',
@@ -5021,6 +5060,22 @@ COMPOUNDED_HIDDEN = {
     "percent_min_chain": _nested(["font-size:min(50%,100px)"] * 4),
     "font_shorthand_min_chain": _nested(["font:min(.5em,100px) a"] * 4),
     "relative_math_after_unknown_size": _nested(["font-size:4vw", "font-size:min(.5em,9px)"]),
+    "enlarged_above_a_viewport_size": _nested(
+        ["font-size:4vw", "font-size:10em", "font-size:1vw", "font-size:.5em", "font-size:.15em"]
+    ),
+    "percent_above_a_container_size": _nested(
+        ["font-size:4vw", "font-size:300%", "font-size:1cqw", "font-size:.3em", "font-size:.3em"]
+    ),
+    "enlarged_then_absolute_then_viewport": _nested(
+        [
+            "font-size:4vw",
+            "font-size:10em",
+            "font-size:calc(100px)",
+            "font-size:1vw",
+            "font-size:.2em",
+            "font-size:.2em",
+        ]
+    ),
     "container_unit_after_shrink": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:1cqw", "font-size:.3em"]
     ),
@@ -5095,6 +5150,9 @@ COMPOUNDED_KEPT = {
     "absolute_resets_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:14px"]),
     "unknown_size": _nested(["font-size:4vw", "font-size:.8em"]),
     "container_unit": _nested(["font-size:1.2cqw", "font-size:.8em"]),
+    "enlarged_above_a_viewport_size_kept": _nested(
+        ["font-size:4vw", "font-size:10em", "font-size:1vw", "font-size:.8em"]
+    ),
     "container_unit_under_ordinary_size": _nested(
         ["font-size:12px", "font-size:1.2cqw", "font-size:.8em"]
     ),

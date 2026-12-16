@@ -597,6 +597,13 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:max(14px*1px,1vw)", Flag.ON),
         ("font-size:max(14px,1foo)", Flag.ON),
         ("font-size:max(14px,foo)", Flag.ON),
+        ("font-size:min(100px,foo)", Flag.ON),
+        ("font-size:max(14px,0foo)", Flag.ON),
+        ("font-size:max(14px,0deg)", Flag.ON),
+        ("font-size:calc(14px + 0deg)", Flag.ON),
+        ("font-size:max(14px,0vw)", Flag.INHERIT),
+        ("font-size:min(1e999px,50ex)", Flag.ON),
+        ("font-size:clamp(1px,50ex,1e999px)", Flag.ON),
         ("font-size:max(14px,1deg)", Flag.ON),
         ("font-size:calc(14px * 1px * 0)", Flag.ON),
         ("font-size:calc(14px * 1.2)", Flag.INHERIT),
@@ -668,6 +675,14 @@ def test_a_size_not_known_judges_the_known_pixels_beside_the_shrink() -> None:
     assert too_small(sized(FontSize(factor=Fraction(1, 2)), under, MEDIUM), ONE)
     assert sized(kept, (Fraction(2), Fraction(1, 2)), MEDIUM) == (None, Fraction(1, 8))
     assert sized(kept, (Fraction(40), Fraction(1, 2)), MEDIUM) == (None, Fraction(1, 2))
+
+
+def test_a_size_not_known_never_credits_an_enlargement_above_it() -> None:
+    kept = font_size("1vw")
+    assert kept is not None
+    assert sized(kept, (None, Fraction(10)), MEDIUM) == (None, ONE)
+    assert sized(kept, (Fraction(160), Fraction(3)), MEDIUM) == (None, ONE)
+    assert sized(kept, (None, Fraction(1, 2)), MEDIUM) == (None, Fraction(1, 2))
 
 
 def test_a_size_not_known_keeps_the_shrink_above_it() -> None:
