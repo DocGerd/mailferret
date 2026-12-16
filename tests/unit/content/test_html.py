@@ -243,14 +243,28 @@ HIDDEN_VECTORS = {
     "math_max_negated": '<span style="font-size:calc(-1 * max(14px,1vw))">{c}</span>',
     "math_max_subtracted": '<span style="font-size:calc(14px - max(14px,1vw))">{c}</span>',
     "math_min_of_max": '<span style="font-size:min(max(14px,1vw),.1vw)">{c}</span>',
-    "math_clamp_viewport": '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
-    "math_clamp_viewport_bounds": '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
+    "math_clamp_small_minimum": '<span style="font-size:clamp(2px,.001vw,100px)">{c}</span>',
+    "math_clamp_nan": '<span style="font-size:clamp(14px,1vw*nan,20px)">{c}</span>',
+    "math_clamp_unknown_zero": '<span style="font-size:clamp(14px,0foo,20px)">{c}</span>',
+    "math_clamp_unspaced_sum": '<span style="font-size:clamp(14px,1.5vw+8px,20px)">{c}</span>',
+    "math_clamp_vendor": '<span style="font-size:-webkit-clamp(14px,2vw,18px)">{c}</span>',
+    "math_clamp_root_unit": '<span style="font-size:clamp(1rem,2.5vw,2rem)">{c}</span>',
+    "math_clamp_bare_minimum": (
+        '<p style="font-size:1px;font-size:clamp(14,1vw,20px);transform:scale(.6)">{c}</p>'
+    ),
+    "math_clamp_nested": '<span style="font-size:calc(clamp(14px,2vw,18px))">{c}</span>',
+    "math_clamp_after_zero": (
+        '<span style="font-size:0"><span style="font-size:clamp(14px,2vw,18px)">{c}</span></span>'
+    ),
+    "math_clamp_wide_spacing": (
+        '<div style="font-size:clamp(16px,4vw,32px);letter-spacing:2em">'
+        '<p style="font-size:14px">{c}</p></div>'
+    ),
     "math_max_viewport": '<span style="font-size:max(14px,1vw)">{c}</span>',
     "math_max_viewport_first": '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
     "math_max_container_vendor": '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
     "math_min_of_max_viewport": '<span style="font-size:min(max(14px,1vw),100px)">{c}</span>',
     "math_max_viewport_shorthand": '<span style="font:max(14px,1vw) Arial">{c}</span>',
-    "math_clamp_viewport_shorthand": '<span style="font:clamp(14px,2vw,18px) Arial">{c}</span>',
     "math_cascade_max_viewport": (
         '<p style="font-size:2px;font-size:max(14px,1vw);transform:scale(.6)">{c}</p>'
     ),
@@ -1226,6 +1240,14 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:1.2cqw">{c}</span>',
         '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
         '<p style="font-size:2px;font-size:max(14px,0vw);transform:scale(.6)">{c}</p>',
+        '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
+        '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
+        '<span style="font-size:clamp(14px,1.5vw + 8px,20px)">{c}</span>',
+        '<span style="font:clamp(14px,2vw,18px) Arial">{c}</span>',
+        '<p style="font-size:16px;font-size:clamp(14px,2vw,18px)">{c}</p>',
+        '<body style="font-size:clamp(16px,4vw,32px)"><p>{c}</p></body>',
+        '<div style="font-size:clamp(16px,4vw,32px);letter-spacing:.05em">'
+        '<p style="font-size:14px">{c}</p></div>',
         '<p style="font-size:2px;font-size:calc(14px + 0px);transform:scale(.6)">{c}</p>',
         '<div style="font-size:40px;letter-spacing:.02em"><p style="font-size:14px">{c}</p></div>',
         '<span style="font-size:calc(2 * (7px + 1px))">{c}</span>',
@@ -5076,6 +5098,9 @@ COMPOUNDED_HIDDEN = {
             "font-size:.2em",
         ]
     ),
+    "readable_clamp_shrinks_from_its_minimum": _nested(
+        ["font-size:clamp(16px,4vw,32px)", "font-size:.3em", "font-size:.3em", "font-size:.3em"]
+    ),
     "container_unit_after_shrink": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:1cqw", "font-size:.3em"]
     ),
@@ -5150,6 +5175,9 @@ COMPOUNDED_KEPT = {
     "absolute_resets_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:14px"]),
     "unknown_size": _nested(["font-size:4vw", "font-size:.8em"]),
     "container_unit": _nested(["font-size:1.2cqw", "font-size:.8em"]),
+    "readable_clamp_chain": _nested(
+        ["font-size:clamp(16px,4vw,32px)", "font-size:.8em", "font-size:.8em"]
+    ),
     "enlarged_above_a_viewport_size_kept": _nested(
         ["font-size:4vw", "font-size:10em", "font-size:1vw", "font-size:.8em"]
     ),
