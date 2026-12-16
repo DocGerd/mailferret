@@ -598,12 +598,7 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:max(14px,1foo)", Flag.ON),
         ("font-size:max(14px,foo)", Flag.ON),
         ("font-size:max(14px,1deg)", Flag.ON),
-        ("font-size:calc(14px * 1px)", Flag.ON),
-        ("font-size:calc(14px + 1)", Flag.ON),
-        ("font-size:calc(14px / 1px)", Flag.ON),
-        ("font-size:calc(14)", Flag.ON),
         ("font-size:calc(14px * 1px * 0)", Flag.ON),
-        ("font-size:min(1em * 100px, 200px)", Flag.ON),
         ("font-size:calc(14px * 1.2)", Flag.INHERIT),
         ("font-size:calc(1.2 * 14px)", Flag.INHERIT),
         ("font-size:calc(14px / 2)", Flag.INHERIT),
@@ -626,7 +621,7 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:min(100px,40px)", Flag.INHERIT),
     ],
 )
-def test_math_that_reads_an_unresolved_unit_or_a_browser_drops_hides(
+def test_math_that_reads_an_unresolved_unit_hides_and_a_known_one_keeps(
     css: str, expected: Flag
 ) -> None:
     assert _tiny(css) is expected

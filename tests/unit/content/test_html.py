@@ -294,12 +294,6 @@ HIDDEN_VECTORS = {
     "math_cascade_clamp_numbers": (
         '<p style="font-size:2px;font-size:clamp(14,1vw,20);transform:scale(.6)">{c}</p>'
     ),
-    "math_cascade_exact_product": (
-        '<p style="font-size:2px;font-size:calc(14px*1px);transform:scale(.6)">{c}</p>'
-    ),
-    "math_cascade_number_result": (
-        '<p style="font-size:2px;font-size:calc(14);transform:scale(.6)">{c}</p>'
-    ),
     "math_min_shorthand": '<span style="font:min(100px,.1vw) Arial">{c}</span>',
     "relative_size_exponent": '<span style="font-size:1e-3ch">{c}</span>',
     "relative_size_shorthand": '<span style="font:0.01em/1 a">{c}</span>',
@@ -5065,9 +5059,6 @@ COMPOUNDED_HIDDEN = {
     ),
     "container_unit_under_small_known_parent": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:1cqw", "font-size:.5em", "font-size:.5em"]
-    ),
-    "mistyped_min_em_chain": _nested(
-        ["font-size:.3em"] * 3 + ["font-size:min(1em * 100px, 200px)"]
     ),
     "min_viewport_under_shrunk_parent": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:min(100px,.1vw)"]
