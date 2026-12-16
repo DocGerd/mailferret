@@ -4,7 +4,7 @@ Spike run against `greenmail/standalone:2.1.15` (Docker, Linux). The TLS/auth ch
 
 ## Findings
 - Ports with `-Dgreenmail.setup.test.all`: IMAP 3143, IMAPS 3993, API 8080 (also SMTP 3025, SMTPS 3465, POP3 3110, POP3S 3995).
-- STARTTLS: VERIFIED not supported. CAPABILITY on 3143 omits it and `STARTTLS` gets `BAD Invalid command.` (server log: `Command 'STARTTLS' not valid`).
+- STARTTLS: not supported in 2.1.15 (CAPABILITY on 3143 omitted it; `STARTTLS` got `BAD Invalid command.`). From 2.1.16 it is offered by default; with `-Dgreenmail.setup.starttlsenabled=false` (fixed in 2.1.17) it is not advertised and `STARTTLS` gets an untagged `* BAD STARTTLS not available`.
 - CAPABILITY (identical on 3143 and 3993): `IMAP4rev1 LITERAL+ UIDPLUS SORT IDLE MOVE SASL-IR AUTH=XOAUTH2 QUOTA`. No CONDSTORE, ESEARCH, THREAD, SPECIAL-USE or NAMESPACE. `AUTH=XOAUTH2` is advertised, not `AUTH=PLAIN`; LOGIN works.
 - ESEARCH: VERIFIED absent. `SEARCH RETURN (COUNT) ALL` gets `BAD Search command not supported`.
 - CONDSTORE: VERIFIED absent. `SELECT INBOX (CONDSTORE)` gets `BAD Expected end-of-line ...`.
@@ -29,17 +29,17 @@ Spike run against `greenmail/standalone:2.1.15` (Docker, Linux). The TLS/auth ch
 - GreenMail covers IMAPS, LOGIN auth, flags and `\Seen` unchanged, two accounts, login failure and `ca_file`.
 - T-03 `test_login_redaction`: the AUTHENTICATE PLAIN leg runs on the D0 fake server (GreenMail rejects PLAIN); the LOGIN leg runs on GreenMail. SECURITY T-03 needs a follow-up edit (not in this PR), tracked in issue #7.
 - D4 connects to host `localhost` (both forms verify; `localhost` matches the cert CN).
-- STARTTLS, CONDSTORE, ESEARCH, THREAD and SPECIAL-USE positive paths are tested only on the D0 fake server (T-07). D4 also uses plaintext port 3143 as a real-server "STARTTLS not advertised" case (hard error, no LOGIN sent). The T-07 GreenMail check (fails without `ca_file`, passes with it) is confirmed with `imaplib`.
+- STARTTLS, CONDSTORE, ESEARCH, THREAD and SPECIAL-USE positive paths are tested only on the D0 fake server (T-07). D4 also uses plaintext port 3143 of a service with STARTTLS disabled as a real-server "STARTTLS not advertised" case, and port 3143 of the default service for the untrusted-certificate case (hard error, no LOGIN sent). The T-07 GreenMail check (fails without `ca_file`, passes with it) is confirmed with `imaplib`.
 - Override `GREENMAIL_OPTS` in full, without `auth.disabled`.
 - Generate a throwaway cert at test time (SAN `localhost` and `127.0.0.1`), pack it into PKCS12, mount it read-only, pass the cert PEM as `ca_file`. Generate into a `mktemp -d` outside the work tree. The key is throwaway (trusted only via the test's `ca_file`, valid 2 days) and the PKCS12 is world-readable (644 in a 755 dir) so the container user can read it; acceptable on a dev/CI host. Never commit key material.
 - Seed mail by APPEND. Do not rely on SMTP delivery.
-- Pin the image `greenmail/standalone:2.1.15`; D4 adds the digest (see D4 requirements).
+- Pin the image `greenmail/standalone:2.1.17`; D4 adds the digest (see D4 requirements).
 
 ## D4 requirements
 - Run the `ca_file` fails-without/passes-with check through mailferret's own TLS context builder (system store plus `load_verify_locations`, TLS 1.2 minimum), not `ssl.create_default_context(cafile=...)`, which the spike used and skips the system store.
 - Add a control test that `SELECT` plus `FETCH BODY[]` sets `\Seen` on GreenMail, so `test_no_mutation` can fail. It runs on a raw `imapclient` connection inside the test, never through `ReadOnlySession` or any guard bypass in `src/`, with its own message or account outside the `test_no_mutation` before/after snapshot.
 - Assert the port 3143 "STARTTLS not advertised, no LOGIN sent" case with a client-side wire recorder (or the GreenMail log), and assert the credential backend `get` is never called.
-- Pin the image by digest (`greenmail/standalone:2.1.15@sha256:...`) and record it beside the vetted version.
+- Pin the image by digest (`greenmail/standalone:2.1.17@sha256:5ea864820ea8f3ab478c816690ca5c7aded46f57d063100daf28a74ec785f103`) and record it beside the vetted version.
 - Gitignore `tests/integration/certs/`.
 - Wait for readiness before connecting (poll the IMAPS port); `docker compose up -d` returns before the JVM listens (not timed here).
 

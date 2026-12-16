@@ -114,8 +114,8 @@ Committed `.eml` files (small, synthetic, `example.com` only) plus generators fo
 | Layer | Runs on | What |
 |---|---|---|
 | Unit (pure modules) | Linux, Windows, macOS | `content/`, `aliases/`, `config/`, `credentials/` (in-memory and fake-command backends), `registration/` (temp dirs, fake platform roots) |
-| Fake IMAP server (D0) | Linux, Windows, macOS | Guard wire and send-gate tests, capability branches GreenMail lacks (STARTTLS, CONDSTORE, THREAD, SPECIAL-USE), TLS/STARTTLS failure modes, hostile responses, the AUTHENTICATE PLAIN leg of `test_login_redaction` (T-03, T-07, T-08, T-09, T-10) |
-| GreenMail integration | Linux CI and local Docker | All tools end to end, `\Seen` and flags unchanged, two accounts, login failure without retry, `ca_file`, the plaintext port as a no-STARTTLS case, the LOGIN leg of `test_login_redaction` |
+| Fake IMAP server (D0) | Linux, Windows, macOS | Guard wire and send-gate tests, capability branches GreenMail lacks (STARTTLS positive path, CONDSTORE, THREAD, SPECIAL-USE), TLS/STARTTLS failure modes, hostile responses, the AUTHENTICATE PLAIN leg of `test_login_redaction` (T-03, T-07, T-08, T-09, T-10) |
+| GreenMail integration | Linux CI and local Docker | All tools end to end, `\Seen` and flags unchanged, two accounts, login failure without retry, `ca_file`, the plaintext port of a STARTTLS-disabled service as a no-STARTTLS case, STARTTLS with an untrusted certificate, the LOGIN leg of `test_login_redaction` |
 | Plugin | Linux CI | `claude plugin validate --strict`, version-coupling check, evals with MCP mocks (P3, A§9.8) |
 
 No test touches a real mailbox. Integration tests are marked and skipped when Docker is unavailable, with a visible skip reason.
