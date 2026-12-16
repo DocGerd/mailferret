@@ -248,6 +248,30 @@ HIDDEN_VECTORS = {
         '<div style="font-size:max(14px,50vw);word-spacing:.1em">'
         '<div style="font-size:10px">{c}</div></div>'
     ),
+    "math_cascade_bare_number": (
+        '<p style="font-size:2px;font-size:max(14,1vw);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_length_product": (
+        '<p style="font-size:2px;font-size:max(14px*1px,1vw);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_unknown_unit": (
+        '<p style="font-size:2px;font-size:max(14px,1foo);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_unknown_word": (
+        '<p style="font-size:2px;font-size:max(14px,foo);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_angle": (
+        '<p style="font-size:2px;font-size:max(14px,1deg);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_clamp_numbers": (
+        '<p style="font-size:2px;font-size:clamp(14,1vw,20);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_exact_product": (
+        '<p style="font-size:2px;font-size:calc(14px*1px);transform:scale(.6)">{c}</p>'
+    ),
+    "math_cascade_number_result": (
+        '<p style="font-size:2px;font-size:calc(14);transform:scale(.6)">{c}</p>'
+    ),
     "math_min_shorthand": '<span style="font:min(100px,.1vw) Arial">{c}</span>',
     "relative_size_exponent": '<span style="font-size:1e-3ch">{c}</span>',
     "relative_size_shorthand": '<span style="font:0.01em/1 a">{c}</span>',
@@ -1149,6 +1173,9 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:2vw">{c}</span>',
         '<span style="font-size:1.2cqw">{c}</span>',
         '<span style="font:max(14px,1vw) Arial">{c}</span>',
+        '<p style="font-size:2px;font-size:max(14px,1vw);transform:scale(.6)">{c}</p>',
+        '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
+        '<span style="font-size:calc(2 * (7px + 1px))">{c}</span>',
         '<span style="padding:var(--x)">{c}</span>',
         '<span style="--font-size:0;--opacity:0;font-size:12px">{c}</span>',
         '<span style="padding-left:env(safe-area-inset-left)">{c}</span>',
@@ -4859,6 +4886,12 @@ SPACING_AT_SIZE_HIDDEN = {
     '<p style="font-size:10px;letter-spacing:.05rem">{c}</p></body></html>',
     "em_of_an_unknown_size": _nested(["font-size:4vw;letter-spacing:.05em", "font-size:10px"]),
     "words_em_of_an_unknown_size": _nested(["font-size:4vw;word-spacing:.1em", "font-size:10px"]),
+    "px_under_a_floor_size": _nested(
+        ["font-size:100px;letter-spacing:.5em", "font-size:max(14px,.001vw)"]
+    ),
+    "words_under_a_floor_size": _nested(
+        ["font-size:100px;word-spacing:3em", "font-size:max(14px,.001vw)"]
+    ),
 }
 SPACING_AT_SIZE_KEPT = {
     "px_on_large_text": '<h1 style="font-size:32px;letter-spacing:-3px">{c}</h1>',
@@ -4867,6 +4900,9 @@ SPACING_AT_SIZE_KEPT = {
     "em_inherited_into_larger_text": _nested(["letter-spacing:-.19em", "font-size:20px"]),
     "reset_in_small_text": _nested(["letter-spacing:-3px", "font-size:6px;letter-spacing:0"]),
     "px_under_unknown_size": _nested(["font-size:4vw", "letter-spacing:-1px"]),
+    "px_under_a_floor_size_in_range": _nested(
+        ["font-size:16px;letter-spacing:.05em", "font-size:max(14px,1vw)"]
+    ),
     "rem_on_large_text": '<h1 style="font-size:32px;letter-spacing:-.1rem">{c}</h1>',
     "rem_at_the_root_size": '<p style="letter-spacing:.1rem">{c}</p>',
     "rem_of_a_small_root": '<html style="font-size:10px"><body>'
@@ -5004,6 +5040,19 @@ COMPOUNDED_HIDDEN = {
     "max_viewport_after_shrink": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:max(14px,1vw)", "font-size:.3em"]
     ),
+    "floor_chain": _nested(["font-size:max(2px,.001vw)", "font-size:.5em", "font-size:.5em"]),
+    "clamp_floor_chain": _nested(
+        ["font-size:clamp(2px,.001vw,100px)", "font-size:.5em", "font-size:.5em"]
+    ),
+    "floor_under_known_small_parent": _nested(
+        ["font-size:.3em", "font-size:max(14px,.001vw)", "font-size:.05em"]
+    ),
+    "container_unit_under_small_known_parent": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:1cqw", "font-size:.5em", "font-size:.5em"]
+    ),
+    "mistyped_min_em_chain": _nested(
+        ["font-size:.3em"] * 3 + ["font-size:min(1em * 100px, 200px)"]
+    ),
     "min_viewport_under_shrunk_parent": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:min(100px,.1vw)"]
     ),
@@ -5043,6 +5092,9 @@ COMPOUNDED_KEPT = {
         ["font-size:12px", "font-size:1.2cqw", "font-size:.8em"]
     ),
     "viewport_unit_under_nested_ninety": _nested(["font-size:.9em"] * 3 + ["font-size:4vw"]),
+    "floor_chain_ordinary": _nested(
+        ["font-size:max(14px,.001vw)", "font-size:.8em", "font-size:.8em"]
+    ),
     "legible_max_chain": _nested(["font-size:max(14px,1vw)", "font-size:.8em", "font-size:.8em"]),
     "legible_clamp_chain": _nested(["font-size:clamp(16px,4vw,32px)", "font-size:.8em"]),
     "keyword_size": _nested(["font-size:.3em", "font-size:small"]),

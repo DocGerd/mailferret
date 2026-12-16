@@ -52,6 +52,7 @@ from mailferret.content.css import (
     selects_dark,
     settle,
     sized,
+    spaced_apart,
     svg_transform,
     too_small,
 )
@@ -592,6 +593,24 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:calc(max(14px,1vw) * 0.01)", Flag.ON),
         ("font-size:min(max(14px,1vw),.1vw)", Flag.ON),
         ("font-size:max(1px,1vw)", Flag.ON),
+        ("font-size:max(14,1vw)", Flag.ON),
+        ("font-size:clamp(14,1vw,20)", Flag.ON),
+        ("font-size:max(14px*1px,1vw)", Flag.ON),
+        ("font-size:max(14px,1foo)", Flag.ON),
+        ("font-size:max(14px,foo)", Flag.ON),
+        ("font-size:max(14px,1deg)", Flag.ON),
+        ("font-size:calc(14px * 1px)", Flag.ON),
+        ("font-size:calc(14px + 1)", Flag.ON),
+        ("font-size:calc(14px / 1px)", Flag.ON),
+        ("font-size:calc(14)", Flag.ON),
+        ("font-size:calc(14px * 1px * 0)", Flag.ON),
+        ("font-size:min(1em * 100px, 200px)", Flag.ON),
+        ("font-size:calc(14px * 1.2)", Flag.INHERIT),
+        ("font-size:calc(1.2 * 14px)", Flag.INHERIT),
+        ("font-size:calc(14px / 2)", Flag.INHERIT),
+        ("font-size:calc(2 * (7px + 1px))", Flag.INHERIT),
+        ("font-size:min(14px, 50%)", Flag.INHERIT),
+        ("font-size:clamp(12px, 1.5 * 10px, 20px)", Flag.INHERIT),
         ("font-size:max(1e999px,1vw)", Flag.ON),
         ("font-size:max(calc(infinity * 1px),1vw)", Flag.ON),
         ("font-size:max(14px,1vw,calc(nan * 1px))", Flag.ON),
@@ -630,8 +649,10 @@ def test_lower_bounds_over_many_arguments_stay_linear() -> None:
         ("min(1em, 100px, .1vw)", (Fraction(16), None), (None, Fraction(0))),
         ("min(100px, 1ex)", (Fraction(16), None), (None, Fraction(0))),
         ("min(100px, 1lh)", (Fraction(16), None), (None, Fraction(0))),
-        ("max(14px, 1vw)", (Fraction(16), None), (None, ONE)),
+        ("max(14px, 1vw)", (Fraction(16), None), (None, Fraction(7, 8))),
         ("max(14px, 1vw)", (Fraction(10), None), (None, Fraction(5, 8))),
+        ("max(2px, .001vw)", (Fraction(16), None), (None, Fraction(1, 8))),
+        ("clamp(2px, .001vw, 100px)", (Fraction(16), None), (None, Fraction(1, 8))),
         ("max(14px, 1vw)", (None, Fraction(1, 2)), (None, Fraction(1, 2))),
         ("max(14px, 1vw)", (Fraction(1), None), (None, Fraction(1, 16))),
         ("max(1em, 1vw)", (Fraction(16), ONE), (None, ONE)),
@@ -642,6 +663,25 @@ def test_a_math_size_with_an_unresolved_unit_never_resets_the_shrink(
     value: str, parent: Sized, expected: Sized
 ) -> None:
     assert sized(font_size(value), parent, MEDIUM) == expected
+
+
+def test_a_size_not_known_judges_the_known_pixels_beside_the_shrink() -> None:
+    kept = font_size("1cqw")
+    assert kept is not None
+    under = sized(kept, (Fraction(2), ONE), MEDIUM)
+    assert under == (None, Fraction(1, 8)) and not too_small(under, ONE)
+    assert too_small(sized(FontSize(factor=Fraction(1, 2)), under, MEDIUM), ONE)
+    assert sized(kept, (Fraction(2), Fraction(1, 2)), MEDIUM) == (None, Fraction(1, 8))
+    assert sized(kept, (Fraction(40), Fraction(1, 2)), MEDIUM) == (None, Fraction(1, 2))
+
+
+def test_spacing_at_a_size_not_known_is_judged_at_the_least_it_may_be() -> None:
+    assert spaced_apart(Fraction(50), Fraction(0), None, Fraction(7, 8))
+    assert spaced_apart(Fraction(0), Fraction(50), None, ONE)
+    assert not spaced_apart(Fraction(-1), Fraction(0), None, ONE)
+    assert not spaced_apart(Fraction(2), Fraction(1), None, Fraction(7, 8))
+    assert not spaced_apart(Fraction(50), Fraction(0), None)  # no shrink known: not judged
+    assert not spaced_apart(None, Fraction(0), None, ONE)  # a spacing not known needs a size
 
 
 def test_a_size_not_known_keeps_the_shrink_above_it() -> None:
@@ -2710,8 +2750,8 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size("2") == FontSize(cap=Fraction(2))  # pixels where a mail is in quirks mode
     assert font_size("4vw") == font_size("1.2cqw") == FontSize(kept=True)
     assert font_size("calc(1vw)") == FontSize(relative="calc(1vw)")
-    assert font_size("max(14px, 1vw)") == FontSize(kept=True)  # legible, no upper bound
-    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(cap=Fraction(32))
+    assert font_size("max(14px, 1vw)") == FontSize(kept=True, floor=Fraction(14))
+    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(kept=True, floor=Fraction(16))
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
@@ -2725,7 +2765,7 @@ def test_font_size_values_read_as_a_browser_does() -> None:
         ("min(50%, 100px)", (Fraction(4), None), (Fraction(2), None)),
         ("clamp(12px, 1em, 18px)", (Fraction(40), None), (Fraction(18), None)),
         ("min(.5rem, 100px)", (Fraction(2), None), (Fraction(8), None)),
-        ("max(.5em, 10vw)", (Fraction(16), ONE), (None, ONE)),  # proven legible
+        ("max(.5em, 10vw)", (Fraction(16), ONE), (None, Fraction(1, 2))),  # at least half
         ("min(.5em, 10vw)", (Fraction(16), ONE), (None, Fraction(0))),  # a viewport size is any
         ("min(.5em, 100px)", (None, ONE), (None, Fraction(0))),  # any size: read as nothing
         ("calc(1px + 1em)", (None, Fraction(1, 2)), (None, Fraction(0))),
