@@ -8,3 +8,15 @@ host = "mail.your-server.de"
 port = 993
 tls = "implicit"
 login_is_address = true
+
+[mta-postfix]
+description = "Postfix-style system; reads the as-given recipient (X-Original-To) first"
+tls = "implicit"
+header_priority = ["X-Original-To", "Delivered-To", "To", "Cc"]
+source = "https://www.postfix.org/local.8.html"
+
+[mta-exim]
+description = "Exim-style system; reads Envelope-To first (needs envelope_to_add on the transport)"
+tls = "implicit"
+header_priority = ["Envelope-To", "To", "Cc"]
+source = "https://www.exim.org/exim-html-current/doc/html/spec_html/ch-generic_options_for_transports.html"
