@@ -222,6 +222,23 @@ HIDDEN_VECTORS = {
     "relative_size_percent": '<span style="font-size:1%">{c}</span>',
     "relative_size_ex": '<span style="font-size:0.01ex">{c}</span>',
     "relative_size_viewport": '<span style="font-size:0.01vw">{c}</span>',
+    "math_min_viewport": '<span style="font-size:min(100px,.1vw)">{c}</span>',
+    "math_min_viewport_large": '<span style="font-size:min(100px,5vw)">{c}</span>',
+    "math_min_viewport_first": '<span style="font-size:min(.1vw,100px)">{c}</span>',
+    "math_min_em_viewport": '<span style="font-size:min(1em,100px,.1vw)">{c}</span>',
+    "math_min_viewport_vendor": '<span style="font-size:-webkit-min(100px,.1vw)">{c}</span>',
+    "math_min_container": '<span style="font-size:min(100px,.1cqw)">{c}</span>',
+    "math_min_dynamic_viewport": '<span style="font-size:min(100px,.1dvmin)">{c}</span>',
+    "math_min_line_height": '<span style="font-size:min(100px,.1lh)">{c}</span>',
+    "math_min_cap": '<span style="font-size:min(100px,1cap)">{c}</span>',
+    "math_min_unknown_unit": '<span style="font-size:min(100px,1foo)">{c}</span>',
+    "math_min_nested": '<span style="font-size:calc(min(100px,.1vw))">{c}</span>',
+    "math_clamp_viewport_minimum": '<span style="font-size:clamp(.1vw,4vw,32px)">{c}</span>',
+    "math_calc_minus_viewport": '<span style="font-size:calc(14px - 1vw)">{c}</span>',
+    "math_max_negated": '<span style="font-size:calc(-1 * max(14px,1vw))">{c}</span>',
+    "math_max_subtracted": '<span style="font-size:calc(14px - max(14px,1vw))">{c}</span>',
+    "math_min_of_max": '<span style="font-size:min(max(14px,1vw),.1vw)">{c}</span>',
+    "math_min_shorthand": '<span style="font:min(100px,.1vw) Arial">{c}</span>',
     "relative_size_exponent": '<span style="font-size:1e-3ch">{c}</span>',
     "relative_size_shorthand": '<span style="font:0.01em/1 a">{c}</span>',
     "mso_hide_screen": '<div style="mso-hide:screen">{c}</div>',
@@ -1114,6 +1131,14 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:1ex">{c}</span>',
         '<span style="font-size:calc(12px)">{c}</span>',
         '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
+        '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
+        '<span style="font-size:max(14px,1vw)">{c}</span>',
+        '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
+        '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
+        '<span style="font-size:min(max(14px,1vw),100px)">{c}</span>',
+        '<span style="font-size:2vw">{c}</span>',
+        '<span style="font-size:1.2cqw">{c}</span>',
+        '<span style="font:max(14px,1vw) Arial">{c}</span>',
         '<span style="padding:var(--x)">{c}</span>',
         '<span style="--font-size:0;--opacity:0;font-size:12px">{c}</span>',
         '<span style="padding-left:env(safe-area-inset-left)">{c}</span>',
@@ -4695,6 +4720,9 @@ SPACING_HIDDEN = {
     "letters_far_apart": "letter-spacing:1000px",
     "letters_two_em": "letter-spacing:2em",
     "letters_bare_number": "letter-spacing:1000",
+    "letters_bare_negative": "letter-spacing:-5",
+    "words_bare_number": "word-spacing:1000",
+    "words_bare_negative": "word-spacing:-30",
     "letters_percent": "letter-spacing:-30%",
     "letters_viewport": "letter-spacing:5vw",
     "letters_calc": "letter-spacing:calc(1px * 1000)",
@@ -4715,6 +4743,8 @@ SPACING_KEPT = {
     "letters_wide": "letter-spacing:16px",
     "letters_percent": "letter-spacing:10%",
     "letters_unknown_word": "letter-spacing:wide",
+    "letters_bare_one": "letter-spacing:1",
+    "words_bare_two": "word-spacing:2",
     "words_wide": "word-spacing:2px",
     "words_inline_block_gap": "word-spacing:-4px",
     "words_em": "word-spacing:.5em",
@@ -4745,6 +4775,27 @@ def test_spacing_is_inherited_until_a_child_resets_it(prop: str) -> None:
     assert _shown(outer.format(f'<p style="{prop}:initial">{{c}}</p>'))
     for kept in ("inherit", "unset", "revert", "wobble"):
         assert not _shown(outer.format(f'<p style="{prop}:{kept}">{{c}}</p>')), kept
+
+
+SPACING_THEN_KEYWORD = [
+    ("letter-spacing:-1em;letter-spacing:inherit", False),
+    ("letter-spacing:-1em;letter-spacing:unset", False),
+    ("letter-spacing:-1em;letter-spacing:revert", False),
+    ("letter-spacing:-1em;letter-spacing:revert-layer", False),
+    ("word-spacing:3em;word-spacing:inherit", False),
+    ("word-spacing:3em;word-spacing:revert-layer", False),
+    ("letter-spacing:-1em;letter-spacing:initial", True),
+    ("letter-spacing:-1em;letter-spacing:normal", True),
+    ("word-spacing:3em;word-spacing:initial", True),
+]
+
+
+@pytest.mark.parametrize(("css", "shown"), SPACING_THEN_KEYWORD)
+def test_a_later_css_wide_keyword_only_clears_an_earlier_spacing_with_initial(
+    css: str, shown: bool
+) -> None:
+    assert _shown(f'<p style="{css}">{{c}}</p>') is shown
+    assert _shown(f"<style>.k{{{css}}}</style><p class=k>{{c}}</p>") is shown
 
 
 def _nested(styles: list[str], inner: str = "{c}") -> str:
@@ -4901,6 +4952,38 @@ COMPOUNDED_HIDDEN = {
     "percent_min_chain": _nested(["font-size:min(50%,100px)"] * 4),
     "font_shorthand_min_chain": _nested(["font:min(.5em,100px) a"] * 4),
     "relative_math_after_unknown_size": _nested(["font-size:4vw", "font-size:min(.5em,9px)"]),
+    "container_unit_after_shrink": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:1cqw", "font-size:.3em"]
+    ),
+    "container_unit_under_shrunk_parent": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:1cqw"]
+    ),
+    "container_unit_first_then_shrink": _nested(["font-size:1cqw"] + ["font-size:.3em"] * 3),
+    "viewport_unit_after_shrink": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:4vw", "font-size:.3em"]
+    ),
+    "container_units_between_shrinks": _nested(
+        ["font-size:.3em", "font-size:1cqw", "font-size:.3em", "font-size:1cqh", "font-size:.3em"]
+    ),
+    "container_unit_shorthand_after_shrink": _nested(
+        ["font-size:.3em", "font-size:.3em", "font:1cqw a", "font-size:.3em"]
+    ),
+    "percent_shrink_then_container": _nested(
+        ["font-size:30%", "font-size:30%", "font-size:1.2cqw", "font-size:30%"]
+    ),
+    # a browser drops a mistyped max() and keeps the inherited size, so it never resets a chain
+    "mistyped_max_after_shrink": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:max(14px*1px,1vw)", "font-size:.3em"]
+    ),
+    "bare_number_max_after_shrink": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:max(14,1vw)", "font-size:.3em"]
+    ),
+    "max_viewport_after_shrink": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:max(14px,1vw)", "font-size:.3em"]
+    ),
+    "min_viewport_under_shrunk_parent": _nested(
+        ["font-size:.3em", "font-size:.3em", "font-size:min(100px,.1vw)"]
+    ),
     # an enlarging transform has no effect on an inline box, so it never offsets a shrink
     "grown_then_shrunk": _nested(["transform:scale(2)", "transform:scale(.6)", "zoom:.6"]),
     "inline_transform_grows": '<p><span style="transform:scale(2)"><span style="zoom:.6">'
@@ -4932,6 +5015,13 @@ COMPOUNDED_KEPT = {
     "reset_after_zero": _nested(["font-size:0;line-height:0", "font-size:14px;line-height:20px"]),
     "absolute_resets_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:14px"]),
     "unknown_size": _nested(["font-size:4vw", "font-size:.8em"]),
+    "container_unit": _nested(["font-size:1.2cqw", "font-size:.8em"]),
+    "container_unit_under_ordinary_size": _nested(
+        ["font-size:12px", "font-size:1.2cqw", "font-size:.8em"]
+    ),
+    "viewport_unit_under_nested_ninety": _nested(["font-size:.9em"] * 3 + ["font-size:4vw"]),
+    "legible_max_chain": _nested(["font-size:max(14px,1vw)", "font-size:.8em", "font-size:.8em"]),
+    "legible_clamp_chain": _nested(["font-size:clamp(16px,4vw,32px)", "font-size:.8em"]),
     "keyword_size": _nested(["font-size:.3em", "font-size:small"]),
     "all_unset": _nested(["opacity:.6;transform:scale(.6)", "all:unset"]),
     "all_initial": _nested(["zoom:.6", "all:initial"]),

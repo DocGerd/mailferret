@@ -575,6 +575,86 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
     assert _tiny("font-size:min(20px, 1em)") is Flag.INHERIT
 
 
+@pytest.mark.parametrize(
+    ("css", "expected"),
+    [
+        ("font-size:min(100px,.1vw)", Flag.ON),
+        ("font-size:min(100px,5vw)", Flag.ON),
+        ("font-size:min(1em,100px,.1vw)", Flag.ON),
+        ("font-size:min(100px,.1cqw)", Flag.ON),
+        ("font-size:min(100px,1lh)", Flag.ON),
+        ("font-size:min(100px,1cap)", Flag.ON),
+        ("font-size:min(100px,1foo)", Flag.ON),
+        ("font-size:clamp(.1vw,4vw,32px)", Flag.ON),
+        ("font-size:calc(14px - 1vw)", Flag.ON),
+        ("font-size:calc(-1 * max(14px,1vw))", Flag.ON),
+        ("font-size:calc(14px - max(14px,1vw))", Flag.ON),
+        ("font-size:calc(max(14px,1vw) * 0.01)", Flag.ON),
+        ("font-size:min(max(14px,1vw),.1vw)", Flag.ON),
+        ("font-size:max(1px,1vw)", Flag.ON),
+        ("font-size:max(14px,1vw)", Flag.INHERIT),
+        ("font-size:max(1vw,14px)", Flag.INHERIT),
+        ("font-size:max(1vw,1cqw,14px,.1vw)", Flag.INHERIT),
+        ("font-size:clamp(16px,4vw,32px)", Flag.INHERIT),
+        ("font-size:clamp(14px,2vw,18px)", Flag.INHERIT),
+        ("font-size:min(max(14px,1vw),100px)", Flag.INHERIT),
+        ("font-size:calc(max(14px,1vw))", Flag.INHERIT),
+        ("font-size:min(100px,40px)", Flag.INHERIT),
+    ],
+)
+def test_math_that_reads_an_unresolved_unit_is_legible_only_by_a_proven_lower_bound(
+    css: str, expected: Flag
+) -> None:
+    assert _tiny(css) is expected
+
+
+def test_lower_bounds_over_many_arguments_stay_linear() -> None:
+    assert _tiny("font-size:max(" + "1vw," * 1000 + "14px)") is Flag.INHERIT
+    assert _tiny("font-size:min(" + "14px," * 1000 + "1vw)") is Flag.ON
+
+    def evaluate_math(n: int) -> None:
+        _tiny("font-size:max(" + "1vw," * n + "14px)")
+        _tiny("font-size:min(" + "14px," * n + "1vw)")
+        _tiny("font-size:" + "max(1vw," * n + "14px" + ")" * n)
+
+    assert_scales_linearly(evaluate_math, 20_000, 80_000)
+
+
+@pytest.mark.parametrize(
+    ("value", "parent", "expected"),
+    [
+        ("min(100px, .1vw)", (Fraction(16), None), (None, Fraction(0))),
+        ("min(1em, 100px, .1vw)", (Fraction(16), None), (None, Fraction(0))),
+        ("min(100px, 1ex)", (Fraction(16), None), (None, Fraction(0))),
+        ("min(100px, 1lh)", (Fraction(16), None), (None, Fraction(0))),
+        ("max(14px, 1vw)", (Fraction(16), None), (Fraction(14), None)),
+        ("max(14px, 1vw)", (Fraction(10), None), (Fraction(10), None)),
+        ("max(14px, 1vw)", (None, Fraction(1, 2)), (14, Fraction(1, 2))),
+        ("max(1em, 1vw)", (Fraction(16), ONE), (Fraction(16), ONE)),
+        ("max(1em, 1vw)", (None, Fraction(1, 20)), (None, Fraction(0))),
+    ],
+)
+def test_a_math_size_with_an_unresolved_unit_never_resets_the_shrink(
+    value: str, parent: Sized, expected: Sized
+) -> None:
+    assert sized(font_size(value), parent, MEDIUM) == expected
+
+
+def test_a_size_not_known_keeps_the_shrink_above_it() -> None:
+    third = FontSize(factor=Fraction(3, 10))
+    kept = font_size("1cqw")
+    assert kept is not None
+    shrunk = sized(third, sized(third, MEDIUM, MEDIUM), MEDIUM)
+    under = sized(kept, shrunk, MEDIUM)
+    assert under == (None, Fraction(9, 100)) and too_small(under, ONE)
+    assert too_small(sized(third, under, MEDIUM), ONE)
+    assert sized(kept, (None, Fraction(1, 2)), MEDIUM) == (None, Fraction(1, 2))
+    assert sized(kept, MEDIUM, MEDIUM) == (None, ONE)  # an ordinary size is not a shrink
+    assert sized(kept, (Fraction(32), None), MEDIUM) == (None, ONE)
+    assert sized(kept, (None, ONE), MEDIUM) == (None, ONE)
+    assert sized(font_size("12px"), shrunk, MEDIUM) == (12, None)  # only an absolute length resets
+
+
 def _style(css: str) -> Style:
     return evaluate(parse_declarations(css)[0])
 
@@ -2624,7 +2704,8 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size(".5rem") == FontSize(factor=Fraction(1, 2), root=True)
     assert font_size("smaller") == FontSize(factor=Fraction(5, 6))
     assert font_size("2") == FontSize(cap=Fraction(2))  # pixels where a mail is in quirks mode
-    assert font_size("4vw") == font_size("calc(1vw)") == FontSize()
+    assert font_size("4vw") == font_size("1.2cqw") == FontSize(kept=True)
+    assert font_size("calc(1vw)") == FontSize(relative="calc(1vw)")
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
@@ -2638,7 +2719,8 @@ def test_font_size_values_read_as_a_browser_does() -> None:
         ("min(50%, 100px)", (Fraction(4), None), (Fraction(2), None)),
         ("clamp(12px, 1em, 18px)", (Fraction(40), None), (Fraction(18), None)),
         ("min(.5rem, 100px)", (Fraction(2), None), (Fraction(8), None)),
-        ("min(.5em, 10vw)", (Fraction(16), ONE), (Fraction(8), ONE)),  # at most half the parent
+        ("max(.5em, 10vw)", (Fraction(16), ONE), (Fraction(8), ONE)),  # proven legible
+        ("min(.5em, 10vw)", (Fraction(16), ONE), (None, Fraction(0))),  # a viewport size is any
         ("min(.5em, 100px)", (None, ONE), (None, Fraction(0))),  # any size: read as nothing
         ("calc(1px + 1em)", (None, Fraction(1, 2)), (None, Fraction(0))),
     ],
