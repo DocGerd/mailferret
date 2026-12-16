@@ -19,7 +19,7 @@ from the untracked `.git/info/pii-patterns` when present. Findings print only
 `file:line: category`, never the matched text; a file name that itself matches
 prints as `<path redacted #n>`. Files with NUL bytes are scanned as UTF-16 or
 through their printable strings. A line containing `pii-check: ignore` is skipped.
-In `--commits` messages the line equal to DEPENDABOT_SIGNOFF is skipped; nothing else is exempt.
+In `--commits` messages the line equal to DEPENDABOT_SIGNOFF is skipped.
 
 Exit: 0 clean, 1 findings, 2 usage, 3 scan error. Callers block on any non-zero.
 """
