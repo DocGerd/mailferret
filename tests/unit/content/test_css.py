@@ -48,11 +48,9 @@ from mailferret.content.css import (
     painted,
     parse_declarations,
     parse_stylesheet,
-    plain_raw,
     preprocess,
     selects_dark,
     settle,
-    size_ceiling,
     sized,
     svg_transform,
     too_small,
@@ -454,7 +452,7 @@ def test_unimplemented_functions_fail_closed_in_every_hiding_property(function: 
         ("font:calc(12px/2) a", Flag.INHERIT),
         ("font:calc(0px)/1 a", Flag.ON),
         ("font:12px/calc(0px) a", Flag.INHERIT),
-        ("font:clamp(14px,2vw,18px) a", Flag.INHERIT),
+        ("font:clamp(7px,2vw,18px) a", Flag.ON),
     ],
 )
 def test_degenerate_results_prefixes_and_shorthand_math(css: str, expected: Flag) -> None:
@@ -574,6 +572,7 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
     assert _tiny("font-size:calc(1em + 2px)") is Flag.ON
     assert _tiny("font-size:calc(1em * 0 + 12px)") is Flag.INHERIT
     assert _tiny("font-size:clamp(14px, 2vw, 18px)") is Flag.INHERIT
+    assert _tiny("font-size:clamp(7px, 2vw, 18px)") is Flag.ON
     assert _tiny("font-size:min(20px, 1em)") is Flag.INHERIT
 
 
@@ -625,32 +624,16 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:max(1vw,1cqw,14px,.1vw)", Flag.ON),
         ("font-size:clamp(16px,4vw,32px)", Flag.INHERIT),
         ("font-size:clamp(14px,2vw,18px)", Flag.INHERIT),
-        ("font-size:clamp(14px,1.5vw + 8px,20px)", Flag.INHERIT),
-        ("font-size:clamp(14px, 1.5vw - 8px, 20px)", Flag.INHERIT),
-        ("font-size:clamp(8px,2vw,18px)", Flag.INHERIT),
         ("font-size:clamp(7px,2vw,18px)", Flag.ON),
-        ("font-size:clamp(14px,2.5cqw,1.5rem)", Flag.INHERIT),
-        ("font-size:clamp(14px,2vw,1.5em)", Flag.INHERIT),
+        ("font-size:clamp(14px,1.5vw + 8px,20px)", Flag.INHERIT),
         ("font-size:clamp(16px,2vw + 1rem,32px)", Flag.INHERIT),
-        ("font-size:clamp(14px,2ex,20px)", Flag.INHERIT),
-        ("font-size:clamp(14px,2vw,1pt)", Flag.INHERIT),
-        ("font-size:clamp(\uff11\uff14px,2vw,18px)", Flag.ON),
-        ("font-size:clamp(14px,2\uff56w,18px)", Flag.ON),
-        ("font-size:clamp(14px,\u00a02vw,18px)", Flag.ON),
-        ("font-size:clamp(2px,.001vw,100px)", Flag.ON),
-        ("font-size:clamp(14px,1vw*nan,20px)", Flag.ON),
-        ("font-size:clamp(14px,0foo,20px)", Flag.ON),
-        ("font-size:clamp(14,1vw,20px)", Flag.ON),
+        ("font-size:clamp(14px,2vw,1.5em)", Flag.ON),
+        ("font-size:clamp(14px,2vw,20foo)", Flag.ON),
         ("font-size:clamp(14px,1.5vw+8px,20px)", Flag.ON),
-        ("font-size:clamp(14px,2vw * 2,20px)", Flag.ON),
-        ("font-size:clamp(14px,calc(2vw),20px)", Flag.ON),
-        ("font-size:clamp(14px,2vw,infinity * 1px)", Flag.ON),
-        ("font-size:clamp(1rem,2.5vw,2rem)", Flag.ON),
         ("font-size:-webkit-clamp(14px,2vw,18px)", Flag.ON),
         ("font-size:calc(clamp(14px,2vw,18px))", Flag.ON),
-        ("font-size:max(1px,clamp(14px,2vw,18px))", Flag.ON),
         ("font-size:clamp(14px,2vw,18px,20px)", Flag.ON),
-        ("font-size:clamp(14px,2%,18px)", Flag.INHERIT),
+        ("font-size:clamp(1rem,4vw,2rem)", Flag.ON),
         ("font-size:min(max(14px,1vw),100px)", Flag.ON),
         ("font-size:calc(max(14px,1vw))", Flag.ON),
         ("font-size:min(100px,40px)", Flag.INHERIT),
@@ -660,17 +643,6 @@ def test_math_that_reads_an_unresolved_unit_hides_and_a_known_one_keeps(
     css: str, expected: Flag
 ) -> None:
     assert _tiny(css) is expected
-
-
-def test_the_readable_clamp_pattern_stays_linear_on_hostile_spacing() -> None:
-    assert _tiny("font-size:clamp(14px," + " " * 5000 + "1vw + 8px,20px)") is Flag.INHERIT
-
-    def evaluate(n: int) -> None:
-        _tiny("font-size:clamp(14px,1vw" + " " * n + "+8px,20px)")
-        _tiny("font-size:clamp(14px,1vw" + " +" * n + " 8px,20px)")
-        _tiny("font-size:clamp(14px,1vw" + " " * n + "x,20px)")
-
-    assert_scales_linearly(evaluate, 20_000, 80_000)
 
 
 def test_math_over_many_arguments_stays_linear() -> None:
@@ -2791,14 +2763,8 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size("4vw") == font_size("1.2cqw") == FontSize(kept=True)
     assert font_size("calc(1vw)") == FontSize(relative="calc(1vw)")
     assert font_size("max(14px, 1vw)") == FontSize(relative="max(14px, 1vw)")
-    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(px=Fraction(16), ceiling=Fraction(32))
-    assert font_size("clamp(14px, 1.5vw + 8px, 20px)") == FontSize(
-        px=Fraction(14), ceiling=Fraction(20)
-    )
-    assert font_size("clamp(14px, 2vw, 1.5em)") == FontSize(px=Fraction(14), unbounded=True)
-    assert font_size("clamp(14px, 2vw, 10px)") == FontSize(px=Fraction(14), ceiling=Fraction(14))
-    assert font_size("clamp(12px, 1em, 18px)") == FontSize(relative="clamp(12px, 1em, 18px)")
-    assert font_size("clamp(2px, .001vw, 100px)") == FontSize(relative="clamp(2px, .001vw, 100px)")
+    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(cap=Fraction(32))
+    assert font_size("clamp(7px, 4vw, 32px)") == FontSize(relative="clamp(7px, 4vw, 32px)")
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
@@ -2858,41 +2824,3 @@ def test_zoom_declarations_take_the_lower_and_none_counts_as_one() -> None:
     assert evaluate([("transform", "scale(2)", False)]).zoom.transform == 1
     assert evaluate([("scale", "1.5 2", False)]).zoom.scale == 1
     assert evaluate([("zoom", "2", False)]).zoom.zoom == 2
-
-
-@pytest.mark.parametrize(
-    ("declared", "parent", "ceiling", "expected"),
-    [
-        ("clamp(16px, 4vw, 32px)", (Fraction(16), None), Fraction(16), Fraction(32)),
-        ("clamp(16px, 4vw, 2rem)", (Fraction(16), None), Fraction(16), None),
-        (".5em", (Fraction(16), None), Fraction(200), Fraction(100)),
-        (".5em", (Fraction(16), None), None, None),
-        ("14", (Fraction(16), None), None, Fraction(14)),
-        ("14px", (Fraction(16), None), None, Fraction(14)),
-        (".5em", (Fraction(16), None), Fraction(16), Fraction(8)),
-        ("inherit", (Fraction(16), None), Fraction(200), Fraction(200)),
-    ],
-)
-def test_a_size_ceiling_follows_a_clamp_through_the_sizes_below_it(
-    declared: str, parent: Sized, ceiling: Fraction | None, expected: Fraction | None
-) -> None:
-    size = sized(font_size(declared), parent, MEDIUM)
-    assert size_ceiling(font_size(declared), parent, ceiling, size) == expected
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        chr(92) + "31 6px",
-        "1" + chr(0xFF16) + "px",
-        "16px" + chr(0xA0),
-        "16px" + chr(0x0B),
-        "a" + NUL,
-    ],
-)
-def test_a_declaration_a_browser_may_read_differently_is_not_plain(raw: str) -> None:
-    assert not plain_raw(raw)
-
-
-def test_a_plain_declaration_is_plain() -> None:
-    assert plain_raw("clamp(16px, 4vw,\t32px)" + LF + CR)

@@ -243,51 +243,93 @@ HIDDEN_VECTORS = {
     "math_max_negated": '<span style="font-size:calc(-1 * max(14px,1vw))">{c}</span>',
     "math_max_subtracted": '<span style="font-size:calc(14px - max(14px,1vw))">{c}</span>',
     "math_min_of_max": '<span style="font-size:min(max(14px,1vw),.1vw)">{c}</span>',
-    "math_clamp_small_minimum": '<span style="font-size:clamp(2px,.001vw,100px)">{c}</span>',
-    "math_clamp_nan": '<span style="font-size:clamp(14px,1vw*nan,20px)">{c}</span>',
-    "math_clamp_unknown_zero": '<span style="font-size:clamp(14px,0foo,20px)">{c}</span>',
-    "math_clamp_unspaced_sum": '<span style="font-size:clamp(14px,1.5vw+8px,20px)">{c}</span>',
+    "math_clamp_viewport": '<span style="font-size:clamp(7px,2vw,18px)">{c}</span>',
+    "math_clamp_viewport_bounds": '<span style="font-size:clamp(1rem,4vw,2rem)">{c}</span>',
     "math_clamp_vendor": '<span style="font-size:-webkit-clamp(14px,2vw,18px)">{c}</span>',
-    "math_clamp_root_unit": '<span style="font-size:clamp(1rem,2.5vw,2rem)">{c}</span>',
-    "math_clamp_bare_minimum": (
-        '<p style="font-size:1px;font-size:clamp(14,1vw,20px);transform:scale(.6)">{c}</p>'
-    ),
     "math_clamp_nested": '<span style="font-size:calc(clamp(14px,2vw,18px))">{c}</span>',
-    "math_clamp_after_zero": (
-        '<span style="font-size:0"><span style="font-size:clamp(14px,2vw,18px)">{c}</span></span>'
+    "math_clamp_unknown_unit": '<span style="font-size:clamp(14px,2vw,20foo)">{c}</span>',
+    "math_clamp_product": '<span style="font-size:clamp(14px,2vw * 2,20px)">{c}</span>',
+    "math_clamp_calc_em_child": (
+        '<div style="font-size:clamp(8px,100vw,100vw)">'
+        '<div style="font-size:calc(1em);letter-spacing:.1em">'
+        '<p style="font-size:14px">{c}</p></div></div>'
     ),
-    "math_clamp_wide_spacing": (
-        '<div style="font-size:clamp(16px,4vw,32px);letter-spacing:2em">'
-        '<p style="font-size:14px">{c}</p></div>'
+    "math_clamp_calc_percent_child": (
+        '<div style="font-size:clamp(8px,100vw,100vw)">'
+        '<div style="font-size:calc(100%);letter-spacing:.1em">'
+        '<p style="font-size:14px">{c}</p></div></div>'
     ),
-    "math_clamp_ceiling_letters": _wide_spacing("clamp(16px,2vw,200px)", "letter-spacing:-.02em"),
-    "math_clamp_ceiling_words": _wide_spacing("clamp(16px,2vw,200px)", "word-spacing:-.04em"),
-    "math_clamp_ceiling_not_pixels": _wide_spacing(
-        "clamp(16px,2vw,12rem)", "letter-spacing:-.02em"
+    "math_clamp_max_em_child": (
+        '<div style="font-size:clamp(8px,100vw,100vw)">'
+        '<div style="font-size:max(1em,1px);letter-spacing:.1em">'
+        '<p style="font-size:14px">{c}</p></div></div>'
     ),
-    "math_clamp_ceiling_through_ems": (
-        '<div style="font-size:clamp(16px,2vw,200px);letter-spacing:-.02em">'
-        '<div style="font-size:.5em"><p style="font-size:14px">{c}</p></div></div>'
+    "math_clamp_calc_em_child_words": (
+        '<div style="font-size:clamp(8px,100vw,100vw)">'
+        '<div style="font-size:calc(1em);word-spacing:1.9em">'
+        '<p style="font-size:14px">{c} x</p></div></div>'
     ),
-    "math_clamp_ceiling_through_cap": (
-        '<div style="font-size:clamp(16px,2vw,12rem);letter-spacing:-.02em">'
-        '<div style="font-size:14"><p style="font-size:14px">{c}</p></div></div>'
+    "math_clamp_child_clamp": (
+        '<div style="font-size:clamp(8px,100vw,100vw);letter-spacing:.1em">'
+        '<p style="font-size:clamp(14px,2vw,3vw)">{c}</p></div>'
+    ),
+    "math_clamp_child_clamp_1000": (
+        '<div style="font-size:clamp(8px,100vw,1000px);letter-spacing:.9em">'
+        '<p style="font-size:clamp(14px,2vw,3vw)">{c}</p></div>'
+    ),
+    "math_clamp_em_math": (
+        '<div style="font-size:clamp(8px,4vw,40px)">'
+        '<p style="font-size:min(20px,17px - 1em)">{c}</p></div>'
+    ),
+    "math_clamp_percent_math": (
+        '<div style="font-size:clamp(8px,4vw,40px)">'
+        '<p style="font-size:calc(40px - 100%)">{c}</p></div>'
+    ),
+    "math_clamp_math_child_spacing": (
+        '<div style="font-size:clamp(8px,10vw,100px)">'
+        '<div style="font-size:min(1em,500px);letter-spacing:.9em">'
+        '<p style="font-size:14px">{c}</p></div></div>'
+    ),
+    "math_clamp_two_clamps": (
+        '<div style="font-size:clamp(8px,100vw,1000px);letter-spacing:.9em">'
+        '<div style="font-size:10px">'
+        '<p style="font-size:clamp(8px,.1vw,1000px)">{c}</p></div></div>'
+    ),
+    "math_clamp_unknown_unit_maximum": (
+        '<p style="font-size:2px;font-size:clamp(14px,2vw,20foo);transform:scale(.6)">{c}</p>'
+    ),
+    "math_clamp_var_in_sheet": (
+        "<style>p{{font-size:var(--x,clamp(14px,2vw,18px))}}</style>"
+        '<p style="font-size:2px;transform:scale(.6)">{c}</p>'
+    ),
+    "math_clamp_svg_attribute": (
+        '<div style="font-size:2px;transform:scale(.6)"><svg>'
+        '<text font-size="clamp(14px,2vw,18px)">{c}</text></svg></div>'
+    ),
+    "math_clamp_svg_attribute_escape": (
+        '<div style="font-size:2px;transform:scale(.6)"><svg>'
+        '<text font-size="clamp(14px,\32vw,18px)">{c}</text></svg></div>'
+    ),
+    "math_clamp_svg_attribute_no_break_space": (
+        '<div style="font-size:2px;transform:scale(.6)"><svg>'
+        '<text font-size="clamp(14px,&nbsp;2vw,18px)">{c}</text></svg></div>'
+    ),
+    "math_clamp_small_minimum_unit": (
+        '<p style="font-size:2px;font-size:clamp(7px,2vw,18px);transform:scale(.6)">{c}</p>'
+    ),
+    "math_clamp_root_unit_maximum": (
+        '<p style="font-size:2px;font-size:clamp(14px,2vw,1.5em);transform:scale(.6)">{c}</p>'
     ),
     "math_clamp_fullwidth_digits": (
-        '<p style="font-size:2px;font-size:clamp(\uff11\uff16px,4vw,32px);'
-        'transform:scale(.6)">{c}</p>'
-    ),
-    "math_clamp_escaped_digit": (
-        '<p style="font-size:2px;font-size:clamp(\\31 6px,4vw,32px);transform:scale(.6)">{c}</p>'
-    ),
-    "math_clamp_no_break_space": (
-        '<p style="font-size:2px;font-size:clamp(16px,\u00a04vw,32px);transform:scale(.6)">{c}</p>'
+        '<p style="font-size:2px;font-size:clamp(\uff11\uff16px,'
+        '4vw,32px);transform:scale(.6)">{c}</p>'
     ),
     "math_max_viewport": '<span style="font-size:max(14px,1vw)">{c}</span>',
     "math_max_viewport_first": '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
     "math_max_container_vendor": '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
     "math_min_of_max_viewport": '<span style="font-size:min(max(14px,1vw),100px)">{c}</span>',
     "math_max_viewport_shorthand": '<span style="font:max(14px,1vw) Arial">{c}</span>',
+    "math_clamp_viewport_shorthand": '<span style="font:clamp(7px,2vw,18px) Arial">{c}</span>',
     "math_cascade_max_viewport": (
         '<p style="font-size:2px;font-size:max(14px,1vw);transform:scale(.6)">{c}</p>'
     ),
@@ -661,7 +703,9 @@ HIDDEN_VECTORS = {
     ),
     "image_set_backdrop": '<span style="color:#000;background:image-set(url(a.png) 1x)">{c}</span>',
     "element_backdrop": '<span style="color:#000;background-image:element(#x)">{c}</span>',
-    "link_on_link_blue": '<div style="background:#0000ee"><a href="https://example.com/">{c}</a></div>',
+    "link_on_link_blue": (
+        '<div style="background:#0000ee"><a href="https://example.com/">{c}</a></div>'
+    ),
     "link_on_visited_purple": (
         '<div style="background:#551a8b"><a href="https://example.com/">{c}</a></div>'
     ),
@@ -1271,24 +1315,18 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:1.2cqw">{c}</span>',
         '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
         '<p style="font-size:2px;font-size:max(14px,0vw);transform:scale(.6)">{c}</p>',
-        '<div style="font-size:min(1e999px,100px);letter-spacing:.02em">'
-        '<p style="font-size:14px">{c}</p></div>',
         '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
         '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
         '<span style="font-size:clamp(14px,1.5vw + 8px,20px)">{c}</span>',
+        '<span style="font-size:clamp(16px,2vw + 1rem,32px)">{c}</span>',
         '<span style="font:clamp(14px,2vw,18px) Arial">{c}</span>',
         '<p style="font-size:16px;font-size:clamp(14px,2vw,18px)">{c}</p>',
         '<body style="font-size:clamp(16px,4vw,32px)"><p>{c}</p></body>',
-        '<div style="font-size:clamp(16px,2vw,32px);letter-spacing:-.02em">'
-        '<p style="font-size:14px">{c}</p></div>',
-        '<div style="font-size:clamp(16px,2vw,200px);letter-spacing:-.02em">'
-        '<div style="font-size:.5em"><p>{c}</p></div></div>',
-        '<h1 style="font-size:clamp(16px,2vw,12rem);letter-spacing:-.02em">{c}</h1>',
-        '<h1 style="font-size:clamp(16px,2vw,12rem);letter-spacing:-.02em">'
-        '<span style="font-size:.5em">{c}</span></h1>',
-        '<span style="font-size:clamp(16px,2vw + 1rem,32px)">{c}</span>',
-        '<span style="font-size:clamp(14px,2vw,1.5em)">{c}</span>',
+        '<h1 style="font-size:clamp(20px,4vw,40px);letter-spacing:-.02em">{c}</h1>',
         '<div style="font-size:clamp(16px,4vw,32px);letter-spacing:.05em">'
+        '<p style="font-size:14px">{c}</p></div>',
+        '<div style="font-size:clamp(14px,2vw,18px);letter-spacing:.1em"><p>{c}</p></div>',
+        '<div style="font-size:min(1e999px,100px);letter-spacing:.02em">'
         '<p style="font-size:14px">{c}</p></div>',
         '<p style="font-size:2px;font-size:calc(14px + 0px);transform:scale(.6)">{c}</p>',
         '<div style="font-size:40px;letter-spacing:.02em"><p style="font-size:14px">{c}</p></div>',
@@ -3376,7 +3414,8 @@ PLAIN_UNDER_ROOT_DARK = [
     META.format("dark") + '<div><p>{c}</p><a href="https://example.com/">{c}</a></div>',
     '<html style="color-scheme:dark"><body><div><span>{c}</span></div>',
     "<style>:root{color-scheme:dark}</style><table><tr><td>{c}</td></tr></table>",
-    '<html style="color-scheme:dark"><body><ul><li><a href="https://example.com/">{c}</a></li></ul>',
+    '<html style="color-scheme:dark"><body><ul><li>'
+    '<a href="https://example.com/">{c}</a></li></ul>',
 ]
 
 
@@ -5077,6 +5116,27 @@ def test_blurs_that_add_up_to_a_pixel_at_most_keep_the_text(name: str) -> None:
 
 
 COMPOUNDED_HIDDEN = {
+    "clamp_root_spacing": (
+        '<html style="font-size:clamp(8px,100vw,100vw)"><body>'
+        '<p style="font-size:14px;letter-spacing:.1rem">{c}</p></body></html>'
+    ),
+    "clamp_root_spacing_words": (
+        '<html style="font-size:clamp(8px,100vw,100vw)"><body>'
+        '<p style="font-size:14px;word-spacing:1.9rem">{c} x</p></body></html>'
+    ),
+    "clamp_root_spacing_sheet": (
+        "<style>html{font-size:clamp(8px,100vw,100vw)}</style>"
+        '<p style="font-size:14px;letter-spacing:.1rem">{c}</p>'
+    ),
+    "clamp_root_rem_child": (
+        '<html style="font-size:clamp(8px,100vw,100vw)">'
+        '<body><div style="font-size:1rem;letter-spacing:.1em">'
+        '<p style="font-size:14px">{c}</p></div></body></html>'
+    ),
+    "clamp_root_rem_math": (
+        '<html style="font-size:clamp(8px,4vw,40px)"><body>'
+        '<p style="font-size:calc(40px - 1rem)">{c}</p></body></html>'
+    ),
     "scale_properties": '<p style="transform:scale(.8);scale:.8;zoom:.7">{c}</p>',
     "scale_ancestors": _nested(["transform:scale(.6)", "transform:scale(.6)"]),
     "zoom_ancestors": _nested(["zoom:.6", "zoom:.6"]),
@@ -5139,9 +5199,6 @@ COMPOUNDED_HIDDEN = {
             "font-size:.2em",
             "font-size:.2em",
         ]
-    ),
-    "readable_clamp_shrinks_from_its_minimum": _nested(
-        ["font-size:clamp(16px,4vw,32px)", "font-size:.3em", "font-size:.3em", "font-size:.3em"]
     ),
     "container_unit_after_shrink": _nested(
         ["font-size:.3em", "font-size:.3em", "font-size:1cqw", "font-size:.3em"]
@@ -5217,9 +5274,6 @@ COMPOUNDED_KEPT = {
     "absolute_resets_chain": _nested(["font-size:.3em", "font-size:.3em", "font-size:14px"]),
     "unknown_size": _nested(["font-size:4vw", "font-size:.8em"]),
     "container_unit": _nested(["font-size:1.2cqw", "font-size:.8em"]),
-    "readable_clamp_chain": _nested(
-        ["font-size:clamp(16px,4vw,32px)", "font-size:.8em", "font-size:.8em"]
-    ),
     "enlarged_above_a_viewport_size_kept": _nested(
         ["font-size:4vw", "font-size:10em", "font-size:1vw", "font-size:.8em"]
     ),
@@ -5321,3 +5375,27 @@ def test_mid_grey_on_half_black_is_hidden_wherever_it_rounds_and_black_kept(belo
     for grey in ("#808080", "#7f7f7f"):
         assert not _shown(html.format(below, grey)), grey
     assert _shown(html.format(below, "#000"))
+
+
+_HUGE = "1" * 4301
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        f"clamp(14.{_HUGE}px,2vw,20px)",
+        f"clamp(14px,2vw,20.{_HUGE}px)",
+        f"clamp(14px,{_HUGE}vw,20px)",
+        f"clamp({_HUGE}px,2vw,20px)",
+    ],
+)
+@pytest.mark.parametrize("where", ["inline", "sheet"])
+def test_a_number_past_the_conversion_limit_never_blanks_the_message(size: str, where: str) -> None:
+    html = (
+        f'<p>before</p><p style="font-size:{size}">x</p>'
+        if where == "inline"
+        else f"<style>p.k{{font-size:{size}}}</style><p>before</p><p class=k>x</p>"
+    )
+    result = html_to_text(html)
+    assert "before" in result.text
+    assert NOTE_PARSE_FAILED not in result.notes

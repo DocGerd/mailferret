@@ -423,8 +423,7 @@ class FontSize:
     ``root``), or the parent's but at most ``cap`` pixels, or a math function ``relative`` to the
     parent's or the root's; none of them where not evaluated; or ``kept``: a size not known (a
     viewport or container unit) that keeps the shrink above it, as only an absolute length or a
-    keyword resets it. A ``px`` read at the minimum of a ``clamp()`` has the greatest it can be as
-    ``ceiling`` (``unbounded`` where that is not a pixel length)."""
+    keyword resets it."""
 
     px: Fraction | None = None
     factor: Fraction | None = None
@@ -432,8 +431,6 @@ class FontSize:
     cap: Fraction | None = None
     relative: str | None = None
     kept: bool = False
-    ceiling: Fraction | None = None
-    unbounded: bool = False
 
 
 KEEP_SIZE: Final = FontSize(factor=ONE)
@@ -754,13 +751,6 @@ def parse_declarations(text: str) -> tuple[Declarations, bool]:
                     cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
-            elif (
-                cname in ("font-size", "font")
-                and "clamp(" in cleaned
-                and not plain_raw(value)
-                and _READABLE_CLAMP.search(cleaned)
-            ):
-                cleaned = _FAILED  # a browser may read what normalisation decoded as invalid
             result.append((cname, cleaned, important))
     return result, unsafe
 
@@ -1691,6 +1681,16 @@ class _Read(NamedTuple):
 _UNREAD: Final = _Read(None, False, False)
 
 
+def _legacy_clamp(value: str) -> bool:
+    """Whether ``value`` is the one form read as it was before a unit not resolved hid a size: an
+    outermost, unprefixed ``clamp()`` of three plain lengths (the second one or two joined by a
+    spaced ``+`` or ``-``) whose first value is a pixel size of at least ``_READABLE_PX``."""
+    if len(value) > _LEGACY_CLAMP_CHARS or not value.startswith("clamp("):
+        return False
+    match = _LEGACY_CLAMP.fullmatch(value)
+    return match is not None and float(match.group("minimum")) >= _READABLE_PX
+
+
 def _math_read(
     value: str,
     percent: float | None = None,
@@ -1706,7 +1706,8 @@ def _math_read(
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
     non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold, and
-    ``opaque`` (any size, so it never gives the spacing in ems a size).
+    ``opaque`` (any size, so it never gives the spacing in ems a size). An allowlisted ``clamp()``
+    (``_legacy_clamp``) is read as it was before units not resolved were opaque.
     """
     name = _function_name(value)
     if name is None:
@@ -1726,10 +1727,10 @@ def _math_read(
     if not parser.done() or (result[0] is None and not parser.opaque):
         return _UNREAD
     if resolved and parser.unresolved:
-        return _Read(None, False, parser.opaque)
+        return _Read(None, False, parser.opaque and not _legacy_clamp(value))
     if result[0] is not None and not math.isfinite(result[0]):
         return _Read(_DEEP, True, True)
-    return _Read(result[0], result[1], parser.opaque)
+    return _Read(result[0], result[1], parser.opaque and not _legacy_clamp(value))
 
 
 def _math_result(
@@ -1770,10 +1771,8 @@ def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size.
 
     A function that cannot be evaluated is tiny, and so is one that reads a unit not resolved
-    (a viewport unit), unless it is a ``clamp()`` with a readable minimum.
+    (a viewport unit).
     """
-    if _readable_clamp(value) is not None:
-        return Flag.INHERIT
     read = _math_read(value)
     if read.opaque:
         return Flag.ON  # a browser may drop it, and keep a smaller size declared before
@@ -2253,29 +2252,25 @@ _LEADING_UNITS: Final = {
     **{unit: factor for unit, factor in {**_FONT_UNITS, **_ROOT_UNITS}.items() if "lh" not in unit},
 }
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
-_BOX_EMS: Final = {unit: f for unit, f in {**_FONT_UNITS, **_ROOT_UNITS}.items() if unit != "rlh"}
-Length = tuple[Fraction, str]
-_READABLE_PX: Final = 8  # a pixel size under which a minimum does not keep a size legible
-_PLAIN_NUMBER: Final = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_READABLE_PX: Final = 8
+_LEGACY_CLAMP_CHARS: Final = 160
+_PLAIN_NUMBER: Final = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
 _PLAIN_LENGTH: Final = (
     _PLAIN_NUMBER
     + "(?:"
     + "|".join(
         sorted(
-            {*_ABSOLUTE_UNITS, *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS},
-            key=len,
-            reverse=True,
+            {*_ABSOLUTE_UNITS, *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS}, key=len, reverse=True
         )
     )
     + ")"
 )
-_READABLE_CLAMP: Final = re.compile(
+_LEGACY_CLAMP: Final = re.compile(
     rf"clamp\([ ]?(?P<minimum>{_PLAIN_NUMBER})px[ ]?,"
-    rf"[ ]?{_PLAIN_LENGTH}(?:[ ][+-][ ]{_PLAIN_LENGTH})?[ ]?,"
-    rf"[ ]?(?P<maximum>{_PLAIN_NUMBER})(?P<unit>[a-z]+)[ ]?\)"
+    rf"[ ]?{_PLAIN_LENGTH}(?:[ ][+-][ ]{_PLAIN_LENGTH})?[ ]?,[ ]?{_PLAIN_LENGTH}[ ]?\)"
 )
-# Whitespace and printable ASCII but a backslash: what a browser reads as it is written.
-_PLAIN_RAW: Final = re.compile(r"[\t\n\r\f\x20-\x5b\x5d-\x7e]*")
+_BOX_EMS: Final = {unit: f for unit, f in {**_FONT_UNITS, **_ROOT_UNITS}.items() if unit != "rlh"}
+Length = tuple[Fraction, str]
 
 
 def _length(value: str) -> Length | str:
@@ -2297,30 +2292,6 @@ def _pixels(bound: float) -> Fraction:
     return settle(Fraction(min(max(bound, 0), _GRID)))
 
 
-def _readable_clamp(value: str) -> FontSize | None:
-    """The size of an outermost, unprefixed ``clamp()`` of plain lengths that reads a unit not
-    resolved (the second one a length or two joined by a spaced ``+`` or ``-``) and whose first
-    value is a pixel size of at least ``_READABLE_PX``: the text can never be smaller, so it is
-    read at that size, with the greatest it can be (a pixel length, else not known). Anything
-    else is judged as math."""
-    match = _READABLE_CLAMP.fullmatch(value)
-    if match is None:
-        return None
-    minimum = Fraction(match.group("minimum"))
-    if minimum < _READABLE_PX or not _math_read(value).opaque:
-        return None
-    px = settle(minimum)
-    if match.group("unit") != "px":
-        return FontSize(px=px, unbounded=True)
-    return FontSize(px=px, ceiling=max(px, settle(Fraction(match.group("maximum")))))
-
-
-def plain_raw(raw: str) -> bool:
-    """Whether a browser reads a declaration value as normalisation does: it holds no escape, no
-    non-ASCII character and no control character that normalisation reads as whitespace."""
-    return _PLAIN_RAW.fullmatch(raw) is not None
-
-
 def font_size(value: str) -> FontSize | None:
     """What a ``font-size`` value sets; ``None`` where a browser ignores it. A unit relative to the
     font is read as the least it can be, a bare number or a math function as at most its pixels;
@@ -2337,9 +2308,6 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
     length = _length(value)
     if length == "function":
-        readable = _readable_clamp(value)
-        if readable is not None:
-            return readable
         read = _math_read(value)
         if _font_relative(value) or read.opaque:
             return FontSize(relative=value)
@@ -2406,27 +2374,6 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
         None if pixels is None else settle(pixels * declared.factor),
         None if shrunk is None else settle(shrunk * declared.factor),
     )
-
-
-def size_ceiling(
-    declared: FontSize | None, parent: Sized, ceiling: Fraction | None, size: Sized
-) -> Fraction | None:
-    """The greatest an element's font size can be, where a ``clamp()`` at or above it is read at
-    its minimum (``size``): ``ceiling`` is the parent's, ``None`` where it is not known. Without
-    a clamp it is the size itself."""
-    if declared is None or declared is KEEP_SIZE:
-        return ceiling
-    if declared.px is not None:
-        if declared.unbounded:
-            return None
-        return declared.px if declared.ceiling is None else declared.ceiling
-    if ceiling == parent[0]:
-        return size[0]
-    if declared.factor is not None and not declared.root and declared.cap is None:
-        return None if ceiling is None else settle(ceiling * declared.factor)
-    if declared.cap is not None:
-        return declared.cap if ceiling is None else min(ceiling, declared.cap)
-    return size[0]
 
 
 def _carried(parent: Sized) -> Fraction:
