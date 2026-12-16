@@ -431,7 +431,6 @@ class FontSize:
     cap: Fraction | None = None
     relative: str | None = None
     kept: bool = False
-    floor: Fraction | None = None
 
 
 KEEP_SIZE: Final = FontSize(factor=ONE)
@@ -1468,13 +1467,13 @@ _DEEP: Final = float("-inf")  # fails closed: below every hiding threshold
 _Token = tuple[str, str, str]  # kind (num, fn, op, word), text, unit
 _NUMBER_KIND: Final = "number"
 _LENGTH_KIND: Final = "length"  # a length or a percentage, which a font size resolves to a length
-# A value or upper bound (None: unknown), whether exact, a proven lower bound (None: none), and
-# the kind: a number, or a length or percentage.
-_Val = tuple[float | None, bool, float | None, str]
+# A value or upper bound (None: unknown), whether exact, and the kind: a number, or a length or
+# percentage.
+_Val = tuple[float | None, bool, str]
 
 
 def _unknown(kind: str) -> _Val:
-    return None, False, None, kind
+    return None, False, kind
 
 
 class _Bail(Exception):
@@ -1531,9 +1530,7 @@ class _MathParser:
 
     A unit or word nothing here resolves (viewport and container units, the font units other than
     ``em`` and ``rem``, an unknown unit) is unknown too, and ``opaque`` records that one was read:
-    the upper bound then says nothing of how small the size can be. The third element of a value
-    is a lower bound that holds whatever it was; only ``max()``, ``min()``, ``clamp()`` (never
-    below its minimum) and an exact value give one.
+    the upper bound then says nothing of how small the size can be.
     """
 
     def __init__(
@@ -1576,12 +1573,12 @@ class _MathParser:
         while self._peek("op", "+", "-"):
             sign = self._next()[1]
             left, right = value[0], self._product(depth)
-            kind = self._same(value[3], right[3])
+            kind = self._same(value[2], right[2])
             if left is None or right[0] is None or not (value[1] and right[1]):
                 value = _unknown(kind)
             else:
                 total = left + right[0] if sign == "+" else left - right[0]
-                value = (total, True, total, kind)
+                value = (total, True, kind)
         return value
 
     def _same(self, first: str, second: str) -> str:
@@ -1597,18 +1594,18 @@ class _MathParser:
                 right[1] and right[0] == 0 and not _nonfinite(value)
             )
             if sign == "*":
-                kind = right[3] if value[3] == _NUMBER_KIND else value[3]
-                self.invalid = self.invalid or _NUMBER_KIND not in (value[3], right[3])
+                kind = right[2] if value[2] == _NUMBER_KIND else value[2]
+                self.invalid = self.invalid or _NUMBER_KIND not in (value[2], right[2])
             else:
-                kind = value[3]
-                self.invalid = self.invalid or right[3] != _NUMBER_KIND
+                kind = value[2]
+                self.invalid = self.invalid or right[2] != _NUMBER_KIND
             if sign == "*" and zero:
-                value = (0.0, True, 0.0, kind)
+                value = (0.0, True, kind)
             elif left is None or right[0] is None or not (value[1] and right[1]):
                 value = _unknown(kind)
             else:
                 product = left * right[0] if sign == "*" else _divide(left, right[0])
-                value = (product, True, product, kind)
+                value = (product, True, kind)
         return value
 
     def _operand(self, depth: int) -> _Val:
@@ -1621,8 +1618,8 @@ class _MathParser:
             value = self._operand(depth + 1)
             if text == "-":
                 if value[0] is None:
-                    return _unknown(value[3])
-                return -value[0], value[1], -value[0] if value[1] else None, value[3]
+                    return _unknown(value[2])
+                return -value[0], value[1], value[2]
             return value
         if kind == "op" and text == "(":
             value = self.total(depth + 1)
@@ -1635,7 +1632,7 @@ class _MathParser:
             raise _FailClosed
         if kind == "word":
             if text in _CONSTANTS:
-                return _CONSTANTS[text], True, _CONSTANTS[text], _NUMBER_KIND
+                return _CONSTANTS[text], True, _NUMBER_KIND
             self.opaque = self.invalid = True
             return _unknown(_NUMBER_KIND)
         raise _Bail
@@ -1651,9 +1648,9 @@ class _MathParser:
             return _unknown(kind)
         known = self._known(number, unit)
         if known is not None:
-            return known, True, known, kind
+            return known, True, kind
         if number == 0:
-            return 0.0, True, 0.0, kind
+            return 0.0, True, kind
         if unit in ("%", "em", "rem"):
             self.unresolved = True
         else:
@@ -1679,50 +1676,44 @@ class _MathParser:
             self._next()
             args.append(self.total(depth))
         self._expect(")")
-        kind = args[0][3]
+        kind = args[0][2]
         for arg in args[1:]:
-            kind = self._same(kind, arg[3])
+            kind = self._same(kind, arg[2])
         known = [a[0] for a in args if a[0] is not None]
         exact = all(a[1] for a in args)
-        floors = [a[2] for a in args]
         if any(math.isnan(v) for v in known):
-            return math.nan, True, math.nan, kind
+            return math.nan, True, kind
         if name == "calc":
             if len(args) != 1:
                 raise _Bail
             return args[0]
         if name == "min":
-            low = min(f for f in floors if f is not None) if None not in floors else None
-            return (min(known), exact, low, kind) if known else _unknown(kind)
+            return (min(known), exact, kind) if known else _unknown(kind)
         if name == "max":
-            have = [f for f in floors if f is not None]
-            low = max(have) if have else None
-            return (max(known), True, low, kind) if exact and known else (None, False, low, kind)
+            return (max(known), True, kind) if exact and known else _unknown(kind)
         if len(args) != 3:
             raise _Bail
-        low_arg, value, high = args
-        if low_arg[1] and high[1] and low_arg[0] is not None and high[0] is not None:
+        low, value, high = args
+        if low[1] and high[1] and low[0] is not None and high[0] is not None:
             if value[1] and value[0] is not None:
-                result = max(low_arg[0], min(value[0], high[0]))
-                return result, True, result, kind
-            return max(low_arg[0], high[0]), False, low_arg[2], kind
-        return None, False, low_arg[2], kind
+                return max(low[0], min(value[0], high[0])), True, kind
+            return max(low[0], high[0]), False, kind
+        return _unknown(kind)
 
 
 class _Read(NamedTuple):
     value: float | None  # the value or an upper bound
     exact: bool
-    floor: float | None  # a lower bound, whatever an opaque unit was
-    opaque: bool  # read a unit or word that is not resolved
+    opaque: bool  # read a unit or word that is not resolved: any size
     invalid: bool = False  # a browser drops it as a font size: a mistyped sum or product
 
     @property
-    def unproven(self) -> bool:
-        """An opaque read with no lower bound above a point: any size, so it may be tiny."""
-        return self.opaque and not (self.floor is not None and self.floor > _TINY_PX)
+    def unknown(self) -> bool:
+        """Any size, so it may be tiny, or one a browser drops: either hides."""
+        return self.opaque or self.invalid
 
 
-_UNREAD: Final = _Read(None, False, None, False)
+_UNREAD: Final = _Read(None, False, False)
 
 
 def _math_read(
@@ -1733,8 +1724,8 @@ def _math_read(
     *,
     resolved: bool = False,
 ) -> _Read:
-    """A constant math function: its value and whether it is exact (else an upper bound), a lower
-    bound and whether it read an opaque unit. Not understood, or (with ``resolved``) where it
+    """A constant math function: its value and whether it is exact (else an upper bound) and
+    whether it read an opaque unit. Not understood, or (with ``resolved``) where it
     reads a unit relative to the font or a percentage that ``em``, ``root`` and ``percent`` do not
     give: nothing, but ``opaque`` where one read was. ``invalid``: not a length or percentage, or
     a sum of unlike kinds, a product of two lengths, a division by a length or an unknown unit.
@@ -1746,7 +1737,7 @@ def _math_read(
     if name is None:
         return _UNREAD
     if name not in _MATH_FUNCTIONS:
-        return _Read(_DEEP, True, _DEEP, False)
+        return _Read(_DEEP, True, False)
     tokens = _math_tokens(value)
     if tokens is None:
         return _UNREAD
@@ -1754,17 +1745,17 @@ def _math_read(
     try:
         result = parser.total(0)
     except _FailClosed:
-        return _Read(_DEEP, True, _DEEP, False)
+        return _Read(_DEEP, True, False)
     except _Bail:
         return _UNREAD
     if not parser.done() or (result[0] is None and not parser.opaque):
         return _UNREAD
-    invalid = parser.invalid or result[3] != _LENGTH_KIND
+    invalid = parser.invalid or result[2] != _LENGTH_KIND
     if resolved and parser.unresolved:
-        return _Read(None, False, None, parser.opaque, invalid)
-    if any(bound is not None and not math.isfinite(bound) for bound in (result[0], result[2])):
-        return _Read(_DEEP, True, _DEEP, False)
-    return _Read(result[0], result[1], result[2], parser.opaque, invalid)
+        return _Read(None, False, parser.opaque, invalid)
+    if result[0] is not None and not math.isfinite(result[0]):
+        return _Read(_DEEP, True, False)
+    return _Read(result[0], result[1], parser.opaque, invalid)
 
 
 def _math_result(
@@ -1805,16 +1796,14 @@ def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size.
 
     A function that cannot be evaluated is tiny, and so is one that reads a unit not resolved
-    (a viewport unit) unless a lower bound proves it legible.
+    (a viewport unit) or that a browser drops.
     """
     read = _math_read(value)
-    if read.invalid or read.unproven:
+    if read.unknown:
         return Flag.ON  # a browser may drop it, and keep a smaller size declared before
     constant = read.value
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
-    if read.opaque:
-        return Flag.INHERIT
     if _function_name(value) is not None:
         return Flag.ON  # a function that is not evaluated could be any size
     number = _number(value)
@@ -2331,10 +2320,8 @@ def font_size(value: str) -> FontSize | None:
     length = _length(value)
     if length == "function":
         read = _math_read(value)
-        if _font_relative(value) or read.unproven or read.invalid:
+        if _font_relative(value) or read.unknown:
             return FontSize(relative=value)
-        if read.opaque and read.floor is not None:
-            return FontSize(kept=True, floor=_pixels(read.floor))
         bound = read.value
         if bound is None or math.isnan(bound):
             return UNKNOWN_SIZE
@@ -2387,7 +2374,7 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
     if declared.relative is not None:
         return _relative_size(declared.relative, parent, root)
     if declared.kept:
-        return None, _carried(parent, declared.floor)
+        return None, _carried(parent)
     pixels, shrunk = root if declared.root else parent
     if declared.cap is not None:
         return _lower(pixels, declared.cap), shrunk
@@ -2399,22 +2386,19 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
     )
 
 
-def _carried(parent: Sized, floor: Fraction | None = None) -> Fraction:
-    """What a size not known keeps of the shrink above it: the least of the parent's shrink, its
-    known size against an ordinary one, and the size it is proven to be at least."""
+def _carried(parent: Sized) -> Fraction:
+    """What a size not known keeps of the shrink above it: the least of the parent's shrink and its
+    known size against an ordinary one."""
     pixels, shrunk = parent
     kept = ONE if shrunk is None else shrunk
-    for size in (pixels, floor):
-        if size is not None:
-            kept = min(kept, size / _ORDINARY)
-    return kept
+    return kept if pixels is None else min(kept, pixels / _ORDINARY)
 
 
 def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
     """A math font size that reads the font or a percentage, with the parent's size as its em
     and the root's as its root em; where one it reads is not known, it may be any size, so it is
-    read as shrunk to nothing. So is one that reads a unit not resolved, unless a lower bound
-    proves it legible: its size is then not known, and keeps the shrink above it."""
+    read as shrunk to nothing. So is one that reads a unit not resolved, or that a browser
+    drops."""
     pixels, shrunk = parent
     em = None if pixels is None else float(pixels)
     read = _math_read(
@@ -2424,11 +2408,9 @@ def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
         None if root[0] is None else float(root[0]),
         resolved=True,
     )
-    if read.unproven or read.invalid:
+    if read.unknown:
         return None, Fraction(0)
     result = read.value
-    if read.opaque:
-        return None, _carried(parent, None if read.floor is None else _pixels(read.floor))
     if result is None or math.isnan(result):
         return None, Fraction(0)
     if read.exact:
@@ -2510,27 +2492,15 @@ def spacing_px(
     return None if size is None else value * _SPACING_EMS[unit] * size
 
 
-def spaced_apart(
-    letters: Fraction | None,
-    words: Fraction | None,
-    pixels: Fraction | None,
-    shrunk: Fraction | None = None,
-) -> bool:
+def spaced_apart(letters: Fraction | None, words: Fraction | None, pixels: Fraction | None) -> bool:
     """Whether letter or word spacing in pixels overlaps glyphs or scatters them at a font size of
     ``pixels``, by the range in ems a declaration in ems is judged by. A spacing not known may be
-    any length, so it does, wherever the font size is known. At a size not known, a known spacing
-    is judged at an ordinary size less what it has shrunk by (``shrunk``)."""
-    judged = pixels
-    if judged is None:
-        if shrunk is None:
-            return False
-        judged = _ORDINARY * shrunk
+    any length, so it does, wherever the font size is known."""
+    if pixels is None:
+        return False
     for spacing, ranges in ((letters, _LETTER_SPACING), (words, _WORD_SPACING)):
         low, high = ranges[1]
-        if spacing is None:
-            if pixels is not None:
-                return True
-        elif not low * judged <= spacing <= high * judged:
+        if spacing is None or not low * pixels <= spacing <= high * pixels:
             return True
     return False
 

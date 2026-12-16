@@ -238,6 +238,34 @@ HIDDEN_VECTORS = {
     "math_max_negated": '<span style="font-size:calc(-1 * max(14px,1vw))">{c}</span>',
     "math_max_subtracted": '<span style="font-size:calc(14px - max(14px,1vw))">{c}</span>',
     "math_min_of_max": '<span style="font-size:min(max(14px,1vw),.1vw)">{c}</span>',
+    "math_clamp_viewport": '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
+    "math_clamp_viewport_bounds": '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
+    "math_max_viewport": '<span style="font-size:max(14px,1vw)">{c}</span>',
+    "math_max_viewport_first": '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
+    "math_max_container_vendor": '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
+    "math_min_of_max_viewport": '<span style="font-size:min(max(14px,1vw),100px)">{c}</span>',
+    "math_max_viewport_shorthand": '<span style="font:max(14px,1vw) Arial">{c}</span>',
+    "math_clamp_viewport_shorthand": '<span style="font:clamp(14px,2vw,18px) Arial">{c}</span>',
+    "math_cascade_max_viewport": (
+        '<p style="font-size:2px;font-size:max(14px,1vw);transform:scale(.6)">{c}</p>'
+    ),
+    "math_max_nan_beside_unknown": '<span style="font-size:max(14px,1vw*nan)">{c}</span>',
+    "math_max_zero_infinity": ('<span style="font-size:max(14px,0*(1vw*infinity))">{c}</span>'),
+    "math_max_infinity_beside_unknown": (
+        '<span style="font-size:max(14px,1vw*infinity)">{c}</span>'
+    ),
+    "math_max_viewport_in_wide_parent_letters": (
+        '<div style="font-size:50vw;letter-spacing:-.2em">'
+        '<span style="font-size:max(14px,1vw)">{c}</span></div>'
+    ),
+    "math_max_viewport_in_wide_parent_letters_wide": (
+        '<div style="font-size:50vw;letter-spacing:1em">'
+        '<span style="font-size:max(14px,1vw)">{c}</span></div>'
+    ),
+    "math_max_viewport_in_wide_parent_words": (
+        '<div style="font-size:50vw;word-spacing:2em">'
+        '<span style="font-size:max(14px,1vw)">{c} x</span></div>'
+    ),
     "math_max_infinite_floor": '<span style="font-size:max(1e999px,1vw)">{c}</span>',
     "math_max_infinity_floor": '<span style="font-size:max(calc(infinity * 1px),1vw)">{c}</span>',
     "math_max_spacing_unknown_size": (
@@ -1164,16 +1192,8 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font-size:1em">{c}</span>',
         '<span style="font-size:1ex">{c}</span>',
         '<span style="font-size:calc(12px)">{c}</span>',
-        '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
-        '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
-        '<span style="font-size:max(14px,1vw)">{c}</span>',
-        '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
-        '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
-        '<span style="font-size:min(max(14px,1vw),100px)">{c}</span>',
         '<span style="font-size:2vw">{c}</span>',
         '<span style="font-size:1.2cqw">{c}</span>',
-        '<span style="font:max(14px,1vw) Arial">{c}</span>',
-        '<p style="font-size:2px;font-size:max(14px,1vw);transform:scale(.6)">{c}</p>',
         '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
         '<span style="font-size:calc(2 * (7px + 1px))">{c}</span>',
         '<span style="padding:var(--x)">{c}</span>',
@@ -1181,7 +1201,6 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="padding-left:env(safe-area-inset-left)">{c}</span>',
         '<span style="font-size:-webkit-calc(12px)">{c}</span>',
         '<span style="font:calc(12px) a">{c}</span>',
-        '<span style="font:clamp(14px,2vw,18px) Arial">{c}</span>',
         '<span style="opacity:calc(50%)">{c}</span>',
         '<span style="opacity:calc(0.5)">{c}</span>',
         '<span style="font-size:max(12px,0px)">{c}</span>',
@@ -4900,9 +4919,6 @@ SPACING_AT_SIZE_KEPT = {
     "em_inherited_into_larger_text": _nested(["letter-spacing:-.19em", "font-size:20px"]),
     "reset_in_small_text": _nested(["letter-spacing:-3px", "font-size:6px;letter-spacing:0"]),
     "px_under_unknown_size": _nested(["font-size:4vw", "letter-spacing:-1px"]),
-    "px_under_a_floor_size_in_range": _nested(
-        ["font-size:16px;letter-spacing:.05em", "font-size:max(14px,1vw)"]
-    ),
     "rem_on_large_text": '<h1 style="font-size:32px;letter-spacing:-.1rem">{c}</h1>',
     "rem_at_the_root_size": '<p style="letter-spacing:.1rem">{c}</p>',
     "rem_of_a_small_root": '<html style="font-size:10px"><body>'
@@ -5092,11 +5108,6 @@ COMPOUNDED_KEPT = {
         ["font-size:12px", "font-size:1.2cqw", "font-size:.8em"]
     ),
     "viewport_unit_under_nested_ninety": _nested(["font-size:.9em"] * 3 + ["font-size:4vw"]),
-    "floor_chain_ordinary": _nested(
-        ["font-size:max(14px,.001vw)", "font-size:.8em", "font-size:.8em"]
-    ),
-    "legible_max_chain": _nested(["font-size:max(14px,1vw)", "font-size:.8em", "font-size:.8em"]),
-    "legible_clamp_chain": _nested(["font-size:clamp(16px,4vw,32px)", "font-size:.8em"]),
     "keyword_size": _nested(["font-size:.3em", "font-size:small"]),
     "all_unset": _nested(["opacity:.6;transform:scale(.6)", "all:unset"]),
     "all_initial": _nested(["zoom:.6", "all:initial"]),

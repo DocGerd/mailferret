@@ -877,7 +877,7 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     word_px = spacing_px(style.word_length, size[0], root_size[0], inherited.word_px)
     spaced = inherited.spaced
     if (letter_px, word_px, size) != (inherited.letter_px, inherited.word_px, inherited.size):
-        spaced = spaced_apart(letter_px, word_px, size[0], size[1])
+        spaced = spaced_apart(letter_px, word_px, size[0])
     svg = in_svg and tag != "foreignobject"
     svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
     return (
