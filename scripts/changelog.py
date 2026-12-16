@@ -16,6 +16,7 @@ from pathlib import Path
 CATEGORIES = ("added", "changed", "deprecated", "removed", "fixed", "security")
 FRAGMENT = re.compile(r"([0-9]+)(?:-([0-9]+))?\.([a-z]+)\.md")
 BODY = re.compile(r".*\(#\d[^()]*\)\.?")
+REFERENCE = re.compile(r"\(([^()]*)\)\.?")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HEADING = re.compile(r"## \[([^\]]+)\](?: - (\S+))?")
@@ -97,6 +98,22 @@ def categories_of(section: Section) -> list[str]:
     return [m[1] for line in section.lines if (m := SUBHEADING.fullmatch(line))]
 
 
+def empty_categories(section: Section) -> list[str]:
+    out: list[str] = []
+    current: str | None = None
+    has_bullet = False
+    for line in [*section.lines, "### "]:
+        m = SUBHEADING.fullmatch(line)
+        if m or line.startswith("### "):
+            if current is not None and not has_bullet:
+                out.append(current)
+            current = m[1] if m else None
+            has_bullet = False
+        elif line.startswith("- "):
+            has_bullet = True
+    return out
+
+
 def check_document(doc: Document) -> list[str]:
     problems: list[str] = []
     if not doc.sections or doc.sections[0].label != UNRELEASED:
@@ -118,6 +135,8 @@ def check_document(doc: Document) -> list[str]:
         cats = categories_of(s)
         for cat in sorted({c for c in cats if cats.count(c) > 1}):
             problems.append(f"CHANGELOG.md: [{s.label}] has more than one ### {cat}")
+        for cat in empty_categories(s):
+            problems.append(f"CHANGELOG.md: [{s.label}] has no bullet under ### {cat}")
         for cat in cats:
             if cat.lower() not in CATEGORIES:
                 problems.append(f"CHANGELOG.md: [{s.label}] has unknown category ### {cat}")
@@ -153,6 +172,11 @@ def expected_links(base: str, versions: list[str]) -> dict[str, str]:
     return out
 
 
+def references(body: str) -> set[int]:
+    groups = REFERENCE.findall(body)
+    return {int(n) for n in re.findall(r"#([0-9]+)", groups[-1])} if groups else set()
+
+
 def read_fragments(directory: Path) -> tuple[list[Fragment], list[str]]:
     problems: list[str] = []
     found: list[tuple[tuple[int, int], Fragment]] = []
@@ -180,6 +204,10 @@ def read_fragments(directory: Path) -> tuple[list[Fragment], list[str]]:
             problems.append(f"{name}: no surrounding space, list marker or heading")
         elif not BODY.fullmatch(body):
             problems.append(f"{name}: must end with the reference, e.g. (#123)")
+        elif int(m[1]) not in references(body):
+            problems.append(
+                f"{name}: the file number must be a reference in the body, e.g. (#{m[1]})"
+            )
         else:
             found.append(((int(m[1]), int(m[2] or 0)), Fragment(path, m[3], body)))
     return [f for _, f in sorted(found, key=lambda t: (t[0], t[1].category))], problems
@@ -221,7 +249,17 @@ def section_bullets(section: Section) -> dict[str, list[str]]:
     return out
 
 
+def refuse_symlinks(root: Path) -> None:
+    directory = root / "changelog.d"
+    links = [p for p in (root / "CHANGELOG.md", directory) if p.is_symlink()]
+    if not directory.is_symlink() and directory.is_dir():
+        links += [p for p in directory.iterdir() if p.is_symlink()]
+    if links:
+        raise ChangelogError([f"{p.name}: is a symlink; refusing to release" for p in links])
+
+
 def release(root: Path, version: str, date: str) -> None:
+    refuse_symlinks(root)
     problems = check(root)
     if not VERSION.fullmatch(version):
         problems.append(f"{version!r} is not X.Y.Z")
