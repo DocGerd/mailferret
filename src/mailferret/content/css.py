@@ -76,7 +76,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from typing import Final
+from typing import Final, NamedTuple
 
 from mailferret.limits import (
     CHECK_INTERVAL,
@@ -421,17 +421,21 @@ NO_FADE: Final = Fade()
 class FontSize:
     """A declared font size: ``px``, or ``factor`` times the parent's (the root's where
     ``root``), or the parent's but at most ``cap`` pixels, or a math function ``relative`` to the
-    parent's or the root's; none of them where not evaluated."""
+    parent's or the root's; none of them where not evaluated; or ``kept``: a size not known (a
+    viewport or container unit) that keeps the shrink above it, as only an absolute length or a
+    keyword resets it."""
 
     px: Fraction | None = None
     factor: Fraction | None = None
     root: bool = False
     cap: Fraction | None = None
     relative: str | None = None
+    kept: bool = False
 
 
 KEEP_SIZE: Final = FontSize(factor=ONE)
 UNKNOWN_SIZE: Final = FontSize()
+KEPT_SIZE: Final = FontSize(kept=True)  # a size not known, under the shrink so far
 REVERT_SIZE: Final = FontSize(root=True)  # the user agent's size for the element
 
 
@@ -1461,8 +1465,9 @@ _CONSTANTS: Final = {
 }
 _DEEP: Final = float("-inf")  # fails closed: below every hiding threshold
 _Token = tuple[str, str, str]  # kind (num, fn, op, word), text, unit
-_Val = tuple[float | None, bool]  # a value or upper bound (None: unknown), and whether exact
-_UNKNOWN: Final[_Val] = (None, False)
+# A value or upper bound (None: unknown), whether exact, and a proven lower bound (None: none).
+_Val = tuple[float | None, bool, float | None]
+_UNKNOWN: Final[_Val] = (None, False, None)
 
 
 class _Bail(Exception):
@@ -1516,6 +1521,12 @@ class _MathParser:
     can be) are unknown, and ``unresolved`` records that one was read. ``min()`` and ``clamp()``
     still give an upper bound, which is all the hiding checks need. Any other function fails
     closed.
+
+    A unit or word nothing here resolves (viewport and container units, the font units other than
+    ``em`` and ``rem``, an unknown unit) is unknown too, and ``opaque`` records that one was read:
+    the upper bound then says nothing of how small the size can be. The third element of a value
+    is a lower bound that holds whatever it was; only ``max()``, ``min()``, ``clamp()`` (never
+    below its minimum) and an exact value give one.
     """
 
     def __init__(
@@ -1531,6 +1542,7 @@ class _MathParser:
         self.em = em
         self.root = root
         self.unresolved = False
+        self.opaque = False
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -1559,7 +1571,8 @@ class _MathParser:
             if left is None or right[0] is None or not (value[1] and right[1]):
                 value = _UNKNOWN
             else:
-                value = (left + right[0] if sign == "+" else left - right[0], True)
+                total = left + right[0] if sign == "+" else left - right[0]
+                value = (total, True, total)
         return value
 
     def _product(self, depth: int) -> _Val:
@@ -1571,13 +1584,12 @@ class _MathParser:
                 right[1] and right[0] == 0 and not _nonfinite(value)
             )
             if sign == "*" and zero:
-                value = (0.0, True)
+                value = (0.0, True, 0.0)
             elif left is None or right[0] is None or not (value[1] and right[1]):
                 value = _UNKNOWN
-            elif sign == "*":
-                value = (left * right[0], True)
             else:
-                value = (_divide(left, right[0]), True)
+                product = left * right[0] if sign == "*" else _divide(left, right[0])
+                value = (product, True, product)
         return value
 
     def _operand(self, depth: int) -> _Val:
@@ -1588,7 +1600,11 @@ class _MathParser:
             return self._number(text, unit)
         if kind == "op" and text in "+-":
             value = self._operand(depth + 1)
-            return (-value[0], value[1]) if text == "-" and value[0] is not None else value
+            if text == "-":
+                if value[0] is None:
+                    return _UNKNOWN
+                return -value[0], value[1], -value[0] if value[1] else None
+            return value
         if kind == "op" and text == "(":
             value = self.total(depth + 1)
             self._expect(")")
@@ -1599,7 +1615,10 @@ class _MathParser:
                 return self._call(name, depth + 1)
             raise _FailClosed
         if kind == "word":
-            return (_CONSTANTS[text], True) if text in _CONSTANTS else _UNKNOWN
+            if text in _CONSTANTS:
+                return _CONSTANTS[text], True, _CONSTANTS[text]
+            self.opaque = True
+            return _UNKNOWN
         raise _Bail
 
     def _number(self, text: str, unit: str) -> _Val:
@@ -1607,20 +1626,29 @@ class _MathParser:
             number = float(text)
         except (ValueError, OverflowError):
             raise _Bail from None
-        if unit == "":
-            return number, True
-        if unit in _ABSOLUTE_UNITS:
-            return number * _ABSOLUTE_UNITS[unit], True
-        if unit == "%" and self.percent is not None:
-            return number * self.percent, True
-        if unit in _FONT_UNITS and self.em is not None:
-            return number * float(_FONT_UNITS[unit]) * self.em, True
-        if unit in _ROOT_UNITS and self.root is not None:
-            return number * float(_ROOT_UNITS[unit]) * self.root, True
+        known = self._known(number, unit)
+        if known is not None:
+            return known, True, known
         if number == 0:
-            return 0.0, True
-        self.unresolved = self.unresolved or unit in _RELATIVE_UNITS
+            return 0.0, True, 0.0
+        if unit in ("%", "em", "rem"):
+            self.unresolved = True
+        else:
+            self.opaque = True
         return _UNKNOWN
+
+    def _known(self, number: float, unit: str) -> float | None:
+        if unit == "":
+            return number
+        if unit in _ABSOLUTE_UNITS:
+            return number * _ABSOLUTE_UNITS[unit]
+        if unit == "%" and self.percent is not None:
+            return number * self.percent
+        if unit == "em" and self.em is not None:
+            return number * self.em
+        if unit == "rem" and self.root is not None:
+            return number * self.root
+        return None
 
     def _call(self, name: str, depth: int) -> _Val:
         args = [self.total(depth)]
@@ -1630,24 +1658,84 @@ class _MathParser:
         self._expect(")")
         known = [a[0] for a in args if a[0] is not None]
         exact = all(a[1] for a in args)
+        floors = [a[2] for a in args]
         if any(math.isnan(v) for v in known):
-            return math.nan, True
+            return math.nan, True, math.nan
         if name == "calc":
             if len(args) != 1:
                 raise _Bail
             return args[0]
         if name == "min":
-            return (min(known), exact) if known else _UNKNOWN
+            low = min(f for f in floors if f is not None) if None not in floors else None
+            return (min(known), exact, low) if known else _UNKNOWN
         if name == "max":
-            return (max(known), True) if exact and known else _UNKNOWN
+            have = [f for f in floors if f is not None]
+            low = max(have) if have else None
+            return (max(known), True, low) if exact and known else (None, False, low)
         if len(args) != 3:
             raise _Bail
-        low, value, high = args
-        if low[1] and high[1] and low[0] is not None and high[0] is not None:
+        low_arg, value, high = args
+        if low_arg[1] and high[1] and low_arg[0] is not None and high[0] is not None:
             if value[1] and value[0] is not None:
-                return max(low[0], min(value[0], high[0])), True
-            return max(low[0], high[0]), False
-        return _UNKNOWN
+                result = max(low_arg[0], min(value[0], high[0]))
+                return result, True, result
+            return max(low_arg[0], high[0]), False, low_arg[2]
+        return None, False, low_arg[2]
+
+
+class _Read(NamedTuple):
+    value: float | None  # the value or an upper bound
+    exact: bool
+    floor: float | None  # a lower bound, whatever an opaque unit was
+    opaque: bool  # read a unit or word that is not resolved
+
+    @property
+    def unproven(self) -> bool:
+        """An opaque read with no lower bound above a point: any size, so it may be tiny."""
+        return self.opaque and not (self.floor is not None and self.floor > _TINY_PX)
+
+
+_UNREAD: Final = _Read(None, False, None, False)
+
+
+def _math_read(
+    value: str,
+    percent: float | None = None,
+    em: float | None = None,
+    root: float | None = None,
+    *,
+    resolved: bool = False,
+) -> _Read:
+    """A constant math function: its value and whether it is exact (else an upper bound), a lower
+    bound and whether it read an opaque unit. Not understood, or (with ``resolved``) where it
+    reads a unit relative to the font or a percentage that ``em``, ``root`` and ``percent`` do not
+    give: nothing, but ``opaque`` where one read was.
+
+    A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
+    non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
+    """
+    name = _function_name(value)
+    if name is None:
+        return _UNREAD
+    if name not in _MATH_FUNCTIONS:
+        return _Read(_DEEP, True, _DEEP, False)
+    tokens = _math_tokens(value)
+    if tokens is None:
+        return _UNREAD
+    parser = _MathParser(tokens, percent, em, root)
+    try:
+        result = parser.total(0)
+    except _FailClosed:
+        return _Read(_DEEP, True, _DEEP, False)
+    except _Bail:
+        return _UNREAD
+    if not parser.done() or (result[0] is None and not parser.opaque):
+        return _UNREAD
+    if resolved and parser.unresolved:
+        return _Read(None, False, None, parser.opaque)
+    if result[0] is not None and not math.isfinite(result[0]):
+        return _Read(_DEEP, True, _DEEP, False)
+    return _Read(result[0], result[1], result[2], parser.opaque)
 
 
 def _math_result(
@@ -1657,32 +1745,11 @@ def _math_result(
     root: float | None = None,
     *,
     resolved: bool = False,
-) -> _Val:
+) -> tuple[float | None, bool]:
     """The value of a constant math function and whether it is exact (else an upper bound);
-    ``_UNKNOWN`` if not understood, or (with ``resolved``) where it reads a unit relative to the
-    font or a percentage that ``em``, ``root`` and ``percent`` do not give.
-
-    A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
-    non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
-    """
-    name = _function_name(value)
-    if name is None:
-        return _UNKNOWN
-    if name not in _MATH_FUNCTIONS:
-        return _DEEP, True
-    tokens = _math_tokens(value)
-    if tokens is None:
-        return _UNKNOWN
-    parser = _MathParser(tokens, percent, em, root)
-    try:
-        result = parser.total(0)
-    except _FailClosed:
-        return _DEEP, True
-    except _Bail:
-        return _UNKNOWN
-    if not parser.done() or result[0] is None or (resolved and parser.unresolved):
-        return _UNKNOWN
-    return result if math.isfinite(result[0]) else (_DEEP, True)
+    ``None`` if not understood."""
+    read = _math_read(value, percent, em, root, resolved=resolved)
+    return read.value, read.exact
 
 
 def _font_relative(value: str) -> bool:
@@ -1708,11 +1775,17 @@ _STRICT_LENGTH: Final = re.compile(r"(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]+
 def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size.
 
-    A function that cannot be evaluated is tiny.
+    A function that cannot be evaluated is tiny, and so is one that reads a unit not resolved
+    (a viewport unit) unless a lower bound proves it legible.
     """
-    constant = _math_value(value)
+    read = _math_read(value)
+    if read.unproven:
+        return Flag.ON
+    constant = read.value
     if constant is not None:
         return Flag.ON if constant <= _TINY_PX else Flag.INHERIT
+    if read.opaque:
+        return Flag.INHERIT
     if _function_name(value) is not None:
         return Flag.ON  # a function that is not evaluated could be any size
     number = _number(value)
@@ -2225,9 +2298,12 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
     length = _length(value)
     if length == "function":
-        if _font_relative(value):
+        read = _math_read(value)
+        if _font_relative(value) or read.unproven:
             return FontSize(relative=value)
-        bound = _math_value(value)
+        bound = read.value
+        if bound is None and read.floor is not None and read.floor > 0:
+            bound = read.floor
         if bound is None or math.isnan(bound):
             return UNKNOWN_SIZE
         return FontSize(cap=_pixels(bound))
@@ -2246,7 +2322,7 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(factor=size * _FONT_UNITS[unit])
     if unit in _ROOT_UNITS:
         return FontSize(factor=size * _ROOT_UNITS[unit], root=True)
-    return UNKNOWN_SIZE if unit in _VIEWPORT_UNITS else None
+    return KEPT_SIZE if unit in _VIEWPORT_UNITS else None
 
 
 def _shorthand_font_size(value: str) -> FontSize | None:
@@ -2266,7 +2342,8 @@ def _shorthand_font_size(value: str) -> FontSize | None:
 # A font size: at most so many pixels where that is known, and what it has shrunk by since a
 # size that is not known (``None`` where every size above is).
 Sized = tuple[Fraction | None, Fraction | None]
-MEDIUM: Final[Sized] = (Fraction(16), None)
+_ORDINARY: Final = Fraction(16)
+MEDIUM: Final[Sized] = (_ORDINARY, None)
 
 
 def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
@@ -2277,6 +2354,8 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
         return declared.px, None
     if declared.relative is not None:
         return _relative_size(declared.relative, parent, root)
+    if declared.kept:
+        return None, _carried(parent)
     pixels, shrunk = root if declared.root else parent
     if declared.cap is not None:
         return _lower(pixels, declared.cap), shrunk
@@ -2288,22 +2367,37 @@ def sized(declared: FontSize | None, parent: Sized, root: Sized) -> Sized:
     )
 
 
+def _carried(parent: Sized) -> Fraction:
+    """What a size not known keeps of the shrink above it: the parent's, or its known size against
+    an ordinary one."""
+    pixels, shrunk = parent
+    if shrunk is not None:
+        return shrunk
+    return ONE if pixels is None else min(ONE, pixels / _ORDINARY)
+
+
 def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
     """A math font size that reads the font or a percentage, with the parent's size as its em
     and the root's as its root em; where one it reads is not known, it may be any size, so it is
-    read as shrunk to nothing."""
+    read as shrunk to nothing. So is one that reads a unit not resolved, unless a lower bound
+    proves it legible: it is then at most the parent's size (it keeps the parent's shrink)."""
     pixels, shrunk = parent
     em = None if pixels is None else float(pixels)
-    result, exact = _math_result(
+    read = _math_read(
         value,
         None if em is None else em / 100,
         em,
         None if root[0] is None else float(root[0]),
         resolved=True,
     )
+    if read.unproven:
+        return None, Fraction(0)
+    result = read.value
+    if result is None and read.opaque and read.floor is not None and not math.isnan(read.floor):
+        return _lower(pixels, _pixels(read.floor)), shrunk
     if result is None or math.isnan(result):
         return None, Fraction(0)
-    if exact:
+    if read.exact:
         return _pixels(result), None
     return _lower(pixels, _pixels(result)), shrunk
 
