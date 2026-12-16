@@ -1695,13 +1695,14 @@ def _math_read(
     give: nothing, but ``opaque`` where one read was.
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
-    non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold.
+    non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold, and
+    ``opaque`` (any size, so it never gives the spacing in ems a size).
     """
     name = _function_name(value)
     if name is None:
         return _UNREAD
     if name not in _MATH_FUNCTIONS:
-        return _Read(_DEEP, True, False)
+        return _Read(_DEEP, True, True)
     tokens = _math_tokens(value)
     if tokens is None:
         return _UNREAD
@@ -1709,7 +1710,7 @@ def _math_read(
     try:
         result = parser.total(0)
     except _FailClosed:
-        return _Read(_DEEP, True, parser.opaque)
+        return _Read(_DEEP, True, True)
     except _Bail:
         return _UNREAD
     if not parser.done() or (result[0] is None and not parser.opaque):
@@ -1717,7 +1718,7 @@ def _math_read(
     if resolved and parser.unresolved:
         return _Read(None, False, parser.opaque)
     if result[0] is not None and not math.isfinite(result[0]):
-        return _Read(_DEEP, True, parser.opaque)
+        return _Read(_DEEP, True, True)
     return _Read(result[0], result[1], parser.opaque)
 
 
