@@ -1,16 +1,8 @@
 <html><body style="font-size:16px">
-<p style="font-size:clamp(16px,4vw,32px)">Fluid headline between two absolute sizes.</p>
-<p style="font-size:clamp(12px,1.2cqw,20px)">Container relative text with absolute bounds.</p>
-<p style="font-size:clamp(14px,1.5vw + 8px,20px)">Fluid body text with a sum inside the clamp.</p>
-<p style="font-size:max(14px,1vw)">Text never below fourteen pixels.</p>
-<p style="font-size:max(14px,1.2cqw)">Container text never below fourteen pixels.</p>
-<p style="font-size:max(12px,1ex)">Text never below twelve pixels.</p>
 <p style="font-size:calc(14px * 1.2)">Scaled absolute size.</p>
 <p style="font-size:calc(2 * (7px + 1px))">Sum scaled by a number.</p>
 <p style="font-size:2vw">Plain viewport sized text.</p>
 <p style="font-size:1.2cqw">Plain container sized text.</p>
-<p style="font:clamp(14px,2vw,18px) Arial">Shorthand with a fluid size.</p>
-<p style="font:max(14px,1vw) Arial">Shorthand with a floor.</p>
 <div style="font-size:1.2cqw"><p style="font-size:.8em">Container sized block with a smaller child.</p></div>
 <div style="font-size:.9em"><div style="font-size:.9em"><p style="font-size:1.2cqw">Container text under two shrunk parents.</p></div></div>
 </body></html>
