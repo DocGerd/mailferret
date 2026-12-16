@@ -185,6 +185,54 @@ class Diffs(RepoCase):
         self.assertNotIn("author-email", res.stderr)
         self.assert_clean_output(res)
 
+    def commit_message(self, message: str) -> str:
+        base = git(self.repo, "rev-parse", "HEAD").strip()
+        msg = self.write("MSG", message, root=self.tmp)
+        git(self.repo, "commit", "-q", "--allow-empty", "-F", str(msg))
+        return f"{base}..HEAD"
+
+    def test_dependabot_signoff_exempt_in_commit_messages_only(self) -> None:
+        signoff = pii.DEPENDABOT_SIGNOFF
+        clean = self.scan("--commits", self.commit_message(f"bump x\n\n{signoff}\n"))
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        res = self.scan("--commits", self.commit_message(f"bump y\n\n{signoff}\nsee {HOME}\n{signoff}\n"))
+        self.assertEqual(res.returncode, 1)
+        self.assertRegex(res.stderr, r"message:4: home-path")
+        self.assertNotIn("email-address", res.stderr)
+        self.assert_clean_output(res)
+
+    def test_dependabot_signoff_lookalikes_fail(self) -> None:
+        signoff = pii.DEPENDABOT_SIGNOFF
+        address = signoff[signoff.index("<") + 1 : -1]
+        for line in (
+            f"Co-authored-by: x <{address}>",
+            address,
+            signoff + " extra",
+            signoff.replace("dependabot[bot]", "someone"),
+            signoff.replace("Signed-off-by", "signed-off-by"),
+            " " + signoff,
+            signoff + "\u200b",
+        ):
+            with self.subTest(line=line):
+                rng = self.commit_message(f"bump\n\n{line}\n")
+                res = self.scan("--commits", rng)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("message:3: email-address", res.stderr)
+
+    def test_dependabot_signoff_in_file_fails(self) -> None:
+        self.write("a.txt", pii.DEPENDABOT_SIGNOFF + "\n")
+        git(self.repo, "add", "a.txt")
+        git(self.repo, "commit", "-q", "-m", "add")
+        res = self.scan("--commits", "HEAD~1..HEAD")
+        self.assertEqual(res.returncode, 1)
+        self.assertRegex(res.stderr, r"commit [0-9a-f]{12}:a.txt:1: email-address")
+
+    def test_dependabot_signoff_in_message_file_fails(self) -> None:
+        msg = self.write("MSG", f"bump\n\n{pii.DEPENDABOT_SIGNOFF}\n", root=self.tmp)
+        res = self.scan("--message-file", str(msg))
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("commit message #1:3: email-address", res.stderr)
+
     def test_commit_range_scans_merge_commits(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD").strip()
         git(self.repo, "switch", "-q", "-c", "side")

@@ -19,6 +19,7 @@ from the untracked `.git/info/pii-patterns` when present. Findings print only
 `file:line: category`, never the matched text; a file name that itself matches
 prints as `<path redacted #n>`. Files with NUL bytes are scanned as UTF-16 or
 through their printable strings. A line containing `pii-check: ignore` is skipped.
+In `--commits` messages the line equal to DEPENDABOT_SIGNOFF is skipped; nothing else is exempt.
 
 Exit: 0 clean, 1 findings, 2 usage, 3 scan error. Callers block on any non-zero.
 """
@@ -39,6 +40,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 IGNORE_MARK = "pii-check: ignore"
+DEPENDABOT_SIGNOFF = "Signed-off-by: dependabot[bot] <support@github.com>"  # pii-check: ignore
 
 ALLOWED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "users.noreply.github.com")
 ALLOWED_EMAIL_TLDS = (".example", ".invalid", ".test", ".localhost")
@@ -451,7 +453,8 @@ def scan_commits(report: Report, rev_range: str) -> None:
             report.add(where, 0, "author-email")
         if not identity_ok(committer):
             report.add(where, 0, "committer-email")
-        report.text(f"{where} message", enumerate(split_lines(message), 1))
+        numbered = enumerate(split_lines(message), 1)
+        report.text(f"{where} message", ((n, line) for n, line in numbered if line != DEPENDABOT_SIGNOFF))
     for line in git("rev-list", "--parents", rev_range).splitlines():
         sha, *parents = line.split()
         # A merge is diffed against its first parent, so content it introduces itself is scanned too.
