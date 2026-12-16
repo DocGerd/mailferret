@@ -452,7 +452,7 @@ def test_unimplemented_functions_fail_closed_in_every_hiding_property(function: 
         ("font:calc(12px/2) a", Flag.INHERIT),
         ("font:calc(0px)/1 a", Flag.ON),
         ("font:12px/calc(0px) a", Flag.INHERIT),
-        ("font:clamp(14px,2vw,18px) a", Flag.ON),
+        ("font:clamp(14px,2vw,18px) a", Flag.INHERIT),
     ],
 )
 def test_degenerate_results_prefixes_and_shorthand_math(css: str, expected: Flag) -> None:
@@ -571,7 +571,7 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
     assert _tiny("font-size:calc(1px - min(0px, 1%))") is Flag.ON
     assert _tiny("font-size:calc(1em + 2px)") is Flag.ON
     assert _tiny("font-size:calc(1em * 0 + 12px)") is Flag.INHERIT
-    assert _tiny("font-size:clamp(14px, 2vw, 18px)") is Flag.ON
+    assert _tiny("font-size:clamp(14px, 2vw, 18px)") is Flag.INHERIT
     assert _tiny("font-size:min(20px, 1em)") is Flag.INHERIT
 
 
@@ -621,8 +621,28 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:max(14px,1vw)", Flag.ON),
         ("font-size:max(1vw,14px)", Flag.ON),
         ("font-size:max(1vw,1cqw,14px,.1vw)", Flag.ON),
-        ("font-size:clamp(16px,4vw,32px)", Flag.ON),
-        ("font-size:clamp(14px,2vw,18px)", Flag.ON),
+        ("font-size:clamp(16px,4vw,32px)", Flag.INHERIT),
+        ("font-size:clamp(14px,2vw,18px)", Flag.INHERIT),
+        ("font-size:clamp(14px,1.5vw + 8px,20px)", Flag.INHERIT),
+        ("font-size:clamp(14px, 1.5vw - 8px, 20px)", Flag.INHERIT),
+        ("font-size:clamp(8px,2vw,18px)", Flag.INHERIT),
+        ("font-size:clamp(7px,2vw,18px)", Flag.ON),
+        ("font-size:clamp(14px,2.5cqw,1.5rem)", Flag.ON),
+        ("font-size:clamp(14px,2vw,1.5em)", Flag.ON),
+        ("font-size:clamp(2px,.001vw,100px)", Flag.ON),
+        ("font-size:clamp(14px,1vw*nan,20px)", Flag.ON),
+        ("font-size:clamp(14px,0foo,20px)", Flag.ON),
+        ("font-size:clamp(14,1vw,20px)", Flag.ON),
+        ("font-size:clamp(14px,1.5vw+8px,20px)", Flag.ON),
+        ("font-size:clamp(14px,2vw * 2,20px)", Flag.ON),
+        ("font-size:clamp(14px,calc(2vw),20px)", Flag.ON),
+        ("font-size:clamp(14px,2vw,infinity * 1px)", Flag.ON),
+        ("font-size:clamp(1rem,2.5vw,2rem)", Flag.ON),
+        ("font-size:-webkit-clamp(14px,2vw,18px)", Flag.ON),
+        ("font-size:calc(clamp(14px,2vw,18px))", Flag.ON),
+        ("font-size:max(1px,clamp(14px,2vw,18px))", Flag.ON),
+        ("font-size:clamp(14px,2vw,18px,20px)", Flag.ON),
+        ("font-size:clamp(14px,2%,18px)", Flag.INHERIT),
         ("font-size:min(max(14px,1vw),100px)", Flag.ON),
         ("font-size:calc(max(14px,1vw))", Flag.ON),
         ("font-size:min(100px,40px)", Flag.INHERIT),
@@ -632,6 +652,17 @@ def test_math_that_reads_an_unresolved_unit_hides_and_a_known_one_keeps(
     css: str, expected: Flag
 ) -> None:
     assert _tiny(css) is expected
+
+
+def test_the_readable_clamp_pattern_stays_linear_on_hostile_spacing() -> None:
+    assert _tiny("font-size:clamp(14px," + " " * 5000 + "1vw + 8px,20px)") is Flag.INHERIT
+
+    def evaluate(n: int) -> None:
+        _tiny("font-size:clamp(14px,1vw" + " " * n + "+8px,20px)")
+        _tiny("font-size:clamp(14px,1vw" + " +" * n + " 8px,20px)")
+        _tiny("font-size:clamp(14px,1vw" + " " * n + "x,20px)")
+
+    assert_scales_linearly(evaluate, 20_000, 80_000)
 
 
 def test_math_over_many_arguments_stays_linear() -> None:
@@ -2752,7 +2783,9 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size("4vw") == font_size("1.2cqw") == FontSize(kept=True)
     assert font_size("calc(1vw)") == FontSize(relative="calc(1vw)")
     assert font_size("max(14px, 1vw)") == FontSize(relative="max(14px, 1vw)")
-    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(relative="clamp(16px, 4vw, 32px)")
+    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(px=Fraction(16))
+    assert font_size("clamp(14px, 1.5vw + 8px, 20px)") == FontSize(px=Fraction(14))
+    assert font_size("clamp(2px, .001vw, 100px)") == FontSize(relative="clamp(2px, .001vw, 100px)")
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)

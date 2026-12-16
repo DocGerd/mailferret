@@ -1759,8 +1759,10 @@ def _size_flag(value: str) -> Flag:
     """Classify one size value: only an absolute length or keyword may clear a tiny size.
 
     A function that cannot be evaluated is tiny, and so is one that reads a unit not resolved
-    (a viewport unit).
+    (a viewport unit), unless it is a ``clamp()`` with a readable minimum.
     """
+    if _readable_clamp(value) is not None:
+        return Flag.INHERIT
     read = _math_read(value)
     if read.opaque:
         return Flag.ON  # a browser may drop it, and keep a smaller size declared before
@@ -2242,6 +2244,24 @@ _LEADING_UNITS: Final = {
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
 _BOX_EMS: Final = {unit: f for unit, f in {**_FONT_UNITS, **_ROOT_UNITS}.items() if unit != "rlh"}
 Length = tuple[Fraction, str]
+_READABLE_PX: Final = 8  # a pixel size under which a minimum does not keep a size legible
+_PLAIN_NUMBER: Final = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_PLAIN_LENGTH: Final = (
+    _PLAIN_NUMBER
+    + "(?:"
+    + "|".join(
+        sorted(
+            {*_ABSOLUTE_UNITS, *_VIEWPORT_UNITS},
+            key=len,
+            reverse=True,
+        )
+    )
+    + ")"
+)
+_READABLE_CLAMP: Final = re.compile(
+    rf"clamp\(\s*(?P<minimum>{_PLAIN_NUMBER})px\s*,"
+    rf"\s*{_PLAIN_LENGTH}(?:\s+[+-]\s+{_PLAIN_LENGTH})?\s*,\s*{_PLAIN_LENGTH}\s*\)"
+)
 
 
 def _length(value: str) -> Length | str:
@@ -2263,6 +2283,18 @@ def _pixels(bound: float) -> Fraction:
     return settle(Fraction(min(max(bound, 0), _GRID)))
 
 
+def _readable_clamp(value: str) -> Fraction | None:
+    """The first value of an outermost, unprefixed ``clamp()`` of plain lengths (the second one a
+    length or two joined by a spaced ``+`` or ``-``) whose first value is a pixel size of at least
+    ``_READABLE_PX``: the text can never be smaller. A unit relative to the font, a percentage and
+    anything else is judged as math."""
+    match = _READABLE_CLAMP.fullmatch(value)
+    if match is None:
+        return None
+    minimum = Fraction(match.group("minimum"))
+    return settle(minimum) if minimum >= _READABLE_PX else None
+
+
 def font_size(value: str) -> FontSize | None:
     """What a ``font-size`` value sets; ``None`` where a browser ignores it. A unit relative to the
     font is read as the least it can be, a bare number or a math function as at most its pixels;
@@ -2279,6 +2311,9 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
     length = _length(value)
     if length == "function":
+        readable = _readable_clamp(value)
+        if readable is not None:
+            return FontSize(px=readable)
         read = _math_read(value)
         if _font_relative(value) or read.opaque:
             return FontSize(relative=value)
