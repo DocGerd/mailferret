@@ -149,10 +149,10 @@ class _CountingBackend(MemoryBackend):
         return super().get(key)
 
 
-def test_plaintext_port_has_no_starttls_and_no_login_sent(
-    greenmail: Greenmail, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """T-07: no STARTTLS on the real server -> hard error before any LOGIN; backend untouched."""
+def _starttls_connect_fails(
+    port: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> ConnectError:
+    """Connect in STARTTLS mode, expect a hard error, and check no credential was sent or read."""
     sent: list[bytes] = []
     real_send = imaplib.IMAP4.send
 
@@ -170,9 +170,7 @@ def test_plaintext_port_has_no_starttls_and_no_login_sent(
         guard_connect(
             auth,
             key,
-            lambda handle: mf_connect(
-                HOST, greenmail.imap_port, TlsMode.STARTTLS, limits=limits, handle=handle
-            ),
+            lambda handle: mf_connect(HOST, port, TlsMode.STARTTLS, limits=limits, handle=handle),
         ),
         lambda session: auth.authenticate(session, key, backend),
         limits,
@@ -182,20 +180,45 @@ def test_plaintext_port_has_no_starttls_and_no_login_sent(
             pool.call(lambda session: session.noop())
     finally:
         pool.close()
-    assert err.value.code == "starttls_unavailable"
-    wire = b"".join(sent)
-    assert not re.search(rb"(?i)\bLOGIN\b|\bAUTHENTICATE\b", wire)
+    assert sent, "the connect path ran"
+    assert not re.search(rb"(?i)\bLOGIN\b|\bAUTHENTICATE\b", b"".join(sent))
     assert backend.gets == 0
+    return err.value
 
-    conn = imaplib.IMAP4(HOST, greenmail.imap_port, timeout=10)
-    try:
-        assert "STARTTLS" not in conn.capabilities
-        assert "IMAP4REV1" in conn.capabilities
+
+def _raw_exchange(sock: socket.socket, command: bytes, until: bytes) -> bytes:
+    sock.sendall(command)
+    data = b""
+    while until not in data:
+        chunk = sock.recv(4096)
+        assert chunk, f"connection closed before {until!r}: {data!r}"
+        data += chunk
+    return data
+
+
+def test_plaintext_port_has_no_starttls_and_no_login_sent(
+    greenmail: Greenmail, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """T-07: no STARTTLS on the real server -> hard error before any LOGIN; backend untouched."""
+    err = _starttls_connect_fails(greenmail.plain_port, monkeypatch, tmp_path)
+    assert err.code == "starttls_unavailable"
+
+    with socket.create_connection((HOST, greenmail.plain_port), timeout=10) as sock:
+        sock.settimeout(10)
+        caps = _raw_exchange(sock, b"a1 CAPABILITY\r\n", b"a1 OK").upper()
+        assert b"STARTTLS" not in caps
+        assert b"IMAP4REV1" in caps
         # imaplib.starttls() refuses client-side; send the command raw.
-        with pytest.raises(imaplib.IMAP4.error, match="BAD"):
-            conn._simple_command("STARTTLS")
-    finally:
-        conn.shutdown()
+        refusal = _raw_exchange(sock, b"a2 STARTTLS\r\n", b"BAD")
+        assert b"* BAD" in refusal
+
+
+def test_starttls_offered_with_untrusted_certificate_is_rejected(
+    greenmail: Greenmail, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """T-07: STARTTLS offered but the certificate is not trusted -> tls_verify_failed, no LOGIN."""
+    err = _starttls_connect_fails(greenmail.imap_port, monkeypatch, tmp_path)
+    assert err.code == "tls_verify_failed"
 
 
 def test_corpus_is_all_fetchable(greenmail: Greenmail) -> None:

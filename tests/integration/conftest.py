@@ -67,6 +67,7 @@ class Greenmail:
     ca_file: Path
     imap_port: int
     imaps_port: int
+    plain_port: int
 
     def connect(self, account: str | None = None, *, trusted: bool = True) -> imaplib.IMAP4_SSL:
         context = build_context(self.ca_file if trusted else None)
@@ -163,8 +164,10 @@ def _compose(project: str, env: dict[str, str], *args: str) -> subprocess.Comple
     )
 
 
-def _published_port(project: str, env: dict[str, str], container_port: int) -> int:
-    result = _compose(project, env, "port", "greenmail", str(container_port))
+def _published_port(
+    project: str, env: dict[str, str], container_port: int, service: str = "greenmail"
+) -> int:
+    result = _compose(project, env, "port", service, str(container_port))
     if result.returncode != 0:
         raise RuntimeError(f"docker compose port failed: {result.stderr.strip()[-300:]}")
     return parse_published_port(result.stdout)
@@ -183,6 +186,19 @@ def _wait_ready(greenmail: Greenmail) -> None:
             last = exc
             time.sleep(1)
     raise RuntimeError(f"GreenMail not ready: {last!r}")
+
+
+def _wait_plain_ready(port: int) -> None:
+    deadline = time.monotonic() + READY_TIMEOUT
+    last: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            imaplib.IMAP4(HOST, port, timeout=10).logout()
+            return
+        except (OSError, imaplib.IMAP4.error) as exc:
+            last = exc
+            time.sleep(1)
+    raise RuntimeError(f"GreenMail (no STARTTLS) not ready: {last!r}")
 
 
 def seed(greenmail: Greenmail, account: str, messages: list[Fixture]) -> None:
@@ -251,8 +267,10 @@ def greenmail(
             ca_file=material.cert_file,
             imap_port=_published_port(project, env, 3143),
             imaps_port=_published_port(project, env, 3993),
+            plain_port=_published_port(project, env, 3143, "greenmail-plain"),
         )
         _wait_ready(instance)
+        _wait_plain_ready(instance.plain_port)
         seed(instance, "alice@example.com", committed())
         yield instance
     finally:
