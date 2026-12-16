@@ -326,3 +326,39 @@ def test_a_set_clears_the_cause_context_and_group_members_of_its_failure(
         backend.set(KEY, Secret(NEW))
     assert err.value is group
     _assert_chain_cleared(members)
+
+
+def _leaky_failure() -> ValueError:
+    def leaky() -> ValueError:
+        held = SECRET
+        try:
+            raise ValueError(len(held))
+        except ValueError as err:
+            return err
+
+    return leaky()
+
+
+@pytest.mark.parametrize("link", ["cause", "context"])
+def test_a_registration_failure_clears_the_frames_of_its_cause_and_context(
+    monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    leaked = _leaky_failure()
+    frames = _frames_of(leaked)
+    assert [frame.f_code.co_name for frame in frames] == ["leaky"]
+    assert holds_secret(dict(frames[0].f_locals), SECRET, KEY.login)
+
+    def failing(secret: str, login: str) -> None:
+        if link == "cause":
+            raise _Interrupt from leaked
+        try:
+            raise leaked
+        except ValueError:
+            raise _Interrupt from None
+
+    monkeypatch.setattr("mailferret.credentials.secret.register_secret", failing)
+    with pytest.raises(_Interrupt) as err:
+        accept_registered(f"{SECRET}\n".encode(), KEY.login)
+    chained = err.value.__cause__ if link == "cause" else err.value.__context__
+    assert chained is leaked
+    assert not holds_secret(dict(frames[0].f_locals), SECRET, KEY.login)

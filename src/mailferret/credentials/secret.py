@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import traceback
 from typing import NoReturn
 
 from mailferret.credentials.errors import CredentialRejected
+from mailferret.credentials.frames import clear_chain_frames
 from mailferret.logging import register_secret
 
 REDACTED = "***"
@@ -78,7 +78,7 @@ def accept_registered(raw: bytes, login: str) -> Secret:
         return _register(accept_output(raw), login)
     except BaseException as exc:
         del raw
-        traceback.clear_frames(exc.__traceback__)
+        clear_chain_frames(exc)
         raise
 
 
