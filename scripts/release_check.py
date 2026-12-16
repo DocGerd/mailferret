@@ -30,7 +30,11 @@ def load_changelog() -> ModuleType:
         raise CannotCheck(f"cannot load {path.name}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(spec.name, None)
+        raise CannotCheck(f"cannot load {path.name}: {exc!r}") from exc
     return module
 
 

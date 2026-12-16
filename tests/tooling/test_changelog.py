@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from .support import REPO
 
 SCRIPT = REPO / "scripts" / "changelog.py"
+
+spec = importlib.util.spec_from_file_location("mf_changelog_under_test", SCRIPT)
+assert spec and spec.loader
+changelog_mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = changelog_mod
+spec.loader.exec_module(changelog_mod)
+
 BASE = "https://example.com/org/repo"
 
 CHANGELOG = f"""# Changelog
@@ -123,11 +134,46 @@ class Check(Case):
                 path.unlink()
 
     def test_reference_forms_pass(self) -> None:
-        for body in ("A (#1).", "A (#1)", "A (#273, #275).", "A (#255-#257, #260)."):
-            with self.subTest(body=body):
-                path = self.fragment("12.fixed.md", body)
+        cases = (
+            ("1.fixed.md", "A (#1)."),
+            ("1.fixed.md", "A (#1)"),
+            ("273.fixed.md", "A (#273, #275)."),
+            ("275-2.fixed.md", "A (#273, #275)."),
+            ("255.fixed.md", "A (#255-#257, #260)."),
+            ("260.fixed.md", "A (#255-#257, #260)."),
+        )
+        for name, body in cases:
+            with self.subTest(name=name, body=body):
+                path = self.fragment(name, body)
                 self.assertEqual(self.run_script("--check").returncode, 0)
                 path.unlink()
+
+    def test_the_file_number_must_be_referenced(self) -> None:
+        cases = (
+            ("12.fixed.md", "A (#13)."),
+            ("12-2.fixed.md", "A (#13)."),
+            ("12.fixed.md", "A (#120, #112)."),
+            ("256.fixed.md", "A (#255-#257, #260)."),
+            ("12.fixed.md", "Mentions #12 (#13)."),
+            ("12.fixed.md", "A (#12) (#13)."),
+        )
+        for name, body in cases:
+            with self.subTest(name=name, body=body):
+                path = self.fragment(name, body)
+                self.refused(
+                    f"changelog.d/{name}", "file number", f"(#{name.split('.')[0].split('-')[0]})"
+                )
+                path.unlink()
+
+    def test_an_empty_category_heading_is_refused_in_every_section(self) -> None:
+        for old, new, label in (
+            ("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n", "Unreleased"),
+            ("### Added\n\n- First (#1).\n", "### Added\n\n", "0.1.0"),
+            ("### Security\n\n- Old security line (#3).\n", "### Security\n", "0.2.0"),
+        ):
+            with self.subTest(label=label):
+                self.changelog(CHANGELOG.replace(old, new, 1))
+                self.refused(f"[{label}] has no bullet under ###")
 
     def test_unreleased_is_required_and_first(self) -> None:
         self.changelog(CHANGELOG.replace("## [Unreleased]\n\n", ""))
@@ -329,6 +375,129 @@ class Release(Case):
         res = self.run_script("--check", "--date", "2026-03-01")
         self.assertEqual(res.returncode, 1)
         self.assertIn("--date only goes with --release", res.stderr)
+
+    def test_a_file_number_mismatch_blocks_the_release(self) -> None:
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        self.fragment("21.fixed.md", "Fix (#22).\n")
+        before = self.text()
+        res = self.release()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("changelog.d/21.fixed.md", res.stderr)
+        self.assertEqual(self.text(), before)
+        self.assertIn("20.fixed.md", self.fragments())
+
+    def test_a_hand_written_empty_heading_blocks_the_release(self) -> None:
+        self.changelog(CHANGELOG.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n"))
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        before = self.text()
+        res = self.release()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("no bullet under ### Fixed", res.stderr)
+        self.assertEqual(self.text(), before)
+        self.assertIn("20.fixed.md", self.fragments())
+
+
+@unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+class Symlinks(Case):
+    def setUp(self) -> None:
+        super().setUp()
+        self.outside = Path(tempfile.mkdtemp(prefix="mf-changelog-out-")).resolve()
+        self.addCleanup(shutil.rmtree, self.outside, True)
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+
+    def snapshot(self, path: Path) -> dict[str, str]:
+        return {
+            str(p.relative_to(path)): p.read_text() for p in sorted(path.rglob("*")) if p.is_file()
+        }
+
+    def refused(self, name: str) -> None:
+        res = self.run_script("--release", "0.3.0", "--date", "2026-03-01")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn(f"{name}: is a symlink", res.stderr)
+
+    def test_a_symlinked_fragment(self) -> None:
+        target = self.outside / "21.fixed.md"
+        target.write_text("Fix (#21).\n")
+        (self.root / "changelog.d" / "21.fixed.md").symlink_to(target)
+        before = self.snapshot(self.root)
+        self.refused("21.fixed.md")
+        self.assertEqual(self.snapshot(self.root), before)
+        self.assertEqual(target.read_text(), "Fix (#21).\n")
+
+    def test_a_symlinked_fragment_directory(self) -> None:
+        real = self.outside / "changelog.d"
+        shutil.move(str(self.root / "changelog.d"), real)
+        (self.root / "changelog.d").symlink_to(real)
+        before = self.snapshot(self.outside)
+        self.refused("changelog.d")
+        self.assertEqual(self.snapshot(self.outside), before)
+        self.assertEqual(self.text(), CHANGELOG)
+
+    def test_a_symlinked_changelog(self) -> None:
+        target = self.outside / "CHANGELOG.md"
+        target.write_text(CHANGELOG)
+        (self.root / "CHANGELOG.md").unlink()
+        (self.root / "CHANGELOG.md").symlink_to(target)
+        self.refused("CHANGELOG.md")
+        self.assertEqual(target.read_text(), CHANGELOG)
+        self.assertTrue((self.root / "CHANGELOG.md").is_symlink())
+        self.assertIn("20.fixed.md", self.fragments())
+
+    def test_check_does_not_refuse_symlinks(self) -> None:
+        target = self.outside / "21.fixed.md"
+        target.write_text("Fix (#21).\n")
+        (self.root / "changelog.d" / "21.fixed.md").symlink_to(target)
+        res = self.run_script("--check")
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+
+
+class SelfCheck(Case):
+    """The post-render check in release(): calls to check_document/parse are counted in order."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fragment("20.fixed.md", "Fix (#20).\n")
+        self.before = self.text()
+
+    def assert_refused(self) -> list[str]:
+        with self.assertRaises(changelog_mod.ChangelogError) as ctx:
+            changelog_mod.release(self.root, "0.3.0", "2026-03-01")
+        self.assertIn("refusing to write an inconsistent", ctx.exception.problems[0])
+        self.assertEqual(self.text(), self.before)
+        self.assertIn("20.fixed.md", self.fragments())
+        return list(ctx.exception.problems)
+
+    def test_a_problem_from_check_document_on_the_rendered_text(self) -> None:
+        real = changelog_mod.check_document
+        calls = []
+
+        def fake(doc: object) -> list[str]:
+            calls.append(doc)
+            return real(doc) if len(calls) < 2 else ["injected document problem"]
+
+        with mock.patch.object(changelog_mod, "check_document", side_effect=fake):
+            problems = self.assert_refused()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("injected document problem", problems)
+
+    def test_a_problem_from_parse_on_the_rendered_text(self) -> None:
+        real = changelog_mod.parse
+        calls = []
+
+        def fake(text: str) -> tuple[object, list[str]]:
+            calls.append(text)
+            doc, problems = real(text)
+            return (doc, problems) if len(calls) < 3 else (doc, ["injected parse problem"])
+
+        with mock.patch.object(changelog_mod, "parse", side_effect=fake):
+            problems = self.assert_refused()
+        self.assertEqual(len(calls), 3)
+        self.assertIn("injected parse problem", problems)
+
+    def test_a_clean_render_is_written(self) -> None:
+        changelog_mod.release(self.root, "0.3.0", "2026-03-01")
+        self.assertIn("## [0.3.0] - 2026-03-01", self.text())
+        self.assertEqual(self.fragments(), ["README.md"])
 
 
 class Notes(Case):
