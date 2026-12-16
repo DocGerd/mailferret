@@ -57,6 +57,7 @@ Writing and sending are not implemented.
 
 Every alias a tool returns is labelled `trusted` or `claimed` by the server (a `trust` field in `list_aliases`, a note on the `alias` block of `get_message`).
 Without `aliases.own_mta` every alias is `claimed`. Set it to the host name that appears after `by` in the topmost `Received` line your own mail server adds (case does not matter).
+An `own_mta` with a label named `by` (a host under the `.by` TLD, such as `mx.example.by`) makes every alias `claimed`: the topmost `Received` must contain the word `by` exactly once.
 An address from `Delivered-To`, `X-Original-To` or `Envelope-To` is `trusted` only when it sits above that line and that line is the topmost `Received`; anything else is `claimed`: `To`, `Cc`, other headers, lines below it, and `Received ... for`.
 If the topmost `Received` is not yours (backup MX, a pickup path, a differently named host), everything stays `claimed`.
 A message whose trusted alias differs from a claimed one carries an `alias_conflict` note.
@@ -70,8 +71,17 @@ A preset supplies defaults; keys on the account win.
 |---|---|
 | `generic` | Any IMAP server; the account supplies the host; `tls` defaults to `implicit` |
 | `hetzner` | Hetzner managed mail; the login must be the full address |
+| `mta-postfix` | Postfix-style system: alias from `X-Original-To` (the address as given to Postfix), then `Delivered-To`, `To`, `Cc`; the account supplies the host |
+| `mta-exim` | Exim-style system: alias from `Envelope-To`, then `To`, `Cc`; the account supplies the host |
 
-User presets live under `[presets.<name>]` with `description`, `host`, `port`, `tls`, `login_is_address` and `header_priority`.
+The `mta-*` presets only reorder `header_priority`; they never set `aliases.own_mta`, so every alias stays `claimed` until you set it, and an explicit `aliases.header_priority` on the account wins.
+Sources: [Postfix local(8)](https://www.postfix.org/local.8.html), [Exim transport options](https://www.exim.org/exim-html-current/doc/html/spec_html/ch-generic_options_for_transports.html).
+
+- `mta-postfix`, `own_mta`: no official statement is cited; use the host after `by` in the topmost `Received` your own server adds.
+- `mta-exim`, `own_mta`: Exim's default `received_header_text` writes `by $primary_hostname` ([Exim main configuration](https://www.exim.org/exim-html-current/doc/html/spec_html/ch-main_configuration.html)), so it is your `primary_hostname` unless you changed that text.
+  Exim adds `Envelope-to` only when the transport sets `envelope_to_add`; otherwise the preset falls back to `To`/`Cc` (`claimed`).
+
+User presets live under `[presets.<name>]` with `description`, `host`, `port`, `tls`, `login_is_address`, `header_priority` and `source` (an https URL, kept as text and never fetched).
 A user preset may not reuse a built-in id.
 
 ## Limits
