@@ -98,6 +98,7 @@ from mailferret.content.css import (
     parse_stylesheet,
     selects_dark,
     settle,
+    size_ceiling,
     sized,
     spaced_apart,
     spacing_px,
@@ -452,6 +453,8 @@ class _State:
     tiny: bool = False
     invisible: bool = False
     size: Sized = MEDIUM  # the font size, from every size above multiplied in
+    # the greatest it can be where a clamp() above is read at its minimum; ``None`` where not known
+    size_top: Fraction | None = MEDIUM[0]
     root_size: Sized = MEDIUM  # ... of the root, which ``rem`` reads
     scale: Fraction = ONE  # every scale above and at this element, multiplied
     own_zoom: Zoom = NO_ZOOM  # what this element declares, which ``inherit`` applies again
@@ -464,6 +467,8 @@ class _State:
     # the letter spacing in pixels, judged at each font size; ``None`` where not known
     letter_px: Fraction | None = Fraction(0)
     word_px: Fraction | None = Fraction(0)  # ... word spacing
+    letter_top: Fraction | None = Fraction(0)  # the same at ``size_top``
+    word_top: Fraction | None = Fraction(0)
     spaced: bool = False  # either is out of its range in ems at this font size
     svg: bool = False  # inside <svg>, outside any foreignObject
     svg_text: bool = False  # inside <text>: the only place SVG draws character data
@@ -875,9 +880,21 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     root_size = size if el.getparent() is None else inherited.root_size
     letter_px = spacing_px(style.letter_length, size[0], root_size[0], inherited.letter_px)
     word_px = spacing_px(style.word_length, size[0], root_size[0], inherited.word_px)
+    size_top = size_ceiling(declared_size, inherited.size, inherited.size_top, size)
+    letter_top = spacing_px(style.letter_length, size_top, root_size[0], inherited.letter_top)
+    word_top = spacing_px(style.word_length, size_top, root_size[0], inherited.word_top)
     spaced = inherited.spaced
-    if (letter_px, word_px, size) != (inherited.letter_px, inherited.word_px, inherited.size):
-        spaced = spaced_apart(letter_px, word_px, size[0])
+    if (letter_px, word_px, size, letter_top, word_top, size_top) != (
+        inherited.letter_px,
+        inherited.word_px,
+        inherited.size,
+        inherited.letter_top,
+        inherited.word_top,
+        inherited.size_top,
+    ):
+        spaced = spaced_apart(letter_px, word_px, size[0]) or spaced_apart(
+            letter_top, word_top, size_top
+        )
     svg = in_svg and tag != "foreignobject"
     svg_text = svg and (inherited.svg_text or tag in _SVG_TEXT)
     return (
@@ -899,8 +916,11 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
             indent=_resolve(style.indent, inherited.indent),
             letters=_resolve(style.letters, inherited.letters),
             words=_resolve(style.words, inherited.words),
+            size_top=size_top,
             letter_px=letter_px,
             word_px=word_px,
+            letter_top=letter_top,
+            word_top=word_top,
             spaced=spaced,
             svg=svg,
             svg_text=svg_text,

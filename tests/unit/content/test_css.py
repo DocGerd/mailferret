@@ -48,9 +48,11 @@ from mailferret.content.css import (
     painted,
     parse_declarations,
     parse_stylesheet,
+    plain_raw,
     preprocess,
     selects_dark,
     settle,
+    size_ceiling,
     sized,
     svg_transform,
     too_small,
@@ -627,8 +629,14 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:clamp(14px, 1.5vw - 8px, 20px)", Flag.INHERIT),
         ("font-size:clamp(8px,2vw,18px)", Flag.INHERIT),
         ("font-size:clamp(7px,2vw,18px)", Flag.ON),
-        ("font-size:clamp(14px,2.5cqw,1.5rem)", Flag.ON),
-        ("font-size:clamp(14px,2vw,1.5em)", Flag.ON),
+        ("font-size:clamp(14px,2.5cqw,1.5rem)", Flag.INHERIT),
+        ("font-size:clamp(14px,2vw,1.5em)", Flag.INHERIT),
+        ("font-size:clamp(16px,2vw + 1rem,32px)", Flag.INHERIT),
+        ("font-size:clamp(14px,2ex,20px)", Flag.INHERIT),
+        ("font-size:clamp(14px,2vw,1pt)", Flag.INHERIT),
+        ("font-size:clamp(\uff11\uff14px,2vw,18px)", Flag.ON),
+        ("font-size:clamp(14px,2\uff56w,18px)", Flag.ON),
+        ("font-size:clamp(14px,\u00a02vw,18px)", Flag.ON),
         ("font-size:clamp(2px,.001vw,100px)", Flag.ON),
         ("font-size:clamp(14px,1vw*nan,20px)", Flag.ON),
         ("font-size:clamp(14px,0foo,20px)", Flag.ON),
@@ -2783,8 +2791,13 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size("4vw") == font_size("1.2cqw") == FontSize(kept=True)
     assert font_size("calc(1vw)") == FontSize(relative="calc(1vw)")
     assert font_size("max(14px, 1vw)") == FontSize(relative="max(14px, 1vw)")
-    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(px=Fraction(16))
-    assert font_size("clamp(14px, 1.5vw + 8px, 20px)") == FontSize(px=Fraction(14))
+    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(px=Fraction(16), ceiling=Fraction(32))
+    assert font_size("clamp(14px, 1.5vw + 8px, 20px)") == FontSize(
+        px=Fraction(14), ceiling=Fraction(20)
+    )
+    assert font_size("clamp(14px, 2vw, 1.5em)") == FontSize(px=Fraction(14), unbounded=True)
+    assert font_size("clamp(14px, 2vw, 10px)") == FontSize(px=Fraction(14), ceiling=Fraction(14))
+    assert font_size("clamp(12px, 1em, 18px)") == FontSize(relative="clamp(12px, 1em, 18px)")
     assert font_size("clamp(2px, .001vw, 100px)") == FontSize(relative="clamp(2px, .001vw, 100px)")
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
@@ -2845,3 +2858,41 @@ def test_zoom_declarations_take_the_lower_and_none_counts_as_one() -> None:
     assert evaluate([("transform", "scale(2)", False)]).zoom.transform == 1
     assert evaluate([("scale", "1.5 2", False)]).zoom.scale == 1
     assert evaluate([("zoom", "2", False)]).zoom.zoom == 2
+
+
+@pytest.mark.parametrize(
+    ("declared", "parent", "ceiling", "expected"),
+    [
+        ("clamp(16px, 4vw, 32px)", (Fraction(16), None), Fraction(16), Fraction(32)),
+        ("clamp(16px, 4vw, 2rem)", (Fraction(16), None), Fraction(16), None),
+        (".5em", (Fraction(16), None), Fraction(200), Fraction(100)),
+        (".5em", (Fraction(16), None), None, None),
+        ("14", (Fraction(16), None), None, Fraction(14)),
+        ("14px", (Fraction(16), None), None, Fraction(14)),
+        (".5em", (Fraction(16), None), Fraction(16), Fraction(8)),
+        ("inherit", (Fraction(16), None), Fraction(200), Fraction(200)),
+    ],
+)
+def test_a_size_ceiling_follows_a_clamp_through_the_sizes_below_it(
+    declared: str, parent: Sized, ceiling: Fraction | None, expected: Fraction | None
+) -> None:
+    size = sized(font_size(declared), parent, MEDIUM)
+    assert size_ceiling(font_size(declared), parent, ceiling, size) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        chr(92) + "31 6px",
+        "1" + chr(0xFF16) + "px",
+        "16px" + chr(0xA0),
+        "16px" + chr(0x0B),
+        "a" + NUL,
+    ],
+)
+def test_a_declaration_a_browser_may_read_differently_is_not_plain(raw: str) -> None:
+    assert not plain_raw(raw)
+
+
+def test_a_plain_declaration_is_plain() -> None:
+    assert plain_raw("clamp(16px, 4vw,\t32px)" + LF + CR)

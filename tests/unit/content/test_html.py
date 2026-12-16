@@ -260,6 +260,29 @@ HIDDEN_VECTORS = {
         '<div style="font-size:clamp(16px,4vw,32px);letter-spacing:2em">'
         '<p style="font-size:14px">{c}</p></div>'
     ),
+    "math_clamp_ceiling_letters": _wide_spacing("clamp(16px,2vw,200px)", "letter-spacing:-.02em"),
+    "math_clamp_ceiling_words": _wide_spacing("clamp(16px,2vw,200px)", "word-spacing:-.04em"),
+    "math_clamp_ceiling_not_pixels": _wide_spacing(
+        "clamp(16px,2vw,12rem)", "letter-spacing:-.02em"
+    ),
+    "math_clamp_ceiling_through_ems": (
+        '<div style="font-size:clamp(16px,2vw,200px);letter-spacing:-.02em">'
+        '<div style="font-size:.5em"><p style="font-size:14px">{c}</p></div></div>'
+    ),
+    "math_clamp_ceiling_through_cap": (
+        '<div style="font-size:clamp(16px,2vw,12rem);letter-spacing:-.02em">'
+        '<div style="font-size:14"><p style="font-size:14px">{c}</p></div></div>'
+    ),
+    "math_clamp_fullwidth_digits": (
+        '<p style="font-size:2px;font-size:clamp(\uff11\uff16px,4vw,32px);'
+        'transform:scale(.6)">{c}</p>'
+    ),
+    "math_clamp_escaped_digit": (
+        '<p style="font-size:2px;font-size:clamp(\\31 6px,4vw,32px);transform:scale(.6)">{c}</p>'
+    ),
+    "math_clamp_no_break_space": (
+        '<p style="font-size:2px;font-size:clamp(16px,\u00a04vw,32px);transform:scale(.6)">{c}</p>'
+    ),
     "math_max_viewport": '<span style="font-size:max(14px,1vw)">{c}</span>',
     "math_max_viewport_first": '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
     "math_max_container_vendor": '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
@@ -1256,6 +1279,15 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<span style="font:clamp(14px,2vw,18px) Arial">{c}</span>',
         '<p style="font-size:16px;font-size:clamp(14px,2vw,18px)">{c}</p>',
         '<body style="font-size:clamp(16px,4vw,32px)"><p>{c}</p></body>',
+        '<div style="font-size:clamp(16px,2vw,32px);letter-spacing:-.02em">'
+        '<p style="font-size:14px">{c}</p></div>',
+        '<div style="font-size:clamp(16px,2vw,200px);letter-spacing:-.02em">'
+        '<div style="font-size:.5em"><p>{c}</p></div></div>',
+        '<h1 style="font-size:clamp(16px,2vw,12rem);letter-spacing:-.02em">{c}</h1>',
+        '<h1 style="font-size:clamp(16px,2vw,12rem);letter-spacing:-.02em">'
+        '<span style="font-size:.5em">{c}</span></h1>',
+        '<span style="font-size:clamp(16px,2vw + 1rem,32px)">{c}</span>',
+        '<span style="font-size:clamp(14px,2vw,1.5em)">{c}</span>',
         '<div style="font-size:clamp(16px,4vw,32px);letter-spacing:.05em">'
         '<p style="font-size:14px">{c}</p></div>',
         '<p style="font-size:2px;font-size:calc(14px + 0px);transform:scale(.6)">{c}</p>',
