@@ -402,6 +402,7 @@ def test_own_mta_rejects_anything_but_a_plain_host_name(value: str) -> None:
         "https://www.postfix.org/a​b",
         "https://www.postfix.org/a\nb",
         "https://[::1/x",
+        "https://www.postfix.org:port/x",
         "",
     ],
 )

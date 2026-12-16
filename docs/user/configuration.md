@@ -57,7 +57,7 @@ Writing and sending are not implemented.
 
 Every alias a tool returns is labelled `trusted` or `claimed` by the server (a `trust` field in `list_aliases`, a note on the `alias` block of `get_message`).
 Without `aliases.own_mta` every alias is `claimed`. Set it to the host name that appears after `by` in the topmost `Received` line your own mail server adds (case does not matter).
-An `own_mta` with a label named `by` (a host under the `.by` TLD, such as `mx.example.by`) makes every alias `claimed`: the topmost `Received` must contain the word `by` exactly once.
+An `own_mta` containing `by` as a separate word, between dots or hyphens (such as `mx.by.example.com` or `mx-by.example.com`), makes every alias `claimed`: the topmost `Received` must contain the word `by` exactly once.
 An address from `Delivered-To`, `X-Original-To` or `Envelope-To` is `trusted` only when it sits above that line and that line is the topmost `Received`; anything else is `claimed`: `To`, `Cc`, other headers, lines below it, and `Received ... for`.
 If the topmost `Received` is not yours (backup MX, a pickup path, a differently named host), everything stays `claimed`.
 A message whose trusted alias differs from a claimed one carries an `alias_conflict` note.
@@ -71,7 +71,7 @@ A preset supplies defaults; keys on the account win.
 |---|---|
 | `generic` | Any IMAP server; the account supplies the host; `tls` defaults to `implicit` |
 | `hetzner` | Hetzner managed mail; the login must be the full address |
-| `mta-postfix` | Postfix-style system: alias from `X-Original-To` (the address as given to Postfix), then `Delivered-To`, `To`, `Cc`; the account supplies the host |
+| `mta-postfix` | Postfix that adds `X-Original-To` itself (local(8)/virtual(8) with `enable_original_recipient = yes`, or lmtp/smtp transport flag `O`): alias from `X-Original-To` (the address as given to Postfix), then `Delivered-To`, `To`, `Cc`. Other systems keep `generic`: a sender-written `X-Original-To` the system does not replace would displace the genuine `Delivered-To` (reported `claimed`, never `trusted`). The account supplies the host |
 | `mta-exim` | Exim-style system: alias from `Envelope-To`, then `To`, `Cc`; the account supplies the host |
 
 The `mta-*` presets only reorder `header_priority`; they never set `aliases.own_mta`, so every alias stays `claimed` until you set it, and an explicit `aliases.header_priority` on the account wins.

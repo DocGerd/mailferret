@@ -10,7 +10,7 @@ tls = "implicit"
 login_is_address = true
 
 [mta-postfix]
-description = "Postfix-style system; reads the as-given recipient (X-Original-To) first"
+description = "Postfix local(8)/virtual(8) with enable_original_recipient = yes, or lmtp/smtp flag O: reads the as-given recipient (X-Original-To) first; elsewhere use generic"
 tls = "implicit"
 header_priority = ["X-Original-To", "Delivered-To", "To", "Cc"]
 source = "https://www.postfix.org/local.8.html"

@@ -19,7 +19,7 @@ Position is the only usable signal. Trace fields are prepended, so the IMAP head
 
 Per-MTA convention (verified unless marked):
 - Postfix (verified, https://www.postfix.org/local.8.html, virtual.8.html, lmtp.8.html flags D and O, postconf.5.html `prepend_delivered_header`): local(8)/virtual(8) prepend `X-Original-To` with the recipient address as given to Postfix (`enable_original_recipient`, default yes) and `Delivered-To` with the final envelope recipient (`prepend_delivered_header` default command, file, forward), `Return-Path`. The default `header_priority` puts the final address first; the `mta-postfix` preset puts the as-given (alias) address first. No documented stripping of incoming copies.
-- Exim (verified, https://www.exim.org/exim-html-current/doc/html/spec_html/ch-generic_options_for_transports.html and ch-message_processing.html §5.6): `Envelope-to` only with the transport option `envelope_to_add` (default false), carrying the original address(es) of the incoming envelope, possibly several; incoming copies are removed by default (`envelope_to_remove`). The spec documents neither `Delivered-To` nor `X-Original-To`, so `mta-exim` omits them. Default `received_header_text` has `by $primary_hostname` (https://www.exim.org/exim-html-current/doc/html/spec_html/ch-main_configuration.html). Received `for` behaviour: UNVERIFIED.
+- Exim (verified, https://www.exim.org/exim-html-current/doc/html/spec_html/ch-generic_options_for_transports.html and ch-message_processing.html §5.6): `Envelope-to` only with the transport option `envelope_to_add` (default false), carrying the original address(es) of the incoming envelope, possibly several; incoming copies are removed by default (`envelope_to_remove`). The spec documents neither `Delivered-To` nor `X-Original-To`, so `mta-exim` omits them. Default `received_header_text` has `by $primary_hostname` (https://www.exim.org/exim-html-current/doc/html/spec_html/ch-main_configuration.html). The default `received_header_text` ends with `${if def:received_for {\n\tfor $received_for}}`; the string-expansions chapter (ch-string_expansions.html) says `$received_for` holds the address "if there is only a single recipient address in an incoming message", copied after recipient rewriting, when the Received header is built. So `for` appears only for a single recipient and only while that text is unchanged.
 - Dovecot: `lmtp_hdr_delivery_address` (default `final`, the RCPT TO address) sets LMTP's `Delivered-To` and the matching `Received`.
 - Hosted providers: UNVERIFIED (no official documentation found); presets for them wait for evidence.
 
@@ -62,4 +62,4 @@ Per-MTA convention (verified unless marked):
 
 ## 7. Open
 - Hosted-provider presets need official documentation first.
-- Exim `Received ... for` behaviour and a Postfix `own_mta` statement lack an official citation.
+- A Postfix `own_mta` statement lacks an official citation.
