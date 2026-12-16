@@ -1,4 +1,4 @@
-"""GreenMail-backed checks (V2). STARTTLS/CONDSTORE/ESEARCH live on the D0 fake server."""
+"""GreenMail-backed checks (V2). CONDSTORE, ESEARCH and STARTTLS faults live on the fake server."""
 
 from __future__ import annotations
 
@@ -149,10 +149,10 @@ class _CountingBackend(MemoryBackend):
         return super().get(key)
 
 
-def _starttls_connect_fails(
-    port: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> ConnectError:
-    """Connect in STARTTLS mode, expect a hard error, and check no credential was sent or read."""
+def _starttls_connect(
+    port: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ca_file: Path | None = None
+) -> tuple[ConnectError | None, bytes, int]:
+    """Connect in STARTTLS mode and authenticate; return the error, wire and backend gets."""
     sent: list[bytes] = []
     real_send = imaplib.IMAP4.send
 
@@ -170,20 +170,32 @@ def _starttls_connect_fails(
         guard_connect(
             auth,
             key,
-            lambda handle: mf_connect(HOST, port, TlsMode.STARTTLS, limits=limits, handle=handle),
+            lambda handle: mf_connect(
+                HOST, port, TlsMode.STARTTLS, ca_file=ca_file, limits=limits, handle=handle
+            ),
         ),
         lambda session: auth.authenticate(session, key, backend),
         limits,
     )
+    error: ConnectError | None = None
     try:
-        with pytest.raises(ConnectError) as err:
-            pool.call(lambda session: session.noop())
+        pool.call(lambda session: session.noop())
+    except ConnectError as exc:
+        error = exc
     finally:
         pool.close()
     assert sent, "the connect path ran"
-    assert not re.search(rb"(?i)\bLOGIN\b|\bAUTHENTICATE\b", b"".join(sent))
-    assert backend.gets == 0
-    return err.value
+    return error, b"".join(sent), backend.gets
+
+
+def _starttls_connect_fails(
+    port: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> ConnectError:
+    error, wire, gets = _starttls_connect(port, monkeypatch, tmp_path)
+    assert error is not None
+    assert not re.search(rb"(?i)\bLOGIN\b|\bAUTHENTICATE\b", wire)
+    assert gets == 0
+    return error
 
 
 def _raw_exchange(sock: socket.socket, command: bytes, until: bytes) -> bytes:
@@ -219,6 +231,18 @@ def test_starttls_offered_with_untrusted_certificate_is_rejected(
     """T-07: STARTTLS offered but the certificate is not trusted -> tls_verify_failed, no LOGIN."""
     err = _starttls_connect_fails(greenmail.imap_port, monkeypatch, tmp_path)
     assert err.code == "tls_verify_failed"
+
+
+def test_starttls_with_trusted_certificate_reaches_login(
+    greenmail: Greenmail, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Control: LOGIN shows on the wire after a successful STARTTLS, so negative checks can fail."""
+    error, wire, gets = _starttls_connect(
+        greenmail.imap_port, monkeypatch, tmp_path, greenmail.ca_file
+    )
+    assert error is None
+    assert re.search(rb"(?i)\bLOGIN\b", wire)
+    assert gets == 1
 
 
 def test_corpus_is_all_fetchable(greenmail: Greenmail) -> None:
