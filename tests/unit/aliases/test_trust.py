@@ -454,3 +454,14 @@ def test_own_mta_accepts_plain_host_names(host: str) -> None:
 def test_own_mta_rejects_anything_but_a_plain_host_name(host: str) -> None:
     with pytest.raises(ValueError, match="own_mta"):
         validate_own_mta(host)
+
+
+def test_an_own_mta_with_a_by_label_is_always_claimed() -> None:
+    host = "mx.example.by"
+    rules = AliasRules.create(["example.com"], None, own_mta=host)
+    top = f"from a.example.org (a.example.org [192.0.2.1]) by {host} with ESMTP id 1; Mon"
+    fields = [("Delivered-To", "shop@example.com"), ("Received", top)]
+    assert received_by(top) is None
+    assert trust_of(fields, rules) == "claimed"
+    plain = top.replace(host, OWN)
+    assert trust_of([("Delivered-To", "shop@example.com"), ("Received", plain)]) == "trusted"

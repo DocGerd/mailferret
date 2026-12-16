@@ -1,3 +1,4 @@
+import json
 import traceback
 
 import pytest
@@ -386,3 +387,30 @@ def test_own_mta_is_an_optional_plain_host_name() -> None:
 def test_own_mta_rejects_anything_but_a_plain_host_name(value: str) -> None:
     with pytest.raises(ConfigError):
         parse(ACCOUNT + f'[accounts.work.aliases]\nown_mta = "{value}"\n')
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://www.postfix.org/local.8.html",
+        "ftp://www.postfix.org/x",
+        "www.postfix.org/local.8.html",
+        "https://",
+        "https://user@www.postfix.org/x",  # pii-check: ignore
+        "https://www.postfix.org/a b",
+        "https://www.postfix.org/a\\b",
+        "https://www.postfix.org/a​b",
+        "https://www.postfix.org/a\nb",
+        "https://[::1/x",
+        "",
+    ],
+)
+def test_preset_source_must_be_a_plain_https_url(value: str) -> None:
+    with pytest.raises(ConfigError):
+        parse(f'[presets.x]\nhost = "h.example.org"\nsource = {json.dumps(value)}\n')
+
+
+def test_preset_source_accepts_an_https_url() -> None:
+    url = "https://docs.example.org/page#part"
+    config = parse(f'[presets.x]\nhost = "h.example.org"\nsource = "{url}"\n')
+    assert config.presets["x"].source == url

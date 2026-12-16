@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -194,6 +195,9 @@ class Disabled(_Strict):
         return enabled
 
 
+_MAX_SOURCE = 2048
+
+
 class Preset(_Strict):
     description: str = ""
     host: str | None = Field(default=None, min_length=1)
@@ -201,8 +205,29 @@ class Preset(_Strict):
     tls: Literal["implicit", "starttls"] | None = None
     login_is_address: bool = False
     header_priority: list[str] | None = Field(default=None, min_length=1)
+    source: str | None = Field(default=None, min_length=1, max_length=_MAX_SOURCE)
 
     _plain_host = field_validator("host")(_no_control_chars)
+
+    @field_validator("source")
+    @classmethod
+    def _https_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        _no_control_chars(value)
+        try:
+            parts = urlsplit(value)
+            host = parts.hostname
+        except ValueError:
+            raise ValueError("source must be an https URL") from None
+        if (
+            parts.scheme != "https"
+            or not host
+            or "@" in parts.netloc
+            or any(char.isspace() or char == "\\" for char in value)
+        ):
+            raise ValueError("source must be an https URL")
+        return value
 
 
 class Account(_Strict):
