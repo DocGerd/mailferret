@@ -1733,7 +1733,7 @@ def _math_read(
         return _UNREAD
     if resolved and parser.unresolved:
         return _Read(None, False, None, parser.opaque)
-    if result[0] is not None and not math.isfinite(result[0]):
+    if any(bound is not None and not math.isfinite(bound) for bound in (result[0], result[2])):
         return _Read(_DEEP, True, _DEEP, False)
     return _Read(result[0], result[1], result[2], parser.opaque)
 
@@ -2302,8 +2302,8 @@ def font_size(value: str) -> FontSize | None:
         if _font_relative(value) or read.unproven:
             return FontSize(relative=value)
         bound = read.value
-        if bound is None and read.floor is not None and read.floor > 0:
-            bound = read.floor
+        if bound is None and read.opaque:
+            return KEPT_SIZE  # legible, with no upper bound
         if bound is None or math.isnan(bound):
             return UNKNOWN_SIZE
         return FontSize(cap=_pixels(bound))
@@ -2380,7 +2380,7 @@ def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
     """A math font size that reads the font or a percentage, with the parent's size as its em
     and the root's as its root em; where one it reads is not known, it may be any size, so it is
     read as shrunk to nothing. So is one that reads a unit not resolved, unless a lower bound
-    proves it legible: it is then at most the parent's size (it keeps the parent's shrink)."""
+    proves it legible: its size is then not known, and keeps the shrink above it."""
     pixels, shrunk = parent
     em = None if pixels is None else float(pixels)
     read = _math_read(
@@ -2393,8 +2393,8 @@ def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
     if read.unproven:
         return None, Fraction(0)
     result = read.value
-    if result is None and read.opaque and read.floor is not None and not math.isnan(read.floor):
-        return _lower(pixels, _pixels(read.floor)), shrunk
+    if result is None and read.opaque:
+        return None, _carried(parent)
     if result is None or math.isnan(result):
         return None, Fraction(0)
     if read.exact:

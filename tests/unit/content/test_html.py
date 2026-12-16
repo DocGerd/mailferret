@@ -238,6 +238,16 @@ HIDDEN_VECTORS = {
     "math_max_negated": '<span style="font-size:calc(-1 * max(14px,1vw))">{c}</span>',
     "math_max_subtracted": '<span style="font-size:calc(14px - max(14px,1vw))">{c}</span>',
     "math_min_of_max": '<span style="font-size:min(max(14px,1vw),.1vw)">{c}</span>',
+    "math_max_infinite_floor": '<span style="font-size:max(1e999px,1vw)">{c}</span>',
+    "math_max_infinity_floor": '<span style="font-size:max(calc(infinity * 1px),1vw)">{c}</span>',
+    "math_max_spacing_unknown_size": (
+        '<div style="font-size:max(14px,50vw);letter-spacing:.05em">'
+        '<div style="font-size:10px">{c}</div></div>'
+    ),
+    "math_max_word_spacing_unknown_size": (
+        '<div style="font-size:max(14px,50vw);word-spacing:.1em">'
+        '<div style="font-size:10px">{c}</div></div>'
+    ),
     "math_min_shorthand": '<span style="font:min(100px,.1vw) Arial">{c}</span>',
     "relative_size_exponent": '<span style="font-size:1e-3ch">{c}</span>',
     "relative_size_shorthand": '<span style="font:0.01em/1 a">{c}</span>',
@@ -4723,6 +4733,8 @@ SPACING_HIDDEN = {
     "letters_bare_negative": "letter-spacing:-5",
     "words_bare_number": "word-spacing:1000",
     "words_bare_negative": "word-spacing:-30",
+    "letters_bare_dropped_then_valid": "letter-spacing:-1em;letter-spacing:1",
+    "words_bare_dropped_then_valid": "word-spacing:3em;word-spacing:2",
     "letters_percent": "letter-spacing:-30%",
     "letters_viewport": "letter-spacing:5vw",
     "letters_calc": "letter-spacing:calc(1px * 1000)",
@@ -4775,6 +4787,17 @@ def test_spacing_is_inherited_until_a_child_resets_it(prop: str) -> None:
     assert _shown(outer.format(f'<p style="{prop}:initial">{{c}}</p>'))
     for kept in ("inherit", "unset", "revert", "wobble"):
         assert not _shown(outer.format(f'<p style="{prop}:{kept}">{{c}}</p>')), kept
+
+
+@pytest.mark.parametrize(
+    ("prop", "parent", "child"), [("letter-spacing", "-1em", "1"), ("word-spacing", "3em", "2")]
+)
+def test_a_unitless_spacing_never_clears_a_scattering_parent(
+    prop: str, parent: str, child: str
+) -> None:
+    # standards mode drops the declaration, quirks mode reads pixels: neither may show the text
+    assert not _shown(f'<div style="{prop}:{parent}"><p style="{prop}:{child}">{{c}}</p></div>')
+    assert _shown(f'<div style="{prop}:{parent}"><p style="{prop}:normal">{{c}}</p></div>')
 
 
 SPACING_THEN_KEYWORD = [

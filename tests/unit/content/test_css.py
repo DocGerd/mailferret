@@ -592,6 +592,9 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:calc(max(14px,1vw) * 0.01)", Flag.ON),
         ("font-size:min(max(14px,1vw),.1vw)", Flag.ON),
         ("font-size:max(1px,1vw)", Flag.ON),
+        ("font-size:max(1e999px,1vw)", Flag.ON),
+        ("font-size:max(calc(infinity * 1px),1vw)", Flag.ON),
+        ("font-size:max(14px,1vw,calc(nan * 1px))", Flag.ON),
         ("font-size:max(14px,1vw)", Flag.INHERIT),
         ("font-size:max(1vw,14px)", Flag.INHERIT),
         ("font-size:max(1vw,1cqw,14px,.1vw)", Flag.INHERIT),
@@ -627,10 +630,11 @@ def test_lower_bounds_over_many_arguments_stay_linear() -> None:
         ("min(1em, 100px, .1vw)", (Fraction(16), None), (None, Fraction(0))),
         ("min(100px, 1ex)", (Fraction(16), None), (None, Fraction(0))),
         ("min(100px, 1lh)", (Fraction(16), None), (None, Fraction(0))),
-        ("max(14px, 1vw)", (Fraction(16), None), (Fraction(14), None)),
-        ("max(14px, 1vw)", (Fraction(10), None), (Fraction(10), None)),
-        ("max(14px, 1vw)", (None, Fraction(1, 2)), (14, Fraction(1, 2))),
-        ("max(1em, 1vw)", (Fraction(16), ONE), (Fraction(16), ONE)),
+        ("max(14px, 1vw)", (Fraction(16), None), (None, ONE)),
+        ("max(14px, 1vw)", (Fraction(10), None), (None, Fraction(5, 8))),
+        ("max(14px, 1vw)", (None, Fraction(1, 2)), (None, Fraction(1, 2))),
+        ("max(14px, 1vw)", (Fraction(1), None), (None, Fraction(1, 16))),
+        ("max(1em, 1vw)", (Fraction(16), ONE), (None, ONE)),
         ("max(1em, 1vw)", (None, Fraction(1, 20)), (None, Fraction(0))),
     ],
 )
@@ -2706,6 +2710,8 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size("2") == FontSize(cap=Fraction(2))  # pixels where a mail is in quirks mode
     assert font_size("4vw") == font_size("1.2cqw") == FontSize(kept=True)
     assert font_size("calc(1vw)") == FontSize(relative="calc(1vw)")
+    assert font_size("max(14px, 1vw)") == FontSize(kept=True)  # legible, no upper bound
+    assert font_size("clamp(16px, 4vw, 32px)") == FontSize(cap=Fraction(32))
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)
@@ -2719,7 +2725,7 @@ def test_font_size_values_read_as_a_browser_does() -> None:
         ("min(50%, 100px)", (Fraction(4), None), (Fraction(2), None)),
         ("clamp(12px, 1em, 18px)", (Fraction(40), None), (Fraction(18), None)),
         ("min(.5rem, 100px)", (Fraction(2), None), (Fraction(8), None)),
-        ("max(.5em, 10vw)", (Fraction(16), ONE), (Fraction(8), ONE)),  # proven legible
+        ("max(.5em, 10vw)", (Fraction(16), ONE), (None, ONE)),  # proven legible
         ("min(.5em, 10vw)", (Fraction(16), ONE), (None, Fraction(0))),  # a viewport size is any
         ("min(.5em, 100px)", (None, ONE), (None, Fraction(0))),  # any size: read as nothing
         ("calc(1px + 1em)", (None, Fraction(1, 2)), (None, Fraction(0))),
