@@ -1619,16 +1619,16 @@ class _MathParser:
             number = float(text)
         except (ValueError, OverflowError):
             raise _Bail from None
+        if number != 0 and unit not in _RESOLVABLE_UNITS:
+            self.opaque = True
         known = self._known(number, unit)
         if known is not None:
             return known, True
         if number == 0:
             self.opaque = self.opaque or unit not in _KNOWN_UNITS
             return 0.0, True
-        if unit in ("%", "em", "rem"):
+        if unit in _RELATIVE_UNITS:
             self.unresolved = True
-        else:
-            self.opaque = True
         return _UNKNOWN
 
     def _known(self, number: float, unit: str) -> float | None:
@@ -1638,10 +1638,10 @@ class _MathParser:
             return number * _ABSOLUTE_UNITS[unit]
         if unit == "%" and self.percent is not None:
             return number * self.percent
-        if unit == "em" and self.em is not None:
-            return number * self.em
-        if unit == "rem" and self.root is not None:
-            return number * self.root
+        if unit in _FONT_UNITS and self.em is not None:
+            return number * float(_FONT_UNITS[unit]) * self.em
+        if unit in _ROOT_UNITS and self.root is not None:
+            return number * float(_ROOT_UNITS[unit]) * self.root
         return None
 
     def _call(self, name: str, depth: int) -> _Val:
@@ -2253,6 +2253,7 @@ _LEADING_UNITS: Final = {
 }
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
 _READABLE_PX: Final = 8
+_RESOLVABLE_UNITS: Final = frozenset({"", *_ABSOLUTE_UNITS, "%", "em", "rem"})
 _LEGACY_CLAMP_CHARS: Final = 160
 _PLAIN_NUMBER: Final = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
 _PLAIN_LENGTH: Final = (

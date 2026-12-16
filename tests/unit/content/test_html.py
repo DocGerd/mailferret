@@ -324,6 +324,30 @@ HIDDEN_VECTORS = {
         '<p style="font-size:2px;font-size:clamp(\uff11\uff16px,'
         '4vw,32px);transform:scale(.6)">{c}</p>'
     ),
+    "math_clamp_ex_letters": (
+        '<div style="font-size:clamp(100px,2ex,200px);letter-spacing:.2em">'
+        '<p style="font-size:14px">{c}</p></div>'
+    ),
+    "math_clamp_ex_letters_tight": (
+        '<div style="font-size:clamp(100px,2ex,200px);letter-spacing:-.05em">'
+        '<p style="font-size:14px">{c}</p></div>'
+    ),
+    "math_clamp_ex_math_below": (
+        '<div style="font-size:8px"><div style="font-size:clamp(14px,2ex,20px)">'
+        '<p style="font-size:min(20px,14.5px - 1em)">{c}</p></div></div>'
+    ),
+    "math_clamp_ex_minus_chain": (
+        '<div style="font-size:4vw"><div style="font-size:clamp(8px,1ex - 500px,1000px)">'
+        '<div style="font-size:.3em"><p style="font-size:.35em">{c}</p></div></div></div>'
+    ),
+    "math_clamp_ex_then_em_minus": (
+        '<div style="font-size:4vw"><div style="font-size:clamp(8px,1ex,1000px)">'
+        '<p style="font-size:min(20px,1em - 500px)">{c}</p></div></div>'
+    ),
+    "math_clamp_ic_spacing": (
+        '<div style="font-size:clamp(14px,1ic,18px);letter-spacing:.9rem">'
+        '<p style="font-size:14px">{c}</p></div>'
+    ),
     "math_max_viewport": '<span style="font-size:max(14px,1vw)">{c}</span>',
     "math_max_viewport_first": '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
     "math_max_container_vendor": '<span style="font-size:-webkit-max(14px,1cqw)">{c}</span>',
@@ -5116,6 +5140,14 @@ def test_blurs_that_add_up_to_a_pixel_at_most_keep_the_text(name: str) -> None:
 
 
 COMPOUNDED_HIDDEN = {
+    "clamp_rex_minus_chain": (
+        '<html style="font-size:4vw"><body><div style="font-size:clamp(8px,1rex - 500px,1000px)">'
+        '<div style="font-size:.3em"><p style="font-size:.35em">{c}</p></div></div></body></html>'
+    ),
+    "clamp_rex_then_em_minus": (
+        '<html style="font-size:4vw"><body><div style="font-size:clamp(8px,1rex,1000px)">'
+        '<p style="font-size:min(20px,1em - 500px)">{c}</p></div></body></html>'
+    ),
     "clamp_root_spacing": (
         '<html style="font-size:clamp(8px,100vw,100vw)"><body>'
         '<p style="font-size:14px;letter-spacing:.1rem">{c}</p></body></html>'
