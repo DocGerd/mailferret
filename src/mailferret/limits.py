@@ -103,7 +103,7 @@ DOCTOR_VALUE_CHARS: Final = 120
 # L-60: characters of one `doctor` finding line before it is cut. Not a [limits] key.
 DOCTOR_LINE_CHARS: Final = 600
 
-# L-61 to L-91. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
+# L-61 to L-92. Not [limits] keys: fixed bounds on one hostile-input walk or a local file walk.
 # L-61: loop turns between two looks at the caller's L-13 deadline in the CSS and HTML walks.
 CHECK_INTERVAL: Final = 256
 # L-62: nesting depth of a CSS math expression; past it the value fails closed.
@@ -175,6 +175,10 @@ ENVELOPE_CLASS_ENTRIES: Final = 131_072
 MAX_RECEIVED: Final = 64
 # L-91: backups of one client config `register` keeps; the oldest beyond it are removed.
 BACKUPS_KEPT: Final = 3
+# L-92: distinct size conditions of one colour scheme read in `@media` blocks, which are
+# read as one reading per viewport region (at most 25 regions); a block past it hides what its
+# selector matches.
+MAX_SIZED_CONDITIONS: Final = 4
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.

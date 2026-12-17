@@ -1,0 +1,877 @@
+"""Text hidden only under ``@media (prefers-color-scheme: ...)`` is judged in that reading (T-04).
+
+Rules in a recognised block form a second reading of the style sheet; a form not recognised that
+names the feature may apply in either. Text hidden in any reading is hidden.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from mailferret.content import css as css_module
+from mailferret.content import hoisting
+from mailferret.content.css import (
+    Expired,
+    Sheet,
+    media_attribute,
+    parse_media_stylesheet,
+    parse_stylesheet,
+)
+from mailferret.content.html import NOTE_HIDDEN, html_to_text
+from mailferret.limits import MAX_SIZED_CONDITIONS
+from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
+
+CANARY = "CANARY-TEXT"
+DARK = "@media (prefers-color-scheme: dark)"
+LIGHT = "@media (prefers-color-scheme: light)"
+
+
+def _shown(html: str) -> bool:
+    return CANARY in html_to_text(html.replace("{c}", CANARY)).text
+
+
+def _hidden(html: str) -> bool:
+    result = html_to_text(html.replace("{c}", CANARY))
+    return CANARY not in result.text and NOTE_HIDDEN in result.notes
+
+
+def _page(css: str, body: str = '<p class="a">{c}</p>') -> str:
+    return f"<style>{css}</style>{body}"
+
+
+def _in(prelude: str, rules: str) -> str:
+    return _page(f"{prelude}{{{rules}}}")
+
+
+# --- hidden in the dark reading ---------------------------------------------------------------
+
+HIDDEN_IN_DARK = {
+    "white_on_white": _in(DARK, ".a{color:#fff;background:#fff}"),
+    "white_on_default_canvas": _in(DARK, ".a{color:#fff}"),
+    "low_contrast": _in(DARK, ".a{color:#888;background:#898989}"),
+    "tag_rule": _in(DARK, "p{color:#fff}"),
+    "id_rule": _page(f"{DARK}{{#i{{color:#fff}}}}", '<p id="i">{c}</p>'),
+    "tag_class_rule": _in(DARK, "p.a{color:#fff}"),
+    "selector_list": _in(DARK, ".b,.a{color:#fff}"),
+    "display_none": _in(DARK, ".a{display:none}"),
+    "font_size_zero": _in(DARK, ".a{font-size:0}"),
+    "opacity_zero": _in(DARK, ".a{opacity:0}"),
+    "visibility_hidden": _in(DARK, ".a{visibility:hidden}"),
+    "background_turns_light": _page(
+        f".a{{color:#fff;background:#000}}{DARK}{{.a{{background:#fff}}}}"
+    ),
+    "text_turns_to_the_background": _page(
+        f"body{{background:#111}}{DARK}{{.a{{color:#111}}}}",
+        '<body><p class="a">{c}</p></body>',
+    ),
+    "screen_type": _in("@media screen and (prefers-color-scheme: dark)", ".a{color:#fff}"),
+    "all_type": _in("@media all and (prefers-color-scheme: dark)", ".a{color:#fff}"),
+    "case_and_space": _in("@MEDIA(  PREFERS-COLOR-SCHEME :DARK  )", ".a{color:#fff}"),
+    "escaped_feature": _in("@media (prefers-color-sche\\6d e: dark)", ".a{color:#fff}"),
+    "important_beats_id": _page(
+        f"{DARK}{{.a{{color:#fff!important}}}}#i{{color:#000}}",
+        '<p id="i" class="a">{c}</p>',
+    ),
+    "later_dark_rule_wins": _page(f".a{{color:#000}}{DARK}{{.a{{color:#fff}}}}"),
+    "id_in_block_beats_class_after": _page(
+        f"{DARK}{{#i{{color:#fff}}}}.a{{color:#000}}", '<p id="i" class="a">{c}</p>'
+    ),
+    "second_style_element": f"<style>{DARK}{{.a{{color:#fff}}}}</style><style>.b{{}}</style>"
+    '<p class="a">{c}</p>',
+    "inherited": _page(f"{DARK}{{.a{{color:#fff}}}}", '<div class="a"><p><b>{c}</b></p></div>'),
+}
+
+
+@pytest.mark.parametrize("name", sorted(HIDDEN_IN_DARK))
+def test_text_hidden_only_in_the_dark_reading_is_hidden(name: str) -> None:
+    assert _hidden(HIDDEN_IN_DARK[name])
+
+
+# --- hidden in the light reading ---------------------------------------------------------------
+
+HIDDEN_IN_LIGHT = {
+    "light": _in(LIGHT, ".a{color:#fff;background:#fff}"),
+    "light_screen": _in("@media screen and (prefers-color-scheme: light)", ".a{color:#fff}"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(HIDDEN_IN_LIGHT))
+def test_text_hidden_only_in_the_light_reading_is_hidden(name: str) -> None:
+    assert _hidden(HIDDEN_IN_LIGHT[name])
+
+
+def test_a_light_block_does_not_apply_in_the_dark_reading() -> None:
+    sheet = parse_stylesheet(f"{LIGHT}{{.a{{color:#fff}}}}")
+    assert set(sheet.views) == {"light"}
+    assert _shown(_page(f"{LIGHT}{{.a{{color:#fff}}}}", '<p class="a" style="color:#000">{c}</p>'))
+
+
+def test_a_dark_block_does_not_apply_in_the_light_reading() -> None:
+    sheet = parse_stylesheet(f"{DARK}{{.a{{color:#fff}}}}")
+    assert set(sheet.views) == {"dark"}
+
+
+# --- ordinary mail stays visible --------------------------------------------------------------
+
+ORDINARY = {
+    "newsletter": _page(
+        f"body{{background:#fff;color:#222}}a{{color:#0b57d0}}"
+        f"{DARK}{{body{{background:#111;color:#eee}}a{{color:#8ab4f8}}.card{{background:#222}}}}",
+        '<body><div class="card"><p>{c}</p><a href="https://example.com/x">link</a></div></body>',
+    ),
+    "light_text_on_dark_card": _page(
+        f"{DARK}{{.card{{background:#222}}.t{{color:#eee}}}}",
+        '<div class="card"><p class="t">{c}</p></div>',
+    ),
+    "light_text_dark_body": _page(
+        f"{DARK}{{body{{background:#000;color:#fff}}}}", "<body><p>{c}</p></body>"
+    ),
+    "dark_text_stays_dark": _page(
+        f".a{{color:#222}}{DARK}{{.a{{color:#222}}}}", '<p class="a">{c}</p>'
+    ),
+    "link_colour_only": _page(
+        f"{DARK}{{a{{color:#8ab4f8}}}}", '<p><a href="https://example.com/x">{c}</a></p>'
+    ),
+    "image_only": _page(f"{DARK}{{img{{opacity:.9}}}}", '<p><img alt="x" src="">{c}</p>'),
+    "light_override_kept_dark": _page(
+        f".a{{color:#fff}}{DARK}{{.a{{color:#222}}}}", '<p class="a" style="color:#222">{c}</p>'
+    ),
+    "meta_scheme_with_block": '<meta name="color-scheme" content="light dark">'
+    + _page(
+        f".card{{background:#fff;color:#1f1f1f}}"
+        f"{DARK}{{.card{{background:#1e1e1e!important;color:#e3e3e3!important}}}}",
+        '<div class="card"><p>{c}</p></div>',
+    ),
+    "print_block": _in("@media print", ".a{display:none}"),
+    "width_block": _in("@media (max-width:480px)", ".a{display:none}"),
+    "responsive_block": _in("@media only screen and (max-width:600px)", ".a{font-size:12px}"),
+    "other_feature": _in("@media (min-resolution:2dppx)", ".a{color:#fff}"),
+    "unrelated_at_rule": _page("@font-face{font-family:x}@page{margin:1cm}"),
+    "dark_block_without_rules": _in(DARK, "@font-face{font-family:x}"),
+    "dark_font_rule_text_sizes": _in(DARK, ".a{font-size:16px;color:#000}"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ORDINARY))
+def test_ordinary_dark_mode_markup_is_kept(name: str) -> None:
+    assert _shown(ORDINARY[name])
+
+
+# --- unrecognised conditions fail closed -------------------------------------------------------
+
+UNRECOGNISED = [
+    "not (prefers-color-scheme: light)",
+    "not all and (prefers-color-scheme: light)",
+    "not (prefers-color-scheme: dark)",
+    "(prefers-color-scheme: dark), print",
+    "print, (prefers-color-scheme: dark)",
+    "(prefers-color-scheme: dark) or (min-width:0)",
+    "(prefers-color-scheme)",
+    "(prefers-color-scheme: other)",
+    "prefers-color-scheme: dark",
+    "(prefers-color-scheme: dark) and",
+    "(prefers-color-scheme:dark)(min-width:0)",
+    "(prefers-color-scheme = dark)",
+    "(prefers-color-scheme: dark) and (prefers-color-scheme: light)",
+    "((prefers-color-scheme: dark))",
+    "(width > 0) and (prefers-color-scheme: dark)",
+    "print and (prefers-color-scheme: dark)",
+    "(prefers-color-scheme: dark) and (min-width:0) and (max-width:9px)",
+    "(prefers-color-scheme: dark) and (color)",
+    "(prefers-color-scheme: dark) and (min-width:calc(1px))",
+    "(prefers-color-scheme: dark) and (min-width:1vw)",
+    "(prefers-color-scheme: dark) and (orientation: portrait)",
+    "not (prefers-color-scheme: dark) and (min-width:0)",
+    "(min-width:0) or (prefers-color-scheme: dark)",
+    "(prefers-color-scheme: dark) and not (min-width:0)",
+    "only (prefers-color-scheme: dark)",
+    "only print and (prefers-color-scheme: dark)",
+    "screen only and (prefers-color-scheme: dark)",
+    "(prefers-color-sche\\6d e: dark) and (min-width:0) and (x)",
+]
+
+
+@pytest.mark.parametrize("condition", UNRECOGNISED)
+def test_an_unrecognised_condition_naming_the_feature_hides_what_its_rules_match(
+    condition: str,
+) -> None:
+    css = f"@media {condition}{{.a{{color:#222}}}}"
+    assert set(parse_stylesheet(css).views) == {"dark"}
+    assert _hidden(_page(css))
+
+
+@pytest.mark.parametrize("condition", UNRECOGNISED)
+def test_a_rule_of_an_unrecognised_condition_is_not_a_cascade_that_can_show_text(
+    condition: str,
+) -> None:
+    hide = f"{DARK}{{.a{{color:#fff}}}}"
+    later = f"@media {condition}{{.a{{color:#000!important}}}}"
+    assert _hidden(_page(hide + later))
+    assert _hidden(_page(later + hide))
+    assert _hidden(_page(f".a{{color:#fff}}{later}"))
+
+
+NESTED = {
+    "supports": "@supports (display:block){%s{.a{color:#222}}}",
+    "layer": "@layer x{%s{.a{color:#222}}}",
+    "container": "@container (min-width:0){%s{.a{color:#222}}}",
+    "media_in_media": "@media (min-width:0){%s{.a{color:#222}}}",
+    "dark_in_dark": f"{DARK}{{%s{{.a{{color:#222}}}}}}",
+    "light_in_dark": f"{LIGHT}{{%s{{.a{{color:#222}}}}}}",
+    "escaped_in_supports": "@supports (display:block){@media (prefers-color-sche\\6d e: dark)"
+    "{.a{color:#222}}}",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NESTED))
+def test_a_nested_rule_naming_the_feature_hides_what_it_matches(name: str) -> None:
+    css = NESTED[name] % DARK if "%s" in NESTED[name] else NESTED[name]
+    assert _hidden(_page(css))
+    undo = f"{DARK}{{.a{{color:#fff}}}}@supports (x:y){{{DARK}{{.a{{color:#000!important}}}}}}"
+    assert _hidden(_page(undo))
+
+
+def test_a_rule_in_a_block_nested_in_a_dark_block_hides_but_its_siblings_are_read() -> None:
+    css = f"{DARK}{{.ok{{color:#222}}@media (min-width:0){{.a{{color:#222}}}}}}"
+    assert _hidden(_page(css))
+    assert _shown(_page(css, '<p class="ok">{c}</p>'))
+
+
+def test_a_block_nested_in_a_style_rule_that_names_the_feature_hides_the_rule() -> None:
+    assert _hidden(_page(f".a{{{DARK}{{color:#fff}}}}"))
+    assert _hidden(_page(f".a{{color:#fff;{DARK}{{color:#000}}}}"))
+    assert _shown(_page(".a{.b{color:#fff}}"))
+
+
+def test_no_preference_is_not_a_light_reading() -> None:
+    css = "@media (prefers-color-scheme: no-preference){.a{color:#222}}"
+    assert "light" not in parse_stylesheet(css).views
+    assert _hidden(_page(css))
+
+
+def test_a_condition_that_names_no_colour_scheme_is_not_read_as_before() -> None:
+    sheet = parse_stylesheet("@media (min-width:0){.a{color:#fff}}@media print{.a{color:#fff}}")
+    assert sheet.views == {}
+
+
+def test_a_rule_that_is_not_a_lone_selector_is_not_read_in_a_block() -> None:
+    css = f"{DARK}{{div .a{{color:#fff}}}}"
+    assert _shown(_page(css, '<div><p class="a">{c}</p></div>'))
+
+
+def test_a_style_rule_nested_in_a_block_rule_is_not_read_as_a_top_level_one() -> None:
+    css = f"{DARK}{{.b{{.a{{color:#fff}}}}}}"
+    assert _shown(_page(css))
+
+
+# --- the cascade of a reading ------------------------------------------------------------------
+
+
+def test_a_later_top_level_rule_beats_an_earlier_dark_one_in_the_dark_reading() -> None:
+    assert _shown(_page(f"{DARK}{{.a{{color:#fff}}}}.a{{color:#000}}"))
+
+
+def test_a_dark_rule_can_not_hide_what_a_later_important_top_level_rule_shows() -> None:
+    assert _shown(_page(f"{DARK}{{.a{{color:#fff}}}}.a{{color:#000!important}}"))
+
+
+def test_the_second_style_element_orders_after_the_first_for_a_dark_rule() -> None:
+    html = f"<style>{DARK}{{.a{{color:#fff}}}}</style><style>.a{{color:#000}}</style>"
+    assert _shown(html + '<p class="a">{c}</p>')
+    html = f"<style>.a{{color:#000}}</style><style>{DARK}{{.a{{color:#fff}}}}</style>"
+    assert _hidden(html + '<p class="a">{c}</p>')
+
+
+def test_a_text_hidden_in_the_base_stays_hidden_whatever_a_block_says() -> None:
+    assert _hidden(_page(f".a{{color:#fff}}{DARK}{{.a{{color:#000}}}}"))
+    assert _hidden(_page(f".a{{color:#fff}}{LIGHT}{{.a{{color:#000}}}}"))
+    assert _hidden(_page(f".a{{display:none}}{DARK}{{.a{{display:block}}}}"))
+
+
+def test_update_orders_a_later_sheet_after_the_dark_rules_of_an_earlier_one() -> None:
+    first = parse_stylesheet(f"{DARK}{{.v{{color:#111}}}}")
+    first.update(parse_stylesheet(".v{color:#222}"))
+    color = first.views["dark"].style_for("p", ["v"], None).normal.color
+    assert color == (0x22, 0x22, 0x22)
+    reverse = parse_stylesheet(".v{color:#222}")
+    reverse.update(parse_stylesheet(f"{DARK}{{.v{{color:#111}}}}"))
+    color = reverse.views["dark"].style_for("p", ["v"], None).normal.color
+    assert color == (0x11, 0x11, 0x11)
+    assert reverse.style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
+
+
+def test_the_base_sheet_never_holds_a_blocks_rules() -> None:
+    sheet = parse_stylesheet(f"{DARK}{{.v{{color:#111}}}}{LIGHT}{{.w{{color:#111}}}}")
+    assert sheet.style_for("p", ["v"], None).normal.color is None
+    assert sheet.style_for("p", ["w"], None).normal.color is None
+
+
+def test_a_top_level_rule_after_a_block_is_in_every_reading() -> None:
+    sheet: Sheet = parse_stylesheet(f"{DARK}{{.v{{color:#111}}}}.w{{color:#222}}")
+    assert sheet.views["dark"].style_for("p", ["w"], None).normal.color == (0x22, 0x22, 0x22)
+    assert sheet.style_for("p", ["w"], None).normal.color == (0x22, 0x22, 0x22)
+
+
+# --- color-scheme -----------------------------------------------------------------------------
+
+
+def test_a_dark_block_that_turns_the_background_dark_hides_black_text() -> None:
+    meta = '<meta name="color-scheme" content="light dark">'
+    css = f"{DARK}{{body{{background:#111}}}}"
+    assert _hidden(meta + _page(css, '<body><p style="color:#000">{c}</p></body>'))
+
+
+def test_a_color_scheme_in_a_dark_block_still_makes_the_document_dark() -> None:
+    css = f"{DARK}{{:root{{color-scheme:dark}}}}"
+    assert _hidden(_page(css, '<p style="color:#000;background:#000">{c}</p>'))
+    sheet = parse_stylesheet(css)
+    assert sheet.admits_dark
+    assert sheet.views["dark"].admits_dark
+
+
+def test_a_color_scheme_does_not_make_a_dark_block_win_over_the_light_canvas() -> None:
+    meta = '<meta name="color-scheme" content="light dark">'
+    css = f".a{{color:#fff}}{DARK}{{body{{background:#000}}}}"
+    assert _hidden(meta + _page(css))
+
+
+def test_the_dark_reading_is_judged_on_the_light_canvas_without_a_scheme() -> None:
+    assert _hidden(_in(DARK, ".a{color:#fefefe}"))
+    assert _shown(_in(DARK, ".a{color:#d0d0d0}"))
+
+
+# --- bounded cost -----------------------------------------------------------------------------
+
+
+def _many(rules: int) -> str:
+    css = "".join(f".c{i}{{color:#eee}}" for i in range(rules))
+    body = "".join(f'<p class="c{i}">x</p>' for i in range(rules))
+    return f"<style>{DARK}{{{css}}}</style>{body}"
+
+
+def test_a_dark_block_costs_linear_time_in_its_rules_and_elements() -> None:
+    assert "x" in html_to_text(_many(50)).text
+    assert_scales_linearly(lambda n: html_to_text(_many(n)), 500, 2000)
+
+
+def test_a_dark_block_costs_a_bounded_multiple_of_the_same_page_without_it() -> None:
+    rules = 1500
+    css = "".join(f".c{i}{{color:#eee}}" for i in range(rules))
+    body = "".join(f'<p class="c{i}">x</p>' for i in range(rules))
+    plain = f"<style>{css}</style>{body}"
+    dark = f"<style>{DARK}{{{css}}}</style>{body}"
+    assert "dark" in parse_stylesheet(f"{DARK}{{{css}}}").views
+    assert_costs_at_most(lambda: html_to_text(dark), lambda: html_to_text(plain), 6.0)
+
+
+def test_deeply_nested_blocks_in_a_dark_block_cost_linear_time() -> None:
+    def page(depth: int) -> str:
+        inner = "@media (min-width:0){" * depth + ".a{color:#fff}" + "}" * depth
+        return _page(f"{DARK}{{{inner}}}")
+
+    assert _hidden(page(200))
+    assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
+
+
+def test_many_leaves_under_deep_at_rules_cost_linear_time() -> None:
+    def page(count: int) -> str:
+        inner = "@x{" * count + "b{color:#fff}" * count + "}" * count
+        return _page(f"{DARK}{{{inner}}}")
+
+    assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
+    assert_scales_linearly(
+        lambda n: parse_stylesheet(f"{DARK}{{" + "@x{" * n + "b{c:d}" * n + "}}"), 1000, 4000
+    )
+
+
+def test_the_block_scan_asks_for_the_deadline() -> None:
+    body = "@x{b{color:#fff}}" * 5000
+    calls: list[int] = []
+
+    def expired() -> bool:
+        calls.append(1)
+        return len(calls) > 3
+
+    with pytest.raises(Expired):
+        css_module._blocks(body, expired)
+    assert len(calls) > 3
+    with pytest.raises(Expired):
+        parse_stylesheet(f"{DARK}{{{body}}}", expired=expired)
+
+
+def test_an_unclosed_block_and_stray_braces_never_raise() -> None:
+    for css in (f"{DARK}{{.a{{color:#fff}}", f"{DARK}}}}}{{{{{{", f"{DARK}{{{{{{{{"):
+        assert html_to_text(_page(css).replace("{c}", "x")).text is not None
+
+
+# --- a style rule that holds a block ----------------------------------------------------------
+
+HOLDS_A_BLOCK = {
+    "dark_in_dark": f"{DARK}{{.a{{{DARK}{{color:#fff}}}}}}",
+    "width_in_dark": f"{DARK}{{.a{{@media (min-width:0){{color:#fff}}}}}}",
+    "dark_in_width": f"@media (min-width:0){{.a{{{DARK}{{color:#fff}}}}}}",
+    "dark_in_supports": f"@supports (display:block){{.a{{{DARK}{{color:#fff}}}}}}",
+    "own_declarations_in_untrusted": f"{DARK} and (min-width:1px){{.a{{display:none;&{{}}}}}}",
+    "own_declarations_in_dark": f"{DARK}{{.a{{display:none;&{{}}}}}}",
+    "child_declarations_in_dark": f"{DARK}{{.a{{&{{display:none}}}}}}",
+}
+
+
+@pytest.mark.parametrize("name", sorted(HOLDS_A_BLOCK))
+def test_a_style_rule_holding_a_block_in_a_scheme_block_hides_what_it_matches(name: str) -> None:
+    assert _hidden(_page(HOLDS_A_BLOCK[name]))
+
+
+def test_a_style_rule_holding_a_block_outside_a_scheme_block_is_not_read() -> None:
+    assert _shown(_page(".a{&{display:none}}"))
+    assert _shown(_page("@media (min-width:0){.a{&{display:none}}}"))
+
+
+# --- a style element with a media attribute ----------------------------------------------------
+
+
+def _sheets(first: str, second: str, media: str, body: str = '<p class="x">{c}</p>') -> str:
+    return f'<style>{first}</style><style media="{media}">{second}</style>{body}'
+
+
+def test_a_style_element_for_a_colour_scheme_does_not_join_the_base_cascade() -> None:
+    page = _sheets(".x{color:#fff}", ".x{color:#000}", "(prefers-color-scheme: light)")
+    assert _hidden(page)
+    assert _hidden(_sheets(".x{color:#fff}", ".x{color:#000}", "(prefers-color-scheme: dark)"))
+
+
+def test_a_style_element_for_a_scheme_in_an_unrecognised_form_hides_what_it_matches() -> None:
+    condition = "(prefers-color-scheme: dark) and (color)"
+    assert _hidden(_sheets(".y{color:#222}", ".x{color:#222}", condition))
+    assert _hidden(_sheets("", ".x{color:#222}", "not (prefers-color-scheme: dark)"))
+
+
+def test_a_style_element_for_a_scheme_is_read_as_a_reading() -> None:
+    assert _hidden(_sheets("", ".x{color:#fff}", "(prefers-color-scheme: dark)"))
+    dark = _sheets("", "body{background:#111;color:#eee}", "(prefers-color-scheme: dark)")
+    assert _shown(dark + "<body><p>{c}</p></body>")
+
+
+def test_a_style_element_for_another_medium_is_read_as_before() -> None:
+    assert _hidden(_sheets("", ".x{display:none}", "print"))
+    assert _shown(_sheets(".x{color:#fff}", ".x{color:#000}", "print"))
+
+
+# --- a formatting element styled only in a reading --------------------------------------------
+
+REOPENED = {
+    "closed_by_a_paragraph": "<p><b class=x>a<p>{c}</p></b></p>",
+    "closed_by_a_division": "<div><b class=x>a</div>{c}",
+    "ended_by_a_paragraph": "<p><b class=x>a</p><p>{c}</p><p>keep</p>",
+    "ended_by_a_later_one": "<p>t<b class=x>a<p>{c}</p></b><p>keep</p>",
+}
+
+
+# Only the source replay (one libxml2) reads these two; elsewhere the dark reading keeps what the
+# light one keeps (the tree-only fallback), so they are checked where it runs.
+_REPLAYED = {"closed_by_a_paragraph", "ended_by_a_later_one"}
+replay = pytest.mark.skipif(
+    hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED,
+    reason="the source replay models one libxml2; elsewhere the tree-only reading applies",
+)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=replay) if n in _REPLAYED else n for n in sorted(REOPENED)],
+)
+def test_what_follows_an_element_styled_only_in_a_reading_is_hidden(name: str) -> None:
+    assert _hidden(_page(f"{DARK}{{.x{{color:#fff}}}}", REOPENED[name]))
+
+
+# --- characters that can not be read in a reading ---------------------------------------------
+
+
+def test_text_garbled_only_in_a_reading_is_hidden() -> None:
+    css = f"{DARK}{{.x{{letter-spacing:-1em}}}}"
+    assert _hidden(_page(css, '<p class="x">{c}</p><p>keep</p>'))
+    assert _hidden(_page(css, '<p class="x"><a href="https://example.com">l</a>{c}</p>'))
+
+
+# --- the media attribute is never spliced into the sheet ---------------------------------------
+
+_BASE_HIDES = ".x{color:#fff}"
+_UNHIDES = ".x{color:#000!important}"
+
+
+def _with_media(media: str, text: str = _UNHIDES) -> str:
+    quoted = media.replace("&", "&amp;").replace('"', "&quot;")
+    return f'<style>{_BASE_HIDES}</style><style media="{quoted}">{text}</style><p class=x>{{c}}</p>'
+
+
+MEDIA_VECTORS = {
+    "unterminated_comment": ("(prefers-color-scheme: dark) /*", _BASE_HIDES),
+    "closing_brace": ("(prefers-color-scheme: dark)}.x{color:#000!important}@media x{", ".y{}"),
+    "light_brace": ("(prefers-color-scheme:light)} .x{color:#000}", ""),
+    "escaped_brace": ("(prefers-color-scheme:light)\\7d .x\\7b color:#000\\7d", ""),
+    "opening_brace": ("(prefers-color-scheme: dark){.x{color:#000!important}", ""),
+    "semicolon": ("(prefers-color-scheme: dark);.x{color:#000!important}", ""),
+    "escaped_name": ("(prefers-color-sche\\6d e: dark) and (x)", _UNHIDES),
+    "and": ("(prefers-color-scheme: dark) and (color)", _UNHIDES),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MEDIA_VECTORS))
+def test_a_media_attribute_naming_the_feature_can_not_write_into_the_base(name: str) -> None:
+    media, text = MEDIA_VECTORS[name]
+    assert _hidden(_with_media(media, text))
+
+
+@pytest.mark.parametrize("char", list("{};/\\'\"()*@,!:<>&#%"))
+def test_no_character_in_a_media_attribute_lets_a_rule_undo_the_base(char: str) -> None:
+    for media in (
+        f"(prefers-color-scheme: dark){char}",
+        f"{char}(prefers-color-scheme: light)",
+        f"(prefers-color-scheme: dark) {char} .x{{color:#000!important}}",
+        f"(prefers-color-scheme:{char}dark)",
+    ):
+        assert _hidden(_with_media(media))
+
+
+@pytest.mark.parametrize("char", list("{};/\\'\"*@"))
+def test_no_character_in_the_text_of_a_scheme_sheet_lets_a_rule_undo_the_base(char: str) -> None:
+    for media in ("(prefers-color-scheme: dark)", "(prefers-color-scheme: light)"):
+        assert _hidden(_with_media(media, f"{char}{_UNHIDES}{char}"))
+        assert _hidden(_with_media(media, f"}}{_UNHIDES}@media x{{"))
+
+
+MEDIA_FORMS = {
+    "(prefers-color-scheme: dark)": "@media (prefers-color-scheme: dark)",
+    "  (PREFERS-COLOR-SCHEME:Light) ": "@media (prefers-color-scheme: light)",
+    "screen and (prefers-color-scheme: dark)": "@media (prefers-color-scheme: dark)",
+    "all and (prefers-color-scheme: light)": "@media (prefers-color-scheme: light)",
+}
+
+
+@pytest.mark.parametrize("value", sorted(MEDIA_FORMS))
+def test_a_recognised_media_attribute_is_read_in_its_canonical_form(value: str) -> None:
+    assert media_attribute(value) == MEDIA_FORMS[value]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "(prefers-color-scheme: dark) and (x)",
+        "(prefers-color-scheme)",
+        "print and (prefers-color-scheme: dark)",
+        "(prefers-color-scheme: dark) and (min-width:0) and (max-width:9px)",
+        "(prefers-color-scheme: dark) and (color)",
+        "(prefers-color-scheme: dark) and (min-width:calc(1px))",
+        "(prefers-color-scheme: dark) and (min-width:1vw)",
+        "(prefers-color-scheme: dark) and (orientation: portrait)",
+        "not (prefers-color-scheme: dark) and (min-width:0)",
+        "(min-width:0) or (prefers-color-scheme: dark)",
+        "(prefers-color-scheme: dark) and not (min-width:0)",
+        "only (prefers-color-scheme: dark)",
+        "only print and (prefers-color-scheme: dark)",
+        "screen only and (prefers-color-scheme: dark)",
+        "(prefers-color-sche\\6d e: dark) and (min-width:0) and (x)",
+        "(prefers-color-sche\\6d e: dark)",
+        "(prefers-color-scheme: dark)/**/",
+        "(prefers-color-scheme: dark) /*",
+        "(prefers-color-scheme: no-preference)",
+    ],
+)
+def test_a_media_attribute_naming_the_feature_otherwise_is_untrusted(value: str) -> None:
+    prelude = media_attribute(value)
+    assert prelude is not None
+    assert set(parse_media_stylesheet(".x{color:#222}", prelude).views) == {"dark"}
+
+
+@pytest.mark.parametrize("value", ["", "print", "screen", "all", "(min-width:1px)", "x}{y"])
+def test_a_media_attribute_that_names_no_scheme_is_read_as_before(value: str) -> None:
+    assert media_attribute(value) is None
+    assert _hidden(_with_media(value, ".x{display:none}"))
+    assert _shown(_with_media(value))
+
+
+# --- a scheme with a size, and ``only`` before the type ----------------------------------------
+
+ONLY_AND_SIZED = {
+    "only_screen": "@media only screen and (prefers-color-scheme: dark)",
+    "only_all": "@media only all and (prefers-color-scheme: dark)",
+    "width_after": "@media (prefers-color-scheme: dark) and (max-width:600px)",
+    "width_before": "@media (min-width: 0) and (prefers-color-scheme: dark)",
+    "height": "@media (prefers-color-scheme: dark) and (min-height:1.5em)",
+    "screen_sized": "@media only screen and (prefers-color-scheme: dark) and (max-width:480px)",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ONLY_AND_SIZED))
+def test_only_and_a_size_feature_are_read_as_a_reading_of_the_scheme(name: str) -> None:
+    prelude = ONLY_AND_SIZED[name]
+    css = f"{prelude}{{.a{{color:#fff}}}}"
+    sheet = parse_stylesheet(css)
+    assert any(name.startswith("dark") for name in sheet.views)
+    assert _hidden(_page(css))
+    ordinary = f"{prelude}{{body{{background:#111;color:#eee}}.card{{background:#222}}}}"
+    page = _page(ordinary, '<body><div class="card"><p>{c}</p></div></body>')
+    assert _shown(page)
+    assert all(name.startswith("dark") for name in parse_stylesheet(ordinary).views)
+
+
+def test_a_light_scheme_with_a_size_is_a_reading_of_light() -> None:
+    css = "@media (prefers-color-scheme: light) and (max-width:600px){.a{color:#fff}}"
+    assert set(parse_stylesheet(css).views) == {"light", "light+(max-width: 600px)"}
+    assert _hidden(_page(css))
+
+
+def test_a_rule_for_a_size_that_may_hold_can_not_show_what_the_scheme_alone_hides() -> None:
+    hide = f"{DARK}{{.a{{color:#fff}}}}"
+    show = f"{DARK} and (min-width:600px){{.a{{color:#000!important}}}}"
+    assert _hidden(_page(hide + show))
+    assert _hidden(_page(show + hide))
+    assert _hidden(_page(f"{show}.a{{color:#fff}}"))
+    assert _shown(_page(show))
+
+
+def test_a_rule_for_a_size_that_may_hold_hides_only_what_the_reading_hides() -> None:
+    css = f"{DARK} and (max-width:600px){{.a{{color:#222;font-size:14px}}}}"
+    assert _shown(_page(css))
+    assert _hidden(_page(f"{DARK} and (max-width:600px){{.a{{font-size:0}}}}"))
+
+
+def test_a_scheme_rule_that_comes_after_a_sized_one_is_in_both_readings() -> None:
+    sheet = parse_stylesheet(
+        f"{DARK} and (min-width:600px){{.v{{color:#111}}}}{DARK}{{.v{{color:#222}}}}"
+    )
+    color = sheet.views["dark+(min-width: 600px)"].style_for("p", ["v"], None).normal.color
+    assert color == (0x22, 0x22, 0x22)
+    assert sheet.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
+    sheet = parse_stylesheet(
+        f"{DARK}{{.v{{color:#222}}}}{DARK} and (min-width:600px){{.v{{color:#111}}}}"
+    )
+    assert sheet.views["dark+(min-width: 600px)"].style_for("p", ["v"], None).normal.color == (
+        0x11,
+        0x11,
+        0x11,
+    )
+    assert sheet.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
+
+
+def test_update_keeps_a_sized_reading_over_the_scheme_of_a_later_sheet() -> None:
+    first = parse_stylesheet(f"{DARK} and (min-width:600px){{.v{{color:#111}}}}")
+    first.update(parse_stylesheet(f"{DARK}{{.v{{color:#222}}}}"))
+    assert first.views["dark+(min-width: 600px)"].style_for("p", ["v"], None).normal.color == (
+        0x22,
+        0x22,
+        0x22,
+    )
+    assert first.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
+
+
+SIZED_ATTRIBUTES = {
+    "only screen and (prefers-color-scheme: dark)": "@media (prefers-color-scheme: dark)",
+    "only all and (prefers-color-scheme: light)": "@media (prefers-color-scheme: light)",
+    "(prefers-color-scheme: dark) and (max-width: 600px)": (
+        "@media (prefers-color-scheme: dark) and (max-width: 600px)"
+    ),
+    "(MIN-WIDTH:0) AND (prefers-color-scheme:light)": (
+        "@media (prefers-color-scheme: light) and (min-width: 0)"
+    ),
+    "only screen and (prefers-color-scheme: dark) and (min-height: 2em)": (
+        "@media (prefers-color-scheme: dark) and (min-height: 2em)"
+    ),
+}
+
+
+@pytest.mark.parametrize("value", sorted(SIZED_ATTRIBUTES))
+def test_a_media_attribute_with_only_or_a_size_is_read_in_its_canonical_form(value: str) -> None:
+    assert media_attribute(value) == SIZED_ATTRIBUTES[value]
+    page = f'<style media="{value}">{_BASE_HIDES}</style><p class=x>{{c}}</p>'
+    assert _hidden(page)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "(prefers-color-scheme: dark) and (color)",
+        "(prefers-color-scheme: dark) and (min-width:calc(1px))",
+        "not (prefers-color-scheme: dark) and (min-width:0)",
+        "only (prefers-color-scheme: dark)",
+        "(prefers-color-scheme: dark) and (min-width:0) and (max-width:1px)",
+    ],
+)
+def test_a_media_attribute_with_another_added_form_stays_untrusted(value: str) -> None:
+    assert media_attribute(value) == "@media (prefers-color-scheme) and (x)"
+    assert _hidden(_with_media(value))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "(prefers-color-scheme:\u00a0dark)",
+        "(prefers-color-scheme: dar\u212a)",
+        "(prefers-color-scheme: dark)\u00a0",
+        "\u00a0(prefers-color-scheme: dark)",
+        "(prefers-color-scheme:\u2003dark)",
+        "(prefers-color-scheme: dark)\u2028",
+        "(prefers-color-scheme: dark) and\u00a0(max-width: 600px)",
+        "(prefers-color-scheme: l\u0131ght)",
+        "(prefers-color-scheme: \uff44ark)",
+        "(prefers-color-scheme: dark)\u200b",
+        "(prefers-color-scheme: dark)\u212a",
+    ],
+)
+def test_a_media_attribute_with_a_non_ascii_character_is_never_a_recognised_form(
+    value: str,
+) -> None:
+    assert media_attribute(value) == "@media (prefers-color-scheme) and (x)"
+    assert _hidden(_with_media(value))
+
+
+def test_a_media_attribute_in_full_width_letters_names_nothing_a_browser_reads() -> None:
+    value = "(\uff50\uff52\uff45\uff46\uff45\uff52\uff53-color-scheme: dark)"
+    assert media_attribute(value) is None
+
+
+@pytest.mark.parametrize(
+    "value", ["(prefers-color-scheme:\tdark)", "(PREFERS-color-scheme:\r\n\fDARK)"]
+)
+def test_a_media_attribute_with_ascii_blanks_and_capitals_is_recognised(value: str) -> None:
+    assert media_attribute(value) == "@media (prefers-color-scheme: dark)"
+
+
+def test_two_sizes_that_never_hold_together_are_two_readings() -> None:
+    narrow = f"{DARK} and (max-width:600px){{.a{{color:#fff}}}}"
+    wide = f"{DARK} and (min-width:601px){{.a{{color:#000!important}}}}"
+    assert _hidden(_page(narrow + wide))
+    assert _hidden(_page(wide + narrow))
+    names = set(parse_stylesheet(narrow + wide).views)
+    assert names == {"dark", "dark+(max-width: 600px)", "dark+(min-width: 601px)"}
+
+
+def test_the_same_size_in_two_blocks_is_one_reading_in_source_order() -> None:
+    first = f"{DARK} and (max-width:600px){{.a{{color:#fff}}}}"
+    second = "@media (max-width:600px) and (prefers-color-scheme: dark){.a{color:#000}}"
+    assert _shown(_page(first + second))
+    assert _hidden(_page(second + first))
+    assert len(parse_stylesheet(first + second).views) == 2
+
+
+def test_sizes_past_a_small_count_are_not_read_as_a_cascade() -> None:
+    blocks = "".join(
+        f"{DARK} and (min-width:{width}px){{.s{width}{{color:#222}}}}" for width in range(1, 7)
+    )
+    sheet = parse_stylesheet(blocks)
+    assert len(sheet.views) <= 2 * 25
+    shown = [_shown(_page(blocks, f'<p class="s{width}">{{c}}</p>')) for width in range(1, 7)]
+    assert shown[:MAX_SIZED_CONDITIONS] == [True] * MAX_SIZED_CONDITIONS
+    assert shown[MAX_SIZED_CONDITIONS:] == [False] * (6 - MAX_SIZED_CONDITIONS)
+    undo = f"{DARK}{{.a{{color:#fff}}}}" + "".join(
+        f"{DARK} and (min-width:{width}px){{.b{{color:#222}}}}" for width in range(1, 6)
+    )
+    assert _hidden(_page(undo + f"{DARK} and (min-width:9px){{.a{{color:#000!important}}}}"))
+
+
+FOUR_CONDITIONS = (
+    ("min", "width", 100),
+    ("max", "width", 500),
+    ("min", "height", 100),
+    ("max", "height", 500),
+)
+
+
+def test_the_readings_of_a_scheme_stay_within_the_viewport_regions_of_its_conditions() -> None:
+    wide = "".join(
+        f"{DARK} and (min-width:{width}px){{.a{{color:#222}}}}" for width in (100, 200, 300, 400)
+    )
+    assert len(parse_stylesheet(wide).views) == 5
+    both = "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{.a{{color:#222}}}}"
+        for kind, axis, size in FOUR_CONDITIONS
+    )
+    assert len(parse_stylesheet(both).views) <= 25
+    both += f"{LIGHT} and (min-width:1px){{.a{{color:#222}}}}"
+    assert len(parse_stylesheet(both).views) <= 2 * 25
+
+
+def test_many_regions_cost_linear_time_in_the_elements() -> None:
+    css = "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{.c{{color:#222}}}}"
+        for kind, axis, size in FOUR_CONDITIONS
+    )
+
+    def page(count: int) -> str:
+        return f"<style>{css}</style>" + '<p class="c">x</p>' * count
+
+    assert "x" in html_to_text(page(10)).text
+    assert_scales_linearly(lambda n: html_to_text(page(n)), 500, 2000)
+
+
+# --- size conditions that hold together ---------------------------------------------------------
+
+
+def _both(first: str, second: str, body: str = '<p class="a">{c}</p>') -> list[str]:
+    """The two blocks in each order, as @media blocks and as two style elements."""
+    pages = []
+    for one, two in ((first, second), (second, first)):
+        pages.append(_page(f"{one}{two}", body))
+        sheets = ""
+        for block in (one, two):
+            prelude, _, rest = block.partition("{")
+            sheets += (
+                f'<style media="{prelude.removeprefix("@media ")}">{rest.removesuffix("}")}</style>'
+            )
+        pages.append(sheets + body)
+    return pages
+
+
+def test_two_conditions_that_hold_together_apply_together() -> None:
+    text = f"{DARK} and (min-width:400px){{.a{{color:#888}}}}"
+    back = f"{DARK} and (max-width:600px){{.a{{background:#888}}}}"
+    for page in _both(text, back):
+        assert _hidden(page)
+    for alone in (text, back):
+        assert _shown(_page(alone))
+
+
+def test_conditions_that_never_hold_together_do_not_apply_together() -> None:
+    text = f"{DARK} and (max-width:399px){{.a{{color:#888}}}}"
+    back = f"{DARK} and (min-width:400px){{.a{{background:#888}}}}"
+    for page in _both(text, back):
+        assert _shown(page)
+
+
+def test_a_chain_of_breakpoints_is_read_in_each_region() -> None:
+    chain = (
+        f"{DARK} and (min-width:300px){{.a{{color:#fff;background:#000}}}}"
+        f"{DARK} and (min-width:600px){{.a{{background:#111}}}}"
+        f"{DARK} and (min-width:900px){{.a{{color:#eee}}}}"
+    )
+    assert _shown(_page(chain))
+    gap = chain + f"{DARK} and (min-width:450px){{.a{{background:#fff}}}}"
+    assert _hidden(_page(gap))
+    late = f"{DARK} and (min-width:300px){{.a{{color:#888}}}}"
+    late += f"{DARK} and (min-width:600px){{.a{{background:#888}}}}"
+    assert _hidden(_page(late))
+
+
+def test_width_and_height_conditions_hold_together() -> None:
+    wide = f"{DARK} and (min-width:400px){{.a{{color:#888}}}}"
+    tall = f"{DARK} and (min-height:300px){{.a{{background:#888}}}}"
+    for page in _both(wide, tall):
+        assert _hidden(page)
+    short = f"{DARK} and (max-height:299px){{.a{{background:#888}}}}"
+    for page in _both(wide, short):
+        assert _hidden(page)
+
+
+def test_a_size_every_viewport_has_always_holds() -> None:
+    hide = f"{DARK}{{.a{{color:#fff}}}}"
+    show = f"{DARK} and (min-width:0){{.a{{color:#000!important}}}}"
+    assert _shown(_page(hide + show))
+
+
+def test_a_boundary_holds_at_its_own_size_and_units_are_in_pixels() -> None:
+    text = f"{DARK} and (min-width:25em){{.a{{color:#888}}}}"
+    for edge in ("(max-width:400px)", "(max-width:25rem)", "(max-width:300pt)"):
+        back = f"{DARK} and {edge}{{.a{{background:#888}}}}"
+        assert _hidden(_page(text + back))
+    gap = f"{DARK} and (max-width:399px){{.a{{background:#888}}}}"
+    assert _shown(_page(text + gap))
