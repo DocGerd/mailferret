@@ -41,6 +41,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Each task works in its own worktree and touches only its module, tests and fixtures.
 - Dependencies: only the vetted table in `docs/research/library-survey.md`, including every transitive package that lands in `uv.lock` (runtime vs dev-only row). Runtime licenses permissive (MIT/BSD/Apache/PSF); dev-only tools may be MPL-2.0/LGPL (Hypothesis) if healthy. A new dependency needs vetting first.
 - Parallel tasks that each add dependencies conflict on `pyproject.toml`/`uv.lock`: merge one, then rebuild the other as a fresh PR (new branch from main, cherry-pick, `uv lock`) and have the same reviewers confirm it with `git range-diff`.
+- Dependabot uv PRs need rebuilding: `plugin/constraints.txt` stays the export of the pinned release.
 - A PR whose CI failed because of a bug since fixed on main needs a fresh merge ref: close+reopen or push a new commit; re-running CI reuses the old one.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - User-visible changes add a `changelog.d/<n>.<category>.md` fragment (`changelog.d/README.md`); never edit `CHANGELOG.md` directly.
@@ -68,13 +69,18 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Run at most 8 shepherds at once: each one's hooks and tests compete for the cores.
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks; put the assigned numbers in the shepherd brief and repeat them in every relay, since shepherds otherwise pick their own.
 - Shepherd briefs grant push permission explicitly and tell the shepherd to pass it to its children; without it implementers refuse to push.
+- Shepherds read messages only when their turn ends: send an urgent instruction to the working child too.
+- Write shared brief files with the Write tool before spawning; a heredoc that mentions merge or commit is blocked.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Scratch worktrees and probe dirs: unique path per agent (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
 - Isolated agent worktrees are auto-removed when the agent stops with no changes; before resuming such an agent, tell it to check/recreate its worktree, or create a named task worktree up front.
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
+- An exception in a filter fix reads the form exactly as main does; new per-form state opened more bypasses.
 - Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge (`uv run python scripts/over_removal_diff.py <base-ref>`; add ordinary snippets for constructs the corpus lacks, e.g. `color-scheme`); newly hidden ordinary mail text goes to the user before the fix is narrowed, and a narrowed fix keeps every existing mitigation and still hides unrecognised or unevaluable forms (fail closed, T-04); scan findings are batched for one security-reviewer triage on the final head.
 - Automated security-scan findings that arrive mid-task go to the task's current fixer, in the same round.
+- `over_removal_diff.py` uses the installed lxml on both sides, so it cannot judge a parser bump.
+- Filter regressions are judged against origin/main; push scans compare with the previous branch head. Hidden on main but kept on the branch blocks; kept on both goes to #337.
 - Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one at once and forward it to its shepherd in the same turn; shepherds also read verdicts from the PR's reviews instead of waiting.
 - A shepherd can act before reading a later message: put merge holds, decisions and path-allowlist grants in its brief (holds also as a PR comment), and TaskStop it and its children once its PR merges (a live one keeps acting and can open duplicate PRs; a late push recreates the merged branch).
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
