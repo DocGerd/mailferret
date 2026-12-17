@@ -95,8 +95,10 @@ from mailferret.content.css import (
     is_system_text,
     legacy_color,
     light_text,
+    media_attribute,
     normalize,
     parse_declarations,
+    parse_media_stylesheet,
     parse_stylesheet,
     selects_dark,
     settle,
@@ -1593,11 +1595,11 @@ def _collect_sheet(
     for style in root.iter("style"):
         if expired is not None and expired():
             raise Expired
-        text = style.text or ""
-        media = normalize(style.get("media") or "")
-        if "prefers-color-scheme" in media:  # read as the block it is, not as part of the base
-            text = f"@media {media}{{{text}}}"
-        parse_stylesheet(text, sheet.scope, expired, into=sheet)
+        prelude = media_attribute(style.get("media") or "")
+        if prelude is None:
+            parse_stylesheet(style.text or "", sheet.scope, expired, into=sheet)
+        else:  # read as the block it is, not as part of the base
+            parse_media_stylesheet(style.text or "", prelude, sheet.scope, expired, sheet)
     return sheet
 
 
