@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.2.0 is released on PyPI (tag `v0.2.0`); modules, CLI, plugin, evals, docs and the release workflow are merged.
+Phase: 0.2.0 is released on PyPI (tag `v0.2.0`); modules, CLI, plugin, evals, docs and the release workflow are merged. 0.2.1 is prepared on main (version, changelog); the tag follows once main CI is green.
 
 ## Done
 
@@ -15,11 +15,12 @@ Phase: 0.2.0 is released on PyPI (tag `v0.2.0`); modules, CLI, plugin, evals, do
 - Changes are recorded as `changelog.d/` fragments (#319); ADR 0001 (write approval policy, `docs/adr/`) accepted (#322); alias trust model note (#321).
 - Hardening: aliases refuse Cs/Co/Cn in IDN labels (#313); one absolute end per call and a build slot per account (#315); escaped echoed names and a skipped lookup after a keyring error (#316); credentials test stabilisation, `read_only` allowlist and `SYSTEMROOT` handling (#318); unused `close_folder` removed (#320); layering allowlist for `content/` and `aliases/` (#323); envelope class table cap L-89 (#324).
 - 0.2.0 carries alias trust labels (#332), registration backup limits (#331) and new hidden-content classes (#334).
-- Hardening since 0.1.4: see `CHANGELOG.md` section `[0.2.0]`.
+- 0.2.1 carries alias provider presets (#333), secret-frame hygiene (#14) and pypdf/lxml updates (#353).
+- Hardening since 0.1.4: see `CHANGELOG.md` sections `[0.2.0]` and `[0.2.1]`.
 
 ## Next
 
-1. Follow-ups: hidden-content gaps #335 and #337, alias provider presets #333.
+1. Tag and publish 0.2.1 (release flow in `CLAUDE.md`), then follow-ups: PR #355 (#335, maintainer decision on newly hidden text), issue #337, issue #349 (text hidden only under `prefers-color-scheme: dark` is kept), the GreenMail 2.1.18 bump.
 2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
@@ -31,7 +32,8 @@ Phase: 0.2.0 is released on PyPI (tag `v0.2.0`); modules, CLI, plugin, evals, do
 - Write features, issues #206 to #210 and #214 to #216: follow ADR 0001 (`docs/adr/`); first release scope is flag, move and create-folder; the decision issues remain open.
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures).
-- Hidden-content follow-ups after #334: issue #335 (viewport-unit font-size math read by its upper bound, fail-open) and issue #337 (math dimension typing, `cq*` shrink reset, spacing quirk tests).
+- Hidden-content follow-ups: issue #335 (viewport-unit font-size math read by its upper bound, fail-open; PR #355 awaits a maintainer decision), issue #337 (math dimension typing, `cq*` shrink reset, spacing quirk tests) and issue #349 (text hidden only under `prefers-color-scheme: dark` is kept).
+- Manual check only: issue #308 (does Claude Desktop set `CLAUDECODE`, T-20).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.
 - The Claude Code CLI pin (`plugin-validate`, `plugin-evals`) is bumped by hand; Dependabot does not cover it.

@@ -1,6 +1,6 @@
 [project]
 name = "mailferret"
-version = "0.2.0"
+version = "0.2.1"
 description = "A read-only-by-default IMAP MCP server and Claude Code plugin"
 readme = "README.md"
 license = "MIT"
