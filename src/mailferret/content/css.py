@@ -1509,9 +1509,7 @@ def _divide(left: float, right: float) -> float:
 
 
 def _nonfinite(value: _Val) -> bool:
-    """Whether a value or bound is NaN or an infinity: an inexact one counts, as ``min()`` with
-    ``-inf`` is exactly ``-inf`` whatever else it holds."""
-    return value[0] is not None and not math.isfinite(value[0])
+    return value[1] and value[0] is not None and not math.isfinite(value[0])
 
 
 class _MathParser:
@@ -1530,7 +1528,8 @@ class _MathParser:
     ``rejected`` records a form a browser rejects whole (a unit or word not recognised, a product
     or quotient of two lengths, a sum or argument list mixing a number and a length), and
     ``poisoned`` a non-finite operand met by one that is unknown (NaN or an infinity not
-    resolved); both fail closed.
+    resolved), or an unknown scaled past ``_MAX_GROWTH`` (it may overflow to one); both fail
+    closed.
     """
 
     def __init__(
@@ -1549,10 +1548,29 @@ class _MathParser:
         self.opaque = False
         self.rejected = False
         self.poisoned = False
+        self.growth = 1.0
         self.dim = 0  # of the value read last: 0 a number, 1 a length, more a product of lengths
 
     def _meet(self, left: _Val, right: _Val) -> None:
-        if (_nonfinite(left) or _nonfinite(right)) and not (left[1] and right[1]):
+        if (left[0] is None and _nonfinite(right)) or (right[0] is None and _nonfinite(left)):
+            self.poisoned = True
+
+    def _scale(self, left: _Val, right: _Val, sign: str) -> None:
+        """Count what a number multiplies or divides an unknown size by: past ``_MAX_GROWTH`` it
+        may overflow to an infinity, so the size is poisoned."""
+        if left[1] == right[1]:
+            return
+        known = right if right[1] else left
+        if sign == "/" and known is left:
+            return
+        self._grow(known[0])
+
+    def _grow(self, factor: float | None) -> None:
+        if factor is None or factor == 0:
+            return
+        magnitude = abs(factor)
+        self.growth *= max(magnitude, 1 / magnitude) if math.isfinite(magnitude) else math.inf
+        if self.growth > _MAX_GROWTH:
             self.poisoned = True
 
     def _peek(self, kind: str, *texts: str) -> bool:
@@ -1596,6 +1614,7 @@ class _MathParser:
             sign = self._next()[1]
             left, right = value[0], self._operand(depth)
             self._meet(value, right)
+            self._scale(value, right, sign)
             if sign == "/" and left is None and right[1] and right[0] == 0:
                 self.poisoned = True
             self.rejected = self.rejected or bool(self.dim and (dim or sign == "/"))
@@ -1658,6 +1677,7 @@ class _MathParser:
             return 0.0, True
         if unit in _RELATIVE_UNITS:
             self.unresolved = True
+        self._grow(number)
         return _UNKNOWN
 
     def _known(self, number: float, unit: str) -> float | None:
@@ -2305,6 +2325,7 @@ _LEADING_UNITS: Final = {
 }
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
 _READABLE_PX: Final = 8
+_MAX_GROWTH: Final = 1e100
 _RESOLVABLE_UNITS: Final = frozenset({"", *_ABSOLUTE_UNITS, "%", "em", "rem"})
 _PLAIN_NUMBER: Final = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
 _CLAMP_HEAD: Final = re.compile(
