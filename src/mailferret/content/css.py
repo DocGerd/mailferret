@@ -83,6 +83,7 @@ from mailferret.limits import (
     COLOUR_TEXT_CHARS,
     MAX_BACKDROP_COLOURS,
     MAX_MATH_DEPTH,
+    MAX_SIZED_CONDITIONS,
     MAX_VAR_CUSTOM_PROPERTIES,
     MAX_VAR_SCAN_CHARS,
     MAX_VAR_VALUE_CHARS,
@@ -3504,16 +3505,21 @@ class Sheet:
     Matching rules are applied in cascade order: specificity, then position in the sheets (all
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
 
-    A ``views`` sheet is a second reading of the same rules: the top-level ones, and the rules of
+    A ``views`` sheet is another reading of the same rules: the top-level ones, and the rules of
     the ``@media`` blocks for that reading (``dark``: ``(prefers-color-scheme: dark)``; ``light``:
-    ``light``). The sheet itself never holds a block's rules. What may apply in either reading, but
-    is not read, hides what its selector matches in ``dark``, where no later rule undoes it.
+    ``light``), replayed in source order. A block that adds one size condition is in every reading
+    of its scheme in which that size holds: one reading per class of viewport, split at the
+    breakpoints of the scheme's conditions (``_cells``). The sheet itself never holds a block's
+    rules. What may apply in either scheme, but is not read, hides what its selector matches in
+    ``dark``, where no later rule undoes it.
     """
 
     def __init__(self, scope: Scope | None = None) -> None:
         self._flags: dict[_Key, Style] = {}
         self._entries: dict[_Key, _Entries] = {}
-        self.views: dict[str, Sheet] = {}
+        self._log: list[tuple[tuple[_Key, ...], Style, int, tuple[str, ...] | None]] = []
+        self._conditions: dict[str, set[str]] = {}  # per scheme, the size conditions in blocks
+        self._views: dict[str, Sheet] | None = None
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
@@ -3521,28 +3527,45 @@ class Sheet:
         self.dark_only = False  # ... admit no light
         self.scheme = False  # ... or declare any colour scheme
 
-    def view(self, name: str) -> Sheet:
-        """The reading ``name``, started as a copy of the rules so far."""
-        found = self.views.get(name)
-        if found is None:
-            parent = self._parent(name)  # a sized reading starts from its scheme's
-            found = self.views[name] = Sheet(self.scope)
-            found._flags, found._entries = dict(parent._flags), dict(parent._entries)
-            found.count = self.count
-            found.admits_dark, found.dark_only = self.admits_dark, self.dark_only
-            found.scheme = self.scheme
-        return found
+    @property
+    def views(self) -> dict[str, Sheet]:
+        """The readings, built from the rules logged so far."""
+        if self._views is None:
+            self._views = self._build_views()
+        return self._views
 
-    def _parent(self, name: str) -> Sheet:
-        scheme, sized, _ = name.partition(_SIZED)
-        return self.view(scheme) if sized else self
+    def _build_views(self) -> dict[str, Sheet]:
+        schemes: dict[str, set[str]] = {}
+        for *_, scope in self._log:
+            for name in scope or ():
+                scheme, plus, condition = name.partition(_SIZED)
+                found = schemes.setdefault(scheme, set())
+                if plus:
+                    found.add(condition)
+        views: dict[str, Sheet] = {}
+        for scheme, conditions in schemes.items():
+            for holding in _cells(conditions):
+                view = Sheet(self.scope)
+                view.admits_dark, view.dark_only = self.admits_dark, self.dark_only
+                view.scheme = self.scheme
+                for keys, style, position, scope in self._log:
+                    if scope is None or any(_applies(name, scheme, holding) for name in scope):
+                        view._add_all(keys, style, position)
+                label = f"{scheme}{_SIZED}{'&'.join(sorted(holding))}" if holding else scheme
+                views[label] = view
+        return views
+
+    def may_add_condition(self, scheme: str, condition: str) -> bool:
+        """Whether a block for ``condition`` is within L-92 conditions of ``scheme``."""
+        known = self._conditions.get(scheme, ())
+        return condition in known or len(known) < MAX_SIZED_CONDITIONS
 
     def admit(self, dark: bool, dark_only: bool, scheme: bool) -> None:
         """Note a ``color-scheme`` that a rule not modelled may apply anywhere, in every reading."""
-        for sheet in (self, *self.views.values()):
-            sheet.admits_dark = sheet.admits_dark or dark
-            sheet.dark_only = sheet.dark_only or dark_only
-            sheet.scheme = sheet.scheme or scheme
+        self._views = None
+        self.admits_dark = self.admits_dark or dark
+        self.dark_only = self.dark_only or dark_only
+        self.scheme = self.scheme or scheme
 
     def add(self, key: _Key, style: Style, position: int) -> None:
         self.add_all((key,), style, position)
@@ -3555,19 +3578,20 @@ class Sheet:
         only: Iterable[str] | None = None,
     ) -> None:
         """One rule for every key of its selector list, in this sheet and every reading, or only
-        in the readings ``only`` names. What the rule says is built once and shared by all its
-        keys (never changed in place), so a long list costs a few bytes a key."""
+        in the readings ``only`` names (a scheme, or a scheme and a size condition). What the
+        rule says is built once and shared by all its keys (never changed in place), so a long
+        list costs a few bytes a key."""
         keys = tuple(keys)
-        if only is None:
-            for sheet in self.views.values():
-                sheet._add_all(keys, style, position)
+        scope = None if only is None else tuple(only)
+        self._log.append((keys, style, position, scope))
+        self._views = None
+        if scope is None:
             self._add_all(keys, style, position)
             return
-        for name in only:  # what a scheme says, its sized reading says too
-            self.view(name)._add_all(keys, style, position)
-            for other, sized in self.views.items():
-                if other.startswith(name + _SIZED):
-                    sized._add_all(keys, style, position)
+        for name in scope:
+            scheme, plus, condition = name.partition(_SIZED)
+            if plus:
+                self._conditions.setdefault(scheme, set()).add(condition)
 
     def _add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         flags = Style(
@@ -3590,13 +3614,13 @@ class Sheet:
 
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
-        for name in other.views:
-            self.view(name)
-        for name, sheet in self.views.items():
-            source = other.views.get(name) or other.views.get(name.partition(_SIZED)[0]) or other
-            sheet._append(source, self.count)
         self._append(other, self.count)
+        for keys, style, position, scope in other._log:
+            self._log.append((keys, style, position + self.count, scope))
+        for scheme, conditions in other._conditions.items():
+            self._conditions.setdefault(scheme, set()).update(conditions)
         self.count += other.count
+        self._views = None
         self.admit(other.admits_dark, other.dark_only, other.scheme)
 
     def _append(self, other: Sheet, shift: int) -> None:
@@ -3651,9 +3675,65 @@ _MEDIA_SCHEME: Final = _media_grammar(r"@media(?:\s+(?:only\s+)?(?:screen|all)\s
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
 _DARK: Final = "dark"
 _LIGHT: Final = "light"
-_SIZED: Final = "+"  # joins a scheme and a size condition: a reading in which it holds
-_MAX_SIZED: Final = 4  # sized readings of one scheme; a block past it is not read as a cascade
+_SIZED: Final = "+"  # joins a scheme and a size condition in the name of a rule's readings
 _UNTRUSTED: Final = "untrusted"
+
+
+_SIZE_CONDITION: Final = re.compile(
+    r"\((min|max)-(width|height): (\d+(?:\.\d+)?)(px|em|rem|pt)?\)", re.ASCII
+)
+_SIZE_UNITS: Final = {"": Fraction(1), "px": Fraction(1), "em": Fraction(16), "rem": Fraction(16)}
+_SIZE_UNITS["pt"] = Fraction(4, 3)
+
+
+def _bound(condition: str) -> tuple[str, bool, Fraction]:
+    """The axis (``width`` or ``height``), whether a ``min`` (else a ``max``), and the size in
+    pixels of a canonical size condition, an em and a rem at 16 pixels."""
+    found = _SIZE_CONDITION.fullmatch(condition)
+    if found is None:
+        raise ValueError(condition)
+    kind, axis, number, unit = found.groups()
+    return axis, kind == "min", Fraction(number) * _SIZE_UNITS[unit or ""]
+
+
+def _classes(breakpoints: set[Fraction]) -> list[Fraction]:
+    """One size from each class of an axis that the breakpoints tell apart: each breakpoint, and
+    what lies between them and beyond (above zero)."""
+    points = sorted(breakpoints)
+    if not points:
+        return [Fraction(0)]
+    found = [points[0] / 2] if points[0] > 0 else []
+    for index, point in enumerate(points):
+        found.append(point)
+        found.append(point + 1 if index + 1 == len(points) else (point + points[index + 1]) / 2)
+    return found
+
+
+def _cells(conditions: set[str]) -> list[frozenset[str]]:
+    """The sets of size conditions that can hold together, over every viewport size."""
+    bounds = {condition: _bound(condition) for condition in conditions}
+    axes = {
+        axis: _classes({size for name, _, size in bounds.values() if name == axis})
+        for axis in ("width", "height")
+    }
+    cells: dict[frozenset[str], None] = {}
+    for width in axes["width"]:
+        for height in axes["height"]:
+            size = {"width": width, "height": height}
+            holding = frozenset(
+                condition
+                for condition, (axis, minimum, limit) in bounds.items()
+                if (size[axis] >= limit if minimum else size[axis] <= limit)
+            )
+            cells[holding] = None
+    return list(cells)
+
+
+def _applies(name: str, scheme: str, holding: frozenset[str]) -> bool:
+    """Whether a rule for ``name`` (a scheme, or a scheme and a size condition) is in the reading
+    of ``scheme`` in which the size conditions ``holding`` hold."""
+    named, plus, condition = name.partition(_SIZED)
+    return named == scheme and (not plus or condition in holding)
 
 
 def _scheme_form(found: re.Match[str]) -> tuple[str, tuple[str, str] | None]:
@@ -3731,10 +3811,9 @@ def _add_conditional(
     reading = _reading(normalize(prelude), text)
     if reading is None or "{" not in body:
         return
-    scheme = reading.partition(_SIZED)[0]
-    if reading != scheme and reading not in sheet.views:
-        sized = sum(name.startswith(scheme + _SIZED) for name in sheet.views)
-        reading = reading if sized < _MAX_SIZED else _UNTRUSTED
+    scheme, plus, condition = reading.partition(_SIZED)
+    if plus and not sheet.may_add_condition(scheme, condition):
+        reading = _UNTRUSTED
     for inner, inner_body, depth, holds in _blocks(body, expired):
         if inner.startswith("@"):
             continue

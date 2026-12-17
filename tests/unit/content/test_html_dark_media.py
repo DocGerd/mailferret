@@ -18,6 +18,7 @@ from mailferret.content.css import (
     parse_stylesheet,
 )
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
+from mailferret.limits import MAX_SIZED_CONDITIONS
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
 CANARY = "CANARY-TEXT"
@@ -622,7 +623,7 @@ def test_a_light_scheme_with_a_size_is_a_reading_of_light() -> None:
 
 def test_a_rule_for_a_size_that_may_hold_can_not_show_what_the_scheme_alone_hides() -> None:
     hide = f"{DARK}{{.a{{color:#fff}}}}"
-    show = f"{DARK} and (min-width:0){{.a{{color:#000!important}}}}"
+    show = f"{DARK} and (min-width:600px){{.a{{color:#000!important}}}}"
     assert _hidden(_page(hide + show))
     assert _hidden(_page(show + hide))
     assert _hidden(_page(f"{show}.a{{color:#fff}}"))
@@ -637,15 +638,15 @@ def test_a_rule_for_a_size_that_may_hold_hides_only_what_the_reading_hides() -> 
 
 def test_a_scheme_rule_that_comes_after_a_sized_one_is_in_both_readings() -> None:
     sheet = parse_stylesheet(
-        f"{DARK} and (min-width:0){{.v{{color:#111}}}}{DARK}{{.v{{color:#222}}}}"
+        f"{DARK} and (min-width:600px){{.v{{color:#111}}}}{DARK}{{.v{{color:#222}}}}"
     )
-    color = sheet.views["dark+(min-width: 0)"].style_for("p", ["v"], None).normal.color
+    color = sheet.views["dark+(min-width: 600px)"].style_for("p", ["v"], None).normal.color
     assert color == (0x22, 0x22, 0x22)
     assert sheet.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
     sheet = parse_stylesheet(
-        f"{DARK}{{.v{{color:#222}}}}{DARK} and (min-width:0){{.v{{color:#111}}}}"
+        f"{DARK}{{.v{{color:#222}}}}{DARK} and (min-width:600px){{.v{{color:#111}}}}"
     )
-    assert sheet.views["dark+(min-width: 0)"].style_for("p", ["v"], None).normal.color == (
+    assert sheet.views["dark+(min-width: 600px)"].style_for("p", ["v"], None).normal.color == (
         0x11,
         0x11,
         0x11,
@@ -654,9 +655,9 @@ def test_a_scheme_rule_that_comes_after_a_sized_one_is_in_both_readings() -> Non
 
 
 def test_update_keeps_a_sized_reading_over_the_scheme_of_a_later_sheet() -> None:
-    first = parse_stylesheet(f"{DARK} and (min-width:0){{.v{{color:#111}}}}")
+    first = parse_stylesheet(f"{DARK} and (min-width:600px){{.v{{color:#111}}}}")
     first.update(parse_stylesheet(f"{DARK}{{.v{{color:#222}}}}"))
-    assert first.views["dark+(min-width: 0)"].style_for("p", ["v"], None).normal.color == (
+    assert first.views["dark+(min-width: 600px)"].style_for("p", ["v"], None).normal.color == (
         0x22,
         0x22,
         0x22,
@@ -758,11 +759,119 @@ def test_sizes_past_a_small_count_are_not_read_as_a_cascade() -> None:
         f"{DARK} and (min-width:{width}px){{.s{width}{{color:#222}}}}" for width in range(1, 7)
     )
     sheet = parse_stylesheet(blocks)
-    assert len(sheet.views) <= 5
+    assert len(sheet.views) <= 2 * 25
     shown = [_shown(_page(blocks, f'<p class="s{width}">{{c}}</p>')) for width in range(1, 7)]
-    assert shown[:4] == [True] * 4
-    assert shown[4:] == [False] * 2
+    assert shown[:MAX_SIZED_CONDITIONS] == [True] * MAX_SIZED_CONDITIONS
+    assert shown[MAX_SIZED_CONDITIONS:] == [False] * (6 - MAX_SIZED_CONDITIONS)
     undo = f"{DARK}{{.a{{color:#fff}}}}" + "".join(
         f"{DARK} and (min-width:{width}px){{.b{{color:#222}}}}" for width in range(1, 6)
     )
     assert _hidden(_page(undo + f"{DARK} and (min-width:9px){{.a{{color:#000!important}}}}"))
+
+
+FOUR_CONDITIONS = (
+    ("min", "width", 100),
+    ("max", "width", 500),
+    ("min", "height", 100),
+    ("max", "height", 500),
+)
+
+
+def test_the_readings_of_a_scheme_stay_within_the_viewport_regions_of_its_conditions() -> None:
+    wide = "".join(
+        f"{DARK} and (min-width:{width}px){{.a{{color:#222}}}}" for width in (100, 200, 300, 400)
+    )
+    assert len(parse_stylesheet(wide).views) == 5
+    both = "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{.a{{color:#222}}}}"
+        for kind, axis, size in FOUR_CONDITIONS
+    )
+    assert len(parse_stylesheet(both).views) <= 25
+    both += f"{LIGHT} and (min-width:1px){{.a{{color:#222}}}}"
+    assert len(parse_stylesheet(both).views) <= 2 * 25
+
+
+def test_many_regions_cost_linear_time_in_the_elements() -> None:
+    css = "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{.c{{color:#222}}}}"
+        for kind, axis, size in FOUR_CONDITIONS
+    )
+
+    def page(count: int) -> str:
+        return f"<style>{css}</style>" + '<p class="c">x</p>' * count
+
+    assert "x" in html_to_text(page(10)).text
+    assert_scales_linearly(lambda n: html_to_text(page(n)), 500, 2000)
+
+
+# --- size conditions that hold together ---------------------------------------------------------
+
+
+def _both(first: str, second: str, body: str = '<p class="a">{c}</p>') -> list[str]:
+    """The two blocks in each order, as @media blocks and as two style elements."""
+    pages = []
+    for one, two in ((first, second), (second, first)):
+        pages.append(_page(f"{one}{two}", body))
+        sheets = ""
+        for block in (one, two):
+            prelude, _, rest = block.partition("{")
+            sheets += (
+                f'<style media="{prelude.removeprefix("@media ")}">{rest.removesuffix("}")}</style>'
+            )
+        pages.append(sheets + body)
+    return pages
+
+
+def test_two_conditions_that_hold_together_apply_together() -> None:
+    text = f"{DARK} and (min-width:400px){{.a{{color:#888}}}}"
+    back = f"{DARK} and (max-width:600px){{.a{{background:#888}}}}"
+    for page in _both(text, back):
+        assert _hidden(page)
+    for alone in (text, back):
+        assert _shown(_page(alone))
+
+
+def test_conditions_that_never_hold_together_do_not_apply_together() -> None:
+    text = f"{DARK} and (max-width:399px){{.a{{color:#888}}}}"
+    back = f"{DARK} and (min-width:400px){{.a{{background:#888}}}}"
+    for page in _both(text, back):
+        assert _shown(page)
+
+
+def test_a_chain_of_breakpoints_is_read_in_each_region() -> None:
+    chain = (
+        f"{DARK} and (min-width:300px){{.a{{color:#fff;background:#000}}}}"
+        f"{DARK} and (min-width:600px){{.a{{background:#111}}}}"
+        f"{DARK} and (min-width:900px){{.a{{color:#eee}}}}"
+    )
+    assert _shown(_page(chain))
+    gap = chain + f"{DARK} and (min-width:450px){{.a{{background:#fff}}}}"
+    assert _hidden(_page(gap))
+    late = f"{DARK} and (min-width:300px){{.a{{color:#888}}}}"
+    late += f"{DARK} and (min-width:600px){{.a{{background:#888}}}}"
+    assert _hidden(_page(late))
+
+
+def test_width_and_height_conditions_hold_together() -> None:
+    wide = f"{DARK} and (min-width:400px){{.a{{color:#888}}}}"
+    tall = f"{DARK} and (min-height:300px){{.a{{background:#888}}}}"
+    for page in _both(wide, tall):
+        assert _hidden(page)
+    short = f"{DARK} and (max-height:299px){{.a{{background:#888}}}}"
+    for page in _both(wide, short):
+        assert _hidden(page)
+
+
+def test_a_size_every_viewport_has_always_holds() -> None:
+    hide = f"{DARK}{{.a{{color:#fff}}}}"
+    show = f"{DARK} and (min-width:0){{.a{{color:#000!important}}}}"
+    assert _shown(_page(hide + show))
+
+
+def test_a_boundary_holds_at_its_own_size_and_units_are_in_pixels() -> None:
+    text = f"{DARK} and (min-width:25em){{.a{{color:#888}}}}"
+    for edge in ("(max-width:400px)", "(max-width:25rem)", "(max-width:300pt)"):
+        back = f"{DARK} and {edge}{{.a{{background:#888}}}}"
+        assert _hidden(_page(text + back))
+    gap = f"{DARK} and (max-width:399px){{.a{{background:#888}}}}"
+    assert _shown(_page(text + gap))
