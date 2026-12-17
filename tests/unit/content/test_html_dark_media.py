@@ -606,17 +606,17 @@ def test_only_and_a_size_feature_are_read_as_a_reading_of_the_scheme(name: str) 
     prelude = ONLY_AND_SIZED[name]
     css = f"{prelude}{{.a{{color:#fff}}}}"
     sheet = parse_stylesheet(css)
-    assert "dark" in sheet.views or "dark_size" in sheet.views
+    assert any(name.startswith("dark") for name in sheet.views)
     assert _hidden(_page(css))
     ordinary = f"{prelude}{{body{{background:#111;color:#eee}}.card{{background:#222}}}}"
     page = _page(ordinary, '<body><div class="card"><p>{c}</p></div></body>')
     assert _shown(page)
-    assert set(parse_stylesheet(ordinary).views) <= {"dark", "dark_size"}
+    assert all(name.startswith("dark") for name in parse_stylesheet(ordinary).views)
 
 
 def test_a_light_scheme_with_a_size_is_a_reading_of_light() -> None:
     css = "@media (prefers-color-scheme: light) and (max-width:600px){.a{color:#fff}}"
-    assert set(parse_stylesheet(css).views) == {"light", "light_size"}
+    assert set(parse_stylesheet(css).views) == {"light", "light+(max-width: 600px)"}
     assert _hidden(_page(css))
 
 
@@ -639,20 +639,28 @@ def test_a_scheme_rule_that_comes_after_a_sized_one_is_in_both_readings() -> Non
     sheet = parse_stylesheet(
         f"{DARK} and (min-width:0){{.v{{color:#111}}}}{DARK}{{.v{{color:#222}}}}"
     )
-    color = sheet.views["dark_size"].style_for("p", ["v"], None).normal.color
+    color = sheet.views["dark+(min-width: 0)"].style_for("p", ["v"], None).normal.color
     assert color == (0x22, 0x22, 0x22)
     assert sheet.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
     sheet = parse_stylesheet(
         f"{DARK}{{.v{{color:#222}}}}{DARK} and (min-width:0){{.v{{color:#111}}}}"
     )
-    assert sheet.views["dark_size"].style_for("p", ["v"], None).normal.color == (0x11, 0x11, 0x11)
+    assert sheet.views["dark+(min-width: 0)"].style_for("p", ["v"], None).normal.color == (
+        0x11,
+        0x11,
+        0x11,
+    )
     assert sheet.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
 
 
 def test_update_keeps_a_sized_reading_over_the_scheme_of_a_later_sheet() -> None:
     first = parse_stylesheet(f"{DARK} and (min-width:0){{.v{{color:#111}}}}")
     first.update(parse_stylesheet(f"{DARK}{{.v{{color:#222}}}}"))
-    assert first.views["dark_size"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
+    assert first.views["dark+(min-width: 0)"].style_for("p", ["v"], None).normal.color == (
+        0x22,
+        0x22,
+        0x22,
+    )
     assert first.views["dark"].style_for("p", ["v"], None).normal.color == (0x22, 0x22, 0x22)
 
 
@@ -726,3 +734,35 @@ def test_a_media_attribute_in_full_width_letters_names_nothing_a_browser_reads()
 )
 def test_a_media_attribute_with_ascii_blanks_and_capitals_is_recognised(value: str) -> None:
     assert media_attribute(value) == "@media (prefers-color-scheme: dark)"
+
+
+def test_two_sizes_that_never_hold_together_are_two_readings() -> None:
+    narrow = f"{DARK} and (max-width:600px){{.a{{color:#fff}}}}"
+    wide = f"{DARK} and (min-width:601px){{.a{{color:#000!important}}}}"
+    assert _hidden(_page(narrow + wide))
+    assert _hidden(_page(wide + narrow))
+    names = set(parse_stylesheet(narrow + wide).views)
+    assert names == {"dark", "dark+(max-width: 600px)", "dark+(min-width: 601px)"}
+
+
+def test_the_same_size_in_two_blocks_is_one_reading_in_source_order() -> None:
+    first = f"{DARK} and (max-width:600px){{.a{{color:#fff}}}}"
+    second = "@media (max-width:600px) and (prefers-color-scheme: dark){.a{color:#000}}"
+    assert _shown(_page(first + second))
+    assert _hidden(_page(second + first))
+    assert len(parse_stylesheet(first + second).views) == 2
+
+
+def test_sizes_past_a_small_count_are_not_read_as_a_cascade() -> None:
+    blocks = "".join(
+        f"{DARK} and (min-width:{width}px){{.s{width}{{color:#222}}}}" for width in range(1, 7)
+    )
+    sheet = parse_stylesheet(blocks)
+    assert len(sheet.views) <= 5
+    shown = [_shown(_page(blocks, f'<p class="s{width}">{{c}}</p>')) for width in range(1, 7)]
+    assert shown[:4] == [True] * 4
+    assert shown[4:] == [False] * 2
+    undo = f"{DARK}{{.a{{color:#fff}}}}" + "".join(
+        f"{DARK} and (min-width:{width}px){{.b{{color:#222}}}}" for width in range(1, 6)
+    )
+    assert _hidden(_page(undo + f"{DARK} and (min-width:9px){{.a{{color:#000!important}}}}"))
