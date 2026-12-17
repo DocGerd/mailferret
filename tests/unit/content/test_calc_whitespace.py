@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mailferret.content.css import Flag, evaluate, mark_controls_in_math, parse_declarations
+from mailferret.content.css import Flag, evaluate, mark_controls_in_values, parse_declarations
 from mailferret.content.html import html_to_text
 from tests.fixtures import corpus
 
@@ -180,7 +180,7 @@ def test_a_character_reference_for_a_non_css_space_in_math_hides(entity: str) ->
     ),
 )
 def test_a_control_character_or_reference_to_one_in_math_is_marked(text: str, marked: str) -> None:
-    assert mark_controls_in_math(text) == marked
+    assert mark_controls_in_values(text) == marked
 
 
 _PAST_CODE_SPACE = (
@@ -201,7 +201,7 @@ _PAST_CODE_SPACE = (
 @pytest.mark.parametrize("entity", _PAST_CODE_SPACE)
 def test_a_reference_past_the_code_space_in_math_is_marked(entity: str) -> None:
     value = f"calc(20px{entity}+{entity}2px)"
-    assert mark_controls_in_math(value) == "calc(20px\ufffd+\ufffd2px)"
+    assert mark_controls_in_values(value) == "calc(20px\ufffd+\ufffd2px)"
     attribute = (
         f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">{corpus.CANARY}</p>'
     )

@@ -76,6 +76,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from html.entities import html5
 from typing import Final, NamedTuple
 
 from mailferret.limits import (
@@ -730,6 +731,12 @@ def _escaped_function_name(text: str) -> bool:
 
 _MATH_CALL: Final = re.compile(r"(?<![\w-])(?:-(?:webkit|moz)-)?(?:calc|min|max|clamp)\(", re.I)
 _NOT_CSS_SPACE: Final = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\ufffe\uffff\\]|(?![ \t\n])\s")
+# What a custom property value may not hold: ``_NOT_CSS_SPACE`` less the comment mark, plus
+# U+FFFD (what ``mark_controls_in_values`` leaves for a control).
+_UNREADABLE_VALUE: Final = re.compile(
+    r"[\x01-\x08\x0e-\x1f\x7f-\x9f\ufffd\ufffe\uffff\\]|(?![ \t\n])\s"
+)
+_SIGN: Final = re.compile(r"[+-]")
 
 
 def _math_spans(raw: str) -> Iterator[tuple[int, int]]:
@@ -771,20 +778,104 @@ def _control_reference(match: re.Match[str]) -> str:
     return match.group()
 
 
-def mark_controls_in_math(text: str) -> str:
-    """U+FFFD for each control character, or numeric reference to one, inside a math function: a
-    browser does not read one as whitespace, but the cleaner of the source (and, by the libxml2
-    in some wheels, the parser) leaves a space."""
+# A hyphen as a browser reads it from the source: literal or a numeric reference.
+_CUSTOM_START: Final = re.compile(r"(?:-|&#0*+45;?|&#[xX]0*+2[dD];?){2}")
+_REFERENCE: Final = r"&(?:#[xX]([0-9a-fA-F]++)|#([0-9]++)|([A-Za-z][A-Za-z0-9]*+));?"
+_VALUE_TOKEN: Final = re.compile(_REFERENCE + "|" + _SKIPPED + r"|/\*|[;()\[\]{}]", re.DOTALL)
+_UNPLACEABLE: Final = re.compile(r"\\&|" + _REFERENCE)
+_CLOSER: Final = {"(": ")", "[": "]", "{": "}"}
+_OPENING: Final = frozenset("\"'([{\\/*")
+
+
+def _opens(match: re.Match[str]) -> bool:
+    """Whether a backslash before a reference, or a reference, may be read as a character that
+    starts a string, a block, an escape or a comment (a browser decodes it in an attribute)."""
+    if match.group().startswith("\\"):
+        return True
+    hexa, decimal, name = match.groups()
+    if name is not None:
+        value = html5.get(name + ";", "")
+        return name.startswith(("quot", "QUOT")) or any(c in _OPENING for c in value)
+    digits = (hexa or decimal).lstrip("0")
+    if len(digits) > 7:
+        return False
+    code = int(digits or "0", 16 if hexa else 10)
+    return code <= 0x10FFFF and chr(code) in _OPENING
+
+
+def _value_end(text: str, start: int) -> int:
+    """Where the value of a custom property that starts at ``start`` ends: the first ``;`` outside
+    a comment, a string, an unquoted url and any block, read with the tokenizer of the style
+    sheet. A reference is one opaque unit (its own ``;`` ends nothing). Where a reference or an
+    escape may start something the source does not show, the rest of the text is the value: a
+    longer value only marks more."""
+    stack: list[str] = []
+    position = start
+    end = len(text)
+    while (token := _VALUE_TOKEN.search(text, position)) is not None:
+        char = token.group()
+        position = token.end()
+        if char == "/*":
+            closed = text.find("*/", position)
+            if closed < 0:
+                break
+            position = closed + 2
+        elif char in _CLOSER:
+            stack.append(_CLOSER[char])
+        elif stack and char == stack[-1]:
+            stack.pop()
+        elif char == ";" and not stack:
+            end = token.start()
+            break
+    if any(_opens(m) for m in _UNPLACEABLE.finditer(text, start, end)):
+        return len(text)
+    return end
+
+
+def _custom_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Each place a custom property name may start, to the end of its value."""
+    position = 0
+    while (found := _CUSTOM_START.search(text, position)) is not None:
+        end = _value_end(text, found.end())
+        yield found.start(), end
+        position = max(end, found.end())
+
+
+def _marked_spans(text: str) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for begin, end in sorted((*_math_spans(text), *_custom_spans(text))):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((begin, end))
+    return merged
+
+
+def mark_controls_in_values(text: str) -> str:
+    """U+FFFD for each control character, or numeric reference to a control, a surrogate or a
+    code point past the code space, inside a math function or a custom property value (which may
+    be substituted into one): a browser does not read one as whitespace, but the cleaner of the
+    source (and, by the libxml2 in some wheels, the parser) leaves a space."""
     if _CONTROL.search(text) is None and "&#" not in text:
         return text
     parts: list[str] = []
     last = 0
-    for begin, end in _math_spans(text):
+    for begin, end in _marked_spans(text):
         span = _CONTROL_REFERENCE.sub(_control_reference, text[begin:end])
         parts += (text[last:begin], _CONTROL.sub(chr(0xFFFD), span))
         last = end
     parts.append(text[last:])
     return "".join(parts)
+
+
+def _unreadable_value(raw: str) -> bool:
+    """Whether a custom property value holds what a browser does not read as whitespace where
+    ``strip_comments`` and ``normalize`` leave a space: a space character CSS does not count, a
+    control or a backslash (whatever the sign), or a comment beside a sign. Substituted into
+    math it would pass the whitespace check there."""
+    return _UNREADABLE_VALUE.search(raw) is not None or (
+        _COMMENT_MARK in raw and _SIGN.search(raw) is not None
+    )
 
 
 def parse_declarations(text: str) -> tuple[Declarations, bool]:
@@ -823,7 +914,8 @@ def _declarations(marked: str, unclosed: bool = False) -> tuple[Declarations, bo
                     cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
-            if _math_unspaced(marked[begin:end].partition(":")[2]):
+            raw = marked[begin:end].partition(":")[2]
+            if _math_unspaced(raw) or (cname.startswith("--") and _unreadable_value(raw)):
                 cleaned = _FAILED
             result.append((cname, cleaned, important))
     return result, unsafe
@@ -3799,7 +3891,7 @@ __all__ = [
     "is_system_text",
     "legacy_color",
     "light_text",
-    "mark_controls_in_math",
+    "mark_controls_in_values",
     "normalize",
     "normalize_declaration",
     "over",
