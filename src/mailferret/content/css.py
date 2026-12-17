@@ -3698,6 +3698,16 @@ def _add_conditional(
         _add_style(sheet, inner, inner_body, (reading,) if trusted else None, hide=not trusted)
 
 
+def _admit_schemes(sheet: Sheet, text: str) -> None:
+    """Note every ``color-scheme`` in normalized ``text``, which a rule not modelled may apply."""
+    declared = [found.group(1) for found in _COLOR_SCHEME.finditer(text)]
+    sheet.admit(
+        any(map(admits_dark, declared)),
+        any(map(admits_only_dark, declared)),
+        any(value.strip() for value in declared),
+    )
+
+
 def _add_rule(
     sheet: Sheet, prelude: str, body: str, expired: Callable[[], bool] | None = None
 ) -> None:
@@ -3706,12 +3716,7 @@ def _add_rule(
         return
     if prelude.startswith("@") or "{" in body:
         text = normalize(body)
-        declared = [found.group(1) for found in _COLOR_SCHEME.finditer(text)]
-        sheet.admit(
-            any(map(admits_dark, declared)),
-            any(map(admits_only_dark, declared)),
-            any(value.strip() for value in declared),
-        )
+        _admit_schemes(sheet, text)
         if prelude.startswith("@"):
             _add_conditional(sheet, prelude, body, text, expired)
         elif _SCHEME_FEATURE in text:  # a block nested in a style rule, which is not read
@@ -3761,6 +3766,43 @@ def _add_style(
         sheet.add_all(keys, Style(direct=True), position, (_DARK,))
     else:
         sheet.add_all(keys, style, position, only)
+
+
+# The whole value of a ``<style media>`` for a colour scheme: nothing is decoded, so an escape, a
+# quote, a comment or a brace never matches.
+_MEDIA_ATTRIBUTE: Final = re.compile(
+    r"(?:(?:screen|all) and )?\( ?prefers-color-scheme ?: ?(dark|light) ?\)", re.ASCII
+)
+_UNTRUSTED_MEDIA: Final = "@media (prefers-color-scheme) and (x)"
+
+
+def media_attribute(value: str) -> str | None:
+    """The prelude to read a ``<style>`` under, from its ``media`` attribute: a recognised
+    ``(prefers-color-scheme: dark)`` or ``light`` (after ``screen and`` or ``all and``) in its
+    canonical form, an untrusted one when the value names the feature in any other form (an escape
+    spelling it included), else ``None``: the sheet is read as part of the base."""
+    found = _MEDIA_ATTRIBUTE.fullmatch(" ".join(value.lower().split()))
+    if found is not None:
+        return f"@media (prefers-color-scheme: {found.group(1)})"
+    return _UNTRUSTED_MEDIA if _SCHEME_FEATURE in normalize(value) else None
+
+
+def parse_media_stylesheet(
+    css: str,
+    prelude: str,
+    scope: Scope | None = None,
+    expired: Callable[[], bool] | None = None,
+    into: Sheet | None = None,
+) -> Sheet:
+    """Read ``css`` as the body of the at-rule ``prelude`` (from ``media_attribute``) without
+    joining the two as text, so nothing in ``css`` can end the block."""
+    sheet = Sheet(scope) if into is None else into
+    text, _ = strip_comments(css)
+    text = text.replace("<!--", " ").replace("-->", " ")
+    normalized = normalize(text)
+    _admit_schemes(sheet, normalized)
+    _add_conditional(sheet, prelude, text, normalized, expired)
+    return sheet
 
 
 def parse_stylesheet(
@@ -3861,6 +3903,7 @@ __all__ = [
     "is_system_text",
     "legacy_color",
     "light_text",
+    "media_attribute",
     "normalize",
     "normalize_declaration",
     "over",
@@ -3868,6 +3911,7 @@ __all__ = [
     "oversized",
     "painted",
     "parse_declarations",
+    "parse_media_stylesheet",
     "parse_stylesheet",
     "preprocess",
     "selects_dark",

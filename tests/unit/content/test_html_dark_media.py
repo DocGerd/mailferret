@@ -10,7 +10,13 @@ import pytest
 
 from mailferret.content import css as css_module
 from mailferret.content import hoisting
-from mailferret.content.css import Expired, Sheet, parse_stylesheet
+from mailferret.content.css import (
+    Expired,
+    Sheet,
+    media_attribute,
+    parse_media_stylesheet,
+    parse_stylesheet,
+)
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
@@ -480,3 +486,88 @@ def test_text_garbled_only_in_a_reading_is_hidden() -> None:
     css = f"{DARK}{{.x{{letter-spacing:-1em}}}}"
     assert _hidden(_page(css, '<p class="x">{c}</p><p>keep</p>'))
     assert _hidden(_page(css, '<p class="x"><a href="https://example.com">l</a>{c}</p>'))
+
+
+# --- the media attribute is never spliced into the sheet ---------------------------------------
+
+_BASE_HIDES = ".x{color:#fff}"
+_UNHIDES = ".x{color:#000!important}"
+
+
+def _with_media(media: str, text: str = _UNHIDES) -> str:
+    quoted = media.replace("&", "&amp;").replace('"', "&quot;")
+    return f'<style>{_BASE_HIDES}</style><style media="{quoted}">{text}</style><p class=x>{{c}}</p>'
+
+
+MEDIA_VECTORS = {
+    "unterminated_comment": ("(prefers-color-scheme: dark) /*", _BASE_HIDES),
+    "closing_brace": ("(prefers-color-scheme: dark)}.x{color:#000!important}@media x{", ".y{}"),
+    "light_brace": ("(prefers-color-scheme:light)} .x{color:#000}", ""),
+    "escaped_brace": ("(prefers-color-scheme:light)\\7d .x\\7b color:#000\\7d", ""),
+    "opening_brace": ("(prefers-color-scheme: dark){.x{color:#000!important}", ""),
+    "semicolon": ("(prefers-color-scheme: dark);.x{color:#000!important}", ""),
+    "escaped_name": ("(prefers-color-sche\\6d e: dark) and (x)", _UNHIDES),
+    "and": ("(prefers-color-scheme: dark) and (min-width:1px)", _UNHIDES),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MEDIA_VECTORS))
+def test_a_media_attribute_naming_the_feature_can_not_write_into_the_base(name: str) -> None:
+    media, text = MEDIA_VECTORS[name]
+    assert _hidden(_with_media(media, text))
+
+
+@pytest.mark.parametrize("char", list("{};/\\'\"()*@,!:<>&#%"))
+def test_no_character_in_a_media_attribute_lets_a_rule_undo_the_base(char: str) -> None:
+    for media in (
+        f"(prefers-color-scheme: dark){char}",
+        f"{char}(prefers-color-scheme: light)",
+        f"(prefers-color-scheme: dark) {char} .x{{color:#000!important}}",
+        f"(prefers-color-scheme:{char}dark)",
+    ):
+        assert _hidden(_with_media(media))
+
+
+@pytest.mark.parametrize("char", list("{};/\\'\"*@"))
+def test_no_character_in_the_text_of_a_scheme_sheet_lets_a_rule_undo_the_base(char: str) -> None:
+    for media in ("(prefers-color-scheme: dark)", "(prefers-color-scheme: light)"):
+        assert _hidden(_with_media(media, f"{char}{_UNHIDES}{char}"))
+        assert _hidden(_with_media(media, f"}}{_UNHIDES}@media x{{"))
+
+
+MEDIA_FORMS = {
+    "(prefers-color-scheme: dark)": "@media (prefers-color-scheme: dark)",
+    "  (PREFERS-COLOR-SCHEME:Light) ": "@media (prefers-color-scheme: light)",
+    "screen and (prefers-color-scheme: dark)": "@media (prefers-color-scheme: dark)",
+    "all and (prefers-color-scheme: light)": "@media (prefers-color-scheme: light)",
+}
+
+
+@pytest.mark.parametrize("value", sorted(MEDIA_FORMS))
+def test_a_recognised_media_attribute_is_read_in_its_canonical_form(value: str) -> None:
+    assert media_attribute(value) == MEDIA_FORMS[value]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "(prefers-color-scheme: dark) and (x)",
+        "(prefers-color-scheme)",
+        "print and (prefers-color-scheme: dark)",
+        "(prefers-color-sche\\6d e: dark)",
+        "(prefers-color-scheme: dark)/**/",
+        "(prefers-color-scheme: dark) /*",
+        "(prefers-color-scheme: no-preference)",
+    ],
+)
+def test_a_media_attribute_naming_the_feature_otherwise_is_untrusted(value: str) -> None:
+    prelude = media_attribute(value)
+    assert prelude is not None
+    assert set(parse_media_stylesheet(".x{color:#222}", prelude).views) == {"dark"}
+
+
+@pytest.mark.parametrize("value", ["", "print", "screen", "all", "(min-width:1px)", "x}{y"])
+def test_a_media_attribute_that_names_no_scheme_is_read_as_before(value: str) -> None:
+    assert media_attribute(value) is None
+    assert _hidden(_with_media(value, ".x{display:none}"))
+    assert _shown(_with_media(value))
