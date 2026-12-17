@@ -762,7 +762,8 @@ _CONTROL_REFERENCE: Final = re.compile(
 
 def _control_reference(match: re.Match[str]) -> str:
     code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
-    return chr(0xFFFD) if _CONTROL.fullmatch(chr(code)) else match.group()
+    controlling = code <= 0x10FFFF and _CONTROL.fullmatch(chr(code)) is not None
+    return chr(0xFFFD) if controlling else match.group()
 
 
 def mark_controls_in_math(text: str) -> str:
