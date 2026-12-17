@@ -32,9 +32,10 @@ def load_changelog() -> ModuleType:
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as exc:
-        sys.modules.pop(spec.name, None)
+    except (Exception, SystemExit) as exc:
         raise CannotCheck(f"cannot load {path.name}: {exc!r}") from exc
+    if not all(hasattr(module, n) for n in ("notes", "ChangelogError")):
+        raise CannotCheck(f"{path.name} lacks notes or ChangelogError")
     return module
 
 

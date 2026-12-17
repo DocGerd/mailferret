@@ -17,6 +17,8 @@ BROKEN = {
     "import": "import mf_no_such_module_for_test\n",
     "raise": "raise RuntimeError('boom')\n",
     "oserror": "raise OSError('unreadable')\n",
+    "exit": "raise SystemExit(0)\n",
+    "empty": "",
 }
 
 
@@ -28,7 +30,7 @@ def test_a_broken_changelog_script_is_cannot_check(tmp_path: Path, kind: str) ->
     (scripts / "changelog.py").write_text(BROKEN[kind], encoding="utf-8")
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n', encoding="utf-8")
     (repo / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
     res = subprocess.run(
         [sys.executable, "-I", str(scripts / "release_check.py"), "--tag", "v1.2.3"]
