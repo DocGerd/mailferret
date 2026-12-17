@@ -21,18 +21,20 @@ there (``_adopt_attributes``).
 Text is judged on the light canvas and, where a ``color-scheme`` admits dark, on the dark one
 too: hidden on either is hidden. A scheme not understood admits dark.
 
-Residual risk: only inline styles and single-class, single-id, single-tag or ``:root``
-stylesheet rules are evaluated. Content hidden by a descendant selector, ``@media`` rule,
-external stylesheet or the user agent's own colours is kept; a ``color-scheme`` in such a rule
-only makes the document dark. Contrast is judged on one exact composite with one rounding, where
-a renderer rounds each layer: under many stacked translucent layers the shown colour can sit a
-few 8-bit steps from it. Past a fixed grid a faded layer is rounded outward onto it (its range
-only widens) and a blended colour onto it inside its 8-bit step, so the work per element stays
-bounded. Two translucent colours over each other are composed to 8 bits. Sizes, scales and
-opacities are multiplied down the tree, ``all: inherit`` included, from each number's nearest
-double and rounded down, and blurs are added up; offsets are not summed. A clipped box or line is
-judged by its declared size alone, not against its font, and only where it is declared; one sized
-in ``%`` is not judged.
+Residual risk: only inline styles and single-class, single-id, single-tag or ``:root`` stylesheet
+rules are evaluated, those of an ``@media`` block as a second reading of the sheet where its
+condition names ``prefers-color-scheme`` (``Sheet.views``): hidden in any reading is hidden. Content
+hidden by a descendant selector, an at-rule or ``@media`` rule that names no colour scheme, external
+stylesheet, the user agent's own colours or a client that forces dark mode is kept; a
+``color-scheme`` in such a rule only makes the document dark. Contrast is judged on one exact
+composite with one rounding, where a renderer rounds each layer: under many stacked translucent
+layers the shown colour can sit a few 8-bit steps from it. Past a fixed grid a faded layer is
+rounded outward onto it (its range only widens) and a blended colour onto it inside its 8-bit step,
+so the work per element stays bounded. Two translucent colours over each other are composed to 8
+bits. Sizes, scales and opacities are multiplied down the tree, ``all: inherit`` included, from each
+number's nearest double and rounded down, and blurs are added up; offsets are not summed. A clipped
+box or line is judged by its declared size alone, not against its font, and only where it is
+declared; one sized in ``%`` is not judged.
 """
 
 from __future__ import annotations
@@ -94,8 +96,10 @@ from mailferret.content.css import (
     legacy_color,
     light_text,
     mark_controls_in_math,
+    media_attribute,
     normalize,
     parse_declarations,
+    parse_media_stylesheet,
     parse_stylesheet,
     selects_dark,
     settle,
@@ -492,19 +496,28 @@ class _State:
     dimmed_light: bool = False  # ... from a backdrop known only in light, so unknown at night
     judge: Backdrops | None = None  # ``background`` built for judging; built on demand if None
     alt: tuple[_State, ...] = ()  # other contexts this element may sit in; hidden in any is hidden
+    # the same element read under each ``Sheet.views`` reading, in their order; hidden in any is
+    # hidden
+    views: tuple[_State, ...] = ()
     # ``soft_hidden`` once judged: every text node and tail under the element asks again
     verdict: list[bool] = field(default_factory=list, init=False, compare=False, repr=False)
 
     @property
     def soft_hidden(self) -> bool:
         if not self.verdict:
-            self.verdict.append(self._soft or any(other._soft for other in self.alt))
+            self.verdict.append(any(other._soft for other in self._readings))
         return self.verdict[0]
+
+    @property
+    def _readings(self) -> tuple[_State, ...]:
+        """This state, its other contexts, and each of those read under every reading."""
+        contexts = (self, *self.alt)
+        return (*contexts, *(view for context in contexts for view in context.views))
 
     @property
     def garbled(self) -> bool:
         """Its characters cannot be read, though an image or a link it holds can be seen."""
-        return self._garbled or any(other._garbled for other in self.alt)
+        return any(other._garbled for other in self._readings)
 
     @property
     def _garbled(self) -> bool:
@@ -765,6 +778,21 @@ def _classify(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _Sta
 
 
 def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _State]:
+    """One context, read under the style sheet and under each of its readings."""
+    structural, hidden, state = _classify_view(el, walk, inherited, walk.sheet)
+    if structural or not inherited.views:
+        return structural, hidden, state
+    twins = []
+    for view, twin in zip(walk.sheet.views.values(), inherited.views, strict=True):
+        _, other_hidden, other = _classify_view(el, walk, twin, view)
+        hidden = hidden or other_hidden
+        twins.append(other)
+    return False, hidden, replace(state, views=tuple(twins))
+
+
+def _classify_view(
+    el: Any, walk: _Walk, inherited: _State, sheet: Sheet
+) -> tuple[bool, bool, _State]:
     tag: str = el.tag
     if tag in _STRUCTURAL:
         return True, False, inherited
@@ -807,24 +835,22 @@ def _classify_in(el: Any, walk: _Walk, inherited: _State) -> tuple[bool, bool, _
     if scope is not None:
         normal, important = custom_properties(declarations)
         scope = scope.child({**normal, **important})
-    style = style.merge(walk.sheet.style_for(tag, classes, ident))
+    style = style.merge(sheet.style_for(tag, classes, ident))
     if declarations:
         style = style.merge(evaluate(declarations, scope))
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     dark = inherited.dark or style.dark
     dark_only = inherited.dark_only or style.dark_only
     if el.getparent() is None and style.scheme_set:  # the root's own scheme beats the <meta>
-        canvas_dark = style.dark_only and not style.scheme_light and not walk.sheet.scheme
+        canvas_dark = style.dark_only and not style.scheme_light and not sheet.scheme
         may_be_dark = (
             style.dark_only
-            or walk.sheet.dark_only
+            or sheet.dark_only
             or (inherited.canvas_may_be_dark and style.scheme_reset)
         )
-        night_canvas_dark = style.dark and not style.keeps_light and not walk.sheet.scheme
+        night_canvas_dark = style.dark and not style.keeps_light and not sheet.scheme
         night_may_be_dark = (
-            style.dark
-            or walk.sheet.admits_dark
-            or (inherited.night_may_be_dark and style.scheme_reset)
+            style.dark or sheet.admits_dark or (inherited.night_may_be_dark and style.scheme_reset)
         )
     else:
         canvas_dark = inherited.canvas_dark and not style.scheme_set
@@ -1181,7 +1207,11 @@ def _inert(el: Any, walk: _Walk) -> bool:
         return False
     classes = [c.lower() for c in attrs.get("class", "").split()]
     ident = attrs.get("id")
-    return walk.sheet.style_for(el.tag, classes, ident.lower() if ident else None) == Style()
+    name = ident.lower() if ident else None
+    return all(
+        sheet.style_for(el.tag, classes, name) == Style()
+        for sheet in (walk.sheet, *walk.sheet.views.values())
+    )
 
 
 def _unclosed(walk: _Walk, candidates: Iterable[Any]) -> tuple[Any, ...]:
@@ -1529,6 +1559,7 @@ def _walk(
         night_canvas_dark=bool(declared) and all(map(selects_dark, declared)) and not sheet.scheme,
         night_may_be_dark=meta_dark or sheet.admits_dark,
     )
+    first = replace(first, views=(first,) * len(sheet.views))
     stack: list[tuple[int, Any, _State]] = [(_ENTER, root, first)]
     turn = 0
     while stack and not walk.writer.full:
@@ -1565,7 +1596,11 @@ def _collect_sheet(
     for style in root.iter("style"):
         if expired is not None and expired():
             raise Expired
-        parse_stylesheet(style.text or "", sheet.scope, expired, into=sheet)
+        prelude = media_attribute(style.get("media") or "")
+        if prelude is None:
+            parse_stylesheet(style.text or "", sheet.scope, expired, into=sheet)
+        else:  # read as the block it is, not as part of the base
+            parse_media_stylesheet(style.text or "", prelude, sheet.scope, expired, sheet)
     return sheet
 
 

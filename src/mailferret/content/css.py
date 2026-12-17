@@ -76,13 +76,14 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from mailferret.limits import (
     CHECK_INTERVAL,
     COLOUR_TEXT_CHARS,
     MAX_BACKDROP_COLOURS,
     MAX_MATH_DEPTH,
+    MAX_SIZED_CONDITIONS,
     MAX_VAR_CUSTOM_PROPERTIES,
     MAX_VAR_SCAN_CHARS,
     MAX_VAR_VALUE_CHARS,
@@ -3581,11 +3582,22 @@ class Sheet:
 
     Matching rules are applied in cascade order: specificity, then position in the sheets (all
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
+
+    A ``views`` sheet is another reading of the same rules: the top-level ones, and the rules of
+    the ``@media`` blocks for that reading (``dark``: ``(prefers-color-scheme: dark)``; ``light``:
+    ``light``), replayed in source order. A block that adds one size condition is in every reading
+    of its scheme in which that size holds: one reading per class of viewport, split at the
+    breakpoints of the scheme's conditions (``_cells``). The sheet itself never holds a block's
+    rules. What may apply in either scheme, but is not read, hides what its selector matches in
+    ``dark``, where no later rule undoes it.
     """
 
     def __init__(self, scope: Scope | None = None) -> None:
         self._flags: dict[_Key, Style] = {}
         self._entries: dict[_Key, _Entries] = {}
+        self._log: list[tuple[tuple[_Key, ...], Style, int, tuple[str, ...] | None]] = []
+        self._conditions: dict[str, set[str]] = {}  # per scheme, the size conditions in blocks
+        self._views: dict[str, Sheet] | None = None
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
@@ -3593,12 +3605,73 @@ class Sheet:
         self.dark_only = False  # ... admit no light
         self.scheme = False  # ... or declare any colour scheme
 
+    @property
+    def views(self) -> dict[str, Sheet]:
+        """The readings, built from the rules logged so far."""
+        if self._views is None:
+            self._views = self._build_views()
+        return self._views
+
+    def _build_views(self) -> dict[str, Sheet]:
+        schemes: dict[str, set[str]] = {}
+        for *_, scope in self._log:
+            for name in scope or ():
+                scheme, plus, condition = name.partition(_SIZED)
+                found = schemes.setdefault(scheme, set())
+                if plus:
+                    found.add(condition)
+        views: dict[str, Sheet] = {}
+        for scheme, conditions in schemes.items():
+            for holding in _cells(conditions):
+                view = Sheet(self.scope)
+                view.admits_dark, view.dark_only = self.admits_dark, self.dark_only
+                view.scheme = self.scheme
+                for keys, style, position, scope in self._log:
+                    if scope is None or any(_applies(name, scheme, holding) for name in scope):
+                        view._add_all(keys, style, position)
+                label = f"{scheme}{_SIZED}{'&'.join(sorted(holding))}" if holding else scheme
+                views[label] = view
+        return views
+
+    def may_add_condition(self, scheme: str, condition: str) -> bool:
+        """Whether a block for ``condition`` is within L-92 conditions of ``scheme``."""
+        known = self._conditions.get(scheme, ())
+        return condition in known or len(known) < MAX_SIZED_CONDITIONS
+
+    def admit(self, dark: bool, dark_only: bool, scheme: bool) -> None:
+        """Note a ``color-scheme`` that a rule not modelled may apply anywhere, in every reading."""
+        self._views = None
+        self.admits_dark = self.admits_dark or dark
+        self.dark_only = self.dark_only or dark_only
+        self.scheme = self.scheme or scheme
+
     def add(self, key: _Key, style: Style, position: int) -> None:
         self.add_all((key,), style, position)
 
-    def add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
-        """One rule for every key of its selector list. What the rule says is built once and
-        shared by all its keys (never changed in place), so a long list costs a few bytes a key."""
+    def add_all(
+        self,
+        keys: Iterable[_Key],
+        style: Style,
+        position: int,
+        only: Iterable[str] | None = None,
+    ) -> None:
+        """One rule for every key of its selector list, in this sheet and every reading, or only
+        in the readings ``only`` names (a scheme, or a scheme and a size condition). What the
+        rule says is built once and shared by all its keys (never changed in place), so a long
+        list costs a few bytes a key."""
+        keys = tuple(keys)
+        scope = None if only is None else tuple(only)
+        self._log.append((keys, style, position, scope))
+        self._views = None
+        if scope is None:
+            self._add_all(keys, style, position)
+            return
+        for name in scope:
+            scheme, plus, condition = name.partition(_SIZED)
+            if plus:
+                self._conditions.setdefault(scheme, set()).add(condition)
+
+    def _add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         flags = Style(
             style.direct,
             style.clipped,
@@ -3619,14 +3692,20 @@ class Sheet:
 
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
+        self._append(other, self.count)
+        for keys, style, position, scope in other._log:
+            self._log.append((keys, style, position + self.count, scope))
+        for scheme, conditions in other._conditions.items():
+            self._conditions.setdefault(scheme, set()).update(conditions)
+        self.count += other.count
+        self._views = None
+        self.admit(other.admits_dark, other.dark_only, other.scheme)
+
+    def _append(self, other: Sheet, shift: int) -> None:
         for key, flags in other._flags.items():
             self._flags[key] = self._flags.get(key, Style()).merge(flags)
         for key, entries in other._entries.items():
-            self._entries[key] = _merged(self._entries.get(key, {}), entries, self.count)
-        self.count += other.count
-        self.admits_dark = self.admits_dark or other.admits_dark
-        self.dark_only = self.dark_only or other.dark_only
-        self.scheme = self.scheme or other.scheme
+            self._entries[key] = _merged(self._entries.get(key, {}), entries, shift)
 
     @staticmethod
     def _keys(tag: str, classes: list[str], ident: str | None) -> list[_Key]:
@@ -3658,22 +3737,214 @@ class Sheet:
         return replace(flags, normal=normal, important=important_props)
 
 
-def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
+def _media_grammar(prefix: str, blank: str, flags: int = 0) -> re.Pattern[str]:
+    """A condition for a colour scheme: the feature alone, or with one size feature in either
+    order (``and`` only). Groups: scheme, then scheme and size, then size and scheme."""
+    scheme = rf"\({blank}prefers-color-scheme{blank}:{blank}(dark|light){blank}\)"
+    size = (
+        rf"\({blank}((?:min|max)-(?:width|height)){blank}:{blank}"
+        rf"(\d+(?:\.\d+)?(?:px|em|rem|pt)?){blank}\)"
+    )
+    join = rf"{blank}\band\b{blank}"
+    return re.compile(rf"{prefix}(?:{scheme}|{scheme}{join}{size}|{size}{join}{scheme})", flags)
+
+
+_MEDIA_SCHEME: Final = _media_grammar(r"@media(?:\s+(?:only\s+)?(?:screen|all)\s+and)?\s*", r"\s*")
+_SCHEME_FEATURE: Final = "prefers-color-scheme"
+_DARK: Final = "dark"
+_LIGHT: Final = "light"
+_SIZED: Final = "+"  # joins a scheme and a size condition in the name of a rule's readings
+_UNTRUSTED: Final = "untrusted"
+
+
+_SIZE_CONDITION: Final = re.compile(
+    r"\((min|max)-(width|height): (\d+(?:\.\d+)?)(px|em|rem|pt)?\)", re.ASCII
+)
+_SIZE_UNITS: Final = {"": Fraction(1), "px": Fraction(1), "em": Fraction(16), "rem": Fraction(16)}
+_SIZE_UNITS["pt"] = Fraction(4, 3)
+
+
+def _bound(condition: str) -> tuple[str, bool, Fraction]:
+    """The axis (``width`` or ``height``), whether a ``min`` (else a ``max``), and the size in
+    pixels of a canonical size condition, an em and a rem at 16 pixels."""
+    found = _SIZE_CONDITION.fullmatch(condition)
+    if found is None:
+        raise ValueError(condition)
+    kind, axis, number, unit = found.groups()
+    return axis, kind == "min", Fraction(number) * _SIZE_UNITS[unit or ""]
+
+
+def _classes(breakpoints: set[Fraction]) -> list[Fraction]:
+    """One size from each class of an axis that the breakpoints tell apart: each breakpoint, and
+    what lies between them and beyond (above zero)."""
+    points = sorted(breakpoints)
+    if not points:
+        return [Fraction(0)]
+    found = [points[0] / 2] if points[0] > 0 else []
+    for index, point in enumerate(points):
+        found.append(point)
+        found.append(point + 1 if index + 1 == len(points) else (point + points[index + 1]) / 2)
+    return found
+
+
+def _cells(conditions: set[str]) -> list[frozenset[str]]:
+    """The sets of size conditions that can hold together, over every viewport size."""
+    bounds = {condition: _bound(condition) for condition in conditions}
+    axes = {
+        axis: _classes({size for name, _, size in bounds.values() if name == axis})
+        for axis in ("width", "height")
+    }
+    cells: dict[frozenset[str], None] = {}
+    for width in axes["width"]:
+        for height in axes["height"]:
+            size = {"width": width, "height": height}
+            holding = frozenset(
+                condition
+                for condition, (axis, minimum, limit) in bounds.items()
+                if (size[axis] >= limit if minimum else size[axis] <= limit)
+            )
+            cells[holding] = None
+    return list(cells)
+
+
+def _applies(name: str, scheme: str, holding: frozenset[str]) -> bool:
+    """Whether a rule for ``name`` (a scheme, or a scheme and a size condition) is in the reading
+    of ``scheme`` in which the size conditions ``holding`` hold."""
+    named, plus, condition = name.partition(_SIZED)
+    return named == scheme and (not plus or condition in holding)
+
+
+def _scheme_form(found: re.Match[str]) -> tuple[str, tuple[str, str] | None]:
+    """The scheme and size feature (name, value) of a match of ``_media_grammar``."""
+    groups = found.groups()
+    if groups[0] is not None:
+        return groups[0], None
+    if groups[1] is not None:
+        return groups[1], (groups[2], groups[3])
+    return groups[6], (groups[4], groups[5])
+
+
+def _reading(prelude: str, body: str) -> str | None:
+    """The reading in which the rules of an at-rule apply, from its normalized prelude and body:
+    ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``, and one reading of the
+    scheme per size condition that joins it (``dark+(max-width: 600px)``), in which that size
+    holds and the rules of the scheme alone apply too; the scheme alone is read without them. Any
+    other form that names
+    ``prefers-color-scheme`` anywhere (``not``, a list, ``or``, ``no-preference``, another
+    feature, an unparsable form, a nested or other at-rule) is ``untrusted``: it may apply in
+    either, so its rules are not read as a cascade. One that does not is a condition that no
+    colour scheme decides, and is ``None``: not read."""
+    found = _MEDIA_SCHEME.fullmatch(prelude)
+    if found is not None:
+        scheme, size = _scheme_form(found)
+        return scheme if size is None else f"{scheme}{_SIZED}({size[0]}: {size[1]})"
+    return _UNTRUSTED if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else None
+
+
+def _blocks(text: str, expired: Callable[[], bool] | None) -> list[tuple[str, str, int, bool]]:
+    """The blocks inside a block that hold no block themselves, and the style rules that do, as
+    (prelude, body, depth: the blocks between it and the outer one, whether it holds a block),
+    when every block around them is an at-rule. ``text`` may hold ``_COMMENT_MARK``: a body
+    keeps it, a prelude does not."""
+    plain = text.replace(_COMMENT_MARK, " ")
+    found: list[tuple[str, str, int, bool]] = []
+    parens = start = rules = 0  # rules: open blocks that are not at-rules
+    open_blocks: list[list[Any]] = []  # prelude, where the body starts, holds a block
+    for turn, match in enumerate(_STRUCTURE.finditer(plain)):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        sym = match.group()
+        if sym == "(":
+            parens += 1
+        elif sym == ")":
+            parens = max(parens - 1, 0)
+        elif parens:
+            continue
+        elif sym == "{":
+            if open_blocks:
+                open_blocks[-1][2] = True
+            prelude = plain[start : match.start()].strip()
+            rules += not prelude.startswith("@")
+            open_blocks.append([prelude, match.end(), False])
+            start = match.end()
+        elif sym == "}":
+            start = match.end()
+            if not open_blocks:
+                continue
+            prelude, begin, nested = open_blocks.pop()
+            rules -= not prelude.startswith("@")
+            if not rules and (not nested or not prelude.startswith("@")):
+                found.append((prelude, text[begin : match.start()], len(open_blocks), nested))
+        elif sym == ";":
+            start = match.end()
+    return found
+
+
+def _add_conditional(
+    sheet: Sheet, prelude: str, body: str, text: str, expired: Callable[[], bool] | None
+) -> None:
+    """The style rules in an at-rule go to the reading it names (``text`` is its normalized body).
+    The rules of an untrusted block, or of a block more than one level inside it, are not read:
+    each hides what its selector matches, whatever a later rule says, as does a style rule that
+    holds a block. A rule that is not a lone simple selector, or sits in a rule that is not an
+    at-rule, is not read (its ``color-scheme`` already is)."""
+    reading = _reading(normalize(prelude), text)
+    if reading is None or "{" not in body:
+        return
+    scheme, plus, condition = reading.partition(_SIZED)
+    if plus and not sheet.may_add_condition(scheme, condition):
+        reading = _UNTRUSTED
+    for inner, inner_body, depth, holds in _blocks(body, expired):
+        if inner.startswith("@"):
+            continue
+        if holds:  # what it declares is not read, and a block in it may apply anywhere
+            _add_style(sheet, inner, "", None, hide=True, modelled=True)
+            continue
+        trusted = reading != _UNTRUSTED and depth == 0
+        _add_style(sheet, inner, inner_body, (reading,) if trusted else None, hide=not trusted)
+
+
+def _admit_schemes(sheet: Sheet, text: str) -> None:
+    """Note every ``color-scheme`` in normalized ``text``, which a rule not modelled may apply."""
+    declared = [found.group(1) for found in _COLOR_SCHEME.finditer(text)]
+    sheet.admit(
+        any(map(admits_dark, declared)),
+        any(map(admits_only_dark, declared)),
+        any(value.strip() for value in declared),
+    )
+
+
+def _add_rule(
+    sheet: Sheet, prelude: str, body: str, expired: Callable[[], bool] | None = None
+) -> None:
     prelude = prelude.strip()
     if not prelude:
         return
     if prelude.startswith("@") or "{" in body:
-        declared = [
-            found.group(1)
-            for found in _COLOR_SCHEME.finditer(normalize(body.replace(_COMMENT_MARK, " ")))
-        ]
-        sheet.admits_dark = sheet.admits_dark or any(map(admits_dark, declared))
-        sheet.dark_only = sheet.dark_only or any(map(admits_only_dark, declared))
-        sheet.scheme = sheet.scheme or any(value.strip() for value in declared)
+        text = normalize(body.replace(_COMMENT_MARK, " "))
+        _admit_schemes(sheet, text)
+        if prelude.startswith("@"):
+            _add_conditional(sheet, prelude, body, text, expired)
+        elif _SCHEME_FEATURE in text:  # a block nested in a style rule, which is not read
+            _add_style(sheet, prelude, "", None, hide=True, modelled=True)
         return
+    _add_style(sheet, prelude, body, None)
+
+
+def _add_style(
+    sheet: Sheet,
+    prelude: str,
+    body: str,
+    only: tuple[str, ...] | None,
+    hide: bool = False,
+    modelled: bool = False,
+) -> None:
+    """One style rule, in every reading, or in those named. With ``hide`` it is not read: it
+    hides what its selector matches in the dark reading, if it declares anything modelled (or
+    ``modelled``)."""
     declarations, _ = _declarations(body)
     style = evaluate(declarations, sheet.scope)
-    if style == Style():
+    if style == Style() and not modelled:
         return
     position = sheet.count
     sheet.count += 1
@@ -3685,9 +3956,8 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             continue
         match = _SIMPLE_SELECTOR.fullmatch(selector)
         if match is None or not match.group():
-            sheet.admits_dark = sheet.admits_dark or style.dark
-            sheet.dark_only = sheet.dark_only or style.dark_only
-            sheet.scheme = sheet.scheme or style.scheme_set
+            if only is None and not hide:
+                sheet.admit(style.dark, style.dark_only, style.scheme_set)
             continue
         tag, kind, name = match.groups()
         if kind is None:
@@ -3698,7 +3968,58 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             keys.append(("tc", f"{tag}.{name}"))
         else:
             keys.append(("c", name))
-    sheet.add_all(keys, style, position)
+    if hide:
+        sheet.add_all(keys, Style(direct=True), position, (_DARK,))
+    else:
+        sheet.add_all(keys, style, position, only)
+
+
+# The whole value of a ``<style media>`` for a colour scheme: nothing is decoded, so an escape, a
+# quote, a comment or a brace never matches.
+_MEDIA_ATTRIBUTE: Final = _media_grammar(r"(?:(?:only )?(?:screen|all) and )?", " ?", re.ASCII)
+_UNTRUSTED_MEDIA: Final = "@media (prefers-color-scheme) and (x)"
+
+
+_ASCII_BLANKS: Final = re.compile(r"[ \t\n\r\f]+")
+
+
+def _ascii_blanks(value: str) -> str:
+    """``value`` with each run of ASCII blanks one space, ends trimmed, and A-Z lower-cased; no
+    other character changes (``str.lower`` turns U+212A into ``k``, ``str.split`` cuts at U+00A0).
+    """
+    lowered = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in value)
+    return _ASCII_BLANKS.sub(" ", lowered).strip(" ")
+
+
+def media_attribute(value: str) -> str | None:
+    """The prelude to read a ``<style>`` under, from its ``media`` attribute: a recognised form of
+    ``_MEDIA_SCHEME`` in its canonical form, an untrusted one when the value names the feature in
+    any other form (an escape spelling it, or a non-ASCII character in it, included), else
+    ``None``: the sheet is read as part of the base."""
+    found = None if not value.isascii() else _MEDIA_ATTRIBUTE.fullmatch(_ascii_blanks(value))
+    if found is not None:
+        scheme, size = _scheme_form(found)
+        extra = "" if size is None else f" and ({size[0]}: {size[1]})"
+        return f"@media (prefers-color-scheme: {scheme}){extra}"
+    return _UNTRUSTED_MEDIA if _SCHEME_FEATURE in normalize(value) else None
+
+
+def parse_media_stylesheet(
+    css: str,
+    prelude: str,
+    scope: Scope | None = None,
+    expired: Callable[[], bool] | None = None,
+    into: Sheet | None = None,
+) -> Sheet:
+    """Read ``css`` as the body of the at-rule ``prelude`` (from ``media_attribute``) without
+    joining the two as text, so nothing in ``css`` can end the block."""
+    sheet = Sheet(scope) if into is None else into
+    marked, _ = _strip_comments(css, _COMMENT_MARK)
+    marked = marked.replace("<!--", " ").replace("-->", " ")
+    normalized = normalize(marked.replace(_COMMENT_MARK, " "))
+    _admit_schemes(sheet, normalized)
+    _add_conditional(sheet, prelude, marked, normalized, expired)
+    return sheet
 
 
 def parse_stylesheet(
@@ -3707,7 +4028,8 @@ def parse_stylesheet(
     expired: Callable[[], bool] | None = None,
     into: Sheet | None = None,
 ) -> Sheet:
-    """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
+    """Read top-level rules; at-rules (with or without a block) and nested rules are skipped,
+    except the rules in an ``@media`` block for a colour scheme and a block that names it.
 
     A var() in a rule never reads a custom property: it takes its fallback (unless that reads
     var() too, or the name is blocked in ``scope``), else the declaration hides. ``expired`` is
@@ -3740,7 +4062,7 @@ def parse_stylesheet(
                 continue
             block -= 1
             if block == 0:
-                _add_rule(sheet, prelude, marked[body_start : match.start()])
+                _add_rule(sheet, prelude, marked[body_start : match.start()], expired)
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
@@ -3800,6 +4122,7 @@ __all__ = [
     "legacy_color",
     "light_text",
     "mark_controls_in_math",
+    "media_attribute",
     "normalize",
     "normalize_declaration",
     "over",
@@ -3807,6 +4130,7 @@ __all__ = [
     "oversized",
     "painted",
     "parse_declarations",
+    "parse_media_stylesheet",
     "parse_stylesheet",
     "preprocess",
     "selects_dark",

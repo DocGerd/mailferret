@@ -3359,7 +3359,7 @@ ROOT_LIGHT = {
     "meta_normal": META.format("normal") + UNDECLARED_ON_WHITE,
     "meta_unrelated": '<meta name="viewport" content="dark">' + UNDECLARED_ON_WHITE,
     "root_rule_light": "<style>:root{color-scheme:light}</style>" + UNDECLARED_ON_WHITE,
-    "media_without_scheme": "<style>@media (prefers-color-scheme:dark){body{color:#fff}}</style>"
+    "media_without_scheme": "<style>@media (prefers-color-scheme:dark){body{color:#222}}</style>"
     + UNDECLARED_ON_WHITE,
     "explicit_colour_meta": META.format("dark")
     + '<div style="color:#000;background:#fff">{c}</div>',
