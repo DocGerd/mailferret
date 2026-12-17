@@ -3640,10 +3640,11 @@ def _reading(prelude: str, body: str) -> str | None:
     return _UNTRUSTED if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else None
 
 
-def _blocks(text: str, expired: Callable[[], bool] | None) -> list[tuple[str, str, int]]:
-    """The blocks inside a block that hold no block themselves, as (prelude, body, depth: the
-    blocks between it and the outer one), when every block around them is an at-rule."""
-    found: list[tuple[str, str, int]] = []
+def _blocks(text: str, expired: Callable[[], bool] | None) -> list[tuple[str, str, int, bool]]:
+    """The blocks inside a block that hold no block themselves, and the style rules that do, as
+    (prelude, body, depth: the blocks between it and the outer one, whether it holds a block),
+    when every block around them is an at-rule."""
+    found: list[tuple[str, str, int, bool]] = []
     parens = start = rules = 0  # rules: open blocks that are not at-rules
     open_blocks: list[list[Any]] = []  # prelude, where the body starts, holds a block
     for turn, match in enumerate(_STRUCTURE.finditer(text)):
@@ -3669,8 +3670,8 @@ def _blocks(text: str, expired: Callable[[], bool] | None) -> list[tuple[str, st
                 continue
             prelude, begin, nested = open_blocks.pop()
             rules -= not prelude.startswith("@")
-            if not nested and not rules:
-                found.append((prelude, text[begin : match.start()], len(open_blocks)))
+            if not rules and (not nested or not prelude.startswith("@")):
+                found.append((prelude, text[begin : match.start()], len(open_blocks), nested))
         elif sym == ";":
             start = match.end()
     return found
@@ -3681,16 +3682,20 @@ def _add_conditional(
 ) -> None:
     """The style rules in an at-rule go to the reading it names (``text`` is its normalized body).
     The rules of an untrusted block, or of a block more than one level inside it, are not read:
-    each hides what its selector matches, whatever a later rule says. A rule that is not a lone
-    simple selector, or sits in a rule that is not an at-rule, is not read (its ``color-scheme``
-    already is)."""
+    each hides what its selector matches, whatever a later rule says, as does a style rule that
+    holds a block. A rule that is not a lone simple selector, or sits in a rule that is not an
+    at-rule, is not read (its ``color-scheme`` already is)."""
     reading = _reading(normalize(prelude), text)
     if reading is None or "{" not in body:
         return
-    for inner, inner_body, depth in _blocks(body, expired):
-        if not inner.startswith("@"):
-            trusted = reading != _UNTRUSTED and depth == 0
-            _add_style(sheet, inner, inner_body, (reading,) if trusted else None, hide=not trusted)
+    for inner, inner_body, depth, holds in _blocks(body, expired):
+        if inner.startswith("@"):
+            continue
+        if holds:  # what it declares is not read, and a block in it may apply anywhere
+            _add_style(sheet, inner, "", None, hide=True, modelled=True)
+            continue
+        trusted = reading != _UNTRUSTED and depth == 0
+        _add_style(sheet, inner, inner_body, (reading,) if trusted else None, hide=not trusted)
 
 
 def _add_rule(
