@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from mailferret.content import css as css_module
+from mailferret.content import hoisting
 from mailferret.content.css import Expired, Sheet, parse_stylesheet
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
@@ -455,7 +456,19 @@ REOPENED = {
 }
 
 
-@pytest.mark.parametrize("name", sorted(REOPENED))
+# Only the source replay (one libxml2) reads these two; elsewhere the dark reading keeps what the
+# light one keeps (the tree-only fallback), so they are checked where it runs.
+_REPLAYED = {"closed_by_a_paragraph", "ended_by_a_later_one"}
+replay = pytest.mark.skipif(
+    hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED,
+    reason="the source replay models one libxml2; elsewhere the tree-only reading applies",
+)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=replay) if n in _REPLAYED else n for n in sorted(REOPENED)],
+)
 def test_what_follows_an_element_styled_only_in_a_reading_is_hidden(name: str) -> None:
     assert _hidden(_page(f"{DARK}{{.x{{color:#fff}}}}", REOPENED[name]))
 
