@@ -1,0 +1,167 @@
+"""Binary + and - in math need whitespace on both sides; a browser rejects the rest (T-04, #366)."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from mailferret.content.css import Flag, evaluate, parse_declarations
+from mailferret.content.html import html_to_text
+from tests.fixtures import corpus
+
+
+def _tiny(value: str) -> Flag | None:
+    return evaluate(parse_declarations(f"font-size:{value}")[0]).tiny
+
+
+def _shown(html: str) -> bool:
+    return corpus.CANARY in html_to_text(html).text
+
+
+def _size_shown(value: str, parent: str = "") -> bool:
+    html = f'<p style="font-size:{value}">{corpus.CANARY}</p>'
+    return _shown(f'<div style="{parent}">{html}</div>' if parent else html)
+
+
+# What a browser drops, so the size stays what an earlier declaration or the parent left.
+REJECTED = (
+    "calc(20px+ 2px)",
+    "calc(20px- 2px)",
+    "calc(20px +2px)",
+    "calc(20px -2px)",
+    "calc(20px+2px)",
+    "calc(20px-2px)",
+    "calc(20px+\t2px)",
+    "calc(20px\n+2px)",
+    "calc((20px)+(2px))",
+    "calc((20px) +(2px))",
+    "calc((20px)+ (2px))",
+    "calc(20px+(2px))",
+    "calc(20px -(2px))",
+    "calc(20px +calc(2px))",
+    "calc(20px + (2px+ 3px))",
+    "calc(20px + (2px +3px))",
+    "calc((20px+ 2px) + 3px)",
+    "calc(calc(20px+ 2px) + 3px)",
+    "calc(20px + calc(2px-3px))",
+    "calc(2px*3 +20px)",
+    "calc(2px*3+ 20px)",
+    "calc(20px/**/+2px)",
+    "calc(20px+/**/2px)",
+    "min(20px+ 2px,30px)",
+    "min(30px,20px +2px)",
+    "max(20px+ 2px,30px)",
+    "max(10px,20px+2px)",
+    "clamp(16px,20px+ 2px,24px)",
+    "clamp(16px,20px -2px,24px)",
+    "clamp(16px+ 2px,20px,24px)",
+    "clamp(16px,20px,24px- 2px)",
+    "clamp(16px,calc(20px+ 2px),24px)",
+    "calc(1em+ 2px)",
+    "calc(1em +2px)",
+    "calc(100%+ 2px)",
+    "calc(100%-2px)",
+    "calc(1vw+ 20px)",
+    "calc(1rem+ 2px)",
+    "-webkit-calc(20px+ 2px)",
+)
+
+# Whitespace or a sign on a number, as a browser reads them.
+ACCEPTED = (
+    "calc(20px + 2px)",
+    "calc(20px - 2px)",
+    "calc(20px  +  2px)",
+    "calc(20px\n+\t2px)",
+    "calc(20px\r\n-\f2px)",
+    "calc( 20px + 2px )",
+    "calc((20px) + (2px))",
+    "calc(20px + (2px + 3px))",
+    "calc(20px + calc(2px - 3px))",
+    "calc(20px/**/ + /**/2px)",
+    "calc(-2px + 20px)",
+    "calc(+2px + 20px)",
+    "calc(20px - -2px)",
+    "calc(20px + -2px)",
+    "calc(20px + +2px)",
+    "calc(-2px*-10)",
+    "calc(2px*+10)",
+    "calc(2px * +10)",
+    "calc(2px*3 + 20px)",
+    "min(20px + 2px,30px)",
+    "max(20px - 2px, 10px)",
+    "clamp(16px,20px + 2px,24px)",
+    "clamp(16px, calc(20px - 2px), 24px)",
+)
+
+
+@pytest.mark.parametrize("value", REJECTED)
+def test_math_without_whitespace_around_a_binary_sign_hides(value: str) -> None:
+    assert _tiny(value) is Flag.ON
+    assert not _size_shown(value)
+
+
+@pytest.mark.parametrize("value", REJECTED)
+def test_a_rejected_size_does_not_clear_an_earlier_tiny_one(value: str) -> None:
+    html = f'<p style="font-size:1px;font-size:{value}">{corpus.CANARY}</p>'
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize("value", REJECTED)
+def test_a_rejected_size_under_a_shrunk_parent_hides(value: str) -> None:
+    assert not _size_shown(value, "font-size:.3em")
+    chain = '<div style="font-size:.3em">' * 3
+    html = f'{chain}<p style="font-size:{value}">{corpus.CANARY}</p>{"</div>" * 3}'
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize("value", REJECTED[:32])
+def test_a_rejected_size_in_the_font_shorthand_hides(value: str) -> None:
+    html = f'<p style="font-size:1px;font:{value} serif">{corpus.CANARY}</p>'
+    assert not _shown(html)
+
+
+@pytest.mark.parametrize("value", ACCEPTED)
+def test_math_with_whitespace_and_signed_numbers_is_read_as_before(value: str) -> None:
+    assert _tiny(value) is Flag.INHERIT
+    assert _size_shown(value)
+
+
+@pytest.mark.parametrize(
+    ("spaced", "glued"),
+    (
+        ("calc(20px + 2px)", "calc(20px+ 2px)"),
+        ("calc(1px - 0.1px)", "calc(1px-0.1px)"),
+        ("clamp(1px, calc(0.5px + 0.5px), 1px)", "clamp(1px, calc(0.5px+0.5px), 1px)"),
+    ),
+)
+def test_the_value_is_the_same_apart_from_the_whitespace(spaced: str, glued: str) -> None:
+    assert _tiny(glued) is Flag.ON
+    assert _tiny(spaced) is (Flag.ON if "1px" in spaced else Flag.INHERIT)
+
+
+_TERM = st.integers(1, 3).map(lambda n: f"{n}px")
+_PAIR = st.tuples(_TERM, st.sampled_from("+-"), _TERM).map(lambda t: f"({t[0]} {t[1]} {t[2]})")
+_OPERAND = st.one_of(_TERM, _PAIR)
+
+
+@st.composite
+def _spaced_sum(draw: st.DrawFn) -> str:
+    text = f"{draw(st.integers(30, 40))}px"
+    for sign, operand in draw(st.lists(st.tuples(st.sampled_from("+-"), _OPERAND), max_size=4)):
+        text = f"({text}) {sign} {operand}" if draw(st.booleans()) else f"{text} {sign} {operand}"
+    return f"calc({text} + 1px)"
+
+
+@given(_spaced_sum(), st.data(), st.sampled_from(("{} ", " {}", "{}")))
+def test_glueing_any_binary_sign_hides_where_the_spaced_form_does_not(
+    spaced: str, data: st.DataObject, glue: str
+) -> None:
+    assert _tiny(spaced) is Flag.INHERIT
+    signs = [m for m in re.finditer(r" ([+-]) ", spaced)]
+    chosen = data.draw(st.sampled_from(signs))
+    glued = spaced[: chosen.start()] + glue.format(chosen.group(1)) + spaced[chosen.end() :]
+    assert _tiny(glued) is Flag.ON
+    assert not _size_shown(glued)

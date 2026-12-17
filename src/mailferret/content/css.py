@@ -1454,7 +1454,7 @@ _SIZE_KEYWORDS: Final = frozenset(
 _MATH_FUNCTIONS: Final = frozenset({"calc", "min", "max", "clamp"})
 _FUNCTION: Final = re.compile(r"(-(?:webkit|moz)-)?([a-z][a-z0-9-]*)\(")
 _MATH_TOKEN: Final = re.compile(
-    r"\s*(?:(?P<num>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?P<unit>[a-z%]*)"
+    r"(?P<space>\s*)(?:(?P<num>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?P<unit>[a-z%]*)"
     r"|(?P<fn>-?[a-z][a-z0-9-]*)\(|(?P<op>[-+*/(),)])|(?P<word>[^\s()+*/,-]+))"
 )
 _CONSTANTS: Final = {
@@ -1464,7 +1464,7 @@ _CONSTANTS: Final = {
     "e": math.e,
 }
 _DEEP: Final = float("-inf")  # fails closed: below every hiding threshold
-_Token = tuple[str, str, str]  # kind (num, fn, op, word), text, unit
+_Token = tuple[str, str, str, bool]  # kind (num, fn, op, word), text, unit, space before
 _Val = tuple[float | None, bool]  # a value or upper bound (None: unknown), and whether exact
 _UNKNOWN: Final[_Val] = (None, False)
 
@@ -1497,7 +1497,9 @@ def _math_tokens(text: str) -> list[_Token] | None:
         position = match.end()
         for kind in ("num", "fn", "op", "word"):
             if match.group(kind) is not None:
-                tokens.append((kind, match.group(kind), match.group("unit") or ""))
+                tokens.append(
+                    (kind, match.group(kind), match.group("unit") or "", bool(match.group("space")))
+                )
                 break
     return tokens
 
@@ -1621,7 +1623,9 @@ class _MathParser:
         value = self._product(depth)
         dim = self.dim
         while self._peek("op", "+", "-"):
-            sign = self._next()[1]
+            _, sign, _, spaced = self._next()
+            if not spaced or not (self.index < len(self.tokens) and self.tokens[self.index][3]):
+                raise _Bail  # CSS Values 4: a binary + or - has whitespace on both sides
             left, right = value[0], self._product(depth)
             self._meet(value, right)
             self._exposed(value, right)
@@ -1662,7 +1666,7 @@ class _MathParser:
     def _operand(self, depth: int) -> _Val:
         if depth > MAX_MATH_DEPTH:
             raise _FailClosed
-        kind, text, unit = self._next()
+        kind, text, unit, _ = self._next()
         if kind == "num":
             return self._number(text, unit)
         if kind == "op" and text in "+-":
@@ -1859,7 +1863,7 @@ def _math_result(
 def _font_relative(value: str) -> bool:
     """Whether a math function reads a unit relative to the font, or a percentage."""
     tokens = _math_tokens(value) or []
-    return any(kind == "num" and unit in _RELATIVE_UNITS for kind, _, unit in tokens)
+    return any(kind == "num" and unit in _RELATIVE_UNITS for kind, _, unit, _ in tokens)
 
 
 def _math_value(value: str, percent: float | None = None) -> float | None:
