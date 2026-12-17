@@ -8,7 +8,11 @@ from typing import Any
 import pytest
 
 from mailferret.content import html as html_module
-from mailferret.content.css import mark_controls_in_values, parse_declarations
+from mailferret.content.css import (
+    has_unmarked_controls,
+    mark_controls_in_math,
+    parse_declarations,
+)
 from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text
 from tests.fixtures import corpus
 from tests.unit.content.timing import assert_scales_linearly
@@ -158,87 +162,117 @@ def test_an_ordinary_custom_property_is_read(declaration: str) -> None:
     assert _shown(f'<p style="{declaration}">{corpus.CANARY}</p>')
 
 
-_SPANS = (
-    ("--s:&#39;;&#39;&#11;+&#11;", 2),
-    ("--s:&#x27;;&#x27;&#11;+&#11;", 2),
-    ("--s:&quot;;&quot;&#11;+&#11;", 2),
-    ("--s:&quot;;&#11;+&#11;", 2),
-    ("--s:&#x2f;*;*/&#11;+&#11;", 2),
-    ("--s:/&#42;;*/&#11;+&#11;", 2),
-    ("--s:&bsol;;&#11;+&#11;", 2),
-    ("--s:\\&#59;&#11;+&#11;", 2),
-    ("--s:&#40;;&#11;+&#11;", 2),
-    ("--s:&#x7b;;&#11;+&#11;", 2),
-    ("--s:'<'&#11;+&#11;", 2),
-    ("&#45;-s&#58;&#11;+&#11;", 2),
-    ("-&#x2D;s:&#11;+&#11;", 2),
-    ("&#0045;&#0045;s:&#11;+&#11;", 2),
-    ("--s:/*;*/&#11;+&#11;", 2),
-    ("--s:/*}*/&#11;+&#11;", 2),
-    ("--s:/*<*/&#11;+&#11;", 2),
-    ("--s:/* ; &#11;+&#11;", 2),
-    ('--s:"a;b"&#11;+&#11;', 2),
-    ('--s:"a\\";b"&#11;+&#11;', 2),
-    ("--s:'a\\';b'&#11;+&#11;", 2),
-    ("--s:url(a;b)&#11;+&#11;", 2),
-    ("--s:url(a/*b;c)&#11;+&#11;", 2),
-    ("--s:(a;b)&#11;+&#11;", 2),
-    ("--s:[a;b]&#11;+&#11;", 2),
-    ("--s:{a;b}&#11;+&#11;", 2),
-    ("--s:((a;b);c)&#11;+&#11;", 2),
-    ("--s:\\;&#11;+&#11;", 2),
-    ("--s:&amp;&#11;+&#11;", 2),
-    ("--s:a&amp;b&#11;+&#11;", 2),
-    ("--s:a&semi;&#11;+&#11;", 2),
-    ("--s:a}&#11;+&#11;", 2),
-    ("--s:a]&#11;+&#11;", 2),
-    ("--s:a)&#11;+&#11;", 2),
-    ("--s:(a]&#11;+&#11;", 2),
-    ("--s:\x0b+\x0b", 2),
+_PREFIXES = ("", "<!-- c -->", "<p>Hi -- it's me</p>", "<!-- don't -->", '<div style="--gap:10px">')
+
+
+@pytest.mark.parametrize("prefix", _PREFIXES)
+@pytest.mark.parametrize(
+    "value",
+    (
+        "/*';*/\x0b;",
+        "/*';*/&#11;;",
+        "'<'\x0b;",
+        "&#39;;&#39;&#11;;",
+        "&#x2f;*;*/&#11;;",
+        "(a;b)\x0b;",
+        "\\;\x0b;",
+    ),
 )
-
-
-@pytest.mark.parametrize(("source", "count"), _SPANS)
-def test_a_custom_property_value_is_marked_to_its_end(source: str, count: int) -> None:
-    for page in (
-        f'<p style="{source}">x</p>',
-        f"<style>p{{{source}}}</style>",
-        f"<p style='{source}'>x</p>",
-    ):
-        marked = mark_controls_in_values(page)
-        assert marked.count(_FFFD) >= count, marked
-        assert "&#11;" not in marked and "\x0b" not in marked and "\x01" not in marked
+def test_a_control_in_a_custom_property_after_other_markup_is_never_read_as_a_space(
+    prefix: str, value: str
+) -> None:
+    page = (
+        f'{prefix}<div style="font-size:2px"><p style="--s:{value}'
+        f'font-size:calc(20px var(--s) + var(--s) 2px)">{corpus.CANARY}</p></div>'
+    )
+    assert not _shown(page)
 
 
 @pytest.mark.parametrize(
-    "source",
+    "spelling",
     (
-        "--s:1px;&#11;",
-        "--s:a&amp;b;&#11;",
-        "--s:/* c */;&#11;",
-        '--s:"a;b";&#11;',
-        "--s:(a;b);&#11;",
-        "--s:url(a;b);&#11;",
-        "--s:(a)]};&#11;",
-        "--s:\\\\;&#11;",
+        '<p style="display:none\x0b">{c}</p>',
+        '<p style="font-size:0\x0b">{c}</p>',
+        '<p style="visibility:hidden\x0b">{c}</p>',
+        '<p style="opacity:0\x0b">{c}</p>',
+        '<p style="display:none&#11;">{c}</p>',
+        "<p\x0bhidden>{c}</p>",
+        '<p title="t"\x0bstyle="display:none">{c}</p>',
+        '<style>.x{{display:none\x0b}}</style><p class="x">{c}</p>',
     ),
 )
-def test_the_marking_stops_where_the_value_does(source: str) -> None:
-    assert mark_controls_in_values(f'<p style="{source}">x</p>') == f'<p style="{source}">x</p>'
+@pytest.mark.parametrize("prefix", _PREFIXES)
+def test_a_control_outside_a_custom_property_is_read_as_before(spelling: str, prefix: str) -> None:
+    page = prefix + spelling.format(c=corpus.CANARY)
+    stripped = page.replace("\x0b", " ").replace("&#11;", " ")
+    assert _shown(page) == _shown(stripped)
 
 
-@pytest.mark.parametrize("tail", ("&#11;", "&#146; &#150;", "x\x0b y", "&#xD800;"))
-def test_text_after_a_value_is_left_alone(tail: str) -> None:
-    text = f"--a:1px;{tail}"
-    assert mark_controls_in_values(text) == text
+@pytest.mark.parametrize("prefix", _PREFIXES)
+def test_a_control_outside_a_custom_property_still_hides_where_main_hides(prefix: str) -> None:
+    assert not _shown(f'{prefix}<p style="display:none\x0b">{corpus.CANARY}</p>')
+
+
+@pytest.mark.parametrize(
+    "html",
+    (
+        "<!--[if mso]><![endif]--><p>It&#146;s here &#150; ok</p>",
+        '<p class="btn--primary">It&#146;s here &#150; ok</p>',
+        "<!-- c --><p>It&#146;s here &#150; ok</p>",
+        "<p>a -- b</p><p>It&#146;s here &#150; ok</p>",
+        '<div style="--gap:10px"><p>It&#146;s here &#150; ok</p></div>',
+        '<div style="--a:&quot;"><p>It&#146;s here &#150; ok</p></div>',
+    ),
+)
+def test_text_around_dashes_is_read_as_before(html: str) -> None:
+    assert html_to_text(html).text.endswith("It\u2019s here \u2013 ok")
+
+
+@pytest.mark.parametrize(
+    ("text", "unmarked"),
+    (
+        ("", False),
+        ("<p>a -- b &#146;&#x41; &#32; \u200b</p>", True),
+        ("<p>plain</p>", False),
+        ("\x0b", True),
+        ("&#11;", True),
+        ("&#x1;", True),
+        ("&#xD800;", True),
+        ("&#x110000;", True),
+        ("&#99999999999;", True),
+        ("&#12;", False),
+        ("&#32;&#160;&#xa0;", False),
+        ("calc(20px&#11;+&#11;2px)", False),
+        ("calc(20px&#11;+&#11;2px) &#11;", True),
+    ),
+)
+def test_has_unmarked_controls(text: str, unmarked: bool) -> None:
+    assert has_unmarked_controls(mark_controls_in_math(text)) is unmarked
+
+
+@pytest.mark.parametrize("control", ("&#11;", "\x0b", "&#xD800;"))
+def test_a_var_in_math_fails_closed_with_a_control_outside_math(control: str) -> None:
+    page = _page("sum", "20px").replace("<p ", f"<p title='a{control}b' ", 1)
+    assert not _shown(page)
+    assert _shown(_page("sum", "20px"))
+
+
+def test_a_var_outside_math_is_read_with_a_control_elsewhere() -> None:
+    page = f'<p style="--c:#333;color:var(--c)" title="a&#11;b">{corpus.CANARY}</p>'
+    assert _shown(page)
+
+
+def test_a_part_without_a_control_reads_a_var_in_math_as_before() -> None:
+    assert _shown(_page("sum", "20px"))
+    assert _shown(_page("sum", "20px").replace("<p ", "<p title='a&#x200b;b' ", 1))
 
 
 @pytest.mark.parametrize("entity", ("&#11;", "&#x1;", "&#xD800;", "&#x110000;", "\x0b"))
-def test_marking_does_not_depend_on_the_libxml2_reading(
+def test_the_check_does_not_depend_on_the_libxml2_reading(
     monkeypatch: pytest.MonkeyPatch, entity: str
 ) -> None:
     """A libxml2 that reads a reference to a control as a space (the Windows wheels) is modelled by
-    a ``_parse`` that does so; the marking before it leaves nothing to read."""
+    a ``_parse`` that does so; the source is judged before it."""
     real = html_module._parse
     calls: list[str] = []
 
@@ -251,6 +285,8 @@ def test_marking_does_not_depend_on_the_libxml2_reading(
         _page("sum", f"20px{entity}+{entity}2px"),
         _page("own", f"20px{entity}+{entity}2px"),
         _page("ancestor", f"20px{entity}"),
+        f'<!-- c --><p>Hi -- it\'s me</p><div style="font-size:2px"><p style="--s:/*\';*/{entity};'
+        f'font-size:calc(20px var(--s) + var(--s) 2px)">{corpus.CANARY}</p></div>',
         f'<div style="font-size:2px"><p style="font-size:calc(20px{entity}+{entity}2px)">'
         f"{corpus.CANARY}</p></div>",
     ):
@@ -261,7 +297,7 @@ def test_marking_does_not_depend_on_the_libxml2_reading(
         assert corpus.CANARY not in result.text, page
 
 
-def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_marking(
+def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     real = html_module._parse
@@ -270,7 +306,7 @@ def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_marking(
         "_parse",
         lambda source: real(re.sub(r"&#(?:x[0-9a-fA-F]+|[0-9]+);", " ", source)),
     )
-    monkeypatch.setattr(html_module, "mark_controls_in_values", lambda text: text)
+    monkeypatch.setattr(html_module, "has_unmarked_controls", lambda text: False)
     assert _shown(_page("sum", "20px&#11;+&#11;2px"))
 
 
@@ -278,38 +314,25 @@ def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_marking(
     "unit",
     (
         "-",
-        "--",
-        "--a",
         "--a:",
         "--a:(",
-        "--a:[{(",
         "--a:/*",
-        "--a:/",
         '--a:"',
-        "--a:'",
-        "--a:url(",
-        "--a:url(a;",
         "--a:&#11;",
-        "--a:&#x27;",
-        "--a:\\&",
-        "--a:\\",
-        "--a;",
-        "--a:();",
-        "--a:(;",
-        "--&#45;",
-        "&#45;",
         "&#",
         "&#00000",
         "&#x0000",
         "&",
         "&amp",
-        "--a/",
         "calc(",
         "calc(&#11;",
         "var(--a,",
+        "\x0b",
     ),
 )
-def test_marking_values_is_linear_on_hostile_source(unit: str) -> None:
+def test_the_checks_are_linear_on_hostile_source(unit: str) -> None:
     assert_scales_linearly(
-        lambda count: mark_controls_in_values("&#1;" + unit * count), 2000, 32000
+        lambda count: has_unmarked_controls(mark_controls_in_math("&#1;" + unit * count)),
+        2000,
+        32000,
     )

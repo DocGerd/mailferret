@@ -57,6 +57,7 @@ from mailferret.content.css import (
     FILL_INITIAL,
     INHERITED,
     LINK_DEFAULT,
+    MATH_VARS,
     MEDIUM,
     NO_FADE,
     NO_ZOOM,
@@ -90,10 +91,11 @@ from mailferret.content.css import (
     custom_properties,
     empty_size,
     evaluate,
+    has_unmarked_controls,
     is_system_text,
     legacy_color,
     light_text,
-    mark_controls_in_values,
+    mark_controls_in_math,
     normalize,
     parse_declarations,
     parse_stylesheet,
@@ -1999,7 +2001,8 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
-        source = mark_controls_in_values(source)
+        source = mark_controls_in_math(source)
+        unmarked = has_unmarked_controls(source)
         original = source
         source, removed = clean_text(source)
         unended = _unend(source, expired)
@@ -2017,6 +2020,7 @@ def html_to_text(
             nul,
             expired,
             original,
+            unmarked,
         )
     except Expired:
         return HtmlText("", True, (*notes, NOTE_LIMIT_DEADLINE))
@@ -2046,8 +2050,10 @@ def _extract(
     nul: bool = False,
     expired: Callable[[], bool] | None = None,
     original: str | None = None,
+    unmarked: bool = False,
 ) -> tuple[str, _Flags, bool]:
-    """``original``: the text before cleaning, whose tags a browser reads."""
+    """``original``: the text before cleaning, whose tags a browser reads. ``unmarked``: the
+    source holds a control outside every math function (``has_unmarked_controls``)."""
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
@@ -2058,6 +2064,8 @@ def _extract(
     in_sheets, declared = _custom_names(root)
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
+    if unmarked:  # cleaning turned it into a space, which a custom property may hold
+        in_sheets, declared = in_sheets | {MATH_VARS}, declared | {MATH_VARS}
     sheet = _collect_sheet(root, declared, expired)
     text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source, original)
     flags.nesting = limited
