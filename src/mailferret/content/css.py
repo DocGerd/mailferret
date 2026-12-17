@@ -3534,9 +3534,8 @@ class Sheet:
         return found
 
     def _parent(self, name: str) -> Sheet:
-        if name.endswith(_SIZED) and name != _SIZED:
-            return self.view(name[: -len(_SIZED)])
-        return self
+        scheme, sized, _ = name.partition(_SIZED)
+        return self.view(scheme) if sized else self
 
     def admit(self, dark: bool, dark_only: bool, scheme: bool) -> None:
         """Note a ``color-scheme`` that a rule not modelled may apply anywhere, in every reading."""
@@ -3566,8 +3565,9 @@ class Sheet:
             return
         for name in only:  # what a scheme says, its sized reading says too
             self.view(name)._add_all(keys, style, position)
-            if (sized := self.views.get(name + _SIZED)) is not None:
-                sized._add_all(keys, style, position)
+            for other, sized in self.views.items():
+                if other.startswith(name + _SIZED):
+                    sized._add_all(keys, style, position)
 
     def _add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         flags = Style(
@@ -3593,7 +3593,7 @@ class Sheet:
         for name in other.views:
             self.view(name)
         for name, sheet in self.views.items():
-            source = other.views.get(name) or other.views.get(name.removesuffix(_SIZED)) or other
+            source = other.views.get(name) or other.views.get(name.partition(_SIZED)[0]) or other
             sheet._append(source, self.count)
         self._append(other, self.count)
         self.count += other.count
@@ -3651,7 +3651,8 @@ _MEDIA_SCHEME: Final = _media_grammar(r"@media(?:\s+(?:only\s+)?(?:screen|all)\s
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
 _DARK: Final = "dark"
 _LIGHT: Final = "light"
-_SIZED: Final = "_size"  # a reading with the rules for a size that may hold, over its scheme's
+_SIZED: Final = "+"  # joins a scheme and a size condition: a reading in which it holds
+_MAX_SIZED: Final = 4  # sized readings of one scheme; a block past it is not read as a cascade
 _UNTRUSTED: Final = "untrusted"
 
 
@@ -3667,9 +3668,10 @@ def _scheme_form(found: re.Match[str]) -> tuple[str, tuple[str, str] | None]:
 
 def _reading(prelude: str, body: str) -> str | None:
     """The reading in which the rules of an at-rule apply, from its normalized prelude and body:
-    ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``, and ``dark_size`` or
-    ``light_size`` when a size feature joins it (it may hold, so its rules are added over those of
-    the scheme alone, which are read without them too). Any other form that names
+    ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``, and one reading of the
+    scheme per size condition that joins it (``dark+(max-width: 600px)``), in which that size
+    holds and the rules of the scheme alone apply too; the scheme alone is read without them. Any
+    other form that names
     ``prefers-color-scheme`` anywhere (``not``, a list, ``or``, ``no-preference``, another
     feature, an unparsable form, a nested or other at-rule) is ``untrusted``: it may apply in
     either, so its rules are not read as a cascade. One that does not is a condition that no
@@ -3677,7 +3679,7 @@ def _reading(prelude: str, body: str) -> str | None:
     found = _MEDIA_SCHEME.fullmatch(prelude)
     if found is not None:
         scheme, size = _scheme_form(found)
-        return scheme if size is None else scheme + _SIZED
+        return scheme if size is None else f"{scheme}{_SIZED}({size[0]}: {size[1]})"
     return _UNTRUSTED if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else None
 
 
@@ -3729,6 +3731,10 @@ def _add_conditional(
     reading = _reading(normalize(prelude), text)
     if reading is None or "{" not in body:
         return
+    scheme = reading.partition(_SIZED)[0]
+    if reading != scheme and reading not in sheet.views:
+        sized = sum(name.startswith(scheme + _SIZED) for name in sheet.views)
+        reading = reading if sized < _MAX_SIZED else _UNTRUSTED
     for inner, inner_body, depth, holds in _blocks(body, expired):
         if inner.startswith("@"):
             continue
