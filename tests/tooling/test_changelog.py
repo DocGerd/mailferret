@@ -165,6 +165,43 @@ class Check(Case):
                 )
                 path.unlink()
 
+    def test_a_malformed_category_heading_is_refused_in_every_section(self) -> None:
+        for heading in ("### Deprecated ", "### ", "###Added", "#### Added"):
+            for old, label in (
+                ("## [Unreleased]\n", "Unreleased"),
+                ("## [0.1.0] - 2026-01-01\n", "0.1.0"),
+            ):
+                with self.subTest(heading=heading, label=label):
+                    self.changelog(CHANGELOG.replace(old, f"{old}\n{heading}\n\n- A (#1).\n", 1))
+                    self.refused(f"[{label}] has a malformed category heading")
+
+    def test_a_huge_reference_is_a_problem_not_a_traceback(self) -> None:
+        self.fragment("12.fixed.md", f"A (#{'9' * 5000}).")
+        self.refused("changelog.d/12.fixed.md", "file number")
+        self.fragment("12.fixed.md", "A (#12).")
+        self.fragment(f"{'9' * 200}.fixed.md", "A (#12).")
+        self.refused("file number")
+
+    def test_a_qualified_reference_does_not_count(self) -> None:
+        for body in ("A (#13, other/repo#12).", "A (#13, repo#12).", "A (#13, x#12)."):
+            with self.subTest(body=body):
+                path = self.fragment("12.fixed.md", body)
+                self.refused("changelog.d/12.fixed.md", "file number")
+                path.unlink()
+        self.fragment("12.fixed.md", "A (#12, other/repo#13).")
+        self.assertEqual(self.run_script("--check").returncode, 0)
+
+    def test_leading_zeros_compare_as_numbers(self) -> None:
+        self.fragment("012.fixed.md", "A (#12).")
+        self.assertEqual(self.run_script("--check").returncode, 0)
+
+    def test_unicode_line_separators_are_refused(self) -> None:
+        for sep in ("\u2028", "\u0085", "\u2029", "\x0b", "\x0c", "\x1c"):
+            with self.subTest(sep=repr(sep)):
+                path = self.fragment("12.fixed.md", f"One{sep}Two (#12).")
+                self.refused("12.fixed.md", "one line")
+                path.unlink()
+
     def test_an_empty_category_heading_is_refused_in_every_section(self) -> None:
         for old, new, label in (
             ("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n", "Unreleased"),
@@ -397,13 +434,18 @@ class Release(Case):
         self.assertIn("20.fixed.md", self.fragments())
 
 
-@unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
 class Symlinks(Case):
     def setUp(self) -> None:
         super().setUp()
         self.outside = Path(tempfile.mkdtemp(prefix="mf-changelog-out-")).resolve()
         self.addCleanup(shutil.rmtree, self.outside, True)
         self.fragment("20.fixed.md", "Fix (#20).\n")
+        probe = self.outside / "probe"
+        try:
+            probe.symlink_to(self.outside)
+        except OSError:
+            self.skipTest("symlinks unsupported")
+        probe.unlink()
 
     def snapshot(self, path: Path) -> dict[str, str]:
         return {

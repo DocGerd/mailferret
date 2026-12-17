@@ -104,7 +104,7 @@ def empty_categories(section: Section) -> list[str]:
     has_bullet = False
     for line in [*section.lines, "### "]:
         m = SUBHEADING.fullmatch(line)
-        if m or line.startswith("### "):
+        if m or line.startswith("###"):
             if current is not None and not has_bullet:
                 out.append(current)
             current = m[1] if m else None
@@ -135,6 +135,11 @@ def check_document(doc: Document) -> list[str]:
         cats = categories_of(s)
         for cat in sorted({c for c in cats if cats.count(c) > 1}):
             problems.append(f"CHANGELOG.md: [{s.label}] has more than one ### {cat}")
+        problems += [
+            f"CHANGELOG.md: [{s.label}] has a malformed category heading {line!r}"
+            for line in s.lines
+            if line.startswith("###") and not SUBHEADING.fullmatch(line)
+        ]
         for cat in empty_categories(s):
             problems.append(f"CHANGELOG.md: [{s.label}] has no bullet under ### {cat}")
         for cat in cats:
@@ -172,14 +177,20 @@ def expected_links(base: str, versions: list[str]) -> dict[str, str]:
     return out
 
 
-def references(body: str) -> set[int]:
+def number(digits: str) -> str:
+    return digits.lstrip("0") or "0"
+
+
+def references(body: str) -> set[str]:
     groups = REFERENCE.findall(body)
-    return {int(n) for n in re.findall(r"#([0-9]+)", groups[-1])} if groups else set()
+    if not groups:
+        return set()
+    return {number(n) for n in re.findall(r"(?<![\w/])#([0-9]+)", groups[-1])}
 
 
 def read_fragments(directory: Path) -> tuple[list[Fragment], list[str]]:
     problems: list[str] = []
-    found: list[tuple[tuple[int, int], Fragment]] = []
+    found: list[tuple[tuple[int, str, int, str], Fragment]] = []
     paths = (
         sorted(p for p in directory.iterdir() if p.name != "README.md")
         if directory.is_dir()
@@ -198,18 +209,19 @@ def read_fragments(directory: Path) -> tuple[list[Fragment], list[str]]:
             continue
         if not body.strip():
             problems.append(f"{name}: empty")
-        elif "\n" in body or "\r" in body:
+        elif len(body.splitlines()) != 1:
             problems.append(f"{name}: must be exactly one line")
         elif body != body.strip() or body.startswith(("- ", "#")):
             problems.append(f"{name}: no surrounding space, list marker or heading")
         elif not BODY.fullmatch(body):
             problems.append(f"{name}: must end with the reference, e.g. (#123)")
-        elif int(m[1]) not in references(body):
+        elif number(m[1]) not in references(body):
             problems.append(
                 f"{name}: the file number must be a reference in the body, e.g. (#{m[1]})"
             )
         else:
-            found.append(((int(m[1]), int(m[2] or 0)), Fragment(path, m[3], body)))
+            key = (len(number(m[1])), number(m[1]), len(number(m[2] or "0")), number(m[2] or "0"))
+            found.append((key, Fragment(path, m[3], body)))
     return [f for _, f in sorted(found, key=lambda t: (t[0], t[1].category))], problems
 
 
