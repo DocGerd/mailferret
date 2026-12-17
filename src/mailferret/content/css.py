@@ -1528,8 +1528,8 @@ class _MathParser:
     ``rejected`` records a form a browser rejects whole (a unit or word not recognised, a product
     or quotient of two lengths, a sum or argument list mixing a number and a length), and
     ``poisoned`` a non-finite operand met by one that is unknown (NaN or an infinity not
-    resolved), or an unknown scaled past ``_MAX_GROWTH`` (it may overflow to one); both fail
-    closed.
+    resolved), or a number past ``_MAX_MAGNITUDE`` met by one that is unknown (it may overflow
+    to one); both fail closed.
     """
 
     def __init__(
@@ -1555,9 +1555,19 @@ class _MathParser:
         if (left[0] is None and _nonfinite(right)) or (right[0] is None and _nonfinite(left)):
             self.poisoned = True
 
+    def _huge(self, number: float | None) -> None:
+        if number is not None and abs(number) > _MAX_MAGNITUDE:
+            self.poisoned = True
+
+    def _exposed(self, left: _Val, right: _Val) -> None:
+        """An exact operand beside one that is not (unknown or a bound) past ``_MAX_MAGNITUDE``
+        may overflow the other to an infinity."""
+        if left[1] != right[1]:
+            self._huge((right if right[1] else left)[0])
+
     def _scale(self, left: _Val, right: _Val, sign: str) -> None:
-        """Count what a number multiplies or divides an unknown size by: past ``_MAX_GROWTH`` it
-        may overflow to an infinity, so the size is poisoned."""
+        """Count what a number multiplies or divides an unknown size by: past ``_MAX_MAGNITUDE``
+        it may overflow to an infinity."""
         if left[1] == right[1]:
             return
         known = right if right[1] else left
@@ -1570,7 +1580,7 @@ class _MathParser:
             return
         magnitude = abs(factor)
         self.growth *= max(magnitude, 1 / magnitude) if math.isfinite(magnitude) else math.inf
-        if self.growth > _MAX_GROWTH:
+        if self.growth > _MAX_MAGNITUDE:
             self.poisoned = True
 
     def _peek(self, kind: str, *texts: str) -> bool:
@@ -1599,6 +1609,7 @@ class _MathParser:
             sign = self._next()[1]
             left, right = value[0], self._product(depth)
             self._meet(value, right)
+            self._exposed(value, right)
             self.rejected = self.rejected or dim != self.dim
             if left is None or right[0] is None or not (value[1] and right[1]):
                 value = _UNKNOWN
@@ -1703,8 +1714,11 @@ class _MathParser:
         self._expect(")")
         self.rejected = self.rejected or len(dims) > 1
         self.dim = max(dims)
-        if any(_nonfinite(a) for a in args) and not all(a[1] for a in args):
-            self.poisoned = True
+        if not all(a[1] for a in args):
+            self.poisoned = self.poisoned or any(_nonfinite(a) for a in args)
+            for a in args:
+                if a[1]:
+                    self._huge(a[0])
         known = [a[0] for a in args if a[0] is not None]
         exact = all(a[1] for a in args)
         if any(math.isnan(v) for v in known):
@@ -2325,7 +2339,7 @@ _LEADING_UNITS: Final = {
 }
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
 _READABLE_PX: Final = 8
-_MAX_GROWTH: Final = 1e100
+_MAX_MAGNITUDE: Final = 1e30  # a browser computes in single precision, to about 3e38
 _RESOLVABLE_UNITS: Final = frozenset({"", *_ABSOLUTE_UNITS, "%", "em", "rem"})
 _PLAIN_NUMBER: Final = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
 _CLAMP_HEAD: Final = re.compile(
