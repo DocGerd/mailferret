@@ -771,67 +771,20 @@ def _control_reference(match: re.Match[str]) -> str:
     return match.group()
 
 
-_VALUE_STOP: Final = re.compile(r"&#?\w+;?|[();}<]")
-_CUSTOM_DECLARATION: Final = re.compile(r"(?<![\w-])--[^:;{}<>\"'=\s(),]*+\s*+:")
-
-
-def _custom_spans(raw: str) -> Iterator[tuple[int, int]]:
-    """Each custom property declaration in a source: its value, to a ``;`` outside parentheses,
-    a ``}`` or a ``<`` (past a closing quote of an attribute where one ends it: harmless)."""
-    position = 0
-    while (found := _CUSTOM_DECLARATION.search(raw, position)) is not None:
-        depth = 0
-        end = len(raw)
-        for stop in _VALUE_STOP.finditer(raw, found.end()):
-            char = stop.group()
-            if char[0] == "&":
-                continue  # a reference ends in a ``;`` that is not the end of the declaration
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth = max(depth - 1, 0)
-            elif char in "}<" or (char == ";" and depth == 0):
-                end = stop.start()
-                break
-        yield found.start(), end
-        position = max(end, found.end())
-
-
-def _marked_spans(text: str) -> list[tuple[int, int]]:
-    spans = sorted((*_math_spans(text), *_custom_spans(text)))
-    merged: list[tuple[int, int]] = []
-    for begin, end in spans:
-        if merged and begin <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((begin, end))
-    return merged
-
-
-def mark_controls_in_values(text: str) -> str:
-    """U+FFFD for each control character, or numeric reference to a control, a surrogate or a
-    code point past the code space, inside a math function or a custom property declaration (which
-    may be substituted into one): a browser does not read one as whitespace, but the cleaner of the
-    source (and, by the libxml2 in some wheels, the parser) leaves a space."""
+def mark_controls_in_math(text: str) -> str:
+    """U+FFFD for each control character, or numeric reference to one, inside a math function: a
+    browser does not read one as whitespace, but the cleaner of the source (and, by the libxml2
+    in some wheels, the parser) leaves a space."""
     if _CONTROL.search(text) is None and "&#" not in text:
         return text
     parts: list[str] = []
     last = 0
-    for begin, end in _marked_spans(text):
+    for begin, end in _math_spans(text):
         span = _CONTROL_REFERENCE.sub(_control_reference, text[begin:end])
         parts += (text[last:begin], _CONTROL.sub(chr(0xFFFD), span))
         last = end
     parts.append(text[last:])
     return "".join(parts)
-
-
-_SIGN: Final = re.compile(r"[+-]")
-
-
-def _unspaced_sign(raw: str) -> bool:
-    """Whether a custom property value holds a sign and what ``_math_unspaced`` looks for: it may
-    be substituted into a math function, where a browser reads a sign it was never spaced from."""
-    return _SIGN.search(raw) is not None and _NOT_CSS_SPACE.search(raw) is not None
 
 
 def parse_declarations(text: str) -> tuple[Declarations, bool]:
@@ -870,8 +823,7 @@ def _declarations(marked: str, unclosed: bool = False) -> tuple[Declarations, bo
                     cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
-            raw = marked[begin:end].partition(":")[2]
-            if _math_unspaced(raw) or (cname.startswith("--") and _unspaced_sign(raw)):
+            if _math_unspaced(marked[begin:end].partition(":")[2]):
                 cleaned = _FAILED
             result.append((cname, cleaned, important))
     return result, unsafe
@@ -3847,7 +3799,7 @@ __all__ = [
     "is_system_text",
     "legacy_color",
     "light_text",
-    "mark_controls_in_values",
+    "mark_controls_in_math",
     "normalize",
     "normalize_declaration",
     "over",

@@ -8,10 +8,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mailferret.content.css import Flag, evaluate, mark_controls_in_values, parse_declarations
+from mailferret.content.css import Flag, evaluate, mark_controls_in_math, parse_declarations
 from mailferret.content.html import html_to_text
 from tests.fixtures import corpus
-from tests.unit.content.timing import assert_scales_linearly
 
 
 def _tiny(value: str) -> Flag | None:
@@ -181,7 +180,7 @@ def test_a_character_reference_for_a_non_css_space_in_math_hides(entity: str) ->
     ),
 )
 def test_a_control_character_or_reference_to_one_in_math_is_marked(text: str, marked: str) -> None:
-    assert mark_controls_in_values(text) == marked
+    assert mark_controls_in_math(text) == marked
 
 
 _PAST_CODE_SPACE = (
@@ -202,96 +201,13 @@ _PAST_CODE_SPACE = (
 @pytest.mark.parametrize("entity", _PAST_CODE_SPACE)
 def test_a_reference_past_the_code_space_in_math_is_marked(entity: str) -> None:
     value = f"calc(20px{entity}+{entity}2px)"
-    assert mark_controls_in_values(value) == "calc(20px\ufffd+\ufffd2px)"
+    assert mark_controls_in_math(value) == "calc(20px\ufffd+\ufffd2px)"
     attribute = (
         f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">{corpus.CANARY}</p>'
     )
     sheet = f"<style>p{{font-size:2px;font-size:{value};transform:scale(.6)}}</style>"
     assert not _shown(attribute)
     assert not _shown(f"{sheet}<p>{corpus.CANARY}</p>")
-
-
-_AROUND = "20px/**/+/**/2px"
-_PAGE = '<div style="font-size:2px;{parent}"><p style="{own}font-size:{size}">C</p></div>'
-_SUBSTITUTED = {
-    "own": ("", "--a:{v};", "calc(var(--a))"),
-    "ancestor": ("--a:{v}", "", "calc(var(--a))"),
-    "chain": ("--a:{v};--b:var(--a)", "", "calc(var(--b))"),
-    "fallback": ("--a:{v}", "", "calc(var(--m,var(--a)))"),
-    "min": ("--a:{v}", "", "min(30px,var(--a))"),
-    "clamp": ("--a:{v}", "", "clamp(16px,var(--a),24px)"),
-}
-
-
-def _substituted(route: str, value: str) -> str:
-    parent, own, size = _SUBSTITUTED[route]
-    page = _PAGE.format(parent=parent, own=own, size=size).replace("{v}", value)
-    return page.replace("C</p>", corpus.CANARY + "</p>")
-
-
-@pytest.mark.parametrize("route", _SUBSTITUTED)
-@pytest.mark.parametrize(
-    "value",
-    (_AROUND, "20px&#xa0;+&#xa0;2px", "20px&#11;+&#11;2px", "20px\\ + 2px", "20px -/**/2px"),
-)
-def test_a_custom_property_with_a_sign_and_a_hidden_space_hides_in_math(
-    route: str, value: str
-) -> None:
-    assert not _shown(_substituted(route, value))
-
-
-_HIDDEN_SPACES = (
-    "&#11;",
-    "&#x1;",
-    "&#1;",
-    "&#0;",
-    "&#x7f;",
-    "&#xD800;",
-    "&#x110000;",
-    "&#99999999999;",
-    "\x0b",
-    "\x01",
-)
-
-
-@pytest.mark.parametrize("route", _SUBSTITUTED)
-@pytest.mark.parametrize("spelling", _HIDDEN_SPACES)
-def test_a_control_in_a_custom_property_value_is_marked_before_the_parse(
-    route: str, spelling: str
-) -> None:
-    page = _substituted(route, f"20px{spelling}+{spelling}2px")
-    marked = mark_controls_in_values(page)
-    assert "&#" not in marked
-    assert not any(c in marked for c in "\x0b\x01\x7f")
-    assert marked.count("\ufffd") == 2
-    assert not _shown(page)
-
-
-def test_a_control_reference_in_a_style_sheet_custom_property_is_marked() -> None:
-    sheet = "<style>p{--a:20px&#11;+&#11;2px;font-size:calc(var(--a))}</style>"
-    assert mark_controls_in_values(sheet).count("\ufffd") == 2
-    assert not _shown(
-        f"<style>div{{font-size:2px}}</style><div>{sheet}<p>{corpus.CANARY}</p></div>"
-    )
-
-
-@pytest.mark.parametrize("route", ("own", "ancestor", "min"))
-def test_a_custom_property_spaced_with_whitespace_is_read_in_math(route: str) -> None:
-    assert _shown(_substituted(route, "20px + 2px"))
-
-
-@pytest.mark.parametrize(
-    "declaration",
-    (
-        "--c:red /* a comment */;color:var(--c)",
-        "--c:red&#xa0;;color:var(--c)",
-        "--c:#abc /**/ ;background:var(--c)",
-        "--a:20px /* gap */;font-size:calc(var(--a) + 2px)",
-        "--a:20px;font-size:calc(var(--a) + 2px)",
-    ),
-)
-def test_a_custom_property_without_a_sign_is_unaffected(declaration: str) -> None:
-    assert _shown(f'<p style="{declaration}">{corpus.CANARY}</p>')
 
 
 def test_a_form_feed_between_operands_is_whitespace() -> None:
@@ -379,13 +295,3 @@ def test_glueing_any_binary_sign_hides_where_the_spaced_form_does_not(
     glued = spaced[: chosen.start()] + glue.format(chosen.group(1)) + spaced[chosen.end() :]
     assert _tiny(glued) is Flag.ON
     assert not _size_shown(glued)
-
-
-@pytest.mark.parametrize(
-    "unit",
-    ("-", "--a", "--a:", "--a:(", "calc(", "calc(&#11;", "--a:&#11;", "&#", "--a ", "var(--a,"),
-)
-def test_marking_values_is_linear_on_hostile_source(unit: str) -> None:
-    assert_scales_linearly(
-        lambda count: mark_controls_in_values("&#1;" + unit * count), 2000, 32000
-    )
