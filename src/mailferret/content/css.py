@@ -1794,6 +1794,7 @@ def _math_read(
     root: float | None = None,
     *,
     resolved: bool = False,
+    length: bool = False,
 ) -> _Read:
     """A constant math function: its value and whether it is exact (else an upper bound) and
     whether it read an opaque unit. Not understood, or (with ``resolved``) where it
@@ -1806,6 +1807,9 @@ def _math_read(
     operand met by an unknown one. A ``clamp()`` with a readable first value (``_readable_clamp``)
     that holds only forms a browser accepts is never ``opaque`` for a unit not resolved: it is read
     at its upper bound.
+
+    With ``length``, a result that is not a length (a number, or a product or quotient of lengths)
+    is a form a browser rejects, and ``opaque``.
     """
     name = _function_name(value)
     if name is None:
@@ -1824,6 +1828,8 @@ def _math_read(
         return _UNREAD
     if not parser.done():
         return _UNREAD
+    if length and parser.dim != 1:
+        parser.rejected = True
     if parser.poisoned:
         return _Read(_DEEP, True, True)
     if result[0] is None and not parser.opaque:
@@ -1876,7 +1882,7 @@ def _size_flag(value: str) -> Flag:
     A function that cannot be evaluated is tiny, and so is one that reads a unit not resolved
     (a viewport unit).
     """
-    read = _math_read(value)
+    read = _math_read(value, length=True)
     if read.opaque:
         return Flag.ON  # a browser may drop it, and keep a smaller size declared before
     constant = read.value
@@ -2402,7 +2408,7 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(factor=SMALLER if value == "smaller" else 1 / SMALLER)
     length = _length(value)
     if length == "function":
-        read = _math_read(value)
+        read = _math_read(value, length=True)
         if _font_relative(value) or read.opaque:
             return FontSize(relative=value)
         bound = read.value
@@ -2420,6 +2426,8 @@ def font_size(value: str) -> FontSize | None:
         return FontSize(cap=settle(size))
     if unit == "%":
         return FontSize(factor=size / 100)
+    if unit in _LINE_UNITS:
+        return FontSize(relative=value)  # the line height is set freely: no bound
     if unit in _FONT_UNITS:
         return FontSize(factor=size * _FONT_UNITS[unit])
     if unit in _ROOT_UNITS:
@@ -2490,6 +2498,7 @@ def _relative_size(value: str, parent: Sized, root: Sized) -> Sized:
         em,
         None if root[0] is None else float(root[0]),
         resolved=True,
+        length=True,
     )
     if read.opaque:
         return None, Fraction(0)

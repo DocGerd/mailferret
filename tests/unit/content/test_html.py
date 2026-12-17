@@ -5140,6 +5140,13 @@ SPACING_THEN_KEYWORD = [
     ("letter-spacing:-1em;letter-spacing:revert-layer", False),
     ("word-spacing:3em;word-spacing:inherit", False),
     ("word-spacing:3em;word-spacing:revert-layer", False),
+    ("word-spacing:3em;word-spacing:unset", False),
+    ("word-spacing:3em;word-spacing:revert", False),
+    ("letter-spacing:1000;letter-spacing:inherit", False),
+    ("letter-spacing:1000;letter-spacing:unset", False),
+    ("word-spacing:1000;word-spacing:revert", False),
+    ("letter-spacing:-1em !important;letter-spacing:inherit", False),
+    ("letter-spacing:-1em;letter-spacing:inherit;letter-spacing:revert-layer", False),
     ("letter-spacing:-1em;letter-spacing:initial", True),
     ("letter-spacing:-1em;letter-spacing:normal", True),
     ("word-spacing:3em;word-spacing:initial", True),
@@ -5462,6 +5469,126 @@ def test_sizes_and_scales_that_multiply_below_the_floor_hide_the_text(name: str)
 @pytest.mark.parametrize("name", sorted(COMPOUNDED_KEPT))
 def test_sizes_and_scales_that_stay_readable_keep_the_text(name: str) -> None:
     assert _shown(COMPOUNDED_KEPT[name])
+
+
+UNITLESS_SPACING = [
+    ("letter-spacing", "-4px"),
+    ("letter-spacing", "-1em"),
+    ("word-spacing", "3em"),
+    ("word-spacing", "1000px"),
+]
+
+
+@pytest.mark.parametrize(("prop", "parent"), UNITLESS_SPACING)
+@pytest.mark.parametrize(
+    ("child", "shown"),
+    [
+        ("{p}:1", False),
+        ("{p}:-1", False),
+        ("{p}:1000", False),
+        ("{p}:+1", False),
+        ("{p}:1e1", False),
+        ("{p}:normal;{p}:1", False),
+        ("{p}:1;{p}:normal", True),
+        ("{p}:1 !important;{p}:normal", False),
+        ("{p}:0", True),
+        ("{p}:normal", True),
+    ],
+)
+def test_a_unitless_spacing_never_clears_a_scattering_parent_under_either_reading(
+    prop: str, parent: str, child: str, shown: bool
+) -> None:
+    # standards mode drops a unitless non-zero length and keeps the parent's, quirks mode reads it
+    # as pixels: the text is hidden unless both readings leave it readable
+    inner = child.format(p=prop)
+    assert _shown(
+        f'<div style="{prop}:{parent};font-size:6px"><p style="{inner}">{{c}}</p></div>'
+    ) is (shown)
+    sheet = (
+        f'<style>p{{{inner}}}</style><div style="{prop}:{parent};font-size:6px"><p>{{c}}</p></div>'
+    )
+    assert _shown(sheet) is shown
+
+
+CONTAINER_UNITS = ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
+
+
+@pytest.mark.parametrize("unit", CONTAINER_UNITS)
+@pytest.mark.parametrize(
+    "styles",
+    [
+        [".3em", ".3em", "1U", ".3em"],
+        [".3em", ".3em", "1U"],
+        ["1U", ".3em", ".3em", ".3em"],
+        [".3em", "1U", ".3em", "1U", ".3em"],
+        [".3em", ".3em", "calc(1U)", ".3em"],
+        [".3em", ".3em", "min(100px,1U)", ".3em"],
+        [".3em", ".3em", "max(1U,5px)", ".3em"],
+    ],
+)
+def test_a_container_unit_never_resets_the_shrink_above_it(unit: str, styles: list[str]) -> None:
+    sizes = [f"font-size:{size.replace('U', unit)}" for size in styles]
+    assert not _shown(_nested(sizes))
+    assert not _shown(_nested([*sizes[:-1], sizes[-1].replace("font-size:", "font:") + " a"]))
+    assert _shown(_nested([*sizes, "font-size:14px"]))
+
+
+LINE_UNITS = ["lh", "rlh"]
+
+
+@pytest.mark.parametrize("unit", LINE_UNITS)
+@pytest.mark.parametrize("value", ["1", ".5", "2", "20"])
+def test_a_line_unit_size_reads_a_line_height_that_is_set_freely(unit: str, value: str) -> None:
+    tight = '<div style="line-height:.01"><p style="line-height:normal;{}">{{c}}</p></div>'
+    assert not _shown(tight.format(f"font-size:{value}{unit}"))
+    assert not _shown(tight.format(f"font:{value}{unit} a"))
+    assert not _shown(_nested(["font-size:.3em", "font-size:.3em", f"font-size:{value}{unit}"]))
+    assert _shown(
+        _nested(["font-size:.3em", "font-size:.3em", f"font-size:{value}{unit}", "font-size:14px"])
+    )
+
+
+# a browser rejects a size that is not a length and keeps the inherited or an earlier one
+MISTYPED_SIZES = [
+    "calc(3)",
+    "calc(2 * 3)",
+    "calc((3))",
+    "calc(3 + 2)",
+    "calc(10px / 2px)",
+    "calc(10px / 10px * 20)",
+    "min(3, 2)",
+    "max(12, 14)",
+    "clamp(1, 12, 20)",
+    "calc(pi)",
+    "calc(10px * 10px)",
+    "calc(10px / 1px)",
+    "calc(2 / 1px * 10px)",
+    "calc(10px + 2)",
+    "calc(2 + 10px)",
+    "calc(10px - 0)",
+    "calc(50% + 2)",
+    "calc(10% * 2%)",
+    "calc(10px * (2px / 1px))",
+    "min(10px, 2)",
+    "max(2, 10px)",
+    "clamp(1px, 10px, 2)",
+    "calc(1em * 1em)",
+]
+
+
+@pytest.mark.parametrize("value", MISTYPED_SIZES)
+def test_a_size_that_is_not_a_length_never_clears_a_smaller_one(value: str) -> None:
+    assert not _shown(f'<p style="font-size:2px;font-size:{value}">{{c}}</p>')
+    assert not _shown(f'<p style="font:2px a;font:{value} a">{{c}}</p>')
+    assert not _shown(_nested(["font-size:.3em"] * 3 + [f"font-size:{value}"]))
+    assert not _shown(_nested(["font-size:.3em"] * 3 + [f"font:{value} a"]))
+
+
+@pytest.mark.parametrize(
+    "value", ["calc(2 * 10px)", "calc(10px / 2)", "calc(1px * 12)", "min(12px, 20px)"]
+)
+def test_a_typed_size_is_still_read(value: str) -> None:
+    assert _shown(f'<p style="font-size:2px;font-size:{value}">{{c}}</p>')
 
 
 HOSTILE_NUMBERS = [
