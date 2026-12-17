@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+### Added
+
+- Built-in `mta-postfix` and `mta-exim` provider presets set the alias header order for Postfix- and Exim-style systems (#333).
+
+### Fixed
+
+- A credential read that fails during secret registration no longer leaves the secret in the frames of the failure's cause or context (#14).
+
+### Security
+
+- `pypdf` 7.3.1 limits the work spent on a PDF font's `/ToUnicode` CMap; `lxml` 6.2.1 brings upstream security fixes in APIs mailferret does not use (#353).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added
@@ -134,7 +148,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/DocGerd/mailferret/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DocGerd/mailferret/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/DocGerd/mailferret/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/DocGerd/mailferret/compare/v0.1.2...v0.1.3
