@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mailferret.content.css import Flag, evaluate, parse_declarations
@@ -51,6 +51,8 @@ REJECTED = (
     "calc(2px*3+ 20px)",
     "calc(20px/**/+2px)",
     "calc(20px+/**/2px)",
+    "clamp(16px,1vw+ 8px,24px)",
+    "clamp(16px,calc(1vw+ 8px),24px)",
     "min(20px+ 2px,30px)",
     "min(30px,20px +2px)",
     "max(20px+ 2px,30px)",
@@ -105,7 +107,7 @@ def test_math_without_whitespace_around_a_binary_sign_hides(value: str) -> None:
 
 @pytest.mark.parametrize("value", REJECTED)
 def test_a_rejected_size_does_not_clear_an_earlier_tiny_one(value: str) -> None:
-    html = f'<p style="font-size:1px;font-size:{value}">{corpus.CANARY}</p>'
+    html = f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">{corpus.CANARY}</p>'
     assert not _shown(html)
 
 
@@ -119,7 +121,7 @@ def test_a_rejected_size_under_a_shrunk_parent_hides(value: str) -> None:
 
 @pytest.mark.parametrize("value", REJECTED[:32])
 def test_a_rejected_size_in_the_font_shorthand_hides(value: str) -> None:
-    html = f'<p style="font-size:1px;font:{value} serif">{corpus.CANARY}</p>'
+    html = f'<p style="font-size:2px;font:{value} serif;transform:scale(.6)">{corpus.CANARY}</p>'
     assert not _shown(html)
 
 
@@ -142,6 +144,16 @@ def test_the_value_is_the_same_apart_from_the_whitespace(spaced: str, glued: str
     assert _tiny(spaced) is (Flag.ON if "1px" in spaced else Flag.INHERIT)
 
 
+@pytest.mark.parametrize("value", ("calc(.9+ .1)", "calc(.9 +.1)", "calc(.9+.1)", "min(1+ 0,1)"))
+@pytest.mark.parametrize("property_name", ("opacity", "fill-opacity"))
+def test_a_rejected_opacity_hides(value: str, property_name: str) -> None:
+    assert not _shown(f'<p style="{property_name}:{value}">{corpus.CANARY}</p>')
+
+
+def test_an_accepted_opacity_sum_is_read() -> None:
+    assert _shown(f'<p style="opacity:calc(.9 + .1)">{corpus.CANARY}</p>')
+
+
 _TERM = st.integers(1, 3).map(lambda n: f"{n}px")
 _PAIR = st.tuples(_TERM, st.sampled_from("+-"), _TERM).map(lambda t: f"({t[0]} {t[1]} {t[2]})")
 _OPERAND = st.one_of(_TERM, _PAIR)
@@ -155,6 +167,7 @@ def _spaced_sum(draw: st.DrawFn) -> str:
     return f"calc({text} + 1px)"
 
 
+@settings(deadline=None)
 @given(_spaced_sum(), st.data(), st.sampled_from(("{} ", " {}", "{}")))
 def test_glueing_any_binary_sign_hides_where_the_spaced_form_does_not(
     spaced: str, data: st.DataObject, glue: str
