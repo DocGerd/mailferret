@@ -1532,7 +1532,8 @@ class _MathParser:
     which draws at zero); both fail closed.
 
     Nothing may reach ``_MAX_MAGNITUDE``, whatever follows: every exact number read or formed (a
-    literal, a sum, a product, a quotient, a function result) stays below it, and ``reach``, in
+    literal, a sum, a product, a quotient, a function result) stays below it and, unless zero,
+    above its reciprocal, and ``reach``, in
     units of an unknown operand, bounds how far an unknown one can grow. It is multiplied by each
     number that scales an unknown size, and an exact operand joined to an unknown one or a bound
     (in a sum, a difference, ``min()``, ``max()`` or ``clamp()``) is added to it. A non-finite
@@ -1563,9 +1564,12 @@ class _MathParser:
             self.poisoned = True
 
     def _seal(self, value: _Val) -> _Val:
-        """An exact number past ``_MAX_MAGNITUDE`` may overflow in some engine."""
-        if value[1] and value[0] is not None and math.isfinite(value[0]):
-            self.poisoned = self.poisoned or abs(value[0]) > _MAX_MAGNITUDE
+        """An exact number past ``_MAX_MAGNITUDE``, or a nonzero one below its reciprocal, may
+        overflow or underflow to zero in some engine."""
+        if value[1] and value[0] is not None and math.isfinite(value[0]) and value[0] != 0:
+            self.poisoned = (
+                self.poisoned or not 1 / _MAX_MAGNITUDE <= abs(value[0]) <= _MAX_MAGNITUDE
+            )
         return value
 
     def _reach(self, *, add: float = 0.0, factor: float = 1.0) -> None:

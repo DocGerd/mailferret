@@ -41,6 +41,11 @@ OVERFLOWING = (
     "clamp(16px,calc(clamp(1e30px,1vw,1e30px)*1e30*0),24px)",
     "clamp(16px,calc((1vw*1e15 + 1e15px)*1e15*0 + 20px),24px)",
     "clamp(16px,calc(1vw*1e15*1e15*1e15*0 + 20px),24px)",
+    # a number a single-precision engine flushes to zero, then a divisor
+    "calc(0px/1e-46 + 20px)",
+    "calc(1e-25px*1e-25/(1e-25*1e-25)*20)",
+    "clamp(16px,calc(0px/(1/1e29/1e29) + 20px),24px)",
+    "calc(20px/1e-31*0 + 20px)",
     # a quotient by zero of a size that is a bound, not exact
     "clamp(16px,calc(min(2vw,20px)/0),24px)",
     "clamp(16px,calc(min(2vw,0px)/0*0 + 20px),24px)",
@@ -58,6 +63,8 @@ SAFE = (
     "clamp(16px,calc(1vw*1e14*1e14*0 + 20px),24px)",
     "clamp(16px,calc(1vw + 1e29px),24px)",
     "clamp(16px,calc(min(2vw,20px)/2),24px)",
+    "calc(0px/1e-30 + 20px)",
+    "calc(20px/1e29*1e29 + 20px)",
 )
 
 
