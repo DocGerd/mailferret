@@ -627,6 +627,29 @@ def test_an_upper_bound_is_never_used_as_an_exact_operand() -> None:
         ("font-size:clamp(7px,2vw,18px)", Flag.ON),
         ("font-size:clamp(14px,1.5vw + 8px,20px)", Flag.INHERIT),
         ("font-size:clamp(16px,2vw + 1rem,32px)", Flag.INHERIT),
+        ("font-size:clamp(14px,calc(1vw + 8px),20px)", Flag.INHERIT),
+        ("font-size:clamp(16px,calc(16px + 8 * ((100vw - 320px) / 880)),24px)", Flag.INHERIT),
+        ("font-size:clamp(12pt,2vw,18pt)", Flag.INHERIT),
+        ("font-size:clamp(0.5in,2vw,2in)", Flag.INHERIT),
+        ("font-size:clamp(16px,1vw * 2,32px)", Flag.INHERIT),
+        ("font-size:clamp(14px,2vw + 1%,20px)", Flag.INHERIT),
+        ("font-size:clamp(16px,-1vw + 20px,32px)", Flag.INHERIT),
+        ("font-size:clamp(16px,calc(2vw + 1ex),24px)", Flag.INHERIT),
+        ("font-size:clamp(16px,2vw + 1foo,20px)", Flag.INHERIT),
+        ("font-size:clamp( 16px , 4vw , 32px )", Flag.INHERIT),
+        ("font-size:clamp(5pt,2vw,18pt)", Flag.ON),
+        ("font-size:clamp(2mm,2vw,18px)", Flag.ON),
+        ("font-size:clamp(0.083in,2vw,18px)", Flag.ON),
+        ("font-size:clamp(7.99px,calc(1vw + 8px),20px)", Flag.ON),
+        ("font-size:clamp(+14px,2vw,18px)", Flag.ON),
+        ("font-size:clamp(14e0px,2vw,18px)", Flag.ON),
+        ("font-size:clamp(\uff11\uff14px,2vw,18px)", Flag.ON),
+        ("font-size:clamp(1000000px,2vw,20px)", Flag.ON),
+        ("font-size:clamp(14px,2vw,18px", Flag.ON),
+        ("font-size:clamp(14px,2vw,18px)+0px", Flag.ON),
+        ("font-size:-moz-clamp(14px,2vw,18px)", Flag.ON),
+        ("font-size:min(clamp(14px,2vw,18px),30px)", Flag.ON),
+        ("font-size:clamp(14px,2vw,infinity * 1px)", Flag.ON),
         ("font-size:clamp(14px,2vw,1.5em)", Flag.ON),
         ("font-size:clamp(14px,2vw,20foo)", Flag.ON),
         ("font-size:clamp(14px,1.5vw+8px,20px)", Flag.ON),
@@ -2765,6 +2788,8 @@ def test_font_size_values_read_as_a_browser_does() -> None:
     assert font_size("max(14px, 1vw)") == FontSize(relative="max(14px, 1vw)")
     assert font_size("clamp(16px, 4vw, 32px)") == FontSize(cap=Fraction(32))
     assert font_size("clamp(7px, 4vw, 32px)") == FontSize(relative="clamp(7px, 4vw, 32px)")
+    for junk in ("clamp(14px, 20px, 18px) + 0 * 1vw", "clamp(14px, 20px, 18px) + calc(0 * 1vw)"):
+        assert font_size(junk) == FontSize(relative=junk)
     assert font_size("calc(1em)") == FontSize(relative="calc(1em)")
     assert font_size("-1px") is None and font_size("wobble") is None
     assert font_size("inherit") == font_size("unset") == FontSize(factor=ONE)

@@ -9,4 +9,12 @@
 <p style="font-size:clamp(14px,1.5vw + 8px,20px)">Fluid body text with a sum inside the clamp.</p>
 <p style="font:clamp(14px,2vw,18px) Arial">Shorthand with a fluid size.</p>
 <h1 style="font-size:clamp(20px,4vw,40px);letter-spacing:-.02em">Tight heading with a fluid size.</h1>
+<p style="font-size:clamp(14px,calc(1vw + 8px),20px)">Fluid size with calc inside the clamp.</p>
+<p style="font-size:clamp(16px,calc(16px + 8 * ((100vw - 320px) / 880)),24px)">Fluid size with a fluid ramp.</p>
+<p style="font-size:clamp(12pt,2vw,18pt)">Fluid size in points.</p>
+<p style="font-size:clamp(16px,1vw * 2,32px)">Fluid size with a product.</p>
+<p style="font-size:clamp(14px,2vw + 1%,20px)">Fluid size with a percentage.</p>
+<p style="font-size:clamp(16px,-1vw + 20px,32px)">Fluid size that falls as the viewport grows.</p>
+<div style="font-size:clamp(16px,calc(2vw + 1ex),24px)"><p style="font-size:14px">Fluid size with a font-metric unit and a smaller child.</p></div>
+<div style="font-size:clamp(16px,calc(2vw + 1foo),24px);letter-spacing:.05em"><p style="font-size:14px">Fluid size with an unknown unit and em spacing over a smaller child.</p></div>
 </body></html>

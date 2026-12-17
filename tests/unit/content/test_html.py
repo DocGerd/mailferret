@@ -248,7 +248,6 @@ HIDDEN_VECTORS = {
     "math_clamp_vendor": '<span style="font-size:-webkit-clamp(14px,2vw,18px)">{c}</span>',
     "math_clamp_nested": '<span style="font-size:calc(clamp(14px,2vw,18px))">{c}</span>',
     "math_clamp_unknown_unit": '<span style="font-size:clamp(14px,2vw,20foo)">{c}</span>',
-    "math_clamp_product": '<span style="font-size:clamp(14px,2vw * 2,20px)">{c}</span>',
     "math_clamp_calc_em_child": (
         '<div style="font-size:clamp(8px,100vw,100vw)">'
         '<div style="font-size:calc(1em);letter-spacing:.1em">'
@@ -347,6 +346,30 @@ HIDDEN_VECTORS = {
     "math_clamp_ic_spacing": (
         '<div style="font-size:clamp(14px,1ic,18px);letter-spacing:.9rem">'
         '<p style="font-size:14px">{c}</p></div>'
+    ),
+    "math_clamp_small_minimum_pt": '<span style="font-size:clamp(5pt,2vw,18pt)">{c}</span>',
+    "math_clamp_small_minimum_calc": (
+        '<span style="font-size:clamp(7px,calc(1vw + 8px),20px)">{c}</span>'
+    ),
+    "math_clamp_minimum_past_the_digits": (
+        '<span style="font-size:clamp(1000000px,2vw,20px)">{c}</span>'
+    ),
+    "math_clamp_small_minimum_mm": '<span style="font-size:clamp(2mm,2vw,18px)">{c}</span>',
+    "math_clamp_small_minimum_in": '<span style="font-size:clamp(0.083in,2vw,18px)">{c}</span>',
+    "math_clamp_signed_minimum": '<span style="font-size:clamp(+14px,2vw,18px)">{c}</span>',
+    "math_clamp_exponent_minimum": '<span style="font-size:clamp(14e0px,2vw,18px)">{c}</span>',
+    "math_clamp_fullwidth_minimum": (
+        '<span style="font-size:clamp(\uff11\uff14px,2vw,18px)">{c}</span>'
+    ),
+    "math_clamp_unclosed": '<span style="font-size:clamp(14px,2vw,18px">{c}</span>',
+    "math_clamp_trailing_sum": '<span style="font-size:clamp(14px,2vw,18px)+0px">{c}</span>',
+    "math_clamp_in_min": '<span style="font-size:min(clamp(14px,2vw,18px),30px)">{c}</span>',
+    "math_clamp_small_minimum_calc_spacing": (
+        '<div style="font-size:clamp(7px,calc(1vw + 8px),20px);letter-spacing:.05em">'
+        '<p style="font-size:14px">{c}</p></div>'
+    ),
+    "math_clamp_math_maximum_infinite": (
+        '<span style="font-size:clamp(14px,2vw,infinity * 1px)">{c}</span>'
     ),
     "math_max_viewport": '<span style="font-size:max(14px,1vw)">{c}</span>',
     "math_max_viewport_first": '<span style="font-size:max(1vw,14px,.1vw)">{c}</span>',
@@ -1340,6 +1363,30 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<p style="font-size:2px;font-size:calc(14px*1.2);transform:scale(.6)">{c}</p>',
         '<p style="font-size:2px;font-size:max(14px,0vw);transform:scale(.6)">{c}</p>',
         '<span style="font-size:clamp(14px,2vw,18px)">{c}</span>',
+        '<span style="font-size:clamp(14px,calc(1vw + 8px),20px)">{c}</span>',
+        '<span style="font-size:clamp(16px,'
+        'calc(16px + 8 * ((100vw - 320px) / 880)),24px)">{c}</span>',
+        '<span style="font-size:clamp(16px,1vw * 2,32px)">{c}</span>',
+        '<span style="font-size:clamp(14px,1vw + 1vh + 8px,20px)">{c}</span>',
+        '<span style="font-size:clamp(16px,-1vw + 20px,32px)">{c}</span>',
+        '<span style="font-size:clamp(14px,2vw + 1%,20px)">{c}</span>',
+        '<span style="font-size:clamp(14px,2vw,calc(20px))">{c}</span>',
+        '<span style="font-size:clamp(12pt,2vw,18pt)">{c}</span>',
+        '<span style="font-size:clamp(14px,2vw * 2,20px)">{c}</span>',
+        '<span style="font-size:clamp(0.5in,2vw,2in)">{c}</span>',
+        '<p style="font-size:2px;font-size:clamp(14px,'
+        'calc(1vw + 8px),20px);transform:scale(.6)">{c}</p>',
+        '<div style="font-size:clamp(16px,calc(1vw + 8px),32px);letter-spacing:.05em">'
+        '<p style="font-size:14px">{c}</p></div>',
+        '<span style="font-size:clamp(16px,calc(2vw + 1ex),24px)">{c}</span>',
+        '<span style="font-size:clamp(16px,2vw + 1foo,20px)">{c}</span>',
+        '<span style="font-size:clamp( 16px , 4vw , 32px )">{c}</span>',
+        '<div style="font-size:clamp(16px,calc(2vw + 1ex),24px)">'
+        '<p style="font-size:14px">{c}</p></div>',
+        '<div style="font-size:clamp(16px,calc(2vw + 1ex),24px);letter-spacing:.5em">'
+        '<p style="font-size:14px">{c}</p></div>',
+        '<div style="font-size:clamp(14px,2vw + 1%,20px);letter-spacing:.05em">'
+        '<p style="font-size:14px">{c}</p></div>',
         '<span style="font-size:clamp(16px,4vw,32px)">{c}</span>',
         '<span style="font-size:clamp(14px,1.5vw + 8px,20px)">{c}</span>',
         '<span style="font-size:clamp(16px,2vw + 1rem,32px)">{c}</span>',
@@ -5140,6 +5187,13 @@ def test_blurs_that_add_up_to_a_pixel_at_most_keep_the_text(name: str) -> None:
 
 
 COMPOUNDED_HIDDEN = {
+    "clamp_math_shrinks": _nested(["font-size:clamp(8px,calc(1vw + 8px),9px)", "font-size:.1em"]),
+    "body_min_viewport_hides_descendants": (
+        '<body style="font-size:min(5vw,24px)"><p>{c}</p></body>'
+    ),
+    "root_min_viewport_hides_descendants": (
+        '<html style="font-size:min(5vw,24px)"><body><p>{c}</p></body></html>'
+    ),
     "clamp_rex_minus_chain": (
         '<html style="font-size:4vw"><body><div style="font-size:clamp(8px,1rex - 500px,1000px)">'
         '<div style="font-size:.3em"><p style="font-size:.35em">{c}</p></div></div></body></html>'
