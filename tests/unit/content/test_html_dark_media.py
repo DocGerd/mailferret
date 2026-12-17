@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from mailferret.content.css import Sheet, parse_stylesheet
+from mailferret.content import css as css_module
+from mailferret.content.css import Expired, Sheet, parse_stylesheet
 from mailferret.content.html import NOTE_HIDDEN, html_to_text
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
@@ -82,7 +83,6 @@ def test_text_hidden_only_in_the_dark_reading_is_hidden(name: str) -> None:
 
 HIDDEN_IN_LIGHT = {
     "light": _in(LIGHT, ".a{color:#fff;background:#fff}"),
-    "no_preference": _in("@media (prefers-color-scheme: no-preference)", ".a{color:#fff}"),
     "light_screen": _in("@media screen and (prefers-color-scheme: light)", ".a{color:#fff}"),
 }
 
@@ -180,36 +180,60 @@ UNRECOGNISED = [
 
 
 @pytest.mark.parametrize("condition", UNRECOGNISED)
-def test_an_unrecognised_condition_naming_the_feature_applies_in_both_readings(
+def test_an_unrecognised_condition_naming_the_feature_hides_what_its_rules_match(
     condition: str,
 ) -> None:
-    css = f"@media {condition}{{.a{{color:#fff}}}}"
-    assert set(parse_stylesheet(css).views) == {"dark", "light"}
+    css = f"@media {condition}{{.a{{color:#222}}}}"
+    assert set(parse_stylesheet(css).views) == {"dark"}
     assert _hidden(_page(css))
 
 
+@pytest.mark.parametrize("condition", UNRECOGNISED)
+def test_a_rule_of_an_unrecognised_condition_is_not_a_cascade_that_can_show_text(
+    condition: str,
+) -> None:
+    hide = f"{DARK}{{.a{{color:#fff}}}}"
+    later = f"@media {condition}{{.a{{color:#000!important}}}}"
+    assert _hidden(_page(hide + later))
+    assert _hidden(_page(later + hide))
+    assert _hidden(_page(f".a{{color:#fff}}{later}"))
+
+
 NESTED = {
-    "supports": "@supports (display:block){%s{.a{color:#fff}}}",
-    "layer": "@layer x{%s{.a{color:#fff}}}",
-    "container": "@container (min-width:0){%s{.a{color:#fff}}}",
-    "media_in_media": "@media (min-width:0){%s{.a{color:#fff}}}",
-    "dark_in_dark": f"{DARK}{{%s{{.a{{color:#fff}}}}}}",
-    "light_in_dark": f"{LIGHT}{{%s{{.a{{color:#fff}}}}}}",
+    "supports": "@supports (display:block){%s{.a{color:#222}}}",
+    "layer": "@layer x{%s{.a{color:#222}}}",
+    "container": "@container (min-width:0){%s{.a{color:#222}}}",
+    "media_in_media": "@media (min-width:0){%s{.a{color:#222}}}",
+    "dark_in_dark": f"{DARK}{{%s{{.a{{color:#222}}}}}}",
+    "light_in_dark": f"{LIGHT}{{%s{{.a{{color:#222}}}}}}",
     "escaped_in_supports": "@supports (display:block){@media (prefers-color-sche\\6d e: dark)"
-    "{.a{color:#fff}}}",
+    "{.a{color:#222}}}",
 }
 
 
 @pytest.mark.parametrize("name", sorted(NESTED))
-def test_a_nested_rule_naming_the_feature_applies_in_both_readings(name: str) -> None:
+def test_a_nested_rule_naming_the_feature_hides_what_it_matches(name: str) -> None:
     css = NESTED[name] % DARK if "%s" in NESTED[name] else NESTED[name]
-    assert set(parse_stylesheet(css).views) == {"dark", "light"}
     assert _hidden(_page(css))
+    undo = f"{DARK}{{.a{{color:#fff}}}}@supports (x:y){{{DARK}{{.a{{color:#000!important}}}}}}"
+    assert _hidden(_page(undo))
 
 
-def test_a_block_nested_in_a_dark_block_applies_in_both_readings() -> None:
-    css = f"{DARK}{{@media (min-width:0){{.a{{color:#fff}}}}}}"
-    assert set(parse_stylesheet(css).views) == {"dark", "light"}
+def test_a_rule_in_a_block_nested_in_a_dark_block_hides_but_its_siblings_are_read() -> None:
+    css = f"{DARK}{{.ok{{color:#222}}@media (min-width:0){{.a{{color:#222}}}}}}"
+    assert _hidden(_page(css))
+    assert _shown(_page(css, '<p class="ok">{c}</p>'))
+
+
+def test_a_block_nested_in_a_style_rule_that_names_the_feature_hides_the_rule() -> None:
+    assert _hidden(_page(f".a{{{DARK}{{color:#fff}}}}"))
+    assert _hidden(_page(f".a{{color:#fff;{DARK}{{color:#000}}}}"))
+    assert _shown(_page(".a{.b{color:#fff}}"))
+
+
+def test_no_preference_is_not_a_light_reading() -> None:
+    css = "@media (prefers-color-scheme: no-preference){.a{color:#222}}"
+    assert "light" not in parse_stylesheet(css).views
     assert _hidden(_page(css))
 
 
@@ -314,8 +338,7 @@ def _many(rules: int) -> str:
 
 
 def test_a_dark_block_costs_linear_time_in_its_rules_and_elements() -> None:
-    result = html_to_text(_many(50))
-    assert NOTE_HIDDEN not in result.notes or "x" not in result.text
+    assert "x" in html_to_text(_many(50)).text
     assert_scales_linearly(lambda n: html_to_text(_many(n)), 500, 2000)
 
 
@@ -325,6 +348,7 @@ def test_a_dark_block_costs_a_bounded_multiple_of_the_same_page_without_it() -> 
     body = "".join(f'<p class="c{i}">x</p>' for i in range(rules))
     plain = f"<style>{css}</style>{body}"
     dark = f"<style>{DARK}{{{css}}}</style>{body}"
+    assert "dark" in parse_stylesheet(f"{DARK}{{{css}}}").views
     assert_costs_at_most(lambda: html_to_text(dark), lambda: html_to_text(plain), 6.0)
 
 
@@ -335,6 +359,32 @@ def test_deeply_nested_blocks_in_a_dark_block_cost_linear_time() -> None:
 
     assert _hidden(page(200))
     assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
+
+
+def test_many_leaves_under_deep_at_rules_cost_linear_time() -> None:
+    def page(count: int) -> str:
+        inner = "@x{" * count + "b{color:#fff}" * count + "}" * count
+        return _page(f"{DARK}{{{inner}}}")
+
+    assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
+    assert_scales_linearly(
+        lambda n: parse_stylesheet(f"{DARK}{{" + "@x{" * n + "b{c:d}" * n + "}}"), 1000, 4000
+    )
+
+
+def test_the_block_scan_asks_for_the_deadline() -> None:
+    body = "@x{b{color:#fff}}" * 5000
+    calls: list[int] = []
+
+    def expired() -> bool:
+        calls.append(1)
+        return len(calls) > 3
+
+    with pytest.raises(Expired):
+        css_module._blocks(body, expired)
+    assert len(calls) > 3
+    with pytest.raises(Expired):
+        parse_stylesheet(f"{DARK}{{{body}}}", expired=expired)
 
 
 def test_an_unclosed_block_and_stray_braces_never_raise() -> None:

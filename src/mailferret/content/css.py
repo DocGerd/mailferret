@@ -3505,9 +3505,9 @@ class Sheet:
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
 
     A ``views`` sheet is a second reading of the same rules: the top-level ones, and the rules of
-    the ``@media`` blocks that may apply there (``dark``: ``(prefers-color-scheme: dark)``;
-    ``light``: ``light`` or ``no-preference``; a block not recognised is in both). The sheet
-    itself never holds a block's rules.
+    the ``@media`` blocks for that reading (``dark``: ``(prefers-color-scheme: dark)``; ``light``:
+    ``light``). The sheet itself never holds a block's rules. What may apply in either reading, but
+    is not read, hides what its selector matches in ``dark``, where no later rule undoes it.
     """
 
     def __init__(self, scope: Scope | None = None) -> None:
@@ -3628,35 +3628,36 @@ class Sheet:
 
 _MEDIA_SCHEME: Final = re.compile(
     r"@media(?:\s+(?:screen|all)\s+and)?\s*\(\s*prefers-color-scheme\s*:\s*"
-    r"(dark|light|no-preference)\s*\)"
+    r"(dark|light)\s*\)"
 )
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
-_DARK_READING: Final = ("dark",)
-_LIGHT_READING: Final = ("light",)
-_BOTH_READINGS: Final = ("dark", "light")
+_DARK: Final = "dark"
+_LIGHT: Final = "light"
+_UNTRUSTED: Final = "untrusted"
 
 
-def _readings(prelude: str, body: str) -> tuple[str, ...]:
-    """The readings in which the rules of an at-rule may apply, from its normalized prelude and
-    body: the ``@media`` forms in ``_MEDIA_SCHEME`` one each. Any other form that names
-    ``prefers-color-scheme`` anywhere in it (``and``, ``not``, a list, another feature, an
-    unparsable form, a nested or other at-rule) may apply in both. One that does not is a
-    condition that no colour scheme decides, which is not read."""
+def _reading(prelude: str, body: str) -> str | None:
+    """The reading in which the rules of an at-rule apply, from its normalized prelude and body:
+    ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``. Any other form that names
+    ``prefers-color-scheme`` anywhere (``and``, ``not``, a list, ``no-preference``, another
+    feature, an unparsable form, a nested or other at-rule) is ``untrusted``: it may apply in
+    either, so its rules are not read as a cascade. One that does not is a condition that no
+    colour scheme decides, and is ``None``: not read."""
     found = _MEDIA_SCHEME.fullmatch(prelude)
     if found is not None:
-        return _DARK_READING if found.group(1) == "dark" else _LIGHT_READING
-    return _BOTH_READINGS if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else ()
+        return _DARK if found.group(1) == _DARK else _LIGHT
+    return _UNTRUSTED if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else None
 
 
-def _blocks(text: str) -> tuple[list[tuple[str, str]], bool]:
-    """The blocks inside a block that hold no block themselves, as (prelude, body), when every
-    block around them is an at-rule; and whether any block sits deeper than one level, or inside a
-    rule that is not an at-rule."""
-    found: list[tuple[str, str]] = []
-    deep = False
-    parens = start = 0
+def _blocks(text: str, expired: Callable[[], bool] | None) -> list[tuple[str, str, int]]:
+    """The blocks inside a block that hold no block themselves, as (prelude, body, depth: the
+    blocks between it and the outer one), when every block around them is an at-rule."""
+    found: list[tuple[str, str, int]] = []
+    parens = start = rules = 0  # rules: open blocks that are not at-rules
     open_blocks: list[list[Any]] = []  # prelude, where the body starts, holds a block
-    for match in _STRUCTURE.finditer(text):
+    for turn, match in enumerate(_STRUCTURE.finditer(text)):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
         sym = match.group()
         if sym == "(":
             parens += 1
@@ -3667,36 +3668,43 @@ def _blocks(text: str) -> tuple[list[tuple[str, str]], bool]:
         elif sym == "{":
             if open_blocks:
                 open_blocks[-1][2] = True
-                deep = True
-            open_blocks.append([text[start : match.start()].strip(), match.end(), False])
+            prelude = text[start : match.start()].strip()
+            rules += not prelude.startswith("@")
+            open_blocks.append([prelude, match.end(), False])
             start = match.end()
         elif sym == "}":
             start = match.end()
             if not open_blocks:
                 continue
             prelude, begin, nested = open_blocks.pop()
-            if not nested and all(block[0].startswith("@") for block in open_blocks):
-                found.append((prelude, text[begin : match.start()]))
+            rules -= not prelude.startswith("@")
+            if not nested and not rules:
+                found.append((prelude, text[begin : match.start()], len(open_blocks)))
         elif sym == ";":
             start = match.end()
-    return found, deep
+    return found
 
 
-def _add_conditional(sheet: Sheet, prelude: str, body: str, text: str) -> None:
-    """The style rules in an at-rule go to the readings in which it may apply (``text`` is its
-    normalized body). A rule that is not a lone simple selector, or sits in a rule that is not an
-    at-rule, is not read (its ``color-scheme`` already is). A block that holds blocks deeper than
-    one level may apply in both readings, whatever its own condition."""
-    readings = _readings(normalize(prelude), text)
-    if not readings or "{" not in body:
+def _add_conditional(
+    sheet: Sheet, prelude: str, body: str, text: str, expired: Callable[[], bool] | None
+) -> None:
+    """The style rules in an at-rule go to the reading it names (``text`` is its normalized body).
+    The rules of an untrusted block, or of a block more than one level inside it, are not read:
+    each hides what its selector matches, whatever a later rule says. A rule that is not a lone
+    simple selector, or sits in a rule that is not an at-rule, is not read (its ``color-scheme``
+    already is)."""
+    reading = _reading(normalize(prelude), text)
+    if reading is None or "{" not in body:
         return
-    blocks, deep = _blocks(body)
-    for inner, inner_body in blocks:
+    for inner, inner_body, depth in _blocks(body, expired):
         if not inner.startswith("@"):
-            _add_style(sheet, inner, inner_body, _BOTH_READINGS if deep else readings)
+            trusted = reading != _UNTRUSTED and depth == 0
+            _add_style(sheet, inner, inner_body, (reading,) if trusted else None, hide=not trusted)
 
 
-def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
+def _add_rule(
+    sheet: Sheet, prelude: str, body: str, expired: Callable[[], bool] | None = None
+) -> None:
     prelude = prelude.strip()
     if not prelude:
         return
@@ -3709,16 +3717,27 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             any(value.strip() for value in declared),
         )
         if prelude.startswith("@"):
-            _add_conditional(sheet, prelude, body, text)
+            _add_conditional(sheet, prelude, body, text, expired)
+        elif _SCHEME_FEATURE in text:  # a block nested in a style rule, which is not read
+            _add_style(sheet, prelude, "", None, hide=True, modelled=True)
         return
     _add_style(sheet, prelude, body, None)
 
 
-def _add_style(sheet: Sheet, prelude: str, body: str, only: tuple[str, ...] | None) -> None:
-    """One style rule, in every reading, or in those named: only a block's rules are in some."""
+def _add_style(
+    sheet: Sheet,
+    prelude: str,
+    body: str,
+    only: tuple[str, ...] | None,
+    hide: bool = False,
+    modelled: bool = False,
+) -> None:
+    """One style rule, in every reading, or in those named. With ``hide`` it is not read: it
+    hides what its selector matches in the dark reading, if it declares anything modelled (or
+    ``modelled``)."""
     declarations, _ = parse_declarations(body)
     style = evaluate(declarations, sheet.scope)
-    if style == Style():
+    if style == Style() and not modelled:
         return
     position = sheet.count
     sheet.count += 1
@@ -3730,7 +3749,7 @@ def _add_style(sheet: Sheet, prelude: str, body: str, only: tuple[str, ...] | No
             continue
         match = _SIMPLE_SELECTOR.fullmatch(selector)
         if match is None or not match.group():
-            if only is None:
+            if only is None and not hide:
                 sheet.admit(style.dark, style.dark_only, style.scheme_set)
             continue
         tag, kind, name = match.groups()
@@ -3742,7 +3761,10 @@ def _add_style(sheet: Sheet, prelude: str, body: str, only: tuple[str, ...] | No
             keys.append(("tc", f"{tag}.{name}"))
         else:
             keys.append(("c", name))
-    sheet.add_all(keys, style, position, only)
+    if hide:
+        sheet.add_all(keys, Style(direct=True), position, (_DARK,))
+    else:
+        sheet.add_all(keys, style, position, only)
 
 
 def parse_stylesheet(
@@ -3751,7 +3773,8 @@ def parse_stylesheet(
     expired: Callable[[], bool] | None = None,
     into: Sheet | None = None,
 ) -> Sheet:
-    """Read top-level rules; at-rules (with or without a block) and nested rules are skipped.
+    """Read top-level rules; at-rules (with or without a block) and nested rules are skipped,
+    except the rules in an ``@media`` block for a colour scheme and a block that names it.
 
     A var() in a rule never reads a custom property: it takes its fallback (unless that reads
     var() too, or the name is blocked in ``scope``), else the declaration hides. ``expired`` is
@@ -3783,7 +3806,7 @@ def parse_stylesheet(
                 continue
             block -= 1
             if block == 0:
-                _add_rule(sheet, prelude, text[body_start : match.start()])
+                _add_rule(sheet, prelude, text[body_start : match.start()], expired)
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
