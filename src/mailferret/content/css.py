@@ -3525,12 +3525,18 @@ class Sheet:
         """The reading ``name``, started as a copy of the rules so far."""
         found = self.views.get(name)
         if found is None:
+            parent = self._parent(name)  # a sized reading starts from its scheme's
             found = self.views[name] = Sheet(self.scope)
-            found._flags, found._entries = dict(self._flags), dict(self._entries)
+            found._flags, found._entries = dict(parent._flags), dict(parent._entries)
             found.count = self.count
             found.admits_dark, found.dark_only = self.admits_dark, self.dark_only
             found.scheme = self.scheme
         return found
+
+    def _parent(self, name: str) -> Sheet:
+        if name.endswith(_SIZED) and name != _SIZED:
+            return self.view(name[: -len(_SIZED)])
+        return self
 
     def admit(self, dark: bool, dark_only: bool, scheme: bool) -> None:
         """Note a ``color-scheme`` that a rule not modelled may apply anywhere, in every reading."""
@@ -3558,8 +3564,10 @@ class Sheet:
                 sheet._add_all(keys, style, position)
             self._add_all(keys, style, position)
             return
-        for name in only:
+        for name in only:  # what a scheme says, its sized reading says too
             self.view(name)._add_all(keys, style, position)
+            if (sized := self.views.get(name + _SIZED)) is not None:
+                sized._add_all(keys, style, position)
 
     def _add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         flags = Style(
@@ -3585,7 +3593,8 @@ class Sheet:
         for name in other.views:
             self.view(name)
         for name, sheet in self.views.items():
-            sheet._append(other.views.get(name, other), self.count)
+            source = other.views.get(name) or other.views.get(name.removesuffix(_SIZED)) or other
+            sheet._append(source, self.count)
         self._append(other, self.count)
         self.count += other.count
         self.admit(other.admits_dark, other.dark_only, other.scheme)
@@ -3626,26 +3635,49 @@ class Sheet:
         return replace(flags, normal=normal, important=important_props)
 
 
-_MEDIA_SCHEME: Final = re.compile(
-    r"@media(?:\s+(?:screen|all)\s+and)?\s*\(\s*prefers-color-scheme\s*:\s*"
-    r"(dark|light)\s*\)"
-)
+def _media_grammar(prefix: str, blank: str, flags: int = 0) -> re.Pattern[str]:
+    """A condition for a colour scheme: the feature alone, or with one size feature in either
+    order (``and`` only). Groups: scheme, then scheme and size, then size and scheme."""
+    scheme = rf"\({blank}prefers-color-scheme{blank}:{blank}(dark|light){blank}\)"
+    size = (
+        rf"\({blank}((?:min|max)-(?:width|height)){blank}:{blank}"
+        rf"(\d+(?:\.\d+)?(?:px|em|rem|pt)?){blank}\)"
+    )
+    join = rf"{blank}\band\b{blank}"
+    return re.compile(rf"{prefix}(?:{scheme}|{scheme}{join}{size}|{size}{join}{scheme})", flags)
+
+
+_MEDIA_SCHEME: Final = _media_grammar(r"@media(?:\s+(?:only\s+)?(?:screen|all)\s+and)?\s*", r"\s*")
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
 _DARK: Final = "dark"
 _LIGHT: Final = "light"
+_SIZED: Final = "_size"  # a reading with the rules for a size that may hold, over its scheme's
 _UNTRUSTED: Final = "untrusted"
+
+
+def _scheme_form(found: re.Match[str]) -> tuple[str, tuple[str, str] | None]:
+    """The scheme and size feature (name, value) of a match of ``_media_grammar``."""
+    groups = found.groups()
+    if groups[0] is not None:
+        return groups[0], None
+    if groups[1] is not None:
+        return groups[1], (groups[2], groups[3])
+    return groups[6], (groups[4], groups[5])
 
 
 def _reading(prelude: str, body: str) -> str | None:
     """The reading in which the rules of an at-rule apply, from its normalized prelude and body:
-    ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``. Any other form that names
-    ``prefers-color-scheme`` anywhere (``and``, ``not``, a list, ``no-preference``, another
+    ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``, and ``dark_size`` or
+    ``light_size`` when a size feature joins it (it may hold, so its rules are added over those of
+    the scheme alone, which are read without them too). Any other form that names
+    ``prefers-color-scheme`` anywhere (``not``, a list, ``or``, ``no-preference``, another
     feature, an unparsable form, a nested or other at-rule) is ``untrusted``: it may apply in
     either, so its rules are not read as a cascade. One that does not is a condition that no
     colour scheme decides, and is ``None``: not read."""
     found = _MEDIA_SCHEME.fullmatch(prelude)
     if found is not None:
-        return _DARK if found.group(1) == _DARK else _LIGHT
+        scheme, size = _scheme_form(found)
+        return scheme if size is None else scheme + _SIZED
     return _UNTRUSTED if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else None
 
 
@@ -3779,20 +3811,20 @@ def _add_style(
 
 # The whole value of a ``<style media>`` for a colour scheme: nothing is decoded, so an escape, a
 # quote, a comment or a brace never matches.
-_MEDIA_ATTRIBUTE: Final = re.compile(
-    r"(?:(?:screen|all) and )?\( ?prefers-color-scheme ?: ?(dark|light) ?\)", re.ASCII
-)
+_MEDIA_ATTRIBUTE: Final = _media_grammar(r"(?:(?:only )?(?:screen|all) and )?", " ?", re.ASCII)
 _UNTRUSTED_MEDIA: Final = "@media (prefers-color-scheme) and (x)"
 
 
 def media_attribute(value: str) -> str | None:
-    """The prelude to read a ``<style>`` under, from its ``media`` attribute: a recognised
-    ``(prefers-color-scheme: dark)`` or ``light`` (after ``screen and`` or ``all and``) in its
-    canonical form, an untrusted one when the value names the feature in any other form (an escape
-    spelling it included), else ``None``: the sheet is read as part of the base."""
+    """The prelude to read a ``<style>`` under, from its ``media`` attribute: a recognised form of
+    ``_MEDIA_SCHEME`` in its canonical form, an untrusted one when the value names the feature in
+    any other form (an escape spelling it included), else ``None``: the sheet is read as part of
+    the base."""
     found = _MEDIA_ATTRIBUTE.fullmatch(" ".join(value.lower().split()))
     if found is not None:
-        return f"@media (prefers-color-scheme: {found.group(1)})"
+        scheme, size = _scheme_form(found)
+        extra = "" if size is None else f" and ({size[0]}: {size[1]})"
+        return f"@media (prefers-color-scheme: {scheme}){extra}"
     return _UNTRUSTED_MEDIA if _SCHEME_FEATURE in normalize(value) else None
 
 
