@@ -787,6 +787,15 @@ def mark_controls_in_math(text: str) -> str:
     return "".join(parts)
 
 
+_SIGN: Final = re.compile(r"[+-]")
+
+
+def _unspaced_sign(raw: str) -> bool:
+    """Whether a custom property value holds a sign and what ``_math_unspaced`` looks for: it may
+    be substituted into a math function, where a browser reads a sign it was never spaced from."""
+    return _SIGN.search(raw) is not None and _NOT_CSS_SPACE.search(raw) is not None
+
+
 def parse_declarations(text: str) -> tuple[Declarations, bool]:
     """Split a declaration list; the flag asks the caller to fail closed.
 
@@ -823,7 +832,8 @@ def _declarations(marked: str, unclosed: bool = False) -> tuple[Declarations, bo
                     cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
-            if _math_unspaced(marked[begin:end].partition(":")[2]):
+            raw = marked[begin:end].partition(":")[2]
+            if _math_unspaced(raw) or (cname.startswith("--") and _unspaced_sign(raw)):
                 cleaned = _FAILED
             result.append((cname, cleaned, important))
     return result, unsafe

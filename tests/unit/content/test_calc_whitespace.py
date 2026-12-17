@@ -210,6 +210,53 @@ def test_a_reference_past_the_code_space_in_math_is_marked(entity: str) -> None:
     assert not _shown(f"{sheet}<p>{corpus.CANARY}</p>")
 
 
+_AROUND = "20px/**/+/**/2px"
+_PAGE = '<div style="font-size:2px;{parent}"><p style="{own}font-size:{size}">C</p></div>'
+_SUBSTITUTED = {
+    "own": ("", "--a:{v};", "calc(var(--a))"),
+    "ancestor": ("--a:{v}", "", "calc(var(--a))"),
+    "chain": ("--a:{v};--b:var(--a)", "", "calc(var(--b))"),
+    "fallback": ("--a:{v}", "", "calc(var(--m,var(--a)))"),
+    "min": ("--a:{v}", "", "min(30px,var(--a))"),
+}
+
+
+def _substituted(route: str, value: str) -> str:
+    parent, own, size = _SUBSTITUTED[route]
+    page = _PAGE.format(parent=parent, own=own, size=size).replace("{v}", value)
+    return page.replace("C</p>", corpus.CANARY + "</p>")
+
+
+@pytest.mark.parametrize("route", _SUBSTITUTED)
+@pytest.mark.parametrize(
+    "value",
+    (_AROUND, "20px&#xa0;+&#xa0;2px", "20px&#11;+&#11;2px", "20px\\ + 2px", "20px -/**/2px"),
+)
+def test_a_custom_property_with_a_sign_and_a_hidden_space_hides_in_math(
+    route: str, value: str
+) -> None:
+    assert not _shown(_substituted(route, value))
+
+
+@pytest.mark.parametrize("route", ("own", "ancestor", "min"))
+def test_a_custom_property_spaced_with_whitespace_is_read_in_math(route: str) -> None:
+    assert _shown(_substituted(route, "20px + 2px"))
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    (
+        "--c:red /* a comment */;color:var(--c)",
+        "--c:red&#xa0;;color:var(--c)",
+        "--c:#abc /**/ ;background:var(--c)",
+        "--a:20px /* gap */;font-size:calc(var(--a) + 2px)",
+        "--a:20px;font-size:calc(var(--a) + 2px)",
+    ),
+)
+def test_a_custom_property_without_a_sign_is_unaffected(declaration: str) -> None:
+    assert _shown(f'<p style="{declaration}">{corpus.CANARY}</p>')
+
+
 def test_a_form_feed_between_operands_is_whitespace() -> None:
     html = f'<p style="font-size:calc(20px&#12;+&#12;2px)">{corpus.CANARY}</p>'
     assert _shown(html)
