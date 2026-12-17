@@ -183,6 +183,18 @@ def test_a_control_character_or_reference_to_one_in_math_is_marked(text: str, ma
     assert mark_controls_in_math(text) == marked
 
 
+@pytest.mark.parametrize("entity", ("&#x110000;", "&#xFFFFFF;", "&#1114112;", "&#9999999;"))
+def test_a_reference_past_the_code_space_in_math_is_left_alone(entity: str) -> None:
+    value = f"calc(20px{entity}+{entity}2px)"
+    assert mark_controls_in_math(value) == value
+    attribute = (
+        f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">{corpus.CANARY}</p>'
+    )
+    sheet = f"<style>p{{font-size:2px;font-size:{value};transform:scale(.6)}}</style>"
+    assert not _shown(attribute)
+    assert not _shown(f"{sheet}<p>{corpus.CANARY}</p>")
+
+
 def test_a_form_feed_between_operands_is_whitespace() -> None:
     html = f'<p style="font-size:calc(20px&#12;+&#12;2px)">{corpus.CANARY}</p>'
     assert _shown(html)
