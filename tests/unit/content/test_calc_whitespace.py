@@ -51,6 +51,26 @@ REJECTED = (
     "calc(2px*3+ 20px)",
     "calc(20px/**/+2px)",
     "calc(20px+/**/2px)",
+    "calc(20px/**/+/**/2px)",
+    "calc(20px /**/ + 2px)",
+    "calc(20px\u00a0+\u00a02px)",
+    "calc(20px\u2003+\u20032px)",
+    "calc(20px\x0b+\x0b2px)",
+    "calc(20px\x01+\x012px)",
+    "calc(20px\x85+\x852px)",
+    "calc(20px\\ + 2px)",
+    "calc(20px \\+ 2px)",
+    "calc(20px\\20 +\\20 2px)",
+    "calc(20px\\9 +\\9 2px)",
+    "calc(1px + calc(20px/**/+/**/2px))",
+    "calc((20px/**/)+ (2px))",
+    "min(30px,20px/**/+/**/2px)",
+    "max(10px,20px\u00a0+\u00a02px)",
+    "clamp(16px,20px\x0b+\x0b2px,24px)",
+    "clamp(16px,calc(20px/**/+/**/2px),24px)",
+    "CALC(20px/**/+/**/2px)",
+    "-moz-calc(20px/**/+/**/2px)",
+    "-webkit-calc(20px\u00a0+\u00a02px)",
     "clamp(16px,1vw+ 8px,24px)",
     "clamp(16px,calc(1vw+ 8px),24px)",
     "min(20px+ 2px,30px)",
@@ -76,13 +96,15 @@ ACCEPTED = (
     "calc(20px + 2px)",
     "calc(20px - 2px)",
     "calc(20px  +  2px)",
+    "calc(20px + 2px) /* a comment outside the math */",
+    "/**/calc(20px + 2px)",
+    "calc(20px + 2px)/**/",
     "calc(20px\n+\t2px)",
     "calc(20px\r\n-\f2px)",
     "calc( 20px + 2px )",
     "calc((20px) + (2px))",
     "calc(20px + (2px + 3px))",
     "calc(20px + calc(2px - 3px))",
-    "calc(20px/**/ + /**/2px)",
     "calc(-2px + 20px)",
     "calc(+2px + 20px)",
     "calc(20px - -2px)",
@@ -119,10 +141,28 @@ def test_a_rejected_size_under_a_shrunk_parent_hides(value: str) -> None:
     assert not _shown(html)
 
 
-@pytest.mark.parametrize("value", REJECTED[:32])
+@pytest.mark.parametrize("value", REJECTED)
 def test_a_rejected_size_in_the_font_shorthand_hides(value: str) -> None:
     html = f'<p style="font-size:2px;font:{value} serif;transform:scale(.6)">{corpus.CANARY}</p>'
     assert not _shown(html)
+
+
+@pytest.mark.parametrize("value", REJECTED)
+def test_a_rejected_size_in_a_style_sheet_or_a_custom_property_hides(value: str) -> None:
+    sheet = f"<style>p{{font-size:2px;font-size:{value};transform:scale(.6)}}</style>"
+    assert not _shown(f"{sheet}<p>{corpus.CANARY}</p>")
+    custom = f"--s:{value};font-size:2px;font-size:var(--s);transform:scale(.6)"
+    assert not _shown(f'<p style="{custom}">{corpus.CANARY}</p>')
+
+
+@pytest.mark.parametrize("entity", ("&#xb;", "&#1;", "&#x85;", "&nbsp;", "&ensp;"))
+def test_a_character_reference_for_a_non_css_space_in_math_hides(entity: str) -> None:
+    value = f"calc(20px{entity}+{entity}2px)"
+    assert not _shown(
+        f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">C</p>'.replace(
+            "C", corpus.CANARY
+        )
+    )
 
 
 @pytest.mark.parametrize("value", ACCEPTED)
