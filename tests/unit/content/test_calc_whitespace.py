@@ -155,13 +155,47 @@ def test_a_rejected_size_in_a_style_sheet_or_a_custom_property_hides(value: str)
     assert not _shown(f'<p style="{custom}">{corpus.CANARY}</p>')
 
 
-@pytest.mark.parametrize("entity", ("&#xb;", "&#1;", "&#x85;", "&nbsp;", "&ensp;"))
+@pytest.mark.parametrize(
+    "entity", ("&#xb;", "&#11;", "&#1;", "&#x85;", "&nbsp;", "&#xA0;", "&#160;", "&ensp;")
+)
 def test_a_character_reference_for_a_non_css_space_in_math_hides(entity: str) -> None:
     value = f"calc(20px{entity}+{entity}2px)"
     assert not _shown(
         f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">C</p>'.replace(
             "C", corpus.CANARY
         )
+    )
+
+
+def test_a_form_feed_between_operands_is_whitespace() -> None:
+    html = f'<p style="font-size:calc(20px&#12;+&#12;2px)">{corpus.CANARY}</p>'
+    assert _shown(html)
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "margin:1px/**/+/**/2px",
+        "margin:1px/**/-/**/2px;padding:calc(1px + 2px)",
+        "width:1px/* c */+ 2px;height:2px",
+        "background:url(a.png)/**/+/**/red",
+        "font-family:a/**/+/**/b",
+        "color:red/**/;font-size:calc(20px + 2px)",
+    ),
+)
+def test_a_comment_beside_a_sign_outside_math_parses_as_a_space(text: str) -> None:
+    from mailferret.content.css import strip_comments
+
+    assert parse_declarations(text) == parse_declarations(strip_comments(text)[0])
+
+
+def test_a_comment_beside_a_sign_in_a_selector_reads_as_a_space() -> None:
+    from mailferret.content.css import parse_stylesheet, strip_comments
+
+    css = "p/**/+/**/p{font-size:20px}.a/**/+/**/.b{color:red}p{font-size:calc(20px + 2px)}"
+    plain = strip_comments(css)[0]
+    assert parse_stylesheet(css).style_for("p", (), None) == parse_stylesheet(plain).style_for(
+        "p", (), None
     )
 
 

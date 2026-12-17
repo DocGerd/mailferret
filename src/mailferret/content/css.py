@@ -729,7 +729,7 @@ def _escaped_function_name(text: str) -> bool:
 
 
 _MATH_CALL: Final = re.compile(r"(?<![\w-])(?:-(?:webkit|moz)-)?(?:calc|min|max|clamp)\(", re.I)
-_NOT_CSS_SPACE: Final = re.compile(r"[\x00\\]|(?![ \t\n])\s")
+_NOT_CSS_SPACE: Final = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\ufffe\uffff\\]|(?![ \t\n])\s")
 
 
 def _math_spans(raw: str) -> Iterator[tuple[int, int]]:
