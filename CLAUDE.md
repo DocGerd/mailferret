@@ -76,11 +76,11 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Pyright "import could not be resolved" diagnostics from agent worktrees are noise (no venv there); trust `uv run mypy`.
 - Isolated agent worktrees are auto-removed when the agent stops with no changes; before resuming such an agent, tell it to check/recreate its worktree, or create a named task worktree up front.
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
-- An exception in a filter fix reads the form exactly as main does; new per-form state opened more bypasses.
+- A carve-out in a filter fix parses its form exactly as main does; never add per-form state (it opened more bypasses).
 - Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge (`uv run python scripts/over_removal_diff.py <base-ref>`; add ordinary snippets for constructs the corpus lacks, e.g. `color-scheme`); newly hidden ordinary mail text goes to the user before the fix is narrowed, and a narrowed fix keeps every existing mitigation and still hides unrecognised or unevaluable forms (fail closed, T-04); scan findings are batched for one security-reviewer triage on the final head.
 - Automated security-scan findings that arrive mid-task go to the task's current fixer, in the same round.
 - `over_removal_diff.py` uses the installed lxml on both sides, so it cannot judge a parser bump.
-- Filter regressions are judged against origin/main; push scans compare with the previous branch head. Hidden on main but kept on the branch blocks; kept on both goes to #337.
+- Filter regressions are judged against origin/main; push scans compare with the previous branch head. Hidden on main but kept on the branch blocks; kept on both is not a regression: follow-up issue (new detection classes to #14).
 - Reports from a shepherd's children (reviewers, fixers) and automated scan findings arrive in the main session only: relay each one at once and forward it to its shepherd in the same turn; shepherds also read verdicts from the PR's reviews instead of waiting.
 - A shepherd can act before reading a later message: put merge holds, decisions and path-allowlist grants in its brief (holds also as a PR comment), and TaskStop it and its children once its PR merges (a live one keeps acting and can open duplicate PRs; a late push recreates the merged branch).
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
