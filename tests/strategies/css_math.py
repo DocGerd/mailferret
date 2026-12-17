@@ -12,14 +12,20 @@ from typing import Any
 from hypothesis import strategies as st
 
 F32_MAX = 3.4028234663852886e38
+F32_FLUSHED = 7.006492321624085e-46  # half the least subnormal: below it a number is zero
 UNKNOWN_SIZES = (0.0, 1.0, 1e3, 1e6, -1e3)
-MAGNITUDES = (0, 1, 2, 20, 1e15, 1e20, 1e29, 1e30, 1e31, 1e38, 1e39, 1e40, 1e308)
+MAGNITUDES = (
+    *(0, 1, 2, 20, 1e15, 1e20, 1e29, 1e30, 1e31, 1e38, 1e39, 1e40, 1e308),
+    *(1e-20, 1e-29, 1e-30, 1e-31, 1e-40, 1e-46, 1e-300),
+)
 
 Node = tuple[Any, ...]
 
 
 def f32(x: float) -> float:
-    return math.copysign(math.inf, x) if abs(x) > F32_MAX else x
+    if abs(x) > F32_MAX:
+        return math.copysign(math.inf, x)
+    return 0.0 if abs(x) < F32_FLUSHED else x
 
 
 def _number(x: float) -> str:
