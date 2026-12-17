@@ -3806,12 +3806,23 @@ _MEDIA_ATTRIBUTE: Final = _media_grammar(r"(?:(?:only )?(?:screen|all) and )?", 
 _UNTRUSTED_MEDIA: Final = "@media (prefers-color-scheme) and (x)"
 
 
+_ASCII_BLANKS: Final = re.compile(r"[ \t\n\r\f]+")
+
+
+def _ascii_blanks(value: str) -> str:
+    """``value`` with each run of ASCII blanks one space, ends trimmed, and A-Z lower-cased; no
+    other character changes (``str.lower`` turns U+212A into ``k``, ``str.split`` cuts at U+00A0).
+    """
+    lowered = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in value)
+    return _ASCII_BLANKS.sub(" ", lowered).strip(" ")
+
+
 def media_attribute(value: str) -> str | None:
     """The prelude to read a ``<style>`` under, from its ``media`` attribute: a recognised form of
     ``_MEDIA_SCHEME`` in its canonical form, an untrusted one when the value names the feature in
-    any other form (an escape spelling it included), else ``None``: the sheet is read as part of
-    the base."""
-    found = _MEDIA_ATTRIBUTE.fullmatch(" ".join(value.lower().split()))
+    any other form (an escape spelling it, or a non-ASCII character in it, included), else
+    ``None``: the sheet is read as part of the base."""
+    found = None if not value.isascii() else _MEDIA_ATTRIBUTE.fullmatch(_ascii_blanks(value))
     if found is not None:
         scheme, size = _scheme_form(found)
         extra = "" if size is None else f" and ({size[0]}: {size[1]})"

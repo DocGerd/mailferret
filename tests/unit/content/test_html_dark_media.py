@@ -691,3 +691,38 @@ def test_a_media_attribute_with_only_or_a_size_is_read_in_its_canonical_form(val
 def test_a_media_attribute_with_another_added_form_stays_untrusted(value: str) -> None:
     assert media_attribute(value) == "@media (prefers-color-scheme) and (x)"
     assert _hidden(_with_media(value))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "(prefers-color-scheme:\u00a0dark)",
+        "(prefers-color-scheme: dar\u212a)",
+        "(prefers-color-scheme: dark)\u00a0",
+        "\u00a0(prefers-color-scheme: dark)",
+        "(prefers-color-scheme:\u2003dark)",
+        "(prefers-color-scheme: dark)\u2028",
+        "(prefers-color-scheme: dark) and\u00a0(max-width: 600px)",
+        "(prefers-color-scheme: l\u0131ght)",
+        "(prefers-color-scheme: \uff44ark)",
+        "(prefers-color-scheme: dark)\u200b",
+        "(prefers-color-scheme: dark)\u212a",
+    ],
+)
+def test_a_media_attribute_with_a_non_ascii_character_is_never_a_recognised_form(
+    value: str,
+) -> None:
+    assert media_attribute(value) == "@media (prefers-color-scheme) and (x)"
+    assert _hidden(_with_media(value))
+
+
+def test_a_media_attribute_in_full_width_letters_names_nothing_a_browser_reads() -> None:
+    value = "(\uff50\uff52\uff45\uff46\uff45\uff52\uff53-color-scheme: dark)"
+    assert media_attribute(value) is None
+
+
+@pytest.mark.parametrize(
+    "value", ["(prefers-color-scheme:\tdark)", "(PREFERS-color-scheme:\r\n\fDARK)"]
+)
+def test_a_media_attribute_with_ascii_blanks_and_capitals_is_recognised(value: str) -> None:
+    assert media_attribute(value) == "@media (prefers-color-scheme: dark)"
