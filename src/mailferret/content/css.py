@@ -1681,14 +1681,24 @@ class _Read(NamedTuple):
 _UNREAD: Final = _Read(None, False, False)
 
 
-def _legacy_clamp(value: str) -> bool:
-    """Whether ``value`` is the one form read as it was before a unit not resolved hid a size: an
-    outermost, unprefixed ``clamp()`` of three plain lengths (the second one or two joined by a
-    spaced ``+`` or ``-``) whose first value is a pixel size of at least ``_READABLE_PX``."""
-    if len(value) > _LEGACY_CLAMP_CHARS or not value.startswith("clamp("):
+def _readable_clamp(value: str) -> bool:
+    """Whether ``value`` is one outermost, unprefixed ``clamp()`` whose first value is an absolute
+    length of at least ``_READABLE_PX`` pixels (digits, one unit, nothing escaped): it is never
+    smaller than that, whatever else it holds."""
+    match = _CLAMP_HEAD.match(value)
+    if match is None:
         return False
-    match = _LEGACY_CLAMP.fullmatch(value)
-    return match is not None and float(match.group("minimum")) >= _READABLE_PX
+    if float(match.group("minimum")) * _ABSOLUTE_UNITS[match.group("unit")] < _READABLE_PX:
+        return False
+    depth = 0
+    for index in range(len("clamp"), len(value)):
+        if value[index] == "(":
+            depth += 1
+        elif value[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index == len(value) - 1
+    return False
 
 
 def _math_read(
@@ -1706,8 +1716,9 @@ def _math_read(
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
     non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold, and
-    ``opaque`` (any size, so it never gives the spacing in ems a size). An allowlisted ``clamp()``
-    (``_legacy_clamp``) is read as it was before units not resolved were opaque.
+    ``opaque`` (any size, so it never gives the spacing in ems a size). A ``clamp()`` with a
+    readable first value (``_readable_clamp``) is never ``opaque`` for a unit not resolved: it is
+    read at its upper bound.
     """
     name = _function_name(value)
     if name is None:
@@ -1727,10 +1738,10 @@ def _math_read(
     if not parser.done() or (result[0] is None and not parser.opaque):
         return _UNREAD
     if resolved and parser.unresolved:
-        return _Read(None, False, parser.opaque and not _legacy_clamp(value))
+        return _Read(None, False, parser.opaque and not _readable_clamp(value))
     if result[0] is not None and not math.isfinite(result[0]):
         return _Read(_DEEP, True, True)
-    return _Read(result[0], result[1], parser.opaque and not _legacy_clamp(value))
+    return _Read(result[0], result[1], parser.opaque and not _readable_clamp(value))
 
 
 def _math_result(
@@ -2254,21 +2265,9 @@ _LEADING_UNITS: Final = {
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
 _READABLE_PX: Final = 8
 _RESOLVABLE_UNITS: Final = frozenset({"", *_ABSOLUTE_UNITS, "%", "em", "rem"})
-_LEGACY_CLAMP_CHARS: Final = 160
 _PLAIN_NUMBER: Final = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
-_PLAIN_LENGTH: Final = (
-    _PLAIN_NUMBER
-    + "(?:"
-    + "|".join(
-        sorted(
-            {*_ABSOLUTE_UNITS, *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS}, key=len, reverse=True
-        )
-    )
-    + ")"
-)
-_LEGACY_CLAMP: Final = re.compile(
-    rf"clamp\([ ]?(?P<minimum>{_PLAIN_NUMBER})px[ ]?,"
-    rf"[ ]?{_PLAIN_LENGTH}(?:[ ][+-][ ]{_PLAIN_LENGTH})?[ ]?,[ ]?{_PLAIN_LENGTH}[ ]?\)"
+_CLAMP_HEAD: Final = re.compile(
+    rf"clamp\([ ]?(?P<minimum>{_PLAIN_NUMBER})(?P<unit>{'|'.join(_ABSOLUTE_UNITS)})[ ]?,"
 )
 _BOX_EMS: Final = {unit: f for unit, f in {**_FONT_UNITS, **_ROOT_UNITS}.items() if unit != "rlh"}
 Length = tuple[Fraction, str]
