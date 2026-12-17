@@ -2899,3 +2899,73 @@ def test_zoom_declarations_take_the_lower_and_none_counts_as_one() -> None:
     assert evaluate([("transform", "scale(2)", False)]).zoom.transform == 1
     assert evaluate([("scale", "1.5 2", False)]).zoom.scale == 1
     assert evaluate([("zoom", "2", False)]).zoom.zoom == 2
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "calc(3)",
+        "calc(2 * 3)",
+        "calc(10px / 2px)",
+        "min(3, 2)",
+        "clamp(1, 12, 20)",
+        "calc(pi)",
+        "calc(10px * 10px)",
+        "calc(10px / 1px)",
+        "calc(10px + 2)",
+        "calc(50% + 2)",
+        "calc(10% * 2%)",
+        "calc(1em * 1em)",
+    ],
+)
+def test_a_math_size_that_is_not_a_length_is_read_as_any_size(value: str) -> None:
+    assert _tiny(f"font-size:{value}") is Flag.ON
+    assert sized(font_size(value), (Fraction(2), ONE), MEDIUM) == (None, Fraction(0))
+    assert sized(font_size(value), MEDIUM, MEDIUM) == (None, Fraction(0))
+
+
+@pytest.mark.parametrize("value", ["calc(2 * 10px)", "calc(10px / 2)", "calc(1px * 12)"])
+def test_a_math_size_that_is_a_length_is_still_read(value: str) -> None:
+    assert _tiny(f"font-size:{value}") is Flag.INHERIT
+    assert sized(font_size(value), MEDIUM, MEDIUM) != (None, Fraction(0))
+
+
+def _typed(depth: int) -> list[tuple[str, int]]:
+    """Every sum, product and quotient over a few leaves, with its dimension (a length is 1)."""
+    leaves = [("10px", 1), ("12px", 1), ("3", 0), ("2", 0), ("50%", 1), ("1em", 1)]
+    forms = list(leaves)
+    for _ in range(depth):
+        combined = []
+        for (a, da), (b, db) in itertools.product(forms, repeat=2):
+            combined.append((f"({a} + {b})", da if da == db else -1))
+            combined.append((f"({a} * {b})", da + db if da == 0 or db == 0 else -1))
+            combined.append((f"({a} / {b})", da if db == 0 else -1))
+        forms += [item for item in combined if item[1] in (-1, 0, 1, 2)][:2000]
+    return forms
+
+
+def test_a_size_whose_type_is_not_a_length_is_always_read_as_any_size() -> None:
+    forms = [(expr, dim) for expr, dim in _typed(2) if dim != 1]
+    assert len(forms) > 1000
+    for expr, _ in forms:
+        assert _tiny(f"font-size:calc({expr})") is Flag.ON, expr
+
+
+@pytest.mark.parametrize("unit", ["lh", "rlh"])
+@pytest.mark.parametrize("value", ["1", "2", "20"])
+def test_a_line_unit_size_is_read_as_any_size(unit: str, value: str) -> None:
+    size = font_size(f"{value}{unit}")
+    assert size is not None and size.relative is not None
+    assert sized(size, MEDIUM, MEDIUM) == (None, Fraction(0))
+    assert sized(size, (None, Fraction(1, 9)), (None, ONE)) == (None, Fraction(0))
+
+
+@pytest.mark.parametrize("unit", ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"])
+def test_every_container_unit_keeps_the_shrink_above_it(unit: str) -> None:
+    kept = font_size(f"1{unit}")
+    assert kept is not None
+    third = FontSize(factor=Fraction(3, 10))
+    shrunk = sized(third, sized(third, MEDIUM, MEDIUM), MEDIUM)
+    assert sized(kept, shrunk, MEDIUM) == (None, Fraction(9, 100))
+    assert too_small(sized(third, sized(kept, shrunk, MEDIUM), MEDIUM), ONE)
+    assert sized(font_size("12px"), shrunk, MEDIUM) == (12, None)
