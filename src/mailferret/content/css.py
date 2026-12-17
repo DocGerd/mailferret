@@ -1524,6 +1524,11 @@ class _MathParser:
     A unit or word nothing here resolves (viewport and container units, the font units other than
     ``em`` and ``rem``, an unknown unit) is unknown too, and ``opaque`` records that one was read:
     the upper bound then says nothing of how small the size can be.
+
+    ``rejected`` records a form a browser rejects whole (a unit or word not recognised, a product
+    or quotient of two lengths, a sum or argument list mixing a number and a length), and
+    ``poisoned`` a non-finite operand met by one that is unknown (NaN or an infinity not
+    resolved); both fail closed.
     """
 
     def __init__(
@@ -1540,6 +1545,13 @@ class _MathParser:
         self.root = root
         self.unresolved = False
         self.opaque = False
+        self.rejected = False
+        self.poisoned = False
+        self.dim = 0  # of the value read last: 0 a number, 1 a length, more a product of lengths
+
+    def _meet(self, left: _Val, right: _Val) -> None:
+        if (left[0] is None and _nonfinite(right)) or (right[0] is None and _nonfinite(left)):
+            self.poisoned = True
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -1562,20 +1574,30 @@ class _MathParser:
 
     def total(self, depth: int) -> _Val:
         value = self._product(depth)
+        dim = self.dim
         while self._peek("op", "+", "-"):
             sign = self._next()[1]
             left, right = value[0], self._product(depth)
+            self._meet(value, right)
+            self.rejected = self.rejected or dim != self.dim
             if left is None or right[0] is None or not (value[1] and right[1]):
                 value = _UNKNOWN
             else:
                 value = (left + right[0] if sign == "+" else left - right[0], True)
+        self.dim = dim
         return value
 
     def _product(self, depth: int) -> _Val:
         value = self._operand(depth)
+        dim = self.dim
         while self._peek("op", "*", "/"):
             sign = self._next()[1]
             left, right = value[0], self._operand(depth)
+            self._meet(value, right)
+            if sign == "/" and left is None and right[1] and right[0] == 0:
+                self.poisoned = True
+            self.rejected = self.rejected or bool(self.dim and (dim or sign == "/"))
+            dim += self.dim if sign == "*" else 0
             zero = (value[1] and left == 0 and not _nonfinite(right)) or (
                 right[1] and right[0] == 0 and not _nonfinite(value)
             )
@@ -1587,6 +1609,7 @@ class _MathParser:
                 value = (left * right[0], True)
             else:
                 value = (_divide(left, right[0]), True)
+        self.dim = dim
         return value
 
     def _operand(self, depth: int) -> _Val:
@@ -1608,9 +1631,10 @@ class _MathParser:
                 return self._call(name, depth + 1)
             raise _FailClosed
         if kind == "word":
+            self.dim = 0
             if text in _CONSTANTS:
                 return _CONSTANTS[text], True
-            self.opaque = True
+            self.opaque = self.rejected = True
             return _UNKNOWN
         raise _Bail
 
@@ -1619,6 +1643,9 @@ class _MathParser:
             number = float(text)
         except (ValueError, OverflowError):
             raise _Bail from None
+        self.dim = int(unit != "")
+        if unit != "" and unit not in _KNOWN_UNITS:
+            self.rejected = True
         if number != 0 and unit not in _RESOLVABLE_UNITS:
             self.opaque = True
         known = self._known(number, unit)
@@ -1646,10 +1673,14 @@ class _MathParser:
 
     def _call(self, name: str, depth: int) -> _Val:
         args = [self.total(depth)]
+        dims = {self.dim}
         while self._peek("op", ","):
             self._next()
             args.append(self.total(depth))
+            dims.add(self.dim)
         self._expect(")")
+        self.rejected = self.rejected or len(dims) > 1
+        self.dim = max(dims)
         known = [a[0] for a in args if a[0] is not None]
         exact = all(a[1] for a in args)
         if any(math.isnan(v) for v in known):
@@ -1684,7 +1715,7 @@ _UNREAD: Final = _Read(None, False, False)
 def _readable_clamp(value: str) -> bool:
     """Whether ``value`` is one outermost, unprefixed ``clamp()`` whose first value is an absolute
     length of at least ``_READABLE_PX`` pixels (digits, one unit, nothing escaped): it is never
-    smaller than that, whatever else it holds."""
+    smaller than that, if the rest of it is a form a browser accepts (see ``_MathParser``)."""
     match = _CLAMP_HEAD.match(value)
     if match is None:
         return False
@@ -1716,9 +1747,10 @@ def _math_read(
 
     A function that is not implemented (``var()`` and ``env()`` are resolved before this), a
     non-finite result and nesting past the limit fail closed: ``-inf``, under every threshold, and
-    ``opaque`` (any size, so it never gives the spacing in ems a size). A ``clamp()`` with a
-    readable first value (``_readable_clamp``) is never ``opaque`` for a unit not resolved: it is
-    read at its upper bound.
+    ``opaque`` (any size, so it never gives the spacing in ems a size), as does a non-finite
+    operand met by an unknown one. A ``clamp()`` with a readable first value (``_readable_clamp``)
+    that holds only forms a browser accepts is never ``opaque`` for a unit not resolved: it is read
+    at its upper bound.
     """
     name = _function_name(value)
     if name is None:
@@ -1735,13 +1767,18 @@ def _math_read(
         return _Read(_DEEP, True, True)
     except _Bail:
         return _UNREAD
-    if not parser.done() or (result[0] is None and not parser.opaque):
+    if not parser.done():
         return _UNREAD
+    if parser.poisoned:
+        return _Read(_DEEP, True, True)
+    if result[0] is None and not parser.opaque:
+        return _UNREAD
+    opaque = parser.opaque and (parser.rejected or not _readable_clamp(value))
     if resolved and parser.unresolved:
-        return _Read(None, False, parser.opaque and not _readable_clamp(value))
+        return _Read(None, False, opaque)
     if result[0] is not None and not math.isfinite(result[0]):
         return _Read(_DEEP, True, True)
-    return _Read(result[0], result[1], parser.opaque and not _readable_clamp(value))
+    return _Read(result[0], result[1], opaque)
 
 
 def _math_result(

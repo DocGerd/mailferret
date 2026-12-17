@@ -354,6 +354,15 @@ HIDDEN_VECTORS = {
     "math_clamp_minimum_past_the_digits": (
         '<span style="font-size:clamp(1000000px,2vw,20px)">{c}</span>'
     ),
+    "math_rejected_fallback_child": (
+        '<div style="font-size:4px;font-size:clamp(16px,foo,20px)">'
+        '<p style="font-size:.3em">{c}</p></div>'
+    ),
+    "math_rejected_sheet_child": (
+        "<style>.a{{font-size:4px}}</style>"
+        '<div class="a" style="font-size:clamp(16px,2deg,20px)">'
+        '<p style="font-size:.3em">{c}</p></div>'
+    ),
     "math_clamp_small_minimum_mm": '<span style="font-size:clamp(2mm,2vw,18px)">{c}</span>',
     "math_clamp_small_minimum_in": '<span style="font-size:clamp(0.083in,2vw,18px)">{c}</span>',
     "math_clamp_signed_minimum": '<span style="font-size:clamp(+14px,2vw,18px)">{c}</span>',
@@ -1125,6 +1134,36 @@ HIDDEN_VECTORS = {
     ),
 }
 
+NONFINITE_MATH = (
+    "clamp(16px,calc(nan*1vw),24px)",
+    "clamp(16px,calc(1vw*nan),24px)",
+    "clamp(16px,1vw*NaN,24px)",
+    "clamp(16px,calc(0/0*1vw),24px)",
+    "clamp(16px,calc(nan*1px + 1vw),24px)",
+    "clamp(16px,calc(infinity*1vw - infinity*1vw),24px)",
+    "clamp(16px,calc(1vw/0 - 1vw/0),24px)",
+    "min(24px,calc(nan*1vw))",
+    "calc(nan*1ex)",
+)
+REJECTED_MATH = (
+    "clamp(16px,2vw + 1foo,20px)",
+    "clamp(16px,2deg,20px)",
+    "clamp(16px,foo,20px)",
+    "clamp(16px,1vw*1px,24px)",
+    "clamp(16px,calc(1vw*1px),24px)",
+    "clamp(16px,1px/1vw,24px)",
+    "clamp(16px,1vw/1px,24px)",
+    "clamp(16px,2vw + 1,24px)",
+    "clamp(16px,2vw,24)",
+)
+HIDDEN_VECTORS |= {
+    f"math_nonfinite_{i}": f'<p style="font-size:{css}">{{c}}</p>'
+    for i, css in enumerate(NONFINITE_MATH)
+} | {
+    f"math_rejected_{i}": f'<p style="font-size:2px;font-size:{css};transform:scale(.6)">{{c}}</p>'
+    for i, css in enumerate(REJECTED_MATH)
+}
+
 # A relative, inherited or unrecognised child value must never clear a hiding parent (T-04).
 INHERITED_HIDDEN_VECTORS = {
     "size_em": '<span style="font-size:0"><span style="font-size:1em">{c}</span></span>',
@@ -1379,7 +1418,6 @@ def test_hidden_vector_is_removed(name: str) -> None:
         '<div style="font-size:clamp(16px,calc(1vw + 8px),32px);letter-spacing:.05em">'
         '<p style="font-size:14px">{c}</p></div>',
         '<span style="font-size:clamp(16px,calc(2vw + 1ex),24px)">{c}</span>',
-        '<span style="font-size:clamp(16px,2vw + 1foo,20px)">{c}</span>',
         '<span style="font-size:clamp( 16px , 4vw , 32px )">{c}</span>',
         '<div style="font-size:clamp(16px,calc(2vw + 1ex),24px)">'
         '<p style="font-size:14px">{c}</p></div>',
