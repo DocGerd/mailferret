@@ -17,7 +17,7 @@ from mailferret.content.css import (
     parse_media_stylesheet,
     parse_stylesheet,
 )
-from mailferret.content.html import NOTE_HIDDEN, html_to_text
+from mailferret.content.html import NOTE_HIDDEN, NOTE_LIMIT_DEADLINE, html_to_text
 from mailferret.limits import MAX_SIZED_CONDITIONS
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
@@ -181,6 +181,18 @@ UNRECOGNISED = [
     "(prefers-color-scheme: dark) and (min-width:calc(1px))",
     "(prefers-color-scheme: dark) and (min-width:1vw)",
     "(prefers-color-scheme: dark) and (orientation: portrait)",
+    "(prefers-color-scheme: dark) and (min-width:40em)",
+    "(prefers-color-scheme: dark) and (max-width:25rem)",
+    "(prefers-color-scheme: dark) and (min-height:1.5em)",
+    "(prefers-color-scheme: dark) and (max-width:600)",
+    "(prefers-color-scheme: dark) and (min-width:0em)",
+    "(prefers-color-scheme: dark) and (min-width:0.0)",
+    "(prefers-color-scheme: dark) and (min-width:20ch)",
+    "(prefers-color-scheme: dark) and (min-width:50vh)",
+    "(prefers-color-scheme: dark) and (min-width:5cm)",
+    "(prefers-color-scheme: dark) and (min-width:1in)",
+    "(max-width:600) and (prefers-color-scheme: light)",
+    "(prefers-color-scheme: dark) and (min-width:1PX1)",
     "not (prefers-color-scheme: dark) and (min-width:0)",
     "(min-width:0) or (prefers-color-scheme: dark)",
     "(prefers-color-scheme: dark) and not (min-width:0)",
@@ -597,7 +609,7 @@ ONLY_AND_SIZED = {
     "only_all": "@media only all and (prefers-color-scheme: dark)",
     "width_after": "@media (prefers-color-scheme: dark) and (max-width:600px)",
     "width_before": "@media (min-width: 0) and (prefers-color-scheme: dark)",
-    "height": "@media (prefers-color-scheme: dark) and (min-height:1.5em)",
+    "height": "@media (prefers-color-scheme: dark) and (min-height:20pt)",
     "screen_sized": "@media only screen and (prefers-color-scheme: dark) and (max-width:480px)",
 }
 
@@ -674,8 +686,8 @@ SIZED_ATTRIBUTES = {
     "(MIN-WIDTH:0) AND (prefers-color-scheme:light)": (
         "@media (prefers-color-scheme: light) and (min-width: 0)"
     ),
-    "only screen and (prefers-color-scheme: dark) and (min-height: 2em)": (
-        "@media (prefers-color-scheme: dark) and (min-height: 2em)"
+    "only screen and (prefers-color-scheme: dark) and (min-height: 2pt)": (
+        "@media (prefers-color-scheme: dark) and (min-height: 2pt)"
     ),
 }
 
@@ -692,6 +704,10 @@ def test_a_media_attribute_with_only_or_a_size_is_read_in_its_canonical_form(val
     [
         "(prefers-color-scheme: dark) and (color)",
         "(prefers-color-scheme: dark) and (min-width:calc(1px))",
+        "(prefers-color-scheme: dark) and (min-width:40em)",
+        "(prefers-color-scheme: dark) and (max-width:25rem)",
+        "(prefers-color-scheme: dark) and (max-width:600)",
+        "(max-height:1ch) and (prefers-color-scheme: light)",
         "not (prefers-color-scheme: dark) and (min-width:0)",
         "only (prefers-color-scheme: dark)",
         "(prefers-color-scheme: dark) and (min-width:0) and (max-width:1px)",
@@ -869,9 +885,105 @@ def test_a_size_every_viewport_has_always_holds() -> None:
 
 
 def test_a_boundary_holds_at_its_own_size_and_units_are_in_pixels() -> None:
-    text = f"{DARK} and (min-width:25em){{.a{{color:#888}}}}"
-    for edge in ("(max-width:400px)", "(max-width:25rem)", "(max-width:300pt)"):
+    text = f"{DARK} and (min-width:300pt){{.a{{color:#888}}}}"
+    for edge in ("(max-width:400px)", "(max-width:300pt)", "(max-width:400.0px)"):
         back = f"{DARK} and {edge}{{.a{{background:#888}}}}"
         assert _hidden(_page(text + back))
     gap = f"{DARK} and (max-width:399px){{.a{{background:#888}}}}"
     assert _shown(_page(text + gap))
+
+
+def test_only_px_pt_and_zero_are_trusted_sizes() -> None:
+    for size in ("0", "0px", "0pt", "600px", "450pt", "600.5px"):
+        css = f"{DARK} and (max-width:{size}){{.a{{color:#222}}}}"
+        assert set(parse_stylesheet(css).views) == {"dark", f"dark+(max-width: {size})"}
+        assert _shown(_page(css))
+    for size in (
+        "600",
+        "0em",
+        "40em",
+        "40rem",
+        "40ch",
+        "40vw",
+        "40vh",
+        "10cm",
+        "10mm",
+        "1in",
+        "1pc",
+    ):
+        css = f"{DARK} and (max-width:{size}){{.a{{color:#222}}}}"
+        assert set(parse_stylesheet(css).views) == {"dark"}
+        assert _hidden(_page(css))
+
+
+def test_a_size_that_is_not_trusted_does_not_spoil_a_trusted_one_and_hides_in_its_own_block() -> (
+    None
+):
+    px = f"{DARK} and (max-width:600px){{.a{{color:#222}}}}"
+    em = f"{DARK} and (max-width:40em){{.b{{color:#222}}}}"
+    page = _page(px + em, '<p class="a">{c}</p><p class="b">{c}</p>')
+    assert _shown(_page(px))
+    assert _hidden(_page(em, '<p class="b">{c}</p>'))
+    assert set(parse_stylesheet(px + em).views) == {"dark", "dark+(max-width: 600px)"}
+    hide = f"{DARK}{{.a{{color:#fff}}}}"
+    show = f"{DARK} and (max-width:40em){{.a{{color:#000!important}}}}"
+    assert _hidden(_page(hide + show))
+    assert _hidden(_page(show + hide))
+    assert html_to_text(page.replace("{c}", CANARY)).text.count(CANARY) == 1
+
+
+def test_a_media_attribute_with_an_em_size_is_untrusted() -> None:
+    for value in (
+        "(prefers-color-scheme: dark) and (min-width: 40em)",
+        "(max-width:600) and (prefers-color-scheme: dark)",
+    ):
+        assert media_attribute(value) == "@media (prefers-color-scheme) and (x)"
+        assert _hidden(_with_media(value))
+
+
+# --- the deadline (L-13) while the readings are built -------------------------------------------
+
+
+def _many_readings(rules: int) -> str:
+    conditions = "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{.c{{color:#222}}}}"
+        for kind, axis, size in FOUR_CONDITIONS
+    )
+    return conditions + "".join(f".r{n}{{color:#222}}" for n in range(rules))
+
+
+def test_building_the_readings_asks_for_the_deadline() -> None:
+    sheet = parse_stylesheet(_many_readings(20000))
+    calls: list[int] = []
+
+    def expired() -> bool:
+        calls.append(1)
+        return len(calls) > 3
+
+    with pytest.raises(Expired):
+        sheet.build_views(expired)
+    assert len(calls) > 3
+    assert sheet._views is None
+
+
+def test_a_sheet_whose_readings_outlast_the_deadline_gives_no_text() -> None:
+    rules = "".join(f".r{n}{{color:#222}}" for n in range(20000))
+
+    def asks(css: str, limit: int | None = None) -> tuple[int, str, tuple[str, ...]]:
+        calls: list[int] = []
+
+        def expired() -> bool:
+            calls.append(1)
+            return limit is not None and len(calls) > limit
+
+        result = html_to_text(f"<style>{css}</style><p>{CANARY}</p>", expired=expired)
+        return len(calls), result.text, result.notes
+
+    plain, text, _ = asks(rules)
+    assert CANARY in text
+    sized, text, _ = asks(_many_readings(20000))
+    assert CANARY in text
+    assert sized > plain + 100
+    _, text, notes = asks(_many_readings(20000), plain + 20)
+    assert CANARY not in text
+    assert NOTE_LIMIT_DEADLINE in notes
