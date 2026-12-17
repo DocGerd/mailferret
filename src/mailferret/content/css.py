@@ -755,15 +755,20 @@ def _math_unspaced(raw: str) -> bool:
 
 
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ufffe\uffff]")
-_CONTROL_REFERENCE: Final = re.compile(
-    r"&#(?:[xX]0*([0-9a-fA-F]{1,6})(?![0-9a-fA-F])|0*([0-9]{1,7})(?![0-9]));?"
-)
+_CONTROL_REFERENCE: Final = re.compile(r"&#(?:[xX]0*([0-9a-fA-F]+)|0*([0-9]+));?")
 
 
 def _control_reference(match: re.Match[str]) -> str:
-    code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
-    controlling = code <= 0x10FFFF and _CONTROL.fullmatch(chr(code)) is not None
-    return chr(0xFFFD) if controlling else match.group()
+    """U+FFFD for a reference to a control character, a surrogate or past the code space (which
+    a browser reads as U+FFFD; a libxml2 may read it as anything), else the reference."""
+    hexa, decimal = match.group(1), match.group(2)
+    digits = hexa or decimal
+    if len(digits) > (6 if hexa else 7):
+        return chr(0xFFFD)
+    code = int(digits, 16 if hexa else 10)
+    if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF or _CONTROL.fullmatch(chr(code)):
+        return chr(0xFFFD)
+    return match.group()
 
 
 def mark_controls_in_math(text: str) -> str:

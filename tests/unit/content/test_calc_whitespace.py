@@ -175,7 +175,7 @@ def test_a_character_reference_for_a_non_css_space_in_math_hides(entity: str) ->
         ("calc(1px&#11+&#1;2px)", "calc(1px\ufffd+\ufffd2px)"),
         ("calc(1px\x0b+\x012px)", "calc(1px\ufffd+\ufffd2px)"),
         ("calc(1px&#12;+&#32;2px)", "calc(1px&#12;+&#32;2px)"),
-        ("calc(1px&#99999999999;+&#xFFFFFFFF;2px)", "calc(1px&#99999999999;+&#xFFFFFFFF;2px)"),
+        ("calc(1px&#99999999999;+&#xFFFFFFFF;2px)", "calc(1px\ufffd+\ufffd2px)"),
         ("&#11; calc(1px + 2px) &#1;", "&#11; calc(1px + 2px) &#1;"),
     ),
 )
@@ -183,10 +183,25 @@ def test_a_control_character_or_reference_to_one_in_math_is_marked(text: str, ma
     assert mark_controls_in_math(text) == marked
 
 
-@pytest.mark.parametrize("entity", ("&#x110000;", "&#xFFFFFF;", "&#1114112;", "&#9999999;"))
-def test_a_reference_past_the_code_space_in_math_is_left_alone(entity: str) -> None:
+_PAST_CODE_SPACE = (
+    "&#x110000;",
+    "&#xFFFFFF;",
+    "&#1114112;",
+    "&#9999999;",
+    "&#99999999999;",
+    "&#xFFFFFFFF;",
+    "&#xD800;",
+    "&#55296;",
+    "&#0;",
+    f"&#{'9' * 5000};",
+    f"&#x{'F' * 5000};",
+)
+
+
+@pytest.mark.parametrize("entity", _PAST_CODE_SPACE)
+def test_a_reference_past_the_code_space_in_math_is_marked(entity: str) -> None:
     value = f"calc(20px{entity}+{entity}2px)"
-    assert mark_controls_in_math(value) == value
+    assert mark_controls_in_math(value) == "calc(20px\ufffd+\ufffd2px)"
     attribute = (
         f'<p style="font-size:2px;font-size:{value};transform:scale(.6)">{corpus.CANARY}</p>'
     )
