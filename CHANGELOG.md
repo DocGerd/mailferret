@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-17
+
+### Fixed
+
+- Responsive font sizes that use a viewport, container or font-metric unit inside `min()`, `max()` or `calc()` (`min(5vw, 24px)`) are now hidden as unknown sizes, except an outermost `clamp()` whose first value is an absolute length of at least 8 pixels (`clamp(16px, 4vw, 32px)`, `clamp(12pt, calc(1vw + 8px), 18pt)`), which is read as before; a viewport or container size no longer resets a shrinking `em` chain; a number of any length no longer fails a message (#335).
+- `font-size` math that is not a length (a number, or a product or quotient of lengths) and a size in `lh` or `rlh` are read as any size and hide, so they no longer clear a smaller size declared before them (#337).
+- Font-size math whose numbers leave the range a browser holds (past single precision, or flushed to zero) is now hidden for exact values, products, sums, comparisons and a size carried across an unknown unit (`calc(1e39px*0 + 20px)`, `(1vw + 1e30px)*1e30*0`), and so is a nonzero `lh` read against a known size; a size math form a browser rejects outright is hidden too. Rounding and cancellation are not checked (#361).
+- Font-size math with a binary `+` or `-` that lacks whitespace on both sides (`calc(10px+ 2px)`), which a browser rejects, is now hidden instead of read as a readable size (#366).
+
 ## [0.2.1] - 2026-12-17
 
 ### Added
@@ -148,7 +157,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/DocGerd/mailferret/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/DocGerd/mailferret/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DocGerd/mailferret/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/DocGerd/mailferret/compare/v0.1.3...v0.1.4
