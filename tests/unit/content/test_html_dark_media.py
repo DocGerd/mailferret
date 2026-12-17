@@ -390,3 +390,80 @@ def test_the_block_scan_asks_for_the_deadline() -> None:
 def test_an_unclosed_block_and_stray_braces_never_raise() -> None:
     for css in (f"{DARK}{{.a{{color:#fff}}", f"{DARK}}}}}{{{{{{", f"{DARK}{{{{{{{{"):
         assert html_to_text(_page(css).replace("{c}", "x")).text is not None
+
+
+# --- a style rule that holds a block ----------------------------------------------------------
+
+HOLDS_A_BLOCK = {
+    "dark_in_dark": f"{DARK}{{.a{{{DARK}{{color:#fff}}}}}}",
+    "width_in_dark": f"{DARK}{{.a{{@media (min-width:0){{color:#fff}}}}}}",
+    "dark_in_width": f"@media (min-width:0){{.a{{{DARK}{{color:#fff}}}}}}",
+    "dark_in_supports": f"@supports (display:block){{.a{{{DARK}{{color:#fff}}}}}}",
+    "own_declarations_in_untrusted": f"{DARK} and (min-width:1px){{.a{{display:none;&{{}}}}}}",
+    "own_declarations_in_dark": f"{DARK}{{.a{{display:none;&{{}}}}}}",
+    "child_declarations_in_dark": f"{DARK}{{.a{{&{{display:none}}}}}}",
+}
+
+
+@pytest.mark.parametrize("name", sorted(HOLDS_A_BLOCK))
+def test_a_style_rule_holding_a_block_in_a_scheme_block_hides_what_it_matches(name: str) -> None:
+    assert _hidden(_page(HOLDS_A_BLOCK[name]))
+
+
+def test_a_style_rule_holding_a_block_outside_a_scheme_block_is_not_read() -> None:
+    assert _shown(_page(".a{&{display:none}}"))
+    assert _shown(_page("@media (min-width:0){.a{&{display:none}}}"))
+
+
+# --- a style element with a media attribute ----------------------------------------------------
+
+
+def _sheets(first: str, second: str, media: str, body: str = '<p class="x">{c}</p>') -> str:
+    return f'<style>{first}</style><style media="{media}">{second}</style>{body}'
+
+
+def test_a_style_element_for_a_colour_scheme_does_not_join_the_base_cascade() -> None:
+    page = _sheets(".x{color:#fff}", ".x{color:#000}", "(prefers-color-scheme: light)")
+    assert _hidden(page)
+    assert _hidden(_sheets(".x{color:#fff}", ".x{color:#000}", "(prefers-color-scheme: dark)"))
+
+
+def test_a_style_element_for_a_scheme_in_an_unrecognised_form_hides_what_it_matches() -> None:
+    condition = "(prefers-color-scheme: dark) and (min-width:1px)"
+    assert _hidden(_sheets(".y{color:#222}", ".x{color:#222}", condition))
+    assert _hidden(_sheets("", ".x{color:#222}", "not (prefers-color-scheme: dark)"))
+
+
+def test_a_style_element_for_a_scheme_is_read_as_a_reading() -> None:
+    assert _hidden(_sheets("", ".x{color:#fff}", "(prefers-color-scheme: dark)"))
+    dark = _sheets("", "body{background:#111;color:#eee}", "(prefers-color-scheme: dark)")
+    assert _shown(dark + "<body><p>{c}</p></body>")
+
+
+def test_a_style_element_for_another_medium_is_read_as_before() -> None:
+    assert _hidden(_sheets("", ".x{display:none}", "print"))
+    assert _shown(_sheets(".x{color:#fff}", ".x{color:#000}", "print"))
+
+
+# --- a formatting element styled only in a reading --------------------------------------------
+
+REOPENED = {
+    "closed_by_a_paragraph": "<p><b class=x>a<p>{c}</p></b></p>",
+    "closed_by_a_division": "<div><b class=x>a</div>{c}",
+    "ended_by_a_paragraph": "<p><b class=x>a</p><p>{c}</p><p>keep</p>",
+    "ended_by_a_later_one": "<p>t<b class=x>a<p>{c}</p></b><p>keep</p>",
+}
+
+
+@pytest.mark.parametrize("name", sorted(REOPENED))
+def test_what_follows_an_element_styled_only_in_a_reading_is_hidden(name: str) -> None:
+    assert _hidden(_page(f"{DARK}{{.x{{color:#fff}}}}", REOPENED[name]))
+
+
+# --- characters that can not be read in a reading ---------------------------------------------
+
+
+def test_text_garbled_only_in_a_reading_is_hidden() -> None:
+    css = f"{DARK}{{.x{{letter-spacing:-1em}}}}"
+    assert _hidden(_page(css, '<p class="x">{c}</p><p>keep</p>'))
+    assert _hidden(_page(css, '<p class="x"><a href="https://example.com">l</a>{c}</p>'))
