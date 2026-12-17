@@ -76,7 +76,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from mailferret.limits import (
     CHECK_INTERVAL,
@@ -3494,11 +3494,17 @@ class Sheet:
 
     Matching rules are applied in cascade order: specificity, then position in the sheets (all
     ``<style>`` elements in document order), never the order of the ``class`` attribute.
+
+    A ``views`` sheet is a second reading of the same rules: the top-level ones, and the rules of
+    the ``@media`` blocks that may apply there (``dark``: ``(prefers-color-scheme: dark)``;
+    ``light``: ``light`` or ``no-preference``; a block not recognised is in both). The sheet
+    itself never holds a block's rules.
     """
 
     def __init__(self, scope: Scope | None = None) -> None:
         self._flags: dict[_Key, Style] = {}
         self._entries: dict[_Key, _Entries] = {}
+        self.views: dict[str, Sheet] = {}
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
@@ -3506,12 +3512,47 @@ class Sheet:
         self.dark_only = False  # ... admit no light
         self.scheme = False  # ... or declare any colour scheme
 
+    def view(self, name: str) -> Sheet:
+        """The reading ``name``, started as a copy of the rules so far."""
+        found = self.views.get(name)
+        if found is None:
+            found = self.views[name] = Sheet(self.scope)
+            found._flags, found._entries = dict(self._flags), dict(self._entries)
+            found.count = self.count
+            found.admits_dark, found.dark_only = self.admits_dark, self.dark_only
+            found.scheme = self.scheme
+        return found
+
+    def admit(self, dark: bool, dark_only: bool, scheme: bool) -> None:
+        """Note a ``color-scheme`` that a rule not modelled may apply anywhere, in every reading."""
+        for sheet in (self, *self.views.values()):
+            sheet.admits_dark = sheet.admits_dark or dark
+            sheet.dark_only = sheet.dark_only or dark_only
+            sheet.scheme = sheet.scheme or scheme
+
     def add(self, key: _Key, style: Style, position: int) -> None:
         self.add_all((key,), style, position)
 
-    def add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
-        """One rule for every key of its selector list. What the rule says is built once and
-        shared by all its keys (never changed in place), so a long list costs a few bytes a key."""
+    def add_all(
+        self,
+        keys: Iterable[_Key],
+        style: Style,
+        position: int,
+        only: Iterable[str] | None = None,
+    ) -> None:
+        """One rule for every key of its selector list, in this sheet and every reading, or only
+        in the readings ``only`` names. What the rule says is built once and shared by all its
+        keys (never changed in place), so a long list costs a few bytes a key."""
+        keys = tuple(keys)
+        if only is None:
+            for sheet in self.views.values():
+                sheet._add_all(keys, style, position)
+            self._add_all(keys, style, position)
+            return
+        for name in only:
+            self.view(name)._add_all(keys, style, position)
+
+    def _add_all(self, keys: Iterable[_Key], style: Style, position: int) -> None:
         flags = Style(
             style.direct,
             style.clipped,
@@ -3532,14 +3573,19 @@ class Sheet:
 
     def update(self, other: Sheet) -> None:
         """Append the rules of a later ``<style>`` element."""
+        for name in other.views:
+            self.view(name)
+        for name, sheet in self.views.items():
+            sheet._append(other.views.get(name, other), self.count)
+        self._append(other, self.count)
+        self.count += other.count
+        self.admit(other.admits_dark, other.dark_only, other.scheme)
+
+    def _append(self, other: Sheet, shift: int) -> None:
         for key, flags in other._flags.items():
             self._flags[key] = self._flags.get(key, Style()).merge(flags)
         for key, entries in other._entries.items():
-            self._entries[key] = _merged(self._entries.get(key, {}), entries, self.count)
-        self.count += other.count
-        self.admits_dark = self.admits_dark or other.admits_dark
-        self.dark_only = self.dark_only or other.dark_only
-        self.scheme = self.scheme or other.scheme
+            self._entries[key] = _merged(self._entries.get(key, {}), entries, shift)
 
     @staticmethod
     def _keys(tag: str, classes: list[str], ident: str | None) -> list[_Key]:
@@ -3571,16 +3617,96 @@ class Sheet:
         return replace(flags, normal=normal, important=important_props)
 
 
+_MEDIA_SCHEME: Final = re.compile(
+    r"@media(?:\s+(?:screen|all)\s+and)?\s*\(\s*prefers-color-scheme\s*:\s*"
+    r"(dark|light|no-preference)\s*\)"
+)
+_SCHEME_FEATURE: Final = "prefers-color-scheme"
+_DARK_READING: Final = ("dark",)
+_LIGHT_READING: Final = ("light",)
+_BOTH_READINGS: Final = ("dark", "light")
+
+
+def _readings(prelude: str, body: str) -> tuple[str, ...]:
+    """The readings in which the rules of an at-rule may apply, from its normalized prelude and
+    body: the ``@media`` forms in ``_MEDIA_SCHEME`` one each. Any other form that names
+    ``prefers-color-scheme`` anywhere in it (``and``, ``not``, a list, another feature, an
+    unparsable form, a nested or other at-rule) may apply in both. One that does not is a
+    condition that no colour scheme decides, which is not read."""
+    found = _MEDIA_SCHEME.fullmatch(prelude)
+    if found is not None:
+        return _DARK_READING if found.group(1) == "dark" else _LIGHT_READING
+    return _BOTH_READINGS if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else ()
+
+
+def _blocks(text: str) -> tuple[list[tuple[str, str]], bool]:
+    """The blocks inside a block that hold no block themselves, as (prelude, body), when every
+    block around them is an at-rule; and whether any block sits deeper than one level, or inside a
+    rule that is not an at-rule."""
+    found: list[tuple[str, str]] = []
+    deep = False
+    parens = start = 0
+    open_blocks: list[list[Any]] = []  # prelude, where the body starts, holds a block
+    for match in _STRUCTURE.finditer(text):
+        sym = match.group()
+        if sym == "(":
+            parens += 1
+        elif sym == ")":
+            parens = max(parens - 1, 0)
+        elif parens:
+            continue
+        elif sym == "{":
+            if open_blocks:
+                open_blocks[-1][2] = True
+                deep = True
+            open_blocks.append([text[start : match.start()].strip(), match.end(), False])
+            start = match.end()
+        elif sym == "}":
+            start = match.end()
+            if not open_blocks:
+                continue
+            prelude, begin, nested = open_blocks.pop()
+            if not nested and all(block[0].startswith("@") for block in open_blocks):
+                found.append((prelude, text[begin : match.start()]))
+        elif sym == ";":
+            start = match.end()
+    return found, deep
+
+
+def _add_conditional(sheet: Sheet, prelude: str, body: str, text: str) -> None:
+    """The style rules in an at-rule go to the readings in which it may apply (``text`` is its
+    normalized body). A rule that is not a lone simple selector, or sits in a rule that is not an
+    at-rule, is not read (its ``color-scheme`` already is). A block that holds blocks deeper than
+    one level may apply in both readings, whatever its own condition."""
+    readings = _readings(normalize(prelude), text)
+    if not readings or "{" not in body:
+        return
+    blocks, deep = _blocks(body)
+    for inner, inner_body in blocks:
+        if not inner.startswith("@"):
+            _add_style(sheet, inner, inner_body, _BOTH_READINGS if deep else readings)
+
+
 def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     prelude = prelude.strip()
     if not prelude:
         return
     if prelude.startswith("@") or "{" in body:
-        declared = [found.group(1) for found in _COLOR_SCHEME.finditer(normalize(body))]
-        sheet.admits_dark = sheet.admits_dark or any(map(admits_dark, declared))
-        sheet.dark_only = sheet.dark_only or any(map(admits_only_dark, declared))
-        sheet.scheme = sheet.scheme or any(value.strip() for value in declared)
+        text = normalize(body)
+        declared = [found.group(1) for found in _COLOR_SCHEME.finditer(text)]
+        sheet.admit(
+            any(map(admits_dark, declared)),
+            any(map(admits_only_dark, declared)),
+            any(value.strip() for value in declared),
+        )
+        if prelude.startswith("@"):
+            _add_conditional(sheet, prelude, body, text)
         return
+    _add_style(sheet, prelude, body, None)
+
+
+def _add_style(sheet: Sheet, prelude: str, body: str, only: tuple[str, ...] | None) -> None:
+    """One style rule, in every reading, or in those named: only a block's rules are in some."""
     declarations, _ = parse_declarations(body)
     style = evaluate(declarations, sheet.scope)
     if style == Style():
@@ -3595,9 +3721,8 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             continue
         match = _SIMPLE_SELECTOR.fullmatch(selector)
         if match is None or not match.group():
-            sheet.admits_dark = sheet.admits_dark or style.dark
-            sheet.dark_only = sheet.dark_only or style.dark_only
-            sheet.scheme = sheet.scheme or style.scheme_set
+            if only is None:
+                sheet.admit(style.dark, style.dark_only, style.scheme_set)
             continue
         tag, kind, name = match.groups()
         if kind is None:
@@ -3608,7 +3733,7 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
             keys.append(("tc", f"{tag}.{name}"))
         else:
             keys.append(("c", name))
-    sheet.add_all(keys, style, position)
+    sheet.add_all(keys, style, position, only)
 
 
 def parse_stylesheet(
