@@ -1527,9 +1527,16 @@ class _MathParser:
 
     ``rejected`` records a form a browser rejects whole (a unit or word not recognised, a product
     or quotient of two lengths, a sum or argument list mixing a number and a length), and
-    ``poisoned`` a non-finite operand met by one that is unknown (NaN or an infinity not
-    resolved), or a number past ``_MAX_MAGNITUDE`` met by one that is unknown (it may overflow
-    to one); both fail closed.
+    ``poisoned`` a form whose result depends on how an engine overflows (a single-precision
+    engine turns a number past about 3e38 into an infinity, and an infinity times zero into NaN,
+    which draws at zero); both fail closed.
+
+    Nothing may reach ``_MAX_MAGNITUDE``, whatever follows: every exact number read or formed (a
+    literal, a sum, a product, a quotient, a function result) stays below it, and ``reach``, in
+    units of an unknown operand, bounds how far an unknown one can grow. It is multiplied by each
+    number that scales an unknown size, and an exact operand joined to an unknown one or a bound
+    (in a sum, a difference, ``min()``, ``max()`` or ``clamp()``) is added to it. A non-finite
+    operand met by an unknown one, and a zero divisor of a value not exact, poison too.
     """
 
     def __init__(
@@ -1548,40 +1555,42 @@ class _MathParser:
         self.opaque = False
         self.rejected = False
         self.poisoned = False
-        self.growth = 1.0
+        self.reach = 1.0
         self.dim = 0  # of the value read last: 0 a number, 1 a length, more a product of lengths
 
     def _meet(self, left: _Val, right: _Val) -> None:
         if (left[0] is None and _nonfinite(right)) or (right[0] is None and _nonfinite(left)):
             self.poisoned = True
 
-    def _huge(self, number: float | None) -> None:
-        if number is not None and abs(number) > _MAX_MAGNITUDE:
-            self.poisoned = True
+    def _seal(self, value: _Val) -> _Val:
+        """An exact number past ``_MAX_MAGNITUDE`` may overflow in some engine."""
+        if value[1] and value[0] is not None and math.isfinite(value[0]):
+            self.poisoned = self.poisoned or abs(value[0]) > _MAX_MAGNITUDE
+        return value
+
+    def _reach(self, *, add: float = 0.0, factor: float = 1.0) -> None:
+        self.reach = (self.reach + add) * factor
+        self.poisoned = self.poisoned or not self.reach <= _MAX_MAGNITUDE
 
     def _exposed(self, left: _Val, right: _Val) -> None:
-        """An exact operand beside one that is not (unknown or a bound) past ``_MAX_MAGNITUDE``
-        may overflow the other to an infinity."""
+        """An exact operand joined to one that is not (unknown or a bound) adds to what it may
+        reach."""
         if left[1] != right[1]:
-            self._huge((right if right[1] else left)[0])
+            exact = right if right[1] else left
+            self._reach(add=abs(exact[0] if exact[0] is not None else math.inf))
 
     def _scale(self, left: _Val, right: _Val, sign: str) -> None:
-        """Count what a number multiplies or divides an unknown size by: past ``_MAX_MAGNITUDE``
-        it may overflow to an infinity."""
+        """A number that multiplies or divides an unknown size scales what it may reach."""
         if left[1] == right[1]:
             return
         known = right if right[1] else left
         if sign == "/" and known is left:
             return
-        self._grow(known[0])
-
-    def _grow(self, factor: float | None) -> None:
+        factor = known[0]
         if factor is None or factor == 0:
             return
         magnitude = abs(factor)
-        self.growth *= max(magnitude, 1 / magnitude) if math.isfinite(magnitude) else math.inf
-        if self.growth > _MAX_MAGNITUDE:
-            self.poisoned = True
+        self._reach(factor=max(magnitude, 1 / magnitude) if math.isfinite(magnitude) else math.inf)
 
     def _peek(self, kind: str, *texts: str) -> bool:
         if self.index >= len(self.tokens):
@@ -1614,7 +1623,7 @@ class _MathParser:
             if left is None or right[0] is None or not (value[1] and right[1]):
                 value = _UNKNOWN
             else:
-                value = (left + right[0] if sign == "+" else left - right[0], True)
+                value = self._seal((left + right[0] if sign == "+" else left - right[0], True))
         self.dim = dim
         return value
 
@@ -1626,7 +1635,7 @@ class _MathParser:
             left, right = value[0], self._operand(depth)
             self._meet(value, right)
             self._scale(value, right, sign)
-            if sign == "/" and left is None and right[1] and right[0] == 0:
+            if sign == "/" and not value[1] and right[1] and right[0] == 0:
                 self.poisoned = True
             self.rejected = self.rejected or bool(self.dim and (dim or sign == "/"))
             dim += self.dim if sign == "*" else 0
@@ -1638,9 +1647,9 @@ class _MathParser:
             elif left is None or right[0] is None or not (value[1] and right[1]):
                 value = _UNKNOWN
             elif sign == "*":
-                value = (left * right[0], True)
+                value = self._seal((left * right[0], True))
             else:
-                value = (_divide(left, right[0]), True)
+                value = self._seal((_divide(left, right[0]), True))
         self.dim = dim
         return value
 
@@ -1682,13 +1691,13 @@ class _MathParser:
             self.opaque = True
         known = self._known(number, unit)
         if known is not None:
-            return known, True
+            return self._seal((known, True))
         if number == 0:
             self.opaque = self.opaque or unit not in _KNOWN_UNITS
             return 0.0, True
         if unit in _RELATIVE_UNITS:
             self.unresolved = True
-        self._grow(number)
+        self._reach(factor=max(abs(number), 1 / abs(number)))
         return _UNKNOWN
 
     def _known(self, number: float, unit: str) -> float | None:
@@ -1718,7 +1727,7 @@ class _MathParser:
             self.poisoned = self.poisoned or any(_nonfinite(a) for a in args)
             for a in args:
                 if a[1]:
-                    self._huge(a[0])
+                    self._reach(add=abs(a[0] if a[0] is not None else math.inf))
         known = [a[0] for a in args if a[0] is not None]
         exact = all(a[1] for a in args)
         if any(math.isnan(v) for v in known):
@@ -1811,7 +1820,7 @@ def _math_read(
         return _Read(_DEEP, True, True)
     if result[0] is None and not parser.opaque:
         return _UNREAD
-    opaque = parser.opaque and (parser.rejected or not _readable_clamp(value))
+    opaque = parser.rejected or (parser.opaque and not _readable_clamp(value))
     if resolved and parser.unresolved:
         return _Read(None, False, opaque)
     if result[0] is not None and not math.isfinite(result[0]):
