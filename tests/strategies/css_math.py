@@ -45,21 +45,21 @@ def render(node: Node) -> str:
     return f"{node[1]}({','.join(render(a) for a in node[2])})"
 
 
-def evaluate(node: Node, unknown: float) -> float:
+def evaluate(node: Node, unknown: float, em: float = 16.0) -> float:
     kind = node[0]
     if kind == "lit":
-        return f32(node[1] * (unknown if node[2] == "vw" else 1.0))
+        return f32(node[1] * {"vw": unknown, "em": em}.get(node[2], 1.0))
     if kind == "sum":
-        a, b = evaluate(node[1], unknown), evaluate(node[3], unknown)
+        a, b = evaluate(node[1], unknown, em), evaluate(node[3], unknown, em)
         return f32(a + b if node[2] == "+" else a - b)
     if kind == "mul":
-        return f32(evaluate(node[1], unknown) * evaluate(node[2], unknown))
+        return f32(evaluate(node[1], unknown, em) * evaluate(node[2], unknown, em))
     if kind == "div":
-        a, b = evaluate(node[1], unknown), evaluate(node[2], unknown)
+        a, b = evaluate(node[1], unknown, em), evaluate(node[2], unknown, em)
         if b == 0:
             return math.nan if a == 0 or math.isnan(a) else math.copysign(math.inf, a)
         return f32(a / b)
-    values = [evaluate(a, unknown) for a in node[2]]
+    values = [evaluate(a, unknown, em) for a in node[2]]
     if any(math.isnan(v) for v in values):
         return math.nan
     if node[1] == "clamp":
@@ -68,15 +68,15 @@ def evaluate(node: Node, unknown: float) -> float:
     return (min if node[1] == "min" else max)(values)
 
 
-def overflows(node: Node) -> bool:
+def overflows(node: Node, em: float = 16.0) -> bool:
     """Whether a single-precision engine reads NaN for some size of the unknown unit."""
-    return any(math.isnan(evaluate(node, size)) for size in UNKNOWN_SIZES)
+    return any(math.isnan(evaluate(node, size, em)) for size in UNKNOWN_SIZES)
 
 
-def lengths() -> st.SearchStrategy[Node]:
+def lengths(units: tuple[str, ...] = ("px", "vw")) -> st.SearchStrategy[Node]:
     amount = st.sampled_from(MAGNITUDES)
     factor = _numbers()
-    leaf = st.builds(lambda n, u: ("lit", n, u), amount, st.sampled_from(("px", "vw")))
+    leaf = st.builds(lambda n, u: ("lit", n, u), amount, st.sampled_from(units))
 
     def extend(inner: st.SearchStrategy[Node]) -> st.SearchStrategy[Node]:
         return st.one_of(

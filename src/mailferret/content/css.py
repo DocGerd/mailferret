@@ -1527,17 +1527,19 @@ class _MathParser:
 
     ``rejected`` records a form a browser rejects whole (a unit or word not recognised, a product
     or quotient of two lengths, a sum or argument list mixing a number and a length), and
-    ``poisoned`` a form whose result depends on how an engine overflows (a single-precision
-    engine turns a number past about 3e38 into an infinity, and an infinity times zero into NaN,
-    which draws at zero); both fail closed.
+    ``poisoned`` a form whose result depends on the range of the finite numbers an engine holds
+    (single precision overflows past about 3e38 to an infinity, and an infinity times zero is NaN,
+    which draws at zero; it flushes a number below about 1e-45 to zero); both fail closed. Rounding
+    and cancellation are not checked.
 
-    Nothing may reach ``_MAX_MAGNITUDE``, whatever follows: every exact number read or formed (a
-    literal, a sum, a product, a quotient, a function result) stays below it and, unless zero,
-    above its reciprocal, and ``reach``, in
-    units of an unknown operand, bounds how far an unknown one can grow. It is multiplied by each
-    number that scales an unknown size, and an exact operand joined to an unknown one or a bound
-    (in a sum, a difference, ``min()``, ``max()`` or ``clamp()``) is added to it. A non-finite
-    operand met by an unknown one, and a zero divisor of a value not exact, poison too.
+    Every exact number read or formed (a literal, a sum, a product, a quotient, a function
+    result) must be zero or lie within ``1 / _MAX_MAGNITUDE`` to ``_MAX_MAGNITUDE``. ``reach`` is
+    a rough bound of how far an unknown operand can grow, in units of one: each unknown leaf and
+    each number that scales an unknown size multiplies it (by at least 2, so a sum of leaves stays
+    within it), and an exact operand joined to an unknown one or a bound (in a sum, a difference,
+    ``min()``, ``max()`` or ``clamp()``) is added to it. A non-finite operand met by an unknown
+    one, a zero divisor of a value not exact, and a line-height unit read against a known size
+    (it has no bound) poison too.
     """
 
     def __init__(
@@ -1695,13 +1697,15 @@ class _MathParser:
             self.opaque = True
         known = self._known(number, unit)
         if known is not None:
+            if unit in _LINE_UNITS:
+                self.poisoned = True  # the parent's line height is set freely: no bound
             return self._seal((known, True))
         if number == 0:
             self.opaque = self.opaque or unit not in _KNOWN_UNITS
             return 0.0, True
         if unit in _RELATIVE_UNITS:
             self.unresolved = True
-        self._reach(factor=max(abs(number), 1 / abs(number)))
+        self._reach(factor=max(abs(number), 1 / abs(number), 2.0))
         return _UNKNOWN
 
     def _known(self, number: float, unit: str) -> float | None:
@@ -2353,6 +2357,7 @@ _LEADING_UNITS: Final = {
 _KNOWN_UNITS: Final = frozenset({*_QUIRKS, "%", *_FONT_UNITS, *_ROOT_UNITS, *_VIEWPORT_UNITS})
 _READABLE_PX: Final = 8
 _MAX_MAGNITUDE: Final = 1e30  # a browser computes in single precision, to about 3e38
+_LINE_UNITS: Final = frozenset({"lh", "rlh"})
 _RESOLVABLE_UNITS: Final = frozenset({"", *_ABSOLUTE_UNITS, "%", "em", "rem"})
 _PLAIN_NUMBER: Final = r"(?:[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})"
 _CLAMP_HEAD: Final = re.compile(
