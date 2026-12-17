@@ -755,17 +755,27 @@ def _math_unspaced(raw: str) -> bool:
 
 
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ufffe\uffff]")
+_CONTROL_REFERENCE: Final = re.compile(
+    r"&#(?:[xX]0*([0-9a-fA-F]{1,6})(?![0-9a-fA-F])|0*([0-9]{1,7})(?![0-9]));?"
+)
+
+
+def _control_reference(match: re.Match[str]) -> str:
+    code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
+    return chr(0xFFFD) if _CONTROL.fullmatch(chr(code)) else match.group()
 
 
 def mark_controls_in_math(text: str) -> str:
-    """U+FFFD for each control character inside a math function, which a browser does not read
-    as whitespace; the cleaner of the source would leave a space."""
-    if _CONTROL.search(text) is None:
+    """U+FFFD for each control character, or numeric reference to one, inside a math function: a
+    browser does not read one as whitespace, but the cleaner of the source (and, by the libxml2
+    in some wheels, the parser) leaves a space."""
+    if _CONTROL.search(text) is None and "&#" not in text:
         return text
     parts: list[str] = []
     last = 0
     for begin, end in _math_spans(text):
-        parts += (text[last:begin], _CONTROL.sub(chr(0xFFFD), text[begin:end]))
+        span = _CONTROL_REFERENCE.sub(_control_reference, text[begin:end])
+        parts += (text[last:begin], _CONTROL.sub(chr(0xFFFD), span))
         last = end
     parts.append(text[last:])
     return "".join(parts)

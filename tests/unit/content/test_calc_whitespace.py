@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mailferret.content.css import Flag, evaluate, parse_declarations
+from mailferret.content.css import Flag, evaluate, mark_controls_in_math, parse_declarations
 from mailferret.content.html import html_to_text
 from tests.fixtures import corpus
 
@@ -165,6 +165,22 @@ def test_a_character_reference_for_a_non_css_space_in_math_hides(entity: str) ->
             "C", corpus.CANARY
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "marked"),
+    (
+        ("calc(1px&#11;+&#x1;2px)", "calc(1px\ufffd+\ufffd2px)"),
+        ("calc(1px&#0000011;+&#X0B;2px)", "calc(1px\ufffd+\ufffd2px)"),
+        ("calc(1px&#11+&#1;2px)", "calc(1px\ufffd+\ufffd2px)"),
+        ("calc(1px\x0b+\x012px)", "calc(1px\ufffd+\ufffd2px)"),
+        ("calc(1px&#12;+&#32;2px)", "calc(1px&#12;+&#32;2px)"),
+        ("calc(1px&#99999999999;+&#xFFFFFFFF;2px)", "calc(1px&#99999999999;+&#xFFFFFFFF;2px)"),
+        ("&#11; calc(1px + 2px) &#1;", "&#11; calc(1px + 2px) &#1;"),
+    ),
+)
+def test_a_control_character_or_reference_to_one_in_math_is_marked(text: str, marked: str) -> None:
+    assert mark_controls_in_math(text) == marked
 
 
 def test_a_form_feed_between_operands_is_whitespace() -> None:
