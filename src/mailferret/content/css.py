@@ -1509,7 +1509,9 @@ def _divide(left: float, right: float) -> float:
 
 
 def _nonfinite(value: _Val) -> bool:
-    return value[1] and value[0] is not None and not math.isfinite(value[0])
+    """Whether a value or bound is NaN or an infinity: an inexact one counts, as ``min()`` with
+    ``-inf`` is exactly ``-inf`` whatever else it holds."""
+    return value[0] is not None and not math.isfinite(value[0])
 
 
 class _MathParser:
@@ -1550,7 +1552,7 @@ class _MathParser:
         self.dim = 0  # of the value read last: 0 a number, 1 a length, more a product of lengths
 
     def _meet(self, left: _Val, right: _Val) -> None:
-        if (left[0] is None and _nonfinite(right)) or (right[0] is None and _nonfinite(left)):
+        if (_nonfinite(left) or _nonfinite(right)) and not (left[1] and right[1]):
             self.poisoned = True
 
     def _peek(self, kind: str, *texts: str) -> bool:
@@ -1681,6 +1683,8 @@ class _MathParser:
         self._expect(")")
         self.rejected = self.rejected or len(dims) > 1
         self.dim = max(dims)
+        if any(_nonfinite(a) for a in args) and not all(a[1] for a in args):
+            self.poisoned = True
         known = [a[0] for a in args if a[0] is not None]
         exact = all(a[1] for a in args)
         if any(math.isnan(v) for v in known):

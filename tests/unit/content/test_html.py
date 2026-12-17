@@ -1144,6 +1144,16 @@ NONFINITE_MATH = (
     "clamp(16px,calc(1vw/0 - 1vw/0),24px)",
     "min(24px,calc(nan*1vw))",
     "calc(nan*1ex)",
+    "clamp(16px,calc(min(1vw,-infinity*1px)*0),24px)",
+    "clamp(16px,calc(min(1vw,-infinity*1px) + infinity*1px),24px)",
+    "clamp(16px,calc(min(1vw,-infinity*1px)*0 + 20px),24px)",
+    "clamp(16px,calc(0*min(1vw,-infinity*1px) + 20px),24px)",
+    "clamp(-infinity*1px,1vw,-infinity*1px)",
+    "calc(min(1vw,-infinity*1px)*0 + 20px)",
+    "max(14px,calc(0*min(1vw,-infinity*1px) + 20px))",
+    "min(24px,calc(max(1vw,infinity*1px)*0))",
+    "clamp(16px,calc(max(1vw,infinity*1px)*0 + 20px),24px)",
+    "clamp(16px,calc(max(1vw,infinity*1px) - max(1vw,infinity*1px)),24px)",
 )
 REJECTED_MATH = (
     "clamp(16px,2vw + 1foo,20px)",
@@ -1155,14 +1165,29 @@ REJECTED_MATH = (
     "clamp(16px,1vw/1px,24px)",
     "clamp(16px,2vw + 1,24px)",
     "clamp(16px,2vw,24)",
+    "clamp(16px,2vw*foo,20px)",
+    "clamp(16px,foo*2vw,20px)",
+    "clamp(16px,2vw/foo,20px)",
 )
-HIDDEN_VECTORS |= {
-    f"math_nonfinite_{i}": f'<p style="font-size:{css}">{{c}}</p>'
-    for i, css in enumerate(NONFINITE_MATH)
-} | {
-    f"math_rejected_{i}": f'<p style="font-size:2px;font-size:{css};transform:scale(.6)">{{c}}</p>'
-    for i, css in enumerate(REJECTED_MATH)
-}
+HIDDEN_VECTORS |= (
+    {
+        f"math_nonfinite_{i}": f'<p style="font-size:{css}">{{c}}</p>'
+        for i, css in enumerate(NONFINITE_MATH)
+    }
+    | {
+        f"math_nonfinite_chain_{i}": (
+            '<div style="font-size:.3em"><div style="font-size:.3em">'
+            f'<div style="font-size:.3em"><p style="font-size:{css}">{{c}}</p></div></div></div>'
+        )
+        for i, css in enumerate(NONFINITE_MATH)
+    }
+    | {
+        f"math_rejected_{i}": (
+            f'<p style="font-size:2px;font-size:{css};transform:scale(.6)">{{c}}</p>'
+        )
+        for i, css in enumerate(REJECTED_MATH)
+    }
+)
 
 # A relative, inherited or unrecognised child value must never clear a hiding parent (T-04).
 INHERITED_HIDDEN_VECTORS = {
