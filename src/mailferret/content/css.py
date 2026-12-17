@@ -73,7 +73,7 @@ import functools
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Final, NamedTuple
@@ -677,6 +677,14 @@ def strip_comments(text: str) -> tuple[str, bool]:
 
     The second value is true when a comment is never closed (the rest is dropped).
     """
+    return _strip_comments(text, " ")
+
+
+# ``preprocess`` leaves no NUL, so one in stripped text stands for a comment.
+_COMMENT_MARK: Final = "\x00"
+
+
+def _strip_comments(text: str, filler: str) -> tuple[str, bool]:
     text = preprocess(text)
     parts: list[str] = []
     index = last = 0
@@ -688,7 +696,7 @@ def strip_comments(text: str) -> tuple[str, bool]:
             index = match.end()
             continue
         parts.append(text[last : match.start()])
-        parts.append(" ")
+        parts.append(filler)
         end = text.find("*/", match.end())
         if end < 0:
             return "".join(parts), True
@@ -720,15 +728,63 @@ def _escaped_function_name(text: str) -> bool:
     )
 
 
+_MATH_CALL: Final = re.compile(r"(?<![\w-])(?:-(?:webkit|moz)-)?(?:calc|min|max|clamp)\(", re.I)
+_NOT_CSS_SPACE: Final = re.compile(r"[\x00\\]|(?![ \t\n])\s")
+
+
+def _math_spans(raw: str) -> Iterator[tuple[int, int]]:
+    """The outermost math functions in a value, each to its closing parenthesis (or the end)."""
+    position = 0
+    while (call := _MATH_CALL.search(raw, position)) is not None:
+        depth = 0
+        end = len(raw)
+        for index in range(call.end() - 1, len(raw)):
+            depth += (raw[index] == "(") - (raw[index] == ")")
+            if depth == 0:
+                end = index + 1
+                break
+        yield call.start(), end
+        position = end
+
+
+def _math_unspaced(raw: str) -> bool:
+    """Whether a math function in a value holds a comment, a backslash or a space character that
+    CSS does not count as whitespace. A browser sees no whitespace there, but ``strip_comments``
+    and ``normalize`` leave a space, which would satisfy the check on a sign between operands."""
+    return any(_NOT_CSS_SPACE.search(raw, begin, end) for begin, end in _math_spans(raw))
+
+
+_CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ufffe\uffff]")
+
+
+def mark_controls_in_math(text: str) -> str:
+    """U+FFFD for each control character inside a math function, which a browser does not read
+    as whitespace; the cleaner of the source would leave a space."""
+    if _CONTROL.search(text) is None:
+        return text
+    parts: list[str] = []
+    last = 0
+    for begin, end in _math_spans(text):
+        parts += (text[last:begin], _CONTROL.sub(chr(0xFFFD), text[begin:end]))
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
 def parse_declarations(text: str) -> tuple[Declarations, bool]:
     """Split a declaration list; the flag asks the caller to fail closed.
 
     It is set for an unclosed comment and for a quote inside an unquoted ``url(``, which parsers
     disagree about.
     """
-    text, unclosed = strip_comments(text)
+    return _declarations(*_strip_comments(text, _COMMENT_MARK))
+
+
+def _declarations(marked: str, unclosed: bool = False) -> tuple[Declarations, bool]:
+    """``parse_declarations`` of text in which ``_COMMENT_MARK`` stands for each comment."""
+    text = marked.replace(_COMMENT_MARK, " ")
     unsafe = unclosed or _quote_in_url(text) or _escaped_function_name(text)
-    parts: list[str] = []
+    spans: list[tuple[int, int]] = []
     depth = start = 0
     for match in _STRUCTURE.finditer(text):
         sym = match.group()
@@ -737,12 +793,12 @@ def parse_declarations(text: str) -> tuple[Declarations, bool]:
         elif sym == ")":
             depth = max(depth - 1, 0)
         elif sym == ";" and depth == 0:
-            parts.append(text[start : match.start()])
+            spans.append((start, match.start()))
             start = match.end()
-    parts.append(text[start:])
+    spans.append((start, len(text)))
     result: Declarations = []
-    for part in parts:
-        name, sep, value = part.partition(":")
+    for begin, end in spans:
+        name, sep, value = text[begin:end].partition(":")
         if sep:
             cleaned, important = _split_important(normalize_declaration(value))
             cname = normalize_declaration(name)
@@ -751,6 +807,8 @@ def parse_declarations(text: str) -> tuple[Declarations, bool]:
                     cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
+            if _math_unspaced(marked[begin:end].partition(":")[2]):
+                cleaned = _FAILED
             result.append((cname, cleaned, important))
     return result, unsafe
 
@@ -3589,12 +3647,15 @@ def _add_rule(sheet: Sheet, prelude: str, body: str) -> None:
     if not prelude:
         return
     if prelude.startswith("@") or "{" in body:
-        declared = [found.group(1) for found in _COLOR_SCHEME.finditer(normalize(body))]
+        declared = [
+            found.group(1)
+            for found in _COLOR_SCHEME.finditer(normalize(body.replace(_COMMENT_MARK, " ")))
+        ]
         sheet.admits_dark = sheet.admits_dark or any(map(admits_dark, declared))
         sheet.dark_only = sheet.dark_only or any(map(admits_only_dark, declared))
         sheet.scheme = sheet.scheme or any(value.strip() for value in declared)
         return
-    declarations, _ = parse_declarations(body)
+    declarations, _ = _declarations(body)
     style = evaluate(declarations, sheet.scope)
     if style == Style():
         return
@@ -3638,8 +3699,9 @@ def parse_stylesheet(
     ``into``, after its own, when it is given.
     """
     sheet = Sheet(scope) if into is None else into
-    text, _ = strip_comments(css)
-    text = text.replace("<!--", " ").replace("-->", " ")
+    marked, _ = _strip_comments(css, _COMMENT_MARK)
+    marked = marked.replace("<!--", " ").replace("-->", " ")
+    text = marked.replace(_COMMENT_MARK, " ")
     parens = block = start = body_start = 0
     prelude = ""
     for turn, match in enumerate(_STRUCTURE.finditer(text)):
@@ -3662,7 +3724,7 @@ def parse_stylesheet(
                 continue
             block -= 1
             if block == 0:
-                _add_rule(sheet, prelude, text[body_start : match.start()])
+                _add_rule(sheet, prelude, marked[body_start : match.start()])
                 start = match.end()
         elif sym == ";" and block == 0:
             start = match.end()
@@ -3721,6 +3783,7 @@ __all__ = [
     "is_system_text",
     "legacy_color",
     "light_text",
+    "mark_controls_in_math",
     "normalize",
     "normalize_declaration",
     "over",
