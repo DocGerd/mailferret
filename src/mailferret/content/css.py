@@ -3608,11 +3608,16 @@ class Sheet:
     @property
     def views(self) -> dict[str, Sheet]:
         """The readings, built from the rules logged so far."""
+        return self.build_views()
+
+    def build_views(self, expired: Callable[[], bool] | None = None) -> dict[str, Sheet]:
+        """``views``, asking the L-13 deadline ``expired`` while they are built (``Expired``)."""
         if self._views is None:
-            self._views = self._build_views()
+            self._views = self._build_views(expired)
         return self._views
 
-    def _build_views(self) -> dict[str, Sheet]:
+    def _build_views(self, expired: Callable[[], bool] | None) -> dict[str, Sheet]:
+        work = 0
         schemes: dict[str, set[str]] = {}
         for *_, scope in self._log:
             for name in scope or ():
@@ -3623,10 +3628,17 @@ class Sheet:
         views: dict[str, Sheet] = {}
         for scheme, conditions in schemes.items():
             for holding in _cells(conditions):
+                if expired is not None and expired():
+                    raise Expired
                 view = Sheet(self.scope)
                 view.admits_dark, view.dark_only = self.admits_dark, self.dark_only
                 view.scheme = self.scheme
                 for keys, style, position, scope in self._log:
+                    work += len(keys) + 1
+                    if expired is not None and work >= CHECK_INTERVAL:
+                        work = 0
+                        if expired():
+                            raise Expired
                     if scope is None or any(_applies(name, scheme, holding) for name in scope):
                         view._add_all(keys, style, position)
                 label = f"{scheme}{_SIZED}{'&'.join(sorted(holding))}" if holding else scheme
@@ -3743,7 +3755,7 @@ def _media_grammar(prefix: str, blank: str, flags: int = 0) -> re.Pattern[str]:
     scheme = rf"\({blank}prefers-color-scheme{blank}:{blank}(dark|light){blank}\)"
     size = (
         rf"\({blank}((?:min|max)-(?:width|height)){blank}:{blank}"
-        rf"(\d+(?:\.\d+)?(?:px|em|rem|pt)?){blank}\)"
+        rf"(\d+(?:\.\d+)?(?:px|pt)|0){blank}\)"
     )
     join = rf"{blank}\band\b{blank}"
     return re.compile(rf"{prefix}(?:{scheme}|{scheme}{join}{size}|{size}{join}{scheme})", flags)
@@ -3758,15 +3770,14 @@ _UNTRUSTED: Final = "untrusted"
 
 
 _SIZE_CONDITION: Final = re.compile(
-    r"\((min|max)-(width|height): (\d+(?:\.\d+)?)(px|em|rem|pt)?\)", re.ASCII
+    r"\((min|max)-(width|height): (\d+(?:\.\d+)?)(px|pt)?\)", re.ASCII
 )
-_SIZE_UNITS: Final = {"": Fraction(1), "px": Fraction(1), "em": Fraction(16), "rem": Fraction(16)}
-_SIZE_UNITS["pt"] = Fraction(4, 3)
+_SIZE_UNITS: Final = {"": Fraction(1), "px": Fraction(1), "pt": Fraction(4, 3)}
 
 
 def _bound(condition: str) -> tuple[str, bool, Fraction]:
     """The axis (``width`` or ``height``), whether a ``min`` (else a ``max``), and the size in
-    pixels of a canonical size condition, an em and a rem at 16 pixels."""
+    pixels of a canonical size condition."""
     found = _SIZE_CONDITION.fullmatch(condition)
     if found is None:
         raise ValueError(condition)

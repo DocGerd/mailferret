@@ -1601,6 +1601,7 @@ def _collect_sheet(
             parse_stylesheet(style.text or "", sheet.scope, expired, into=sheet)
         else:  # read as the block it is, not as part of the base
             parse_media_stylesheet(style.text or "", prelude, sheet.scope, expired, sheet)
+    sheet.build_views(expired)
     return sheet
 
 
