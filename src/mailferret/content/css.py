@@ -732,6 +732,12 @@ def _escaped_function_name(text: str) -> bool:
 
 _MATH_CALL: Final = re.compile(r"(?<![\w-])(?:-(?:webkit|moz)-)?(?:calc|min|max|clamp)\(", re.I)
 _NOT_CSS_SPACE: Final = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\ufffe\uffff\\]|(?![ \t\n])\s")
+# What a custom property value may not hold: ``_NOT_CSS_SPACE`` less the comment mark, plus
+# U+FFFD (what ``mark_controls_in_math`` leaves for a control).
+_UNREADABLE_VALUE: Final = re.compile(
+    r"[\x01-\x08\x0e-\x1f\x7f-\x9f\ufffd\ufffe\uffff\\]|(?![ \t\n])\s"
+)
+_SIGN: Final = re.compile(r"[+-]")
 
 
 def _math_spans(raw: str) -> Iterator[tuple[int, int]]:
@@ -789,6 +795,44 @@ def mark_controls_in_math(text: str) -> str:
     return "".join(parts)
 
 
+def _unreadable_value(raw: str) -> bool:
+    """Whether a custom property value holds what a browser does not read as whitespace where
+    ``strip_comments`` and ``normalize`` leave a space: a space character CSS does not count, a
+    control or a backslash (whatever the sign), or a comment beside a sign. Substituted into
+    math it would pass the whitespace check there."""
+    return _UNREADABLE_VALUE.search(raw) is not None or (
+        _COMMENT_MARK in raw and _SIGN.search(raw) is not None
+    )
+
+
+# What ``clean_text`` makes a space and a browser does not read as one, less U+0080 to U+009F,
+# which stay readable text (cp1252 punctuation) and are caught in a custom property value by
+# ``_UNREADABLE_VALUE`` where the parser keeps them.
+_LOST_CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]")
+
+
+def _lost_reference(match: re.Match[str]) -> bool:
+    digits = match.group(1) or match.group(2)
+    if len(digits) > (6 if match.group(1) else 7):
+        return True
+    code = int(digits, 16 if match.group(1) else 10)
+    return (
+        code > 0x10FFFF
+        or 0xD800 <= code <= 0xDFFF
+        or _LOST_CONTROL.fullmatch(chr(code)) is not None
+    )
+
+
+def has_unmarked_controls(text: str) -> bool:
+    """Whether text holds a C0 control (NUL included), DEL, U+FFFE or U+FFFF, or a numeric
+    reference to one, to a surrogate or to a code point past the code space, that
+    ``mark_controls_in_math`` left: one outside every math function, where it may sit in a custom
+    property value that is substituted into one."""
+    return _LOST_CONTROL.search(text) is not None or any(
+        _lost_reference(m) for m in _CONTROL_REFERENCE.finditer(text)
+    )
+
+
 def parse_declarations(text: str) -> tuple[Declarations, bool]:
     """Split a declaration list; the flag asks the caller to fail closed.
 
@@ -825,7 +869,8 @@ def _declarations(marked: str, unclosed: bool = False) -> tuple[Declarations, bo
                     cleaned = _ESCAPED_NAME  # `--\78` is `--x`, spelt so a name match misses it
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
-            if _math_unspaced(marked[begin:end].partition(":")[2]):
+            raw = marked[begin:end].partition(":")[2]
+            if _math_unspaced(raw) or (cname.startswith("--") and _unreadable_value(raw)):
                 cleaned = _FAILED
             result.append((cname, cleaned, important))
     return result, unsafe
@@ -3293,6 +3338,9 @@ class Scope:
 
 # Blocks every name: a custom property was written with an escape, which can spell any name.
 ALL_NAMES: Final = "\x00*"
+# Blocks a var() inside a math function: a control that the cleaner or the parser turned into a
+# space may sit in the value it would substitute.
+MATH_VARS: Final = "\x00m"
 
 
 # A CSS identifier holds letters, digits, ``_``, ``-`` and every character from U+0080 up.
@@ -3358,6 +3406,10 @@ def _expand(value: str, scope: Scope) -> str | None:
     itself (no chains); there is no fallback; or the part has scanned too much."""
     if scope.budget.exhausted or "env(" in value or not scope.budget.spend(len(value)):
         return None
+    if MATH_VARS in scope.blocked and any(
+        "var(" in value[begin:end] for begin, end in _math_spans(value)
+    ):
+        return None
     pieces: list[str] = []
     position = 0
     size = 0  # characters of the result so far, counted so that L-34 stops before the join
@@ -3369,7 +3421,11 @@ def _expand(value: str, scope: Scope) -> str | None:
         if not _PLAIN_NAME.fullmatch(name):
             return None  # an escape, a space or a character outside ASCII may spell any name
         declared = scope.get(name)
-        if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
+        if (
+            name in scope.blocked
+            or ALL_NAMES in scope.blocked
+            or declared in (_ESCAPED_NAME, _FAILED)
+        ):
             return None
         if declared is None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
@@ -4220,6 +4276,7 @@ __all__ = [
     "faint",
     "first_color",
     "font_size",
+    "has_unmarked_controls",
     "is_system_text",
     "legacy_color",
     "light_text",
