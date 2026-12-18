@@ -834,14 +834,40 @@ def read_invalid_references(text: str) -> str:
     return _CONTROL_REFERENCE.sub(_invalid_reference, text)
 
 
+# What ``clean_text`` makes a space and a browser does not read as one, less U+0080 to U+009F,
+# which stay readable text (cp1252 punctuation) and are caught in a custom property value by
+# ``_UNREADABLE_VALUE`` where the parser keeps them.
+_LOST_CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]")
+
+
+def _lost_reference(match: re.Match[str]) -> bool:
+    digits = match.group(1) or match.group(2)
+    if len(digits) > (6 if match.group(1) else 7):
+        return True
+    code = int(digits, 16 if match.group(1) else 10)
+    return (
+        code > 0x10FFFF
+        or 0xD800 <= code <= 0xDFFF
+        or _LOST_CONTROL.fullmatch(chr(code)) is not None
+    )
+
+
 def has_unmarked_controls(text: str, references: bool = True) -> bool:
-    """Whether text holds a control character, or a numeric reference to a control, a surrogate
-    or a code point past the code space, that ``mark_controls_in_math`` left: one outside every
-    math function, where it may sit in a custom property value that is substituted into one.
-    ``references`` is false for the text of a raw text element."""
-    return _CONTROL.search(text) is not None or (
-        references
-        and any(_control_reference(m) != m.group() for m in _CONTROL_REFERENCE.finditer(text))
+    """Whether text holds a C0 control (NUL included), DEL, U+FFFE or U+FFFF, or a numeric
+    reference to one, to a surrogate or to a code point past the code space, that
+    ``mark_controls_in_math`` left: one outside every math function, where it may sit in a custom
+    property value that is substituted into one. ``references`` is false for the text of a raw
+    text element."""
+    return _LOST_CONTROL.search(text) is not None or (
+        references and any(_lost_reference(m) for m in _CONTROL_REFERENCE.finditer(text))
+    )
+
+
+def may_hold_controls(text: str) -> bool:
+    """Whether ``mark_controls_in_math`` or ``read_invalid_references`` could change the text: it
+    holds a control or a reference to a control, a surrogate or past the code space."""
+    return _CONTROL.search(text) is not None or any(
+        _control_reference(m) != m.group() for m in _CONTROL_REFERENCE.finditer(text)
     )
 
 
@@ -3867,6 +3893,7 @@ __all__ = [
     "legacy_color",
     "light_text",
     "mark_controls_in_math",
+    "may_hold_controls",
     "normalize",
     "normalize_declaration",
     "over",

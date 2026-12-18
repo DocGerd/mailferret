@@ -64,8 +64,10 @@ _NOT_SPACES = (
     "&#x1;",
     "&#0;",
     "&#x7f;",
-    "\x85",
     "&#x85;",
+    "&#x81;",
+    "&#x8d;",
+    "&#x9f;",
     "&#xD800;",
     "&#x110000;",
     "&#99999999999;",
@@ -237,7 +239,12 @@ def test_text_around_dashes_is_read_as_before(prefix: str) -> None:
     ("text", "unmarked"),
     (
         ("", False),
-        ("<p>a -- b &#146;&#x41; &#32; \u200b</p>", True),
+        ("<p>a -- b &#146;&#x41; &#32; \u200b</p>", False),
+        ("&#128;&#x85;&#146;&#159;&#x9f;\x85\x92\x9f\u0080", False),
+        ("\x7f", True),
+        ("&#127;", True),
+        ("\x00\ufffe\uffff", True),
+        ("&#xFFFE;", True),
         ("<p>plain</p>", False),
         ("\x0b", True),
         ("&#11;", True),
@@ -520,3 +527,69 @@ def test_a_raw_control_in_a_raw_text_element_is_still_marked(
 )
 def test_a_sheet_with_a_reference_declares_what_a_browser_reads(sheet: str) -> None:
     assert _shown(f"<style>{sheet}</style><p>{corpus.CANARY}</p>")
+
+
+_ORDINARY = (
+    '<p>It&#146;s here</p><p style="--s:14px;font-size:calc(var(--s) + 2px)">{c}</p>',
+    '<p>It\x92s here &#133; &#150;</p><p style="--s:14px;font-size:calc(var(--s) + 2px)">{c}</p>',
+    '<p>It&#x92;s</p><p style="--s:14px;font-size:min(30px, var(--s) + 2px)">{c}</p>',
+)
+
+
+@pytest.mark.parametrize("html", _ORDINARY)
+def test_a_cp1252_character_elsewhere_does_not_fail_a_var_in_math(html: str) -> None:
+    assert _shown(html.format(c=corpus.CANARY))
+    assert _shown(html.format(c=corpus.CANARY).encode("utf-8").decode("utf-8"))
+
+
+@pytest.mark.parametrize("spelling", ("&#x81;", "&#x8d;", "&#x9f;", "&#x85;"))
+def test_a_c1_reference_in_a_custom_value_still_hides_in_math(spelling: str) -> None:
+    assert not _shown(_page("sum", f"20px{spelling}"))
+    assert not _shown(_page("own", f"20px{spelling}+{spelling}2px"))
+
+
+@pytest.mark.parametrize(
+    "start", ("<style>", "<style/>", "<style />", "<STYLE/>", "<style\n/>", "<style x=y/>")
+)
+@pytest.mark.parametrize("element", ("style", "script", "xmp"))
+def test_a_raw_text_element_stays_raw_whatever_closes_its_start_tag(
+    monkeypatch: pytest.MonkeyPatch, start: str, element: str
+) -> None:
+    start = start.replace("style", element).replace("STYLE", element.upper())
+    source = _parsed(
+        monkeypatch,
+        f"{start}p{{font-size:calc(1px&#11;+&#1;2px);--a:&#0;}}</{element}>"
+        '<p title="&#0;&#11;">x</p>',
+    )
+    raw, attribute = source.split(f"</{element}>")
+    assert "&#11;+&#1;" in raw and "&#0;" in raw
+    assert "&#" not in attribute
+
+
+def test_a_raw_text_element_without_an_end_tag_is_raw_to_the_end_but_still_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = (
+        '<div style="font-size:2px"><p style="--a:20px;font-size:calc(var(--a) + 2px)">'
+        f"{corpus.CANARY}</p></div>"
+    )
+    assert _shown(page + "<style>p{x:&#11;}</style>")
+    unended = page + "<style>p{x:&#11;;y:calc(1px&#1;+&#2;2px)}"
+    assert "&#11;;y:calc(1px&#1;+&#2;2px)" in _parsed(monkeypatch, unended)
+    assert not _shown(unended)
+
+
+def test_the_deadline_is_asked_while_references_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    def parse(source: str) -> Any:
+        raise AssertionError("parsed")
+
+    monkeypatch.setattr(html_module, "_parse", parse)
+    seen = [0]
+
+    def expired() -> bool:
+        seen[0] += 1
+        return seen[0] > 1
+
+    result = html_to_text("&#11;" + "<p>x</p>" * 2000, expired=expired)
+    assert result.text == "" and result.truncated
+    assert seen[0] == 2
