@@ -2006,9 +2006,11 @@ def _tidy(text: str) -> str:
     return _NEWLINES.sub("\n\n", lines).strip()
 
 
-_STYLE_START: Final = re.compile(r"<style(?![^\s/>])", re.I)
-_STYLE_END: Final = re.compile(r"</style", re.I)
-_AT_RULE: Final = re.compile(r"@[^{};]*")
+# ``style`` with anything but a letter, a digit or a bracket between its letters, so a character the
+# cleaner drops inside the name (or before it) does not hide the element.
+_GAP: Final = r"[^A-Za-z0-9<>]*"
+_STYLE_START: Final = re.compile(rf"<{_GAP}s{_GAP}t{_GAP}y{_GAP}l{_GAP}e", re.I | re.A)
+_STYLE_END: Final = re.compile(rf"</{_GAP}s{_GAP}t{_GAP}y{_GAP}l{_GAP}e", re.I | re.A)
 _FILLER: Final = chr(0xFFFD)
 
 
@@ -2031,28 +2033,13 @@ def _mark_cleaned(text: str) -> str:
     )
 
 
-def _quoted_tag_end(source: str, start: int) -> int:
-    """Where a start tag whose attributes begin at ``start`` ends, past any quoted value; the end
-    of ``source`` if a quote is never closed."""
-    quote = ""
-    for index in range(start, len(source)):
-        char = source[index]
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        elif char == ">":
-            return index + 1
-    return len(source)
-
-
 def mark_cleaned_in_styles(source: str) -> str:
     """``source`` with U+FFFD for each character the cleaner would drop or change (a zero-width
-    or formatting character, a filler, a control) in a ``<style>`` start tag and in the at-rules of
-    a ``<style>`` element. A browser reads such a character as part of the name or as a delimiter,
-    but the cleaner leaves an ASCII ``@media`` prelude or ``media`` value that names a colour
-    scheme, which would then be read as one. It is over-wide: a span that is not an at-rule
-    prelude or a media list is marked too, and nothing in it is shown."""
+    or formatting character, a filler, a control) from a ``<style`` to the next ``</style``, both
+    included. A browser reads such a character as part of a name or as a delimiter, but the
+    cleaner leaves an ASCII ``@media`` prelude or ``media`` value that names a colour scheme, or a
+    ``<style>`` tag, which would then be read as one. It is over-wide on purpose: it does not
+    parse the tags, comments or strings it spans, and nothing in the span is shown."""
     if "<" not in source:
         return source
     parts: list[str] = []
@@ -2060,13 +2047,10 @@ def mark_cleaned_in_styles(source: str) -> str:
     for start in _STYLE_START.finditer(source):
         if start.start() < last:
             continue
-        opening = _quoted_tag_end(source, start.end())
-        closing = _STYLE_END.search(source, opening)
-        end = len(source) if closing is None else closing.start()
+        closing = _STYLE_END.search(source, start.end())
+        end = len(source) if closing is None else closing.end()
         parts.append(source[last : start.start()])
-        parts.append(_mark_cleaned(source[start.start() : opening]))
-        content = source[opening:end]
-        parts.append(_AT_RULE.sub(lambda found: _mark_cleaned(found.group()), content))
+        parts.append(_mark_cleaned(source[start.start() : end]))
         last = end
     parts.append(source[last:])
     return "".join(parts)

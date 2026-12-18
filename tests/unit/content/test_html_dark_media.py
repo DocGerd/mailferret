@@ -1203,3 +1203,49 @@ def test_a_block_naming_many_selectors_costs_linear_time_in_them() -> None:
 
     assert "x" in html_to_text(page(50)).text
     assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
+
+
+PRELUDES = (
+    "@media /*{*/(prefers-color-scheme:{c}dark)",
+    "@media (prefers-color-scheme: dark) and /*}*/ (min-width:{c}0px)",
+    "{c}@media (prefers-color-scheme: dark)",
+    "@{c}media (prefers-color-scheme: dark)",
+    '@media "{;"(prefers-color-scheme:{c}dark)',
+    "@media (prefers-color-scheme: dark)/*;*/{c}",
+)
+START_TAGS = (
+    "<style{c}>",
+    "<{c}style>",
+    "<sty{c}le>",
+    "<style{c} media='(prefers-color-scheme: dark)'>",
+    "<STYLE{c} media='(prefers-color-scheme: dark)'>",
+)
+_UNDO_RULE = ".x{color:#000}"
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize("prelude", PRELUDES)
+def test_a_cleaned_character_anywhere_in_an_at_rule_does_not_make_a_reading(
+    prelude: str, char: str
+) -> None:
+    undo = f"{prelude.replace('{c}', char)}{{{_UNDO_RULE}}}"
+    assert _hidden(f"<style>{_UNDONE}{undo}</style>{_X}")
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize("tag", START_TAGS)
+def test_a_cleaned_character_in_a_style_tag_does_not_make_it_a_sheet(tag: str, char: str) -> None:
+    page = f"<style>{_UNDONE}</style>{tag.replace('{c}', char)}{_UNDO_RULE}</style>{_X}"
+    assert not _shown(page)
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize(
+    "before", ["<!-- <style -->", "<!-- <style", "<p title='<style'>", "<style <style"]
+)
+def test_a_style_start_tag_inside_an_earlier_span_is_still_marked(before: str, char: str) -> None:
+    media = f"(prefers-color-scheme:{char}dark)"
+    page = f"<style>{_UNDONE}</style>{before}<style media='{media}'>{_UNDO_RULE}</style>{_X}"
+    assert not _shown(page)
+    sheet = f"{before}<style>{_UNDONE}@media {media}{{{_UNDO_RULE}}}</style>{_X}"
+    assert not _shown(sheet)
