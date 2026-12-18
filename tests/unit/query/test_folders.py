@@ -494,7 +494,10 @@ def test_folder_entries_of_well_formed_lines_skip_nothing(
 _BAD_LISTS = [
     ([b'* LIST (\\Trash) "/" NIL\r\n'], 1),
     ([b'* LIST \\Trash "/" T\r\n'], 1),
-    ([b'* LIST (\\Trash) "/" Deleted Items Old Stuff\r\n'], 2),
+    ([b'* LIST (\\Trash) "/" Deleted Items Old Stuff\r\n'], 1),
+    ([b'* LIST () 5 "T"\r\n'], 1),
+    ([b'* LIST () "ab" "V"\r\n'], 1),
+    ([b'* LIST (5) "/" "Z"\r\n'], 1),
 ]
 
 
@@ -510,9 +513,7 @@ def test_folder_entries_report_every_entry_they_cannot_read(
     server.on("LIST", [*lines, "{tag} OK done\r\n"])
     session = opener(server)
     got = folder_entries(session, special_use=special_use)
-    assert got.skipped >= 1
-    assert not any(e.name == "Trash" and "\\trash" not in e.attributes for e in got.entries)
-    assert got.skipped + len(got.entries) >= 1
+    assert got.skipped == skipped
 
 
 def test_folder_entries_do_not_lose_an_entry_behind_a_shifted_line(
@@ -523,6 +524,26 @@ def test_folder_entries_do_not_lose_an_entry_behind_a_shifted_line(
     got = folder_entries(opener(server), special_use=True)
     assert got.skipped >= 1
     assert not any(e.name == "Trash" for e in got.entries)
+
+
+def test_folder_entries_keep_a_short_last_group_as_skipped(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    lines = [b'* LIST () "/" "A"\r\n', b'* LIST (\\Trash) "/"\r\n']
+    server.on("LIST", [*lines, "{tag} OK done\r\n"])
+    got = folder_entries(opener(server), special_use=True)
+    assert [e.name for e in got.entries] == ["A"]
+    assert got.skipped == 1
+
+
+def test_a_special_use_name_decodes_like_the_plain_one(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LIST", [b'* LIST (\\Drafts) "/" "Entw&APw-rfe"\r\n', "{tag} OK done\r\n"])
+    session = opener(server)
+    plain = folder_entries(session)
+    special = folder_entries(session, special_use=True)
+    assert [e.name for e in plain.entries] == [e.name for e in special.entries] == ["Entw\u00fcrfe"]
 
 
 def test_folder_entries_count_exact_skips_for_a_lone_nil_name(
