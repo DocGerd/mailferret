@@ -3421,7 +3421,11 @@ def _expand(value: str, scope: Scope) -> str | None:
         if not _PLAIN_NAME.fullmatch(name):
             return None  # an escape, a space or a character outside ASCII may spell any name
         declared = scope.get(name)
-        if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
+        if (
+            name in scope.blocked
+            or ALL_NAMES in scope.blocked
+            or declared in (_ESCAPED_NAME, _FAILED)
+        ):
             return None
         if declared is None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
