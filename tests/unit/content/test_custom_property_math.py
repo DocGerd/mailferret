@@ -448,7 +448,7 @@ def _under_dark_block(sheet: str, value: str) -> str:
 
 
 @pytest.mark.parametrize("sheet", _DARK_BLOCKS)
-@pytest.mark.parametrize("value", ("20px/**/-/**/2px", "20px\u00a0-\u00a02px", "20px-/**/2px"))
+@pytest.mark.parametrize("value", ("20px/**/+/**/2px", "20px\u00a0+\u00a02px", "20px-/**/2px"))
 def test_a_dark_block_does_not_read_a_custom_property_math_the_browser_rejects(
     sheet: str, value: str
 ) -> None:
@@ -458,3 +458,19 @@ def test_a_dark_block_does_not_read_a_custom_property_math_the_browser_rejects(
 @pytest.mark.parametrize("sheet", _DARK_BLOCKS)
 def test_a_dark_block_still_reads_a_well_formed_custom_property_math(sheet: str) -> None:
     assert _shown(_under_dark_block(sheet, "20px + 2px"))
+
+
+_FAILED_IN_A_LONGER_VALUE = (
+    '<p style="--v:{v};color:#000;background-image:url(x.png) var(--v)">TEXT</p>',
+    '<p style="--v:{v};color:#000;background:calc(var(--v) + 2px) url(x.png)">TEXT</p>',
+)
+
+
+@pytest.mark.parametrize("page", _FAILED_IN_A_LONGER_VALUE)
+def test_a_failed_custom_property_fails_the_longer_value_it_is_part_of(page: str) -> None:
+    assert "TEXT" not in html_to_text(page.format(v=",linear-gradient(#000,#000)/**/")).text
+
+
+def test_a_readable_custom_property_in_a_longer_value_is_read_as_before() -> None:
+    page = _FAILED_IN_A_LONGER_VALUE[0].format(v=",none")
+    assert "TEXT" in html_to_text(page).text
