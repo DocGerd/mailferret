@@ -95,6 +95,32 @@ V1–V4 run in parallel with each other and with F0. Each pairs `mf-researcher` 
 | G1 | README: install, setup, credentials per platform (incl. the WSL recipe and exporting `DBUS_SESSION_BUS_ADDRESS` for keyring), config reference, registration, generic MCP client setup, presets, zip-upload instructions for claude.ai (A§10 item 9), the T-18 residual risk | E5, F2, P2 | — | sonnet / low |
 | G2 | Release workflow `release.yml` (A§9.4): tag gate → build with dist and wheel-coverage checks → uv-floor smoke → trusted publishing → exact-launch smoke from PyPI on three OSes → PyPI attestation check → bump PR that regenerates `constraints.txt`; the first release claims the PyPI name and is followed by the PR that adds the marketplace entry. In `ci.yml`: wheel coverage over the lock (`scripts/wheel_coverage.py`), uv-floor smoke per minor, audit of the shipped constraints, uv pinned in `plugin-versions`. The bump PR owns the Claude Code CLI pin of `plugin-validate`. Before the first tag: the `pypi` environment's tag-only policy and a `v*` tag ruleset (A§9.4). Unverified until a fork dry run: Claude Code's own spawn of `<`, `>`, `,` on Windows, GraalPy 3.13 against the range, the first real attestation. Changelog: a PR with user-visible changes adds a `changelog.d` fragment; the release PR folds them with `scripts/changelog.py --release X.Y.Z`, the tag gate refuses a missing section or a pending fragment, and the GitHub Release text is `scripts/changelog.py --notes` | P1 | T-13 | sonnet / medium |
 
+### Phase 2h: writes
+
+Design: A§2.5, A§6 (the write session), ADR 0001. `Deps` says what can run in parallel: W1, W2 and W4 at once, then W3 and W6, then W5 and W7, then W8, then W9, W10 and W12 together, W11 after W10, W13 last.
+
+Rules for the phase:
+
+- The config schema keeps rejecting `enabled = true` through one constant until W13, so a release cut in between ships no write. Tests lift it with one shared fixture from W2.
+- W7 and W8 create every file an operation needs as a stub marked `STUB = True`. An operation task edits only its own `write/<op>.py`, `server/write_tools/<op>.py` and their tests, never the engine, the gate, `limits.py`, the schema or the layering table; needing to is a finding about W7 or W8. The shared tests skip a stub; W13 asserts that none is left.
+- Every task keeps the read-only tests (SECURITY §3) unchanged and green. W1 and W4 are refactors: no wire, tool-list or message change.
+
+| ID | Task | Deps | Threats | Model / effort |
+|---|---|---|---|---|
+| W1 | Seams on the read path. `imap/`: `GuardedSession` base under `ReadOnlySession`, the guard's command policy as a class attribute with today's grammar as the only value and the self-check that a read connection has it, one private connect path that takes the client and session class, `move` and `namespace` capability flags. `auth/` typed on `GuardedSession`. `query/`: `folder_entries` (server name, display form, delimiter, attributes) and `summaries` made public, the first typed on `GuardedSession`. Files: `imap/{session,guard,grammar,transport,selfcheck,capabilities,__init__}.py`, `auth/{protocol,password}.py`, `query/{folders,search,__init__}.py`. Tests: a replaced policy, on class or instance, refuses to connect; the wire and guard suites unchanged | — | T-10, T-28 | sonnet / medium |
+| W2 | `config/schema.py`: the write section of A§2.5.2 with its validation, the release constant and the test fixture; `limits.py`: L-94 to L-102. Tests: every default, bound and rejected form; the existing reserved-section tests in `tests/unit/{config,cli,server}` adapted | — | T-25, T-29 | sonnet / medium |
+| W3 | `approval/`: `records.py`, `store.py`, `audit.py` (A§2.5.4, A§2.5.7), the layering node. Tests in `tests/unit/approval/`: file checks (owner, mode, symlink, FIFO, size, format, truncated), hash binding, replaced decisions, cleanup that spares young files, Windows access list, audit fields, rotation and write failures. Crosses L-98, L-101, L-102 | W2 | T-27, T-31 | sonnet / medium |
+| W4 | Seams in `server/` and `cli/`: `server/app.py` takes its tool set, `instructions` and extra registrations per instance instead of from globals; `cli/terminal.py` gets the terminal gate out of `cli/auth.py`, as "require a terminal" plus "confirm". Tests: existing ones unchanged, plus a server built with an extra fake tool | — | T-10, T-20 | sonnet / medium |
+| W5 | `cli/approve.py` (A§2.5.4), and in `doctor` the enabled operations per account and the state of the `approvals/` and `audit/` directories. Tests in `tests/unit/cli/`: every refusal (TTY on stdin and stdout, each variable, expired, missing, malformed), display of hostile values, default No, interrupt, withdrawal | W3, W4 | T-26, T-31 | sonnet / medium |
+| W6 | `imap/write_grammar.py`, `imap/write_session.py` (A§6): `WriteScope`, the write policy, `WriteSession`, `connect_write`, `begin_write`, `COPYUID` and response-code reading with bounds. Tests in `tests/unit/imap/`: the denied and malformed lines of T-28, once-only use, every-minor run (§3.3), scope equality on the fake server's wire, LOGOUT and never CLOSE; `tests/support/imap_verbs.py` gets the write verbs | W1 | T-28, T-32, T-33 | sonnet / medium |
+| W7 | `write/`: `api.py` (replaces the stub; `smtp/api.py` loses its `confirm` argument too), `engine.py` (proposals, rate, commit sequence, deadline mark, audit calls), `folders.py` (matrix, namespaces, name lookup), four operation stubs. Tests in `tests/unit/write/` with a fake operation: each step of A§2.5.5, races, expiry, restart, one login (T-16), every outcome; the whole folder matrix. Crosses L-95, L-96, L-97 | W3, W6 | T-25, T-27, T-29, T-32, T-33 | sonnet / medium |
+| W8 | `server/write_tools/__init__.py` (account policy from config, wiring, `commit_write`, result models, four stubs), the new error codes, the gate and both module checks in `serve.py`, the restart warning on reload. Tests: `tests/interfaces/` import-graph rules of A§2.5.1, `test_serve_guard.py` with the added prefixes, tool set and annotations for every subset of operations, `instructions` with and without writes, the read-allowlist survey with writes enabled, elicitation ignored | W4, W7 | T-15, T-25, T-28, T-30 | sonnet / medium |
+| W9 | `create_folder` (A§2.5.6). Crosses L-100, L-41 | W5, W8 | T-26, T-32, T-33 | sonnet / medium |
+| W10 | `move` (A§2.5.6): both methods, preview, per-message outcome. Crosses L-94, L-99 | W5, W8 | T-14, T-27, T-29, T-32 | sonnet / medium |
+| W11 | `trash` (A§2.5.6) on the move code of W10: target resolution | W10 | T-32, T-33 | sonnet / medium |
+| W12 | `delete_folder` (A§2.5.6) | W5, W8 | T-27, T-32, T-34 | sonnet / medium |
+| W13 | Release the feature: drop the release constant and its fixture, assert no stub is left, the end-to-end GreenMail run of all four operations through `serve` and `approve`; README, `docs/user/` (enabling, approving, WSL and data dir, permission rules, T-31, T-32 and T-34 residual risks, what a partial or unknown result means), texts in `plugin/` that say mailferret never changes mail, the check of A§10 item 25, the changelog fragment | W9, W10, W11, W12 | T-15, T-28, T-30, T-31 | opus / medium |
+
 ## 3. Test strategy
 
 ### 3.1 Fixture corpus (C0)
@@ -126,6 +152,15 @@ No test touches a real mailbox. Integration tests are marked and skipped when Do
 - Every supported Python minor, not only floor and latest: the `imap/` private-API tests (guard wire survey and send gate, read caps, logging pin, STARTTLS probe, the hooks' self-check, liveness checks and tripwire; A§2.2).
 - Linux only: GreenMail integration, plugin validation, the dependency audit, `uv lock --check`, the personal-data grep.
 
+### 3.4 Writes
+
+| Where | What |
+|---|---|
+| GreenMail (advertises MOVE and UIDPLUS; no SPECIAL-USE, no NAMESPACE; delimiter `.`) | Real `UID MOVE` with flags, dates and bodies kept; the copy fallback with `MOVE` masked in the parsed capabilities; trash through a configured `trash_folder`; nested create with and without `create_parents`, SUBSCRIBE; delete of an empty folder, refusal with a message, with a `\Deleted` message and with a child; every folder and message outside the plan unchanged (the snapshot of `test_no_mutation`); propose tools change nothing; one full run through a `serve` process and a decision made by the `approve` command on a pseudo-terminal |
+| Fake server (D0) | What GreenMail cannot show: `\Trash` and the other special-use attributes, none and several; NAMESPACE (prefix, shared, other users), a NIL and a `/` delimiter, `\Noinferiors`, `\Noselect`, `\NonExistent`; no MOVE, no UIDPLUS; `COPYUID` forms; a `NO` with each response code, part of a set moved, a `READ-ONLY` SELECT; a drop, stall or deadline before, during and after every write command; state changed between proposal and commit and between recheck steps; the wire of each commit against its plan |
+| Unit | Records, store, audit, approval command, engine with a fake operation, write grammar (property test), folder matrix, path rules |
+| Windows and macOS CI legs | `approval/` file rules and the fake-server suite |
+
 ## 4. Review gate (per PR)
 
 1. CI green on every matrix job the task touches, before any reviewer starts.
@@ -145,7 +180,7 @@ Reached when all of:
 - Every task through E5 and F2 is merged with its gate passed.
 - The full unit and fake-server suite is green on Linux, Windows and macOS.
 - The GreenMail integration suite is green against Docker GreenMail, including `test_no_mutation`, the LOGIN leg of `test_login_redaction` (its AUTHENTICATE PLAIN leg is in the fake-server suite), the two-account tests and the TLS `ca_file` tests.
-- Every `T-nn` in SECURITY §4 has its verification test, and every `L-nn` has a test that crosses it. The plugin-side parts of T-04, T-15 and T-18 are verified by P2 and P3 (`scripts/run_plugin_evals.py`, A§9.8); open: the subagent-mode tool list (not observable; `/smoke-test`), the PowerShell rule (manual, Windows) and the first CI run (needs the repository secret).
+- Every `T-nn` in SECURITY §4 has its verification test, and every `L-nn` has a test that crosses it (T-25 to T-34 and L-94 to L-102 follow with phase 2h). The plugin-side parts of T-04, T-15 and T-18 are verified by P2 and P3 (`scripts/run_plugin_evals.py`, A§9.8); open: the subagent-mode tool list (not observable; `/smoke-test`), the PowerShell rule (manual, Windows) and the first CI run (needs the repository secret).
 - `claude plugin validate --strict` passes on P1.
 
 Plugin components (P2, P3), the README (G1) and the release (G2) follow Checkpoint 2.
