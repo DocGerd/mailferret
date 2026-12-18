@@ -104,28 +104,35 @@ def _flag(raw: object) -> str:
     return (raw.decode("ascii", "replace") if isinstance(raw, bytes) else str(raw)).lower()
 
 
-def _parse_entries(
-    listing: Iterable[Any],
-) -> tuple[list[tuple[frozenset[str], str | None, str]], int]:
-    """The parsable LIST entries, and how many were skipped as unparsable."""
+def _entries(listing: Iterable[Any]) -> list[tuple[frozenset[str], str | None, str]]:
     out: list[tuple[frozenset[str], str | None, str]] = []
-    skipped = 0
     for entry in listing:
         try:
             flags, delimiter, name = entry
         except (TypeError, ValueError):
-            skipped += 1
             continue
         if not isinstance(name, str):
-            skipped += 1
             continue
         sep = delimiter.decode("ascii", "replace") if isinstance(delimiter, bytes) else delimiter
         out.append((frozenset(_flag(f) for f in flags), sep, name))
-    return out, skipped
+    return out
 
 
-def _entries(listing: Iterable[Any]) -> list[tuple[frozenset[str], str | None, str]]:
-    return _parse_entries(listing)[0]
+def _wellformed(entry: object) -> bool:
+    """Flags a tuple of bytes, a delimiter that is ``None`` or one byte, a name that is a str.
+
+    A LIST line with a token too many or too few shifts every token after it, so a name that is
+    a ``str`` is not enough.
+    """
+    if not (isinstance(entry, tuple) and len(entry) == 3):
+        return False
+    flags, delimiter, name = entry
+    return (
+        isinstance(flags, tuple)
+        and all(isinstance(f, bytes) for f in flags)
+        and (delimiter is None or (isinstance(delimiter, bytes) and len(delimiter) == 1))
+        and isinstance(name, str)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,11 +161,18 @@ def folder_entries(session: GuardedSession, *, special_use: bool = False) -> Fol
     one it would have had to protect.
     """
     listing = session.list_special_use() if special_use else session.list_folders()
-    parsed, skipped = _parse_entries(listing)
-    return FolderEntries(
-        tuple(FolderEntry(name, display_name(name)[0], sep, flags) for flags, sep, name in parsed),
-        skipped,
-    )
+    entries: list[FolderEntry] = []
+    skipped = 0
+    for entry in listing:
+        if not _wellformed(entry):
+            skipped += 1
+            continue
+        flags, delimiter, name = entry
+        sep = delimiter.decode("ascii", "replace") if delimiter is not None else None
+        entries.append(
+            FolderEntry(name, display_name(name)[0], sep, frozenset(_flag(f) for f in flags))
+        )
+    return FolderEntries(tuple(entries), skipped)
 
 
 def _count(value: object) -> int | None:

@@ -209,7 +209,7 @@ class GuardMixin(imaplib.IMAP4):
         try:
             self._alive()
             try:
-                self.policy.vet_name(name, args[0] if args else None)
+                type(self).policy.vet_name(name, args[0] if args else None)
             except ReadOnlyViolation:
                 self._mf.dead = True
                 raise
@@ -279,7 +279,7 @@ class GuardMixin(imaplib.IMAP4):
             s.phase = "open"
             s.tail = b""
         elif phase == "auth":
-            if not self.policy.is_auth_reply(data):
+            if not type(self).policy.is_auth_reply(data):
                 self._violate("send_outside_command")
         elif phase == "await":
             self._violate("literal_before_continuation")
@@ -288,10 +288,10 @@ class GuardMixin(imaplib.IMAP4):
 
     def _vet_armed(self, data: bytes) -> None:
         s = self._mf
-        command = self.policy.parse_armed(data, s.tag)
+        command = type(self).policy.parse_armed(data, s.tag)
         s.vetted.add(s.tag)
         s.vetted_total += 1
-        if command.verb not in self.policy.raw_verbs:
+        if command.verb not in type(self).policy.raw_verbs:
             s.phase = "auth" if command.verb == "AUTHENTICATE" else "response"
         elif command.announced is not None:
             s.phase, s.literal_left = "await", command.announced

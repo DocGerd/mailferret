@@ -203,6 +203,8 @@ def _connect[S: GuardedSession](
         raise ValueError("unknown TLS mode") from None
     if mode is not TlsMode.IMPLICIT and mode is not TlsMode.STARTTLS:
         raise ValueError("unknown TLS mode")
+    if issubclass(session_cls, ReadOnlySession) and policy is not READ_POLICY:
+        raise ConnectError("hook_unavailable")
     check_hooks()
     check_classes(client_cls, policy)
     pin_imapclient_logging()
