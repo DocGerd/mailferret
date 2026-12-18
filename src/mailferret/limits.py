@@ -182,6 +182,29 @@ MAX_SIZED_CONDITIONS: Final = 4
 # reaches this, so a selector is resolved again, never read wrongly.
 MAX_RESOLVED_SELECTORS: Final = 1024
 
+# L-94 to L-103: the write tools. Not [limits] keys; L-94's config key is
+# `accounts.<id>.write.max_messages`, lowered or kept, never raised past the ceiling.
+WRITE_MAX_MESSAGES_DEFAULT: Final = 25
+WRITE_MAX_MESSAGES_CEILING: Final = 100
+# L-95: lifetime of a proposal, in seconds.
+PROPOSAL_LIFETIME_SECONDS: Final = 300
+# L-96: proposals per minute, per server process.
+MAX_PROPOSALS_PER_MINUTE: Final = 10
+# L-97: open proposals per server process.
+MAX_OPEN_PROPOSALS: Final = 20
+# L-98: bytes of one proposal or decision file.
+MAX_PROPOSAL_FILE_BYTES: Final = 512 * 1024
+# L-99: characters of a subject or sender in a preview.
+MAX_PREVIEW_FIELD_CHARS: Final = 120
+# L-100: levels of one `create_folder` path.
+MAX_CREATE_FOLDER_LEVELS: Final = 10
+# L-101: bytes of one audit file.
+MAX_AUDIT_FILE_BYTES: Final = 1024 * 1024
+# L-102: bytes of the audit files of one kind.
+MAX_AUDIT_KIND_BYTES: Final = 16 * 1024 * 1024
+# L-103: quiet time of the terminal before the question of `approve`, in seconds.
+APPROVE_QUIET_SECONDS: Final = 0.5
+
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.
 FLOORS: Final[Mapping[str, int]] = MappingProxyType({"auth_pause_seconds": 300})

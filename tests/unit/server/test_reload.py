@@ -190,13 +190,14 @@ def test_serve_reload_uses_the_limits_of_the_reloaded_file(
 
 
 _ENABLED = "this feature cannot be enabled in this version"
+_WRITE_REFUSED = "writes cannot be enabled in this version of mailferret"
 _SECRET_KEY_REFUSED = "secret-named keys are not allowed in the config"  # noqa: S105
 
 
 @pytest.mark.parametrize(
     ("extra", "account_extra", "reason"),
     [
-        ("", "[accounts.work.write]\nenabled = true\n", _ENABLED),
+        ("", "[accounts.work.write]\nenabled = true\n", _WRITE_REFUSED),
         ("[smtp]\nenabled = true\n", "", _ENABLED),
         ("", 'password = "hunter2"\n', _SECRET_KEY_REFUSED),  # pii-check: ignore
     ],
