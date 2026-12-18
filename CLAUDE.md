@@ -20,6 +20,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Flow: `server/` → `query/` → `imap/` (ReadOnlySession + command guard) → TLS → IMAP; `auth/` ← `credentials/`.
 - `tests/unit/test_layering.py` enforces the layer rules; widening `ALLOWED`/`EXTERNAL_OWNERS`/`PURE_EXCEPTIONS` is an A§1 design change for review, not a test fix.
 - `content/` (MIME, charset, HTML) and `aliases/` are pure: no I/O, fuzzable. Exceptions: `content/pdf_host.py` spawns the PDF worker, `content/pdf_worker.py` is that worker.
+- Never scan or rewrite raw HTML before the parse to judge CSS: each such scan diverged from the browser's tokenizer and opened new fail-opens (#374). Judge the parsed style text.
 - `limits.py` (the L-table) and `logging.py` are the only modules every layer may import. Only `imap/` opens network connections (sole exception: `registration/` checks PyPI over HTTPS), only `credentials/` touches secrets, only `registration/` writes client configs.
 - Write/SMTP exist only as interfaces (A§2.5); the config schema rejects enabling them.
 - Plugin in `plugin/` (A§9); the repo is its own marketplace.
@@ -32,6 +33,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Integration tests start their own GreenMail container (Docker); under xdist they need `--dist loadgroup`.
 - Plugin validate: `claude plugin validate --strict plugin` and `claude plugin validate --strict .` (repo root).
 - Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z and folds the fragments with `python3 -I scripts/changelog.py --release X.Y.Z` (a fragment merged before it lands means rebuilding that PR); once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI. The Claude CLI pin (`CLAUDE_PKG` + sha512 in `ci.yml` and `plugin-evals.yml`) is bumped by hand.
+- A release job cancelled as "not acquired by Runner" is a macOS runner shortage: `gh run rerun <id> --failed`, then approve `pypi`.
 - PII scan: `python3 scripts/pii_check.py` (tracked files) or `--staged`
 - Test helpers: fake IMAP server `tests/support/imap_fake` (fixtures `fake_imap`, `fake_imap_tls`); MIME/charset/PDF corpus `tests/fixtures`; Hypothesis strategies `tests/strategies`. TLS tests need the `openssl` CLI (skipped locally, fail in CI).
 
@@ -48,6 +50,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Minimal comments and prose: only what the code cannot say; never pin decaying facts.
 - Timing and DoS tests use `tests/unit/content/timing.py` (`assert_scales_linearly`, `assert_costs_at_most`), never a hand-rolled ratio or wall-clock bound. The coverage job sets `MAILFERRET_SKIP_TIMING_ASSERTIONS=1`: the bodies still run, only the `cpu_budget` and `assert_costs_at_most` comparisons are skipped (`assert_scales_linearly` still asserts). Exception: deadline tests asserting that a timeout fires keep a wall-clock bound.
 - Monkeypatched stubs must match the real signature, and the test must assert the code path ran (e.g. no parse-failed note); otherwise it passes vacuously.
+- Hidden-content test vectors use a neutral property (`x:y`), not a colour: an unreadable colour hides by itself and masks the hole.
 - `pii-check` runs `tests/tooling` under plain unittest: no top-level `pytest` import there or in helpers it reaches.
 - The lxml wheels bundle different libxml2 versions per platform: the hoisting replay models one (`LIBXML2_MODELLED`) and fails closed elsewhere; content tests that depend on it use the `replay` skipif. Patching `LIBXML2_MODELLED` only distrusts the replay, it does not reproduce another libxml2's tree: model one with a stubbed `_parse`.
 - Tests never touch a real mailbox. Integration tests use GreenMail; `/smoke-test` (manual, the user's own account) never runs in CI.
@@ -70,6 +73,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks; put the assigned numbers in the shepherd brief and repeat them in every relay, since shepherds otherwise pick their own.
 - Shepherd briefs grant push permission explicitly and tell the shepherd to pass it to its children; without it implementers refuse to push.
 - Shepherds read messages only when their turn ends: send an urgent instruction to the working child too.
+- Post every user decision as a PR comment before relaying it: shepherds can miss or read messages late, and their children never see them.
 - Write shared brief files with the Write tool before spawning; a heredoc that mentions merge or commit is blocked.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
 - Scratch worktrees and probe dirs: unique path per agent (`<role>-<pr>-$(mktemp -u XXXX)`), never hide `git worktree add` errors, remove only the path you created, never `git worktree prune`.
@@ -95,6 +99,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - One review thread per finding. Every finding is fixed or answered before the next dependent task starts. Merge needs CI green and every required reviewer's approve on the head, or on an earlier SHA with only a docs-only delta since (PLAN §4.5).
 - Reviewers read via `git show origin/<branch>:<path>` or their own worktree, never by checking out in the main tree.
 - Reviews are posted as event COMMENT with the verdict (approve/request-changes) on the first body line; GitHub rejects APPROVE from the author account.
+- Read reviews with `gh api .../pulls/<n>/reviews --paginate` (one page holds 30) or by review ID; a long PR's approvals of the current head sit past page 1.
 - Threads are for defects only; hardening ideas go in a "For task owners" list in the review body and are collected on issue #14.
 - Re-verify fixes by resuming the reviewer that raised threads (SendMessage) on the delta, not a fresh one; the other reviewer's approve carries over only on a docs-only delta, else it is resumed too.
 - Merge on each reviewer's latest verdict, not GitHub's review state: a posted approve is void if that reviewer later reports a reproduced defect.
