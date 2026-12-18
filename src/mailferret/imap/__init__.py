@@ -21,7 +21,7 @@ from mailferret.imap.errors import (
 )
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.lifecycle import AccountSession
-from mailferret.imap.session import ReadOnlySession
+from mailferret.imap.session import GuardedSession, ReadOnlySession
 from mailferret.imap.tls import TlsMode, build_context
 from mailferret.imap.transport import connect
 from mailferret.logging import pin_imapclient_logging
@@ -38,6 +38,7 @@ __all__ = [
     "ConnectHandle",
     "ConnectionDropped",
     "DeadlineExceeded",
+    "GuardedSession",
     "HookBypassed",
     "LimitBreach",
     "LiteralItem",

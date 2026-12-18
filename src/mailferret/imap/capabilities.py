@@ -18,6 +18,8 @@ class Capabilities:
     logindisabled: bool
     auth_plain: bool
     idle: bool
+    move: bool
+    namespace: bool
 
 
 def parse_capabilities(tokens: Iterable[bytes | str]) -> Capabilities:
@@ -35,4 +37,6 @@ def parse_capabilities(tokens: Iterable[bytes | str]) -> Capabilities:
         logindisabled="LOGINDISABLED" in raw,
         auth_plain="AUTH=PLAIN" in raw,
         idle="IDLE" in raw,
+        move="MOVE" in raw,
+        namespace="NAMESPACE" in raw,
     )

@@ -18,6 +18,7 @@ from imapclient.imap4 import IMAP4WithTimeout  # type: ignore[import-untyped]
 from imapclient.tls import IMAP4_TLS  # type: ignore[import-untyped]
 
 from mailferret.imap.errors import ConnectError
+from mailferret.imap.grammar import READ_POLICY
 from mailferret.imap.guard import GuardMixin, tagre_of
 from mailferret.limits import Limits
 from mailferret.logging import logging_is_pinned
@@ -69,9 +70,24 @@ def check_hooks() -> None:
             raise ConnectError("hook_unavailable")
 
 
-def check_instance(imap: Any, limits: Limits) -> None:
-    """The constructed client: our class, its dict, the pinned debug, the timeouts in force."""
+def check_classes(client_cls: Any, policy: object) -> None:
+    """Before any socket: both guarded classes of the client carry ``policy``."""
+    for cls in (client_cls._plain_cls, client_cls._tls_cls):
+        if not issubclass(cls, GuardMixin) or cls.policy is not policy:
+            raise ConnectError("hook_unavailable")
+
+
+def check_instance(imap: Any, limits: Limits, policy: object = READ_POLICY) -> None:
+    """The constructed client: our class, its policy, its dict, the pinned debug, the timeouts.
+
+    ``policy`` is the object the connection's class must carry, found on the class and not
+    set on the instance.
+    """
     if not isinstance(imap, GuardMixin):
+        raise ConnectError("hook_unavailable")
+    if type(imap).policy is not policy or imap.policy is not policy:
+        raise ConnectError("hook_unavailable")
+    if "policy" in getattr(imap, "__dict__", {}):
         raise ConnectError("hook_unavailable")
     if not isinstance(getattr(imap, "untagged_responses", None), dict):
         raise ConnectError("hook_unavailable")

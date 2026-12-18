@@ -12,15 +12,18 @@ from mailferret.query.errors import Note, QueryError
 from mailferret.query.fetch import FetchResult, batch_size, fetch_batched
 from mailferret.query.folders import (
     Folder,
+    FolderEntries,
+    FolderEntry,
     FolderList,
     OpenFolder,
+    folder_entries,
     list_folders,
     open_folder,
     resolve_folder,
 )
 from mailferret.query.message import MessageHeaders, MessageResult, get_message
 from mailferret.query.scan import Order, SortKey
-from mailferret.query.search import Hit, SearchPage, SearchRequest, search
+from mailferret.query.search import Hit, SearchPage, SearchRequest, search, summaries
 from mailferret.query.thread import ThreadMessage, ThreadResult, get_thread
 from mailferret.query.windows import window_span
 
@@ -60,6 +63,8 @@ __all__ = [
     "Deadline",
     "FetchResult",
     "Folder",
+    "FolderEntries",
+    "FolderEntry",
     "FolderList",
     "Hit",
     "MessageHeaders",
@@ -77,6 +82,7 @@ __all__ = [
     "batch_size",
     "build_criteria",
     "fetch_batched",
+    "folder_entries",
     "get_attachment_text",
     "get_message",
     "get_thread",
@@ -86,5 +92,6 @@ __all__ = [
     "open_folder",
     "resolve_folder",
     "search",
+    "summaries",
     "window_span",
 ]

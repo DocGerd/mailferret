@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from mailferret.credentials import CredentialBackend, EntryKey
-from mailferret.imap import ConnectHandle, ReadOnlySession
+from mailferret.imap import ConnectHandle, GuardedSession, ReadOnlySession
 
 
 class Authenticator(Protocol):
@@ -15,7 +15,7 @@ class Authenticator(Protocol):
         ...
 
     def authenticate(
-        self, session: ReadOnlySession, account: EntryKey, backend: CredentialBackend
+        self, session: GuardedSession, account: EntryKey, backend: CredentialBackend
     ) -> None: ...
 
 

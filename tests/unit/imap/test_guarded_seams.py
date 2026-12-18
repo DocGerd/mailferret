@@ -1,0 +1,146 @@
+"""W1 seams (A§6, T-10, T-28): the command policy is the class's, and SPECIAL-USE LIST is unused."""
+
+from __future__ import annotations
+
+import pathlib
+from typing import Any
+
+import pytest
+
+import mailferret
+from mailferret.imap import ConnectError, GuardedSession, ReadOnlySession, TlsMode, connect
+from mailferret.imap.capabilities import parse_capabilities
+from mailferret.imap.grammar import READ_POLICY
+from mailferret.imap.guard import GuardMixin
+from mailferret.imap.transport import GuardedPlain, GuardedTLS
+from mailferret.limits import Limits
+from tests.support.imap_fake import FakeImapServer, TlsMaterial
+from tests.unit.imap.conftest import HOST, Opener
+
+OK = "{tag} OK done\r\n"
+
+
+class _Other:
+    """A policy that is not the read-only object, however much it looks like it."""
+
+    raw_verbs = READ_POLICY.raw_verbs
+    vet_name = staticmethod(READ_POLICY.vet_name)
+    parse_armed = staticmethod(READ_POLICY.parse_armed)
+    is_auth_reply = staticmethod(READ_POLICY.is_auth_reply)
+
+
+def _refused(server: FakeImapServer, tls: TlsMaterial) -> str:
+    with pytest.raises(ConnectError) as err:
+        connect(HOST, server.port, TlsMode.IMPLICIT, ca_file=tls.cert_file, limits=Limits())
+    return err.value.code
+
+
+def test_the_read_classes_carry_the_one_read_policy() -> None:
+    assert GuardMixin.policy is READ_POLICY
+    assert GuardedPlain.policy is READ_POLICY
+    assert GuardedTLS.policy is READ_POLICY
+
+
+@pytest.mark.parametrize("owner", [GuardMixin, GuardedPlain, GuardedTLS])
+def test_a_policy_replaced_on_a_class_refuses_before_any_socket(
+    owner: type, server: FakeImapServer, tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(owner, "policy", _Other())
+    assert _refused(server, tls_material) == "hook_unavailable"
+    assert server.connections == 0
+
+
+@pytest.mark.parametrize("value", [_Other(), READ_POLICY])
+def test_a_policy_set_on_the_instance_refuses_to_connect(
+    value: object,
+    server: FakeImapServer,
+    tls_material: TlsMaterial,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = GuardMixin.__init__
+
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        self.policy = value
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GuardMixin, "__init__", init)
+    assert _refused(server, tls_material) == "hook_unavailable"
+
+
+def test_the_read_session_is_a_guarded_session_and_nothing_else_is_added() -> None:
+    assert issubclass(ReadOnlySession, GuardedSession)
+    assert (
+        not set(vars(ReadOnlySession))
+        - {"__module__", "__doc__", "__firstlineno__"}
+        - {"__static_attributes__"}
+    )
+
+
+def test_the_special_use_list_is_one_line_on_the_wire(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on(
+        "LIST",
+        [b'* LIST (\\HasNoChildren \\Trash) "/" Trash\r\n', b'* LIST () "/" INBOX\r\n', OK],
+    )
+    server.on("LOGIN", [OK])
+    session = opener(server)
+    session.login("user@example.com", "secret")
+    got = session.list_special_use()
+    lines = [c.line.split(" ", 1)[1] for c in server.commands if c.verb == "LIST"]
+    assert lines == ['LIST "" "*" RETURN (SPECIAL-USE)']
+    assert [(sorted(f), d, n) for f, d, n in got] == [
+        ([b"\\HasNoChildren", b"\\Trash"], b"/", "Trash"),
+        ([], b"/", "INBOX"),
+    ]
+
+
+def test_a_rejected_special_use_list_is_a_command_rejection(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LIST", ["{tag} NO unsupported\r\n"])
+    server.on("LOGIN", [OK])
+    session = opener(server)
+    session.login("user@example.com", "secret")
+    with pytest.raises(mailferret.imap.CommandRejected):
+        session.list_special_use()
+    assert session.usable
+
+
+def test_move_and_namespace_are_parsed_as_flags() -> None:
+    caps = parse_capabilities(["IMAP4rev1", "move", "NAMESPACE"])
+    assert caps.move and caps.namespace
+    caps = parse_capabilities(["IMAP4rev1"])
+    assert not caps.move and not caps.namespace
+
+
+def test_no_read_path_reaches_the_special_use_list() -> None:
+    root = pathlib.Path(mailferret.__file__).parent
+    users = {
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if "list_special_use" in p.read_text(encoding="utf-8")
+    }
+    assert users == {"imap/session.py", "query/folders.py"}
+    folders = (root / "query/folders.py").read_text(encoding="utf-8")
+    assert folders.count("list_special_use") == 1
+
+
+def test_the_read_tools_never_send_it(
+    server: FakeImapServer, opener: Opener, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mailferret.query import list_folders, resolve_folder
+    from tests.unit.query.mailbox import FakeMailbox, Msg
+
+    FakeMailbox({1: Msg(1)}, folders=("INBOX", "Sent")).install(server)
+
+    def boom(self: Any) -> None:
+        raise AssertionError("list_special_use reached")
+
+    monkeypatch.setattr(GuardedSession, "list_special_use", boom)
+    server.on("LOGIN", [OK])
+    session = opener(server)
+    session.login("user@example.com", "secret")
+    list_folders(session)
+    resolve_folder(session, "Sent")
+    assert not any("RETURN" in c.line for c in server.commands)
