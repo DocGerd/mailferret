@@ -12,7 +12,8 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 - Claude Desktop: a supported path (`register claude-desktop`, and possibly a `.mcpb` extension if it is verified to work).
 - See `docs/research/claude-plugin-spec.md` and `docs/research/library-survey.md`.
 
-## 3. Tools in scope now (read-only)
+## 3. Tools in scope now
+### Reading
 | Tool | Purpose |
 |---|---|
 | `list_accounts` / `list_folders` | Accounts, and folders with counts (unseen/total) |
