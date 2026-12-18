@@ -12,7 +12,7 @@ from mailferret.imap import ConnectError, GuardedSession, ReadOnlySession, TlsMo
 from mailferret.imap.capabilities import parse_capabilities
 from mailferret.imap.grammar import READ_POLICY
 from mailferret.imap.guard import GuardMixin
-from mailferret.imap.transport import GuardedPlain, GuardedTLS
+from mailferret.imap.transport import GuardedPlain, GuardedTLS, _Client, _connect
 from mailferret.limits import Limits
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.imap.conftest import HOST, Opener
@@ -144,3 +144,99 @@ def test_the_read_tools_never_send_it(
     list_folders(session)
     resolve_folder(session, "Sent")
     assert not any("RETURN" in c.line for c in server.commands)
+
+
+def _other_client(tls_cls: type = GuardedTLS) -> type[_Client]:
+    other = _Other()
+    plain = type("OtherPlain", (GuardedPlain,), {"policy": other})
+    tls = type("OtherTLS", (GuardedTLS,), {"policy": other})
+
+    class Client(_Client):
+        _plain_cls = plain
+        _tls_cls = tls
+
+    Client.other = other  # type: ignore[attr-defined]
+    return Client
+
+
+def test_a_read_session_is_never_built_with_another_policy(
+    server: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    client = _other_client()
+    with pytest.raises(ConnectError) as err:
+        _connect(
+            HOST,
+            server.port,
+            TlsMode.IMPLICIT,
+            limits=Limits(),
+            ca_file=tls_material.cert_file,
+            handle=None,
+            client_cls=client,
+            session_cls=ReadOnlySession,
+            policy=client.other,  # type: ignore[attr-defined]
+        )
+    assert err.value.code == "hook_unavailable"
+    assert server.connections == 0
+
+
+def test_a_client_that_builds_a_guarded_class_of_another_policy_refuses(
+    server: FakeImapServer, tls_material: TlsMaterial
+) -> None:
+    class Client(_Client):
+        def _create_IMAP4(self) -> Any:
+            return type("Rogue", (GuardedTLS,), {"policy": _Other()})(
+                self.host,
+                self.port,
+                self.ssl_context,
+                self._timeout.connect,
+                limits=self._mf_limits,
+                handle=self._mf_handle,
+            )
+
+    with pytest.raises(ConnectError) as err:
+        _connect(
+            HOST,
+            server.port,
+            TlsMode.IMPLICIT,
+            limits=Limits(),
+            ca_file=tls_material.cert_file,
+            handle=None,
+            client_cls=Client,
+            session_cls=ReadOnlySession,
+            policy=READ_POLICY,
+        )
+    assert err.value.code == "hook_unavailable"
+
+
+def test_a_class_policy_replaced_after_the_class_check_refuses(
+    server: FakeImapServer, tls_material: TlsMaterial, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = GuardMixin.__init__
+
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        monkeypatch.setattr(GuardedTLS, "policy", _Other())
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GuardMixin, "__init__", init)
+    assert _refused(server, tls_material) == "hook_unavailable"
+
+
+def test_a_policy_set_on_the_instance_after_connect_is_not_used(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LOGIN", [OK])
+    session = opener(server)
+    session._imap.policy = _Other()
+    session._imap.policy.vet_name = lambda *a: None  # type: ignore[method-assign]
+    with pytest.raises(mailferret.imap.ReadOnlyViolation):
+        session._imap._command("STORE", "1", "+FLAGS", "(\\Seen)")
+
+
+def test_folder_entries_has_no_caller_outside_the_query_package_reexport() -> None:
+    root = pathlib.Path(mailferret.__file__).parent
+    users = {
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*.py")
+        if "folder_entries" in p.read_text(encoding="utf-8")
+    }
+    assert users == {"query/folders.py", "query/__init__.py"}

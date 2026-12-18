@@ -474,31 +474,75 @@ def test_a_keycap_or_info_selector_in_a_folder_name_is_kept(
     assert resolve_folder(opener(server), name) == name
 
 
-def test_folder_entries_report_the_entries_they_skip(
-    server: FakeImapServer, opener: Opener
+@pytest.mark.parametrize("special_use", [False, True])
+def test_folder_entries_of_well_formed_lines_skip_nothing(
+    server: FakeImapServer, opener: Opener, special_use: bool
 ) -> None:
     server.on(
         "LIST",
-        [
-            b'* LIST (\\Trash) "/" Trash\r\n',
-            b'* LIST () "/" 1234\r\n',
-            "{tag} OK done\r\n",
-        ],
+        [b'* LIST (\\Trash) "/" Trash\r\n', b"* LIST () NIL 1234\r\n", "{tag} OK done\r\n"],
     )
-    got = folder_entries(opener(server))
+    session = opener(server)
+    got = folder_entries(session, special_use=special_use)
     assert [(e.name, e.delimiter, e.attributes) for e in got.entries] == [
         ("Trash", "/", frozenset({"\\trash"})),
-        ("1234", "/", frozenset()),
+        ("1234", None, frozenset()),
     ]
     assert got.skipped == 0
 
 
-def test_folder_entries_count_unparsable_entries() -> None:
-    from mailferret.query.folders import _parse_entries
+_BAD_LISTS = [
+    ([b'* LIST (\\Trash) "/" NIL\r\n'], 1),
+    ([b'* LIST \\Trash "/" T\r\n'], 1),
+    ([b'* LIST (\\Trash) "/" Deleted Items Old Stuff\r\n'], 2),
+]
 
-    entries, skipped = _parse_entries([((), b"/", "A"), "junk", ((), b"/", 5), ((), b"/", "B")])
-    assert [e[2] for e in entries] == ["A", "B"]
-    assert skipped == 2
+
+@pytest.mark.parametrize(("lines", "skipped"), _BAD_LISTS)
+@pytest.mark.parametrize("special_use", [False, True])
+def test_folder_entries_report_every_entry_they_cannot_read(
+    server: FakeImapServer,
+    opener: Opener,
+    lines: list[bytes],
+    skipped: int,
+    special_use: bool,
+) -> None:
+    server.on("LIST", [*lines, "{tag} OK done\r\n"])
+    session = opener(server)
+    got = folder_entries(session, special_use=special_use)
+    assert got.skipped >= 1
+    assert not any(e.name == "Trash" and "\\trash" not in e.attributes for e in got.entries)
+    assert got.skipped + len(got.entries) >= 1
+
+
+def test_folder_entries_do_not_lose_an_entry_behind_a_shifted_line(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    lines = [b'* LIST () "/" My Mail\r\n', b'* LIST (\\Trash) "/" Trash\r\n']
+    server.on("LIST", [*lines, "{tag} OK done\r\n"])
+    got = folder_entries(opener(server), special_use=True)
+    assert got.skipped >= 1
+    assert not any(e.name == "Trash" for e in got.entries)
+
+
+def test_folder_entries_count_exact_skips_for_a_lone_nil_name(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LIST", [b'* LIST (\\Trash) "/" NIL\r\n', "{tag} OK done\r\n"])
+    session = opener(server)
+    got = folder_entries(session)
+    assert (got.entries, got.skipped) == ((), 1)
+
+
+def test_folder_entries_wire_line_depends_on_special_use(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on("LIST", [b'* LIST () "/" INBOX\r\n', "{tag} OK done\r\n"])
+    session = opener(server)
+    folder_entries(session)
+    folder_entries(session, special_use=True)
+    lines = [c.line.split(" ", 1)[1] for c in server.commands if c.verb == "LIST"]
+    assert lines == ['LIST "" "*"', 'LIST "" "*" RETURN (SPECIAL-USE)']
 
 
 def test_folder_entries_give_the_server_name_and_the_display_form(

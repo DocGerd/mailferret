@@ -20,6 +20,8 @@ from imapclient.exceptions import (  # type: ignore[import-untyped]
     IMAPClientError,
     ProtocolError,
 )
+from imapclient.imap_utf7 import decode as decode_utf7  # type: ignore[import-untyped]
+from imapclient.response_parser import parse_response  # type: ignore[import-untyped]
 
 from mailferret.imap.capabilities import Capabilities, parse_capabilities
 from mailferret.imap.caps import CommandCaps, default_caps
@@ -181,7 +183,20 @@ class GuardedSession:
         status, _ = imap.xatom("LIST", '""', '"*"', "RETURN", "(SPECIAL-USE)")
         if status != "OK":
             raise imaplib.IMAP4.error("LIST")
-        return client._proc_folder_list(imap.response("LIST")[1])
+        data = [item for item in imap.response("LIST")[1] if item not in (b"", None)]
+        parsed = parse_response(data)
+        found = []
+        for i in range(0, len(parsed), 3):
+            entry = tuple(parsed[i : i + 3])
+            if len(entry) == 3 and client.folder_encode:
+                name = entry[2]
+                if isinstance(name, int):
+                    name = str(name)
+                elif isinstance(name, str | bytes):
+                    name = decode_utf7(name)
+                entry = (entry[0], entry[1], name)
+            found.append(entry)
+        return found
 
     def folder_status(self, folder: str, what: list[str]) -> Any:
         return self._run(None, lambda c: c.folder_status(folder, what))
