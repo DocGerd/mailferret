@@ -9,7 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Any, Final, TypeVar
+from typing import Annotated, Any, Final, Protocol, TypeVar
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -241,6 +241,20 @@ def _left(end: float) -> Deadline:
     return Deadline(max(end - DEADLINE_GRACE_SECONDS - now, 0.0))
 
 
+class ToolRegistrar(Protocol):
+    def __call__(
+        self,
+        name: str,
+        title: str,
+        *,
+        read_only: bool,
+        destructive: bool,
+        idempotent: bool,
+        open_world: bool,
+        meta: dict[str, Any] | None = None,
+    ) -> Callable[[Any], Any]: ...
+
+
 @dataclass(frozen=True)
 class ServerParts:
     """What an extra registration gets: the server and the deadline and result scaffolding."""
@@ -253,7 +267,7 @@ class ServerParts:
     left: Callable[[float], Deadline]
     built: Callable[[ToolResult, Limits, Deadline], CallToolResult]
     deadline_text: str
-    tool: Callable[..., Callable[[Any], Any]]
+    tool: ToolRegistrar
 
 
 Registration = Callable[[ServerParts], None]
@@ -577,14 +591,18 @@ def build_server(
         name: str,
         title: str,
         *,
-        read_only: bool = True,
-        destructive: bool = False,
-        idempotent: bool = True,
-        open_world: bool = True,
+        read_only: bool,
+        destructive: bool,
+        idempotent: bool,
+        open_world: bool,
+        meta: dict[str, Any] | None = None,
     ) -> Callable[[Any], Any]:
+        if name in server.tool_names:
+            raise ValueError(f"tool already registered: {name}")
         server.tool_names.append(name)
         return server.tool(
             name=name,
+            meta=meta,
             **_meta(
                 title,
                 read_only=read_only,
