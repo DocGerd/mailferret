@@ -426,7 +426,11 @@ def test_the_checks_are_linear_on_hostile_source(unit: str) -> None:
     ("text", "read"),
     (
         ("a&#11;b", "a b"),
-        ("a&#xB;&#x1;&#31;&#12;&#xFFFF;b", "a     b"),
+        ("a&#xB;&#12;&#28;&#31;b", "a    b"),
+        ("a&#x1;&#8;&#14;&#27;&#xFFFE;&#xFFFF;b", "a\ufffd\ufffd\ufffd\ufffd\ufffd\ufffdb"),
+        ("<style>p{x:&#1;}</style>&#1;", "<style>p{x:&#1;}</style>\ufffd"),
+        ("<STYLE>&#1;", "<STYLE>&#1;"),
+        ("<style x=>&#1;</style>&#1;<style>&#1;", "<style x=>&#1;</style>\ufffd<style>&#1;"),
         ("a&#0;&#xD800;&#x110000;&#99999999999;b", "a\ufffd\ufffd\ufffd\ufffdb"),
         (
             "a&#9;&#10;&#13;&#32;&#127;&#133;&#146;&#xA0;&#x10FFFF;b",
@@ -445,3 +449,28 @@ def test_a_reference_xml_cannot_hold_is_read_as_the_linux_libxml2_reads_it(
 @pytest.mark.parametrize("unit", ("&#", "&#11", "&#x", "&#0;", "&#00000", "&#x0000", "&#11;"))
 def test_reading_references_is_linear_on_hostile_source(unit: str) -> None:
     assert_scales_linearly(lambda count: read_invalid_references(unit * count), 2000, 32000)
+
+
+@pytest.mark.parametrize(
+    "html",
+    (
+        '<p style="font-size:0;font-size:&#1;16px">{c}</p>',
+        '<p style="font-size:0;font-size:&#xFFFF;16px">{c}</p>',
+        '<p style="font-size:0;font-size:&#xFFFE;16px">{c}</p>',
+        '<p style="font-size:0;font-size:&#8;16px">{c}</p>',
+        "<style>p{{font-size:0}} p{{font-size:&#1;16px}}</style><p>{c}</p>",
+        '<p style="display:none&#11;">{c}</p>',
+        '<p style="display:none&#28;">{c}</p>',
+    ),
+)
+def test_a_reference_to_a_control_is_read_as_the_linux_libxml2_reads_it(html: str) -> None:
+    assert not _shown(html.format(c=corpus.CANARY))
+
+
+@_WINDOWS
+@pytest.mark.parametrize("entity", ("&#1;", "&#xFFFF;"))
+def test_a_declaration_after_a_control_reference_is_read_whatever_the_build(
+    monkeypatch: pytest.MonkeyPatch, model: str, entity: str
+) -> None:
+    _model(monkeypatch, model)
+    assert not _shown(f'<p style="font-size:0;font-size:{entity}16px">{corpus.CANARY}</p>')

@@ -803,9 +803,18 @@ def _unreadable_value(raw: str) -> bool:
     )
 
 
+_STYLE_OR_REFERENCE: Final = re.compile(
+    r"<style\b.*?(?:</style|\Z)|" + _CONTROL_REFERENCE.pattern, re.IGNORECASE | re.DOTALL
+)
+
+
 def _invalid_reference(match: re.Match[str]) -> str:
-    """U+FFFD for a reference to NUL, a surrogate or a code point past the code space, a space for
-    one to a control XML cannot hold; every other reference as it is."""
+    """What the libxml2 of the Linux wheels leaves of a reference XML cannot hold, as far as the
+    declaration reader tells it apart: the character, which is a space to ``str.split`` for some
+    controls, else U+FFFD (NUL, a surrogate, past the code space, any other control or
+    noncharacter). Any other reference, and the text of a style element, as it is."""
+    if match.group().startswith("<"):
+        return match.group()
     hexa, decimal = match.group(1), match.group(2)
     digits = hexa or decimal
     if len(digits) > (6 if hexa else 7):
@@ -814,17 +823,19 @@ def _invalid_reference(match: re.Match[str]) -> str:
     if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
         return chr(0xFFFD)
     if (code < 0x20 and code not in (0x09, 0x0A, 0x0D)) or code in (0xFFFE, 0xFFFF):
-        return " "
+        return " " if chr(code).isspace() else chr(0xFFFD)
     return match.group()
 
 
 def read_invalid_references(text: str) -> str:
-    """Each numeric reference that XML cannot hold as libxml2 of the Linux wheels reads it. An
-    older libxml2 (the Windows wheels) drops the reference and the rest of the attribute value
-    with it, so a declaration after one would be lost."""
+    """Each numeric reference that XML cannot hold, outside a style element, as the declaration
+    reader takes it from the libxml2 of the Linux wheels (which keeps a control, and reads NUL, a
+    surrogate and a code point past the code space as U+FFFD). An older libxml2 (the Windows
+    wheels) ends the attribute value at such a reference, so a declaration after one would be
+    lost."""
     if "&#" not in text:
         return text
-    return _CONTROL_REFERENCE.sub(_invalid_reference, text)
+    return _STYLE_OR_REFERENCE.sub(_invalid_reference, text)
 
 
 def has_unmarked_controls(text: str) -> bool:
