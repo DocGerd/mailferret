@@ -96,11 +96,9 @@ from mailferret.content.css import (
     legacy_color,
     light_text,
     mark_controls_in_math,
-    may_hold_controls,
     normalize,
     parse_declarations,
     parse_stylesheet,
-    read_invalid_references,
     selects_dark,
     settle,
     sized,
@@ -1733,47 +1731,6 @@ def _pieces(
             position = stop
 
 
-# Elements whose text a browser reads as it is: a reference in it is not decoded.
-_RAW_TEXT: Final = frozenset({"script", "style", "xmp", "iframe", "noembed", "noframes"})
-
-
-def _read_references(source: str, expired: Callable[[], bool] | None = None) -> tuple[str, bool]:
-    """``source`` with the controls and references that a math function or a custom property
-    would read as a space marked or read as the Linux libxml2 reads them, piece by piece, so that
-    the text of a raw text element keeps its references. A browser starts that text after any
-    start tag of the element, a ``/`` before its ``>`` included, and ends it at the end tag, or at
-    the end of the part: a reference there is then judged as in any other text, for the check
-    below only. Also whether a control is left outside every math function
-    (``has_unmarked_controls``)."""
-    if not may_hold_controls(source):
-        return source, False
-    parts: list[str] = []
-    unmarked = False
-    offset = raw_until = 0
-    unended = False  # the raw text has no end tag
-    for text, _, name, ending, _closing in _pieces(source, expired):
-        start, offset = offset, offset + len(text)
-        if start < raw_until:
-            cut = min(raw_until, offset) - start
-            rest = text[cut:]
-            text = text[:cut]
-            marked = mark_controls_in_math(text, references=False)
-            unmarked = unmarked or has_unmarked_controls(marked, references=unended)
-            parts.append(marked)
-            if not rest:
-                continue
-            text, start = rest, start + cut
-            name, ending = "", False
-        marked = mark_controls_in_math(text)
-        unmarked = unmarked or has_unmarked_controls(marked)
-        parts.append(read_invalid_references(marked))
-        if name in _RAW_TEXT and not ending:
-            found = _TEXT_ELEMENTS[name].search(source, offset)
-            unended = found is None
-            raw_until = len(source) if found is None else found.start()
-    return "".join(parts), unmarked
-
-
 def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     """Rename every ``</body`` and ``</html`` end tag, so libxml2 ignores it.
 
@@ -2044,7 +2001,8 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
-        source, unmarked = _read_references(source, expired)
+        source = mark_controls_in_math(source)
+        unmarked = has_unmarked_controls(source)
         original = source
         source, removed = clean_text(source)
         unended = _unend(source, expired)

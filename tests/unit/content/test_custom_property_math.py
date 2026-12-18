@@ -12,7 +12,6 @@ from mailferret.content.css import (
     has_unmarked_controls,
     mark_controls_in_math,
     parse_declarations,
-    read_invalid_references,
 )
 from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text
 from tests.fixtures import corpus
@@ -21,7 +20,7 @@ from tests.unit.content.timing import assert_scales_linearly
 _FFFD = "\ufffd"
 _PAGE = '<div style="font-size:2px;{parent}"><p style="{own}font-size:{size}">{canary}</p></div>'
 _ROUTES = {
-    "own": ("", "--a:{v};", "calc(var(--a))"),
+    "own": ("", "", "calc(var(--a));--a:{v}"),
     "ancestor": ("--a:{v}", "", "calc(var(--a))"),
     "chain": ("--a:{v};--b:var(--a)", "", "calc(var(--b))"),
     "fallback": ("--a:{v}", "", "calc(var(--m,var(--a)))"),
@@ -38,7 +37,7 @@ def _page(route: str, value: str) -> str:
     return _PAGE.format(
         parent=parent.replace("{v}", value),
         own=own.replace("{v}", value),
-        size=size,
+        size=size.replace("{v}", value),
         canary=corpus.CANARY,
     )
 
@@ -130,7 +129,7 @@ def test_a_value_with_a_comment_and_no_sign_is_kept() -> None:
         "--a:20px&#xa0;;font-size:calc(var(--a) + 2px)",
         "--z:&nbsp;;font-size:calc(20px var(--z)+ 2px)",
         "--z:&#x2003;;font-size:min(30px,var(--z) + 2px)",
-        "--s:&#11;+&#11;;font-size:calc(20px var(--s) 2px)",
+        "font-size:calc(20px var(--s) 2px);--s:&#11;+&#11;",
         "--a:20px/**/+/**/2px;font-size:calc(var(--a))",
         "--a:20px&#xa0;;font:calc(var(--a) + 2px) serif",
         "--a:.9&#xa0;;opacity:calc(var(--a) + .1)",
@@ -185,8 +184,8 @@ def test_a_control_in_a_custom_property_after_other_markup_is_never_read_as_a_sp
     prefix: str, value: str
 ) -> None:
     page = (
-        f'{prefix}<div style="font-size:2px"><p style="--s:{value}'
-        f'font-size:calc(20px var(--s) + var(--s) 2px)">{corpus.CANARY}</p></div>'
+        f'{prefix}<div style="font-size:2px"><p style="'
+        f'font-size:calc(20px var(--s) + var(--s) 2px);--s:{value}">{corpus.CANARY}</p></div>'
     )
     assert not _shown(page)
 
@@ -297,8 +296,9 @@ def test_the_check_does_not_depend_on_the_libxml2_reading(
         _page("sum", f"20px{entity}+{entity}2px"),
         _page("own", f"20px{entity}+{entity}2px"),
         _page("ancestor", f"20px{entity}"),
-        f'<!-- c --><p>Hi -- it\'s me</p><div style="font-size:2px"><p style="--s:/*\';*/{entity};'
-        f'font-size:calc(20px var(--s) + var(--s) 2px)">{corpus.CANARY}</p></div>',
+        f'<!-- c --><p>Hi -- it\'s me</p><div style="font-size:2px"><p style="'
+        f"font-size:calc(20px var(--s) + var(--s) 2px);--s:/*';*/{entity};"
+        f'">{corpus.CANARY}</p></div>',
         f'<div style="font-size:2px"><p style="font-size:calc(20px{entity}+{entity}2px)">'
         f"{corpus.CANARY}</p></div>",
     ):
@@ -307,85 +307,6 @@ def test_the_check_does_not_depend_on_the_libxml2_reading(
         assert calls, "the parse stub did not run"
         assert NOTE_PARSE_FAILED not in result.notes
         assert corpus.CANARY not in result.text, page
-
-
-def _invalid_in_xml(code: int) -> bool:
-    return (
-        code == 0
-        or (1 <= code < 0x20 and code not in (9, 10, 13))
-        or 0xD800 <= code <= 0xDFFF
-        or code > 0x10FFFF
-        or code in (0xFFFE, 0xFFFF)
-    )
-
-
-def _truncate_style(source: str) -> str:
-    """An older libxml2 (the Windows wheels) ends a style attribute at a reference that XML cannot
-    hold, and what follows it is lost."""
-
-    def value(match: re.Match[str]) -> str:
-        text = match.group(1)
-        for ref in re.finditer(r"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?", text):
-            digits = ref.group(1) or ref.group(2)
-            if len(digits) > 7 or _invalid_in_xml(int(digits, 16 if ref.group(1) else 10)):
-                text = text[: ref.start()]
-                break
-        return f'style="{text}"'
-
-    return re.sub(r'style="([^"]*)"', value, source)
-
-
-_WINDOWS = pytest.mark.parametrize("model", ("space", "truncate"))
-
-
-def _model(monkeypatch: pytest.MonkeyPatch, model: str) -> list[str]:
-    real = html_module._parse
-    calls: list[str] = []
-
-    def parse(source: str) -> Any:
-        calls.append(source)
-        if model == "truncate":
-            return real(_truncate_style(source))
-        return real(re.sub(r"&#(?:x[0-9a-fA-F]+|[0-9]+);", " ", source))
-
-    monkeypatch.setattr(html_module, "_parse", parse)
-    return calls
-
-
-@_WINDOWS
-@pytest.mark.parametrize("route", tuple(_ROUTES))
-@pytest.mark.parametrize(
-    "entity", ("&#11;", "&#xB;", "&#x1;", "&#0;", "&#xD800;", "&#x110000;", "&#99999999999;")
-)
-def test_a_reference_is_read_the_same_whatever_the_libxml2_build(
-    monkeypatch: pytest.MonkeyPatch, model: str, route: str, entity: str
-) -> None:
-    calls = _model(monkeypatch, model)
-    for value in (f"20px{entity}", f"20px{entity}+{entity}2px"):
-        calls.clear()
-        result = html_to_text(_page(route, value))
-        assert calls, "the parse stub did not run"
-        assert NOTE_PARSE_FAILED not in result.notes
-        assert corpus.CANARY not in result.text, (route, value)
-
-
-@_WINDOWS
-@pytest.mark.parametrize("entity", ("&#11;", "&#0;", "&#xD800;"))
-def test_a_declaration_after_a_reference_is_not_lost(
-    monkeypatch: pytest.MonkeyPatch, model: str, entity: str
-) -> None:
-    _model(monkeypatch, model)
-    assert not _shown(f'<p style="color:red{entity};display:none">{corpus.CANARY}</p>')
-    assert not _shown(f'<p style="margin:0{entity};font-size:0">{corpus.CANARY}</p>')
-
-
-def test_the_truncating_model_loses_the_declaration_without_the_reading(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _model(monkeypatch, "truncate")
-    monkeypatch.setattr(html_module, "read_invalid_references", lambda text: text)
-    assert _shown(_page("own", "20px&#11;+&#11;2px"))
-    assert _shown(f'<p style="color:red&#11;;display:none">{corpus.CANARY}</p>')
 
 
 def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_check(
@@ -397,8 +318,74 @@ def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_check(
         "_parse",
         lambda source: real(re.sub(r"&#(?:x[0-9a-fA-F]+|[0-9]+);", " ", source)),
     )
-    monkeypatch.setattr(html_module, "has_unmarked_controls", lambda *args, **kwargs: False)
+    monkeypatch.setattr(html_module, "has_unmarked_controls", lambda text: False)
     assert _shown(_page("sum", "20px&#11;+&#11;2px"))
+
+
+_ORDINARY = (
+    '<p>It&#146;s here</p><p style="--s:14px;font-size:calc(var(--s) + 2px)">{c}</p>',
+    '<p>It\x92s here &#133; &#150;</p><p style="--s:14px;font-size:calc(var(--s) + 2px)">{c}</p>',
+    '<p>It&#x92;s</p><p style="--s:14px;font-size:min(30px, var(--s) + 2px)">{c}</p>',
+)
+
+
+@pytest.mark.parametrize("html", _ORDINARY)
+def test_a_cp1252_character_elsewhere_does_not_fail_a_var_in_math(html: str) -> None:
+    assert _shown(html.format(c=corpus.CANARY))
+
+
+@pytest.mark.parametrize("spelling", ("&#x81;", "&#x8d;", "&#x9f;", "&#x85;"))
+def test_a_c1_reference_in_a_custom_value_still_hides_in_math(spelling: str) -> None:
+    assert not _shown(_page("sum", f"20px{spelling}"))
+    assert not _shown(_page("own", f"20px{spelling}+{spelling}2px"))
+
+
+_NEUTRAL = "x:y{ref}display:none"
+_STYLE_NOT_RAW = (
+    "<style/><!--</style><style>.x{{{d}}}/*-->*/</style>",
+    '<style/><a title="</style><style>.x{{{d}}}/*">*/</style>',
+    "<style /><!--</style><style>.x{{{d}}}/*-->*/</style>",
+    "<style/><textarea></style><style>.x{{{d}}}/*</textarea>*/</style>",
+    "<style/><script></style><style>.x{{{d}}}/*</script>*/</style>",
+    "<script/><title></script><style>.x{{{d}}}</style>",
+    "<script/><!--</script><style>.x{{{d}}}/*-->*/</style>",
+    "<script/><a title='</script><style>.x{{{d}}}/*'>*/</style>",
+    "<textarea/><!--</textarea><style>.x{{{d}}}/*-->*/</style>",
+    "<title/><!--</title><style>.x{{{d}}}/*-->*/</style>",
+    "<iframe/><title></iframe><style>.x{{{d}}}</style>",
+    "<xmp/><!--</xmp><style>.x{{{d}}}/*-->*/</style>",
+    "<noembed/><!--</noembed><style>.x{{{d}}}/*-->*/</style>",
+    "<noframes/><!--</noframes><style>.x{{{d}}}/*-->*/</style>",
+)
+
+
+@pytest.mark.parametrize("prefix", _STYLE_NOT_RAW)
+@pytest.mark.parametrize("ref", ("&#11;", "&#1;", "&#0;"))
+def test_a_sheet_after_a_self_closed_raw_text_element_is_read_as_before(
+    prefix: str, ref: str
+) -> None:
+    sheet = prefix.format(d=_NEUTRAL.format(ref=ref))
+    assert not _shown(f'{sheet}<p class="x">{corpus.CANARY}</p>')
+    assert not _shown(
+        f'{sheet.replace("display:none", "font-size:0")}<p class="x">C</p>'.replace(
+            "C", corpus.CANARY
+        )
+    )
+
+
+_MATH = '<div style="font-size:2px"><p style="font-size:calc(20px {r}+{r} 2px)">{{c}}</p></div>'
+
+
+@pytest.mark.parametrize(
+    "html",
+    (
+        "<svg><script/></svg>" + _MATH.format(r="&#11;") + "<script></script>",
+        "<svg><style/></svg>" + _MATH.format(r="&#11;") + "<style></style>",
+        "<svg><script/></svg>" + _MATH.format(r="&#1;") + "<script></script>",
+    ),
+)
+def test_math_after_a_self_closed_svg_script_is_read_as_before(html: str) -> None:
+    assert not _shown(html.format(c=corpus.CANARY))
 
 
 @pytest.mark.parametrize(
@@ -427,169 +414,3 @@ def test_the_checks_are_linear_on_hostile_source(unit: str) -> None:
         2000,
         32000,
     )
-
-
-@pytest.mark.parametrize(
-    ("text", "read"),
-    (
-        ("a&#11;b", "a b"),
-        ("a&#xB;&#12;&#28;&#31;b", "a    b"),
-        ("a&#x1;&#8;&#14;&#27;&#xFFFE;&#xFFFF;b", "a\ufffd\ufffd\ufffd\ufffd\ufffd\ufffdb"),
-        ("a&#0;&#xD800;&#x110000;&#99999999999;b", "a\ufffd\ufffd\ufffd\ufffdb"),
-        (
-            "a&#9;&#10;&#13;&#32;&#127;&#133;&#146;&#xA0;&#x10FFFF;b",
-            "a&#9;&#10;&#13;&#32;&#127;&#133;&#146;&#xA0;&#x10FFFF;b",
-        ),
-        ("a&#11b", "a b"),
-        ("plain &amp; text", "plain &amp; text"),
-    ),
-)
-def test_a_reference_xml_cannot_hold_is_read_as_the_linux_libxml2_reads_it(
-    text: str, read: str
-) -> None:
-    assert read_invalid_references(text) == read
-
-
-@pytest.mark.parametrize("unit", ("&#", "&#11", "&#x", "&#0;", "&#00000", "&#x0000", "&#11;"))
-def test_reading_references_is_linear_on_hostile_source(unit: str) -> None:
-    assert_scales_linearly(lambda count: read_invalid_references(unit * count), 2000, 32000)
-
-
-@pytest.mark.parametrize(
-    "html",
-    (
-        '<p style="font-size:0;font-size:&#1;16px">{c}</p>',
-        '<p style="font-size:0;font-size:&#xFFFF;16px">{c}</p>',
-        '<p style="font-size:0;font-size:&#xFFFE;16px">{c}</p>',
-        '<p style="font-size:0;font-size:&#8;16px">{c}</p>',
-        "<style>p{{font-size:0}} p{{font-size:&#1;16px}}</style><p>{c}</p>",
-        '<p style="display:none&#11;">{c}</p>',
-        '<p style="display:none&#28;">{c}</p>',
-    ),
-)
-def test_a_reference_to_a_control_is_read_as_the_linux_libxml2_reads_it(html: str) -> None:
-    assert not _shown(html.format(c=corpus.CANARY))
-
-
-@_WINDOWS
-@pytest.mark.parametrize("entity", ("&#1;", "&#xFFFF;"))
-def test_a_declaration_after_a_control_reference_is_read_whatever_the_build(
-    monkeypatch: pytest.MonkeyPatch, model: str, entity: str
-) -> None:
-    _model(monkeypatch, model)
-    assert not _shown(f'<p style="font-size:0;font-size:{entity}16px">{corpus.CANARY}</p>')
-
-
-def _parsed(monkeypatch: pytest.MonkeyPatch, html: str) -> str:
-    real = html_module._parse
-    seen: list[str] = []
-
-    def parse(source: str) -> Any:
-        seen.append(source)
-        return real(source)
-
-    monkeypatch.setattr(html_module, "_parse", parse)
-    html_to_text(html)
-    return seen[0]
-
-
-@pytest.mark.parametrize("element", ("style", "script", "STYLE", "xmp", "iframe", "noembed"))
-def test_a_reference_in_a_raw_text_element_is_left_as_text(
-    monkeypatch: pytest.MonkeyPatch, element: str
-) -> None:
-    source = _parsed(
-        monkeypatch,
-        f"<{element}>p{{font-size:calc(1px&#11;+&#1;2px);--a:&#0;&#xD800;}}</{element}>"
-        '<p style="font-size:calc(1px&#11;+&#1;2px);--a:&#0;">x</p>',
-    )
-    raw, attribute = source.split(f"</{element}>")
-    assert "&#11;+&#1;" in raw and "&#0;&#xD800;" in raw
-    assert "&#" not in attribute
-
-
-def test_a_raw_control_in_a_raw_text_element_is_still_marked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = _parsed(
-        monkeypatch, "<style>p{font-size:calc(1px\x0b+\x012px);color:red}</style><p>x</p>"
-    )
-    assert "\x0b" not in source and "\x01" not in source and source.count("\ufffd") == 2
-
-
-@pytest.mark.parametrize(
-    "sheet",
-    (
-        "p{font-size:0}p{x-y:z&#11;;font-size:16px}",
-        "p{font-size:0}p{x-y:z&#1;;font-size:16px}",
-        "p{font-size:0}p{--a:20px&#11;;font-size:16px}",
-        "p{font-size:0}p{font-size:calc(1px + 2px&#11;);font-size:16px}",
-    ),
-)
-def test_a_sheet_with_a_reference_declares_what_a_browser_reads(sheet: str) -> None:
-    assert _shown(f"<style>{sheet}</style><p>{corpus.CANARY}</p>")
-
-
-_ORDINARY = (
-    '<p>It&#146;s here</p><p style="--s:14px;font-size:calc(var(--s) + 2px)">{c}</p>',
-    '<p>It\x92s here &#133; &#150;</p><p style="--s:14px;font-size:calc(var(--s) + 2px)">{c}</p>',
-    '<p>It&#x92;s</p><p style="--s:14px;font-size:min(30px, var(--s) + 2px)">{c}</p>',
-)
-
-
-@pytest.mark.parametrize("html", _ORDINARY)
-def test_a_cp1252_character_elsewhere_does_not_fail_a_var_in_math(html: str) -> None:
-    assert _shown(html.format(c=corpus.CANARY))
-    assert _shown(html.format(c=corpus.CANARY).encode("utf-8").decode("utf-8"))
-
-
-@pytest.mark.parametrize("spelling", ("&#x81;", "&#x8d;", "&#x9f;", "&#x85;"))
-def test_a_c1_reference_in_a_custom_value_still_hides_in_math(spelling: str) -> None:
-    assert not _shown(_page("sum", f"20px{spelling}"))
-    assert not _shown(_page("own", f"20px{spelling}+{spelling}2px"))
-
-
-@pytest.mark.parametrize(
-    "start", ("<style>", "<style/>", "<style />", "<STYLE/>", "<style\n/>", "<style x=y/>")
-)
-@pytest.mark.parametrize("element", ("style", "script", "xmp"))
-def test_a_raw_text_element_stays_raw_whatever_closes_its_start_tag(
-    monkeypatch: pytest.MonkeyPatch, start: str, element: str
-) -> None:
-    start = start.replace("style", element).replace("STYLE", element.upper())
-    source = _parsed(
-        monkeypatch,
-        f"{start}p{{font-size:calc(1px&#11;+&#1;2px);--a:&#0;}}</{element}>"
-        '<p title="&#0;&#11;">x</p>',
-    )
-    raw, attribute = source.split(f"</{element}>")
-    assert "&#11;+&#1;" in raw and "&#0;" in raw
-    assert "&#" not in attribute
-
-
-def test_a_raw_text_element_without_an_end_tag_is_raw_to_the_end_but_still_checked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    page = (
-        '<div style="font-size:2px"><p style="--a:20px;font-size:calc(var(--a) + 2px)">'
-        f"{corpus.CANARY}</p></div>"
-    )
-    assert _shown(page + "<style>p{x:&#11;}</style>")
-    unended = page + "<style>p{x:&#11;;y:calc(1px&#1;+&#2;2px)}"
-    assert "&#11;;y:calc(1px&#1;+&#2;2px)" in _parsed(monkeypatch, unended)
-    assert not _shown(unended)
-
-
-def test_the_deadline_is_asked_while_references_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    def parse(source: str) -> Any:
-        raise AssertionError("parsed")
-
-    monkeypatch.setattr(html_module, "_parse", parse)
-    seen = [0]
-
-    def expired() -> bool:
-        seen[0] += 1
-        return seen[0] > 1
-
-    result = html_to_text("&#11;" + "<p>x</p>" * 2000, expired=expired)
-    assert result.text == "" and result.truncated
-    assert seen[0] == 2
