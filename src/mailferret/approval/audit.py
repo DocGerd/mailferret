@@ -28,8 +28,20 @@ from mailferret.limits import (
     WRITE_MAX_MESSAGES_CEILING,
 )
 
-if sys.platform != "win32":
+POSIX: Final = sys.platform != "win32"
+_O_NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
+
+if sys.platform == "win32":
+
+    def _lock_exclusive(fd: int) -> None:
+        """Windows refuses to remove an open file, so there is nothing to lock."""
+
+else:
     import fcntl
+
+    def _lock_exclusive(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
 
 Kind = Literal["proposals", "commits"]
 Event = Literal["proposed", "expired", "approved", "declined", "started", "result"]
@@ -189,21 +201,21 @@ class _OpenFile:
 
 def _try_remove(directory: PrivateDir, name: str) -> bool:
     """Remove `name` unless some process still holds it open; True if it is gone."""
-    if sys.platform == "win32":
+    if not POSIX:
         try:
             directory.unlink(name)
         except OSError:
             return False
         return True
     try:
-        fd = directory.open_file(name, os.O_RDONLY | os.O_NONBLOCK)
+        fd = directory.open_file(name, os.O_RDONLY | _O_NONBLOCK)
     except OSError:
         return False
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return False
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock_exclusive(fd)
             directory.unlink(name)
         except OSError:
             return False
@@ -275,17 +287,15 @@ class AuditLog:
         with directory:
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self._clock()))
             name = f"{kind}.{stamp}.{self._pid}.{secrets.token_hex(4)}.jsonl"
-            posix = sys.platform != "win32"
-            first = name + ".tmp" if posix else name
+            first = name + ".tmp" if POSIX else name
             fd = directory.open_file(
                 first, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600
             )
             try:
-                if posix:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _lock_exclusive(fd)
                 write_all(fd, line)
                 os.fsync(fd)
-                if posix:
+                if POSIX:
                     directory.replace(first, name)
             except BaseException:
                 os.close(fd)
