@@ -199,15 +199,13 @@ class Disabled(_Strict):
 
 
 WRITES_ENABLEABLE: Final = False
-WRITE_OPERATIONS: Final = ("move", "trash", "create_folder", "delete_folder")
 WriteOperation = Literal["move", "trash", "create_folder", "delete_folder"]
 
 
 def _folder_name(name: str) -> str:
     if not name:
         raise ValueError("a folder name must not be empty")
-    if any(unicodedata.category(char) == "Cc" for char in name):
-        raise ValueError("a folder name must not contain control characters")
+    _no_control_chars(name)
     if len(name.encode("utf-8")) > MAX_FOLDER_NAME_BYTES:
         raise ValueError(f"a folder name must be at most {MAX_FOLDER_NAME_BYTES} bytes")
     return name
