@@ -1053,3 +1053,35 @@ def test_a_reading_agrees_with_the_sheet_on_a_selector_no_block_names() -> None:
         assert view.style_for("p", ["x"], None).normal.size is not None
     assert sheet.style_for("p", ["x"], None).normal.color is None
     assert sheet.views["dark+(max-width: 600px)"].style_for("p", ["x"], None).normal.color
+
+
+# --- a comment in a math function, read where a block holds it ---------------------------------
+
+COMMENT_IN_MATH = (
+    "calc(20px/**/+2px)",
+    "calc(20px /**/ + 2px)",
+    "calc(20px/**/+/**/2px)",
+    "min(30px,20px/**/+/**/2px)",
+    "clamp(16px,calc(20px/**/+/**/2px),24px)",
+    "-moz-calc(20px/**/+/**/2px)",
+)
+
+
+def _sized(rule: str) -> dict[str, str]:
+    return {
+        "top_level": _page(rule),
+        "in_a_block": _page(f"{DARK}{{{rule}}}"),
+        "after_a_nested_block": _page(f"{DARK}{{@supports (x:y){{.b{{color:#222}}}}{rule}}}"),
+        "after_a_style_rule": _page(f"{DARK}{{.b{{color:#222}}{rule}}}"),
+        "in_a_sized_block": _page(f"{DARK} and (max-width:600px){{{rule}}}"),
+        "in_a_style_media": f'<style media="(prefers-color-scheme: dark)">{rule}</style>'
+        '<p class="a">{c}</p>',
+    }
+
+
+@pytest.mark.parametrize("value", COMMENT_IN_MATH)
+def test_a_comment_in_math_hides_where_a_block_holds_the_rule(value: str) -> None:
+    for place, page in _sized(f".a{{font-size:{value}}}").items():
+        assert _hidden(page), place
+    for place, page in _sized(".a{font-size:calc(20px + 2px)}").items():
+        assert _shown(page), place
