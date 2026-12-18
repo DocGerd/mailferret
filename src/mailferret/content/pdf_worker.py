@@ -44,21 +44,47 @@ def cap_unenforced_here() -> bool:
     return sys.platform == "darwin" or (sys.platform != "win32" and free_threaded_build())
 
 
+class AddressSpaceUnreadableError(Exception):
+    """The start-up address space of a free-threaded Linux worker could not be read."""
+
+
+def address_space_bytes() -> int | None:
+    """``VmSize`` of this process from ``/proc``, or ``None`` if it cannot be read."""
+    try:
+        with io.FileIO("/proc/self/status") as status:
+            for line in status.readall().splitlines():
+                if line.startswith(b"VmSize:"):
+                    _, value, unit = line.split()
+                    return int(value) * 1024 if unit == b"kB" else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def apply_memory_limit(memory_bytes: int) -> bool:
     """Cap the address space of this process; whether the cap is enforced.
 
     ``False`` if the OS did not take the limit, and on free-threaded builds: their allocator
     reserves address space at start-up and serves allocations from it without creating a new
-    mapping, so the limit is not reached. It is still set, as it bounds what exceeds that
-    reservation. Windows is capped by the host's job object.
+    mapping, so the limit is not reached. There the limit is ``memory_bytes`` above the size at
+    start-up (an absolute one can lie below it and stop later imports), still bounding what
+    exceeds that reservation; :class:`AddressSpaceUnreadableError` if that size is unknown.
+    Windows is capped by the host's job object.
     """
     if sys.platform == "win32":
         return False
     import resource
 
+    base = 0
+    if free_threaded_build() and sys.platform.startswith("linux"):
+        size = address_space_bytes()
+        if size is None:
+            raise AddressSpaceUnreadableError
+        base = size
     try:
         _, hard = resource.getrlimit(resource.RLIMIT_AS)
-        soft = memory_bytes if hard == resource.RLIM_INFINITY else min(memory_bytes, hard)
+        wanted = base + memory_bytes
+        soft = wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
         resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
     except (ValueError, OSError):
         return False
@@ -269,7 +295,10 @@ def main(argv: Sequence[str]) -> int:
     limits = parse_arguments(argv)
     if limits is None:
         return 2
-    capped = apply_memory_limit(limits.memory) or sys.platform == "win32"  # Windows: host job
+    try:
+        capped = apply_memory_limit(limits.memory) or sys.platform == "win32"  # Windows: host job
+    except AddressSpaceUnreadableError:
+        return 4
     try:
         data = sys.stdin.buffer.read(limits.input_bytes + 1)
     except OSError:
