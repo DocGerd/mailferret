@@ -33,13 +33,13 @@ Spike run against `greenmail/standalone:2.1.15` (Docker, Linux). The TLS/auth ch
 - Override `GREENMAIL_OPTS` in full, without `auth.disabled`.
 - Generate a throwaway cert at test time (SAN `localhost` and `127.0.0.1`), pack it into PKCS12, mount it read-only, pass the cert PEM as `ca_file`. Generate into a `mktemp -d` outside the work tree. The key is throwaway (trusted only via the test's `ca_file`, valid 2 days) and the PKCS12 is world-readable (644 in a 755 dir) so the container user can read it; acceptable on a dev/CI host. Never commit key material.
 - Seed mail by APPEND. Do not rely on SMTP delivery.
-- Pin the image `greenmail/standalone:2.1.17`; D4 adds the digest (see D4 requirements).
+- Pin the image `greenmail/standalone:2.1.18`; D4 adds the digest (see D4 requirements).
 
 ## D4 requirements
 - Run the `ca_file` fails-without/passes-with check through mailferret's own TLS context builder (system store plus `load_verify_locations`, TLS 1.2 minimum), not `ssl.create_default_context(cafile=...)`, which the spike used and skips the system store.
 - Add a control test that `SELECT` plus `FETCH BODY[]` sets `\Seen` on GreenMail, so `test_no_mutation` can fail. It runs on a raw `imapclient` connection inside the test, never through `ReadOnlySession` or any guard bypass in `src/`, with its own message or account outside the `test_no_mutation` before/after snapshot.
 - Assert the port 3143 "STARTTLS not advertised, no LOGIN sent" case with a client-side wire recorder (or the GreenMail log), and assert the credential backend `get` is never called.
-- Pin the image by digest (`greenmail/standalone:2.1.17@sha256:5ea864820ea8f3ab478c816690ca5c7aded46f57d063100daf28a74ec785f103`) and record it beside the vetted version.
+- Pin the image by digest (`greenmail/standalone:2.1.18@sha256:11ba29c211422f2fcceeec22b963fa7cec888a6737a754bfefaf45ea5098a73a`) and record it beside the vetted version.
 - Gitignore `tests/integration/certs/`.
 - Wait for readiness before connecting (poll the IMAPS port); `docker compose up -d` returns before the JVM listens (not timed here).
 
