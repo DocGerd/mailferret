@@ -168,6 +168,9 @@ def home() -> Iterator[Home]:
             "loopback",
             "--passphrase-file",
             str(base / "passphrase"),
+            # Frozen in the past: a clock step mid-keygen must not put the key in the future.
+            "--faked-system-time",
+            f"{int(time.time()) - 86400}!",
             "--quick-gen-key",
             "user@example.com",
             "default",
