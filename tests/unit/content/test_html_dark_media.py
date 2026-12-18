@@ -15,6 +15,7 @@ from mailferret.content import hoisting
 from mailferret.content.css import (
     Expired,
     Sheet,
+    Style,
     media_attribute,
     parse_media_stylesheet,
     parse_stylesheet,
@@ -1031,29 +1032,66 @@ def test_a_later_block_in_a_form_a_browser_rejects_cannot_undo_a_dark_hide() -> 
 # --- what a reading holds -------------------------------------------------------------------
 
 
-def _own_entries(top_level: int) -> tuple[Sheet, int]:
+def _named_in_a_block(top_level: int) -> Sheet:
+    names = ",".join(f".c{n}" for n in range(top_level))
     css = "".join(f".c{n}{{color:#000;font-size:9px}}" for n in range(top_level))
-    css += f"{DARK} and (max-width:600px){{.x{{color:#222}}}}{DARK}{{.y{{color:#222}}}}"
-    css += ".x{font-size:20px}"
-    sheet = parse_stylesheet(css)
-    return sheet, sum(len(view._entries) + len(view._flags) for view in sheet.views.values())
+    css += "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{.x{{color:#222}}}}"
+        for kind, axis, size in FOUR_CONDITIONS
+    )
+    return parse_stylesheet(css + f"{DARK}{{{names}{{color:#222}}}}")
 
 
-def test_a_reading_holds_only_the_selectors_a_block_names() -> None:
-    small, held = _own_entries(500)
-    large, more = _own_entries(4000)
-    assert held == more
-    assert held <= 4 * len(small.views)
-    assert len(large._entries) >= 4000
+def _rule_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    reads: list[int] = []
+    rule_parts = css_module._rule_parts
+
+    def counted(style: Style, position: int) -> tuple[Style, css_module._Entries]:
+        reads.append(position)
+        return rule_parts(style, position)
+
+    monkeypatch.setattr(css_module, "_rule_parts", counted)
+    return reads
 
 
-def test_a_reading_agrees_with_the_sheet_on_a_selector_no_block_names() -> None:
-    sheet, _ = _own_entries(50)
+def test_a_reading_reads_no_rule_until_a_selector_is_looked_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for top_level in (500, 4000):
+        sheet = _named_in_a_block(top_level)
+        reads = _rule_reads(monkeypatch)
+        views = sheet.views
+        assert len(views) > 4
+        assert reads == []
+        assert sum(len(view._resolved) for view in views.values()) == 0
+        for view in views.values():
+            view.style_for("p", ["c7"], None)
+        assert len(reads) <= 2 * len(views)
+        assert sum(len(view._resolved) for view in views.values()) <= 2 * len(views)
+
+
+def test_a_selector_no_block_names_is_read_from_the_sheet() -> None:
+    sheet = _named_in_a_block(50)
     for view in sheet.views.values():
-        assert view.style_for("p", ["c7"], None) == sheet.style_for("p", ["c7"], None)
-        assert view.style_for("p", ["x"], None).normal.size is not None
+        assert view.style_for("p", ["x"], None) != sheet.style_for("p", ["x"], None)
+        assert view.style_for("p", ["c7"], None).normal.color is not None
+    plain = parse_stylesheet(".a{color:#000}" + f"{DARK}{{.b{{color:#fff}}}}")
+    for view in plain.views.values():
+        assert view.style_for("p", ["a"], None) == plain.style_for("p", ["a"], None)
+        assert view._resolved == {}
+
+
+def test_a_rule_on_a_selector_a_block_names_applies_in_the_readings_it_belongs_to() -> None:
+    sheet = _named_in_a_block(20)
+    for view in sheet.views.values():
+        assert view.style_for("p", ["c7"], None).normal.color is not None
+    assert sheet.style_for("p", ["c7"], None).normal.color is not None
     assert sheet.style_for("p", ["x"], None).normal.color is None
-    assert sheet.views["dark+(max-width: 600px)"].style_for("p", ["x"], None).normal.color
+    colours = {
+        label: view.style_for("p", ["x"], None).normal.color for label, view in sheet.views.items()
+    }
+    assert any(colours.values())
+    assert all(colour is not None for label, colour in colours.items() if "(" in label)
 
 
 # --- a comment in a math function, read where a block holds it ---------------------------------
@@ -1151,3 +1189,17 @@ def test_the_cleaner_still_strips_what_is_outside_a_prelude() -> None:
 )
 def test_marking_what_the_cleaner_changes_costs_linear_time(unit: str) -> None:
     assert_scales_linearly(lambda n: mark_cleaned_in_styles(unit * n), 5000, 20000)
+
+
+def test_a_block_naming_many_selectors_costs_linear_time_in_them() -> None:
+    def page(count: int) -> str:
+        names = ",".join(f".c{n}" for n in range(count))
+        css = "".join(f".c{n}{{color:#000}}" for n in range(count))
+        css += "".join(
+            f"{DARK} and ({kind}-{axis}:{size}px){{.x{{color:#222}}}}"
+            for kind, axis, size in FOUR_CONDITIONS
+        )
+        return f"<style>{css}{DARK}{{{names}{{color:#222}}}}</style><p class='c1'>x</p>"
+
+    assert "x" in html_to_text(page(50)).text
+    assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
