@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
@@ -22,7 +23,15 @@ def fake_tool(name: str, seen: list[ServerParts]) -> Any:
     def register(parts: ServerParts) -> None:
         seen.append(parts)
 
-        @parts.tool(name, "Fake")
+        @parts.tool(
+            name,
+            "Fake",
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+            open_world=False,
+            meta={"k": "v"},
+        )
         async def fake() -> CallToolResult:
             runtime = await parts.active()
             end = parts.call_end(asyncio.get_running_loop().time(), runtime.limits)
@@ -83,3 +92,28 @@ def test_servers_do_not_share_extras(tmp_path: Path) -> None:
     assert listed(second)[-1] == "two"
     assert listed(plain) == list(TOOL_NAMES)
     assert "two" not in str(call(first, "two").content[0].text)  # type: ignore[attr-defined]
+
+
+def test_extra_tool_annotations_and_meta_are_listed(tmp_path: Path) -> None:
+    server = build_server(runtime(tmp_path), register=[fake_tool("fake_one", [])])
+
+    async def go() -> Any:
+        async with Client(server) as client:
+            return next(t for t in (await client.list_tools()).tools if t.name == "fake_one")
+
+    tool = asyncio.run(go())
+    hints = tool.annotations
+    assert (
+        hints.read_only_hint,
+        hints.destructive_hint,
+        hints.idempotent_hint,
+        hints.open_world_hint,
+    ) == (False, True, False, False)
+    assert (tool.meta or {}).get("k") == "v"
+    assert not call(server, "fake_one").is_error
+
+
+def test_duplicate_tool_name_refused(tmp_path: Path) -> None:
+    for name in (TOOL_NAMES[0], "dup"):
+        with pytest.raises(ValueError, match="already registered"):
+            build_server(runtime(tmp_path), register=[fake_tool("dup", []), fake_tool(name, [])])
