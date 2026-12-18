@@ -26,6 +26,9 @@ from mailferret.limits import (
     CEILINGS,
     FETCH_LINE_ALLOWANCE_BYTES,
     FLOORS,
+    MAX_FOLDER_NAME_BYTES,
+    WRITE_MAX_MESSAGES_CEILING,
+    WRITE_MAX_MESSAGES_DEFAULT,
     floor_violation,
     merge,
     violation,
@@ -195,6 +198,65 @@ class Disabled(_Strict):
         return enabled
 
 
+WRITES_ENABLEABLE: Final = False
+WRITE_OPERATIONS: Final = ("move", "trash", "create_folder", "delete_folder")
+WriteOperation = Literal["move", "trash", "create_folder", "delete_folder"]
+
+
+def _folder_name(name: str) -> str:
+    if not name:
+        raise ValueError("a folder name must not be empty")
+    if any(unicodedata.category(char) == "Cc" for char in name):
+        raise ValueError("a folder name must not contain control characters")
+    if len(name.encode("utf-8")) > MAX_FOLDER_NAME_BYTES:
+        raise ValueError(f"a folder name must be at most {MAX_FOLDER_NAME_BYTES} bytes")
+    return name
+
+
+class WriteConfig(_Strict):
+    enabled: StrictBool = False
+    operations: list[WriteOperation] = Field(default_factory=list)
+    trash_folder: str | None = None
+    protected_folders: list[str] = Field(default_factory=list)
+    max_messages: Annotated[int, Field(strict=True, ge=1, le=WRITE_MAX_MESSAGES_CEILING)] = (
+        WRITE_MAX_MESSAGES_DEFAULT
+    )
+
+    @field_validator("operations")
+    @classmethod
+    def _no_repeat(cls, operations: list[WriteOperation]) -> list[WriteOperation]:
+        if len(set(operations)) != len(operations):
+            raise ValueError("an operation is listed twice")
+        return operations
+
+    @field_validator("trash_folder")
+    @classmethod
+    def _trash_name(cls, name: str | None) -> str | None:
+        if name is None:
+            return name
+        if _folder_name(name).upper() == "INBOX":
+            raise ValueError("trash_folder must not be INBOX")
+        return name
+
+    @field_validator("protected_folders")
+    @classmethod
+    def _protected_names(cls, names: list[str]) -> list[str]:
+        for name in names:
+            _folder_name(name)
+        return names
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.trash_folder is not None and self.trash_folder in self.protected_folders:
+            raise ValueError("trash_folder must not also be protected")
+        if self.enabled:
+            if not WRITES_ENABLEABLE:
+                raise ValueError("writes cannot be enabled in this version of mailferret")
+            if not self.operations:
+                raise ValueError("enabled = true needs at least one operation")
+        return self
+
+
 class Preset(_Strict):
     description: str = ""
     host: str | None = Field(default=None, min_length=1)
@@ -238,7 +300,7 @@ class Account(_Strict):
     ca_file: str | None = Field(default=None, min_length=1)
     aliases: Aliases = Field(default_factory=Aliases)
     credential_command: CredentialCommand | None = None
-    write: Disabled = Field(default_factory=Disabled)
+    write: WriteConfig = Field(default_factory=WriteConfig)
 
     _plain_text = field_validator("host", "login", "ca_file")(_no_control_chars)
 

@@ -135,16 +135,16 @@ def test_preset_less_account_needs_host() -> None:
         parse('[accounts.shop]\nlogin = "shop@example.com"\n')
 
 
-@pytest.mark.parametrize("section", ["[smtp]", "[accounts.work.write]"])
-def test_write_and_smtp_reject_enabled(section: str) -> None:
-    parse(ACCOUNT + f"{section}\nenabled = false\n")
+def test_smtp_rejects_enabled() -> None:
+    parse(ACCOUNT + "[smtp]\nenabled = false\n")
     with pytest.raises(ConfigError):
-        parse(ACCOUNT + f"{section}\nenabled = true\n")
+        parse(ACCOUNT + "[smtp]\nenabled = true\n")
 
 
-def test_write_section_rejects_other_keys() -> None:
-    with pytest.raises(ConfigError):
-        parse(ACCOUNT + "[accounts.work.write]\nenabled = false\nconfirm = false\n")
+def test_write_rejects_enabled_while_the_release_constant_is_off() -> None:
+    parse(ACCOUNT + "[accounts.work.write]\nenabled = false\n")
+    with pytest.raises(ConfigError, match="writes cannot be enabled in this version"):
+        parse(ACCOUNT + '[accounts.work.write]\nenabled = true\noperations = ["move"]\n')
 
 
 def floor_of(key: str) -> int:

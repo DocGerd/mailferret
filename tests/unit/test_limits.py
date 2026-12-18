@@ -336,3 +336,18 @@ def test_a_moved_cap_is_imported_from_limits_and_not_redefined(
     assert new in used
     assert new not in assigned
     assert old not in assigned
+
+
+def test_the_documented_values_of_l94_to_l103_are_pinned() -> None:
+    assert limits.WRITE_MAX_MESSAGES_DEFAULT == 25
+    assert limits.WRITE_MAX_MESSAGES_CEILING == 100
+    assert limits.PROPOSAL_LIFETIME_SECONDS == 300
+    assert limits.MAX_PROPOSALS_PER_MINUTE == 10
+    assert limits.MAX_OPEN_PROPOSALS == 20
+    assert limits.MAX_PROPOSAL_FILE_BYTES == 512 * 1024
+    assert limits.MAX_PREVIEW_FIELD_CHARS == 120
+    assert limits.MAX_CREATE_FOLDER_LEVELS == 10
+    assert limits.MAX_AUDIT_FILE_BYTES == MIB
+    assert limits.MAX_AUDIT_KIND_BYTES == 16 * MIB
+    assert limits.APPROVE_QUIET_SECONDS == 0.5
+    assert not {"max_messages", "max_proposals", "write"} & set(CEILINGS)
