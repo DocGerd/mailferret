@@ -59,7 +59,7 @@ Threats (docs/SECURITY.md §4):
 - Model drives the CLI approval or its state files, and their permissions: T-31.
 - Found by the design: writes outside the approved scope or while disabled (T-28), partial and unknown outcomes (T-32), folder names, namespaces and the Trash target (T-33), deleting a folder that is not empty (T-34).
 
-Limits (docs/SECURITY.md §5): messages per approval L-94, proposal lifetime L-95, proposals per minute L-96, open proposals L-97, record size L-98, preview text L-99, folder levels L-100, audit log L-101 and L-102.
+Limits (docs/SECURITY.md §5): messages per approval L-94, proposal lifetime L-95, proposals per minute L-96, open proposals L-97, record size L-98, preview text L-99, folder levels L-100, audit log L-101 and L-102, quiet time before the question L-103.
 
 ## Decisions on the open questions
 Maintainer decision, issue #217.
@@ -80,6 +80,7 @@ Maintainer decisions:
 - At most 25 messages per approval by default, configurable per account up to a fixed ceiling (L-94).
 - Missing parent folders are created only on an explicit option, and the preview lists every folder.
 - The approval at launch is `mailferret approve <id>`; the elicitation allowlist ships empty, with a seam and no elicitation code.
+- Accepted: the second prompt of `commit_write` in Claude Code, so no headless commits, and `approve` refused wherever `CLAUDECODE=1` is set, IDE terminals included.
 
 Design changes, with reasons:
 - OQ6 and Decision 1, the plugin's `permissions.ask` rule: the Claude Code plugin manifest has no field for permission rules. Instead `commit_write` carries `_meta["anthropic/requiresUserInteraction"]`, which Claude Code honours with a prompt on every call that allow rules, permission modes and hooks do not skip. A plugin `PreToolUse` hook that answers "ask" was rejected: hooks fail open, and other clients have none. Consequence: Claude Code users confirm twice (terminal, then client), and headless runs cannot commit.
