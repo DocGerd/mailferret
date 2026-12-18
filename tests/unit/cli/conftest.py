@@ -15,6 +15,7 @@ from mailferret.cli.context import Deps
 from mailferret.credentials.memory import MemoryBackend
 
 auth_cli = importlib.import_module("mailferret.cli.auth")
+terminal = importlib.import_module("mailferret.cli.terminal")
 LOGIN = "user@example.com"
 HOST = "imap.example.com"
 PASSWORD = "pw-secret-canary"  # noqa: S105  # pii-check: ignore
@@ -76,6 +77,6 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
 @pytest.fixture
 def tty(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
     def set_tty(value: bool) -> None:
-        monkeypatch.setattr(auth_cli, "_is_tty", lambda: value)
+        monkeypatch.setattr(terminal, "is_tty", lambda: value)
 
     return set_tty
