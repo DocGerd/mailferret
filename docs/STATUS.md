@@ -23,7 +23,7 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 ## Next
 
 1. Writes for the next release: PLAN phase 2h (W1 to W14), starting with W1, W2 and W4 in parallel. Until W14 the config refuses to enable a write.
-2. Issue #369: finish the parked PR #378 (custom properties inside math) with the redesign noted on the issue. Then issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source. Then the GreenMail 2.1.18 bump.
+2. Issue #369: finish the parked PR #378 (custom properties inside math) with the redesign noted on the issue. Then issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source.
 3. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 5. Manual checks only a user can run (see Open and ARCHITECTURE §10).
