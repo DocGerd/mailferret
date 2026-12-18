@@ -22,8 +22,22 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 | `list_attachments` / `get_attachment_text` | Metadata, and text extraction for PDF, plain text and HTML. Size limits |
 | `list_aliases` | The aliases seen in a period, with counts (§5) |
 
+### Writes (off by default)
+| Operation | Rules |
+|---|---|
+| `move` | Move messages to another folder |
+| `trash` | Move messages to the account's Trash folder: the configured one, else the one the server advertises, else refuse |
+| `create_folder` | Create one folder; missing parents only on an explicit option, and the preview lists every folder |
+| `delete_folder` | Delete one **empty** folder |
+
+- Enabled per account and per operation in the config. With none enabled, the server behaves exactly as a read-only one.
+- Every write needs a human approval per ADR 0001 (`docs/adr/0001-write-approval-policy.md`): the server shows a preview, the user approves it with `mailferret approve <id>` in a terminal, and only then can that one proposal be carried out, once. A model-settable argument is not an approval.
+- At most 25 messages per approval by default, configurable per account up to a fixed bound.
+- `INBOX`, special-use and configured protected folders are never deleted.
+- A write is never retried, and a partial or unknown result is reported as such.
+
 ## 4. Prepared for later (architecture only, disabled now)
-- **Write ops** (move, flag, mark read, create folder): a separate module, off by default, enabled per account via config. Every write needs a human approval per ADR 0001 (`docs/adr/0001-write-approval-policy.md`); a model-settable argument is not an approval.
+- **Further writes**: flags (including mark read), drafts, permanent deletion, deleting a folder with content, renaming a folder. Each needs its own decision under ADR 0001.
 - **Send via SMTP**: a separate module, off by default, draft-first design; each draft and send needs its own human approval per ADR 0001.
 - **IMAP IDLE / new-mail notifications**: the connection layer must allow this later without a rewrite.
 - **OAuth2 / XOAUTH2**: a pluggable auth interface (for Gmail/M365 later). Password auth only for now.
@@ -40,6 +54,7 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
   - `mailferret setup`: interactive. Add an account from a preset or manually, and test the connection read-only.
   - `mailferret auth set <account>`
   - `mailferret accounts list`
+  - `mailferret approve <id>`: shows a proposed write and asks the user to approve it (§3). Terminal only.
   - `mailferret doctor`: checks config, credentials and which backend is in use, connectivity, TLS, and every visible registration's absolute launcher and constraints paths. It cannot observe the client's PATH; the plugin's `doctor` skill covers that by checking whether the mailferret tools are present in the session.
 
 ## 7. Platforms and credentials
@@ -54,7 +69,7 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 - Document generic MCP client setup.
 
 ## 9. Security (non-negotiable)
-- Read-only by default. Write/send code paths are unreachable unless enabled in config.
+- Read-only by default. Write/send code paths are unreachable unless enabled in config, and no write happens without a human approval (§3).
 - Credentials never appear in config files, the repo, logs or tool output.
 - TLS certificate verification is always on.
 - Mail content in tool output is marked as untrusted external data (clear delimiters).
@@ -74,7 +89,7 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 - Read-only fetch uses `EXAMINE` plus `BODY.PEEK`, so `\Seen` is never set.
 - Log CAPABILITY at connect and branch on it:
   - SORT: server-side ordering.
-  - UIDPLUS: gates future move/expunge. Never run a session-wide EXPUNGE.
+  - MOVE, else UIDPLUS: gates moving messages. Never run a session-wide EXPUNGE.
   - CONDSTORE.
 - Credentials:
   - The keyring service/entry must be account-specific, because username collisions happened before.
