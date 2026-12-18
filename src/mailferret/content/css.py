@@ -3842,7 +3842,7 @@ def _media_grammar(prefix: str, blank: str) -> re.Pattern[str]:
 
 _MEDIA_SCHEME: Final = _media_grammar(r"@media(?: (?:only )?(?:screen|all) and | ?)", " ?")
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
-_MARK: Final = chr(0xFFFD)  # a character the cleaner would have dropped or changed (html.py)
+_MARK: Final = chr(0xFFFD)  # a replacement character: not a form that is read
 _DARK: Final = "dark"
 _LIGHT: Final = "light"
 _SIZED: Final = "+"  # joins a scheme and a size condition in the name of a rule's readings
