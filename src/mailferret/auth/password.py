@@ -23,9 +23,9 @@ from mailferret.credentials import (
 )
 from mailferret.imap import (
     Capabilities,
+    GuardedSession,
     LoginInputRefused,
     LoginRejected,
-    ReadOnlySession,
     SessionError,
 )
 from mailferret.logging import authenticate_in_progress, event, get_logger, register_secret
@@ -66,7 +66,7 @@ class PasswordAuth:
             raise LoginPaused
 
     def authenticate(
-        self, session: ReadOnlySession, account: EntryKey, backend: CredentialBackend
+        self, session: GuardedSession, account: EntryKey, backend: CredentialBackend
     ) -> None:
         self.check(account)
         caps = session.capabilities
@@ -86,7 +86,7 @@ class PasswordAuth:
 
     def _send(
         self,
-        session: ReadOnlySession,
+        session: GuardedSession,
         account: EntryKey,
         backend: CredentialBackend,
         caps: Capabilities,
@@ -119,7 +119,7 @@ class PasswordAuth:
         if failure is not None:
             raise failure
 
-    def _settle(self, session: ReadOnlySession, attempt: Attempt, exc: BaseException) -> None:
+    def _settle(self, session: GuardedSession, attempt: Attempt, exc: BaseException) -> None:
         """Turn the claimed attempt into what the outcome calls for; unknown outcomes keep it."""
         account = attempt.key
         if isinstance(exc, AuthFailed) and exc.reason == "rejected":

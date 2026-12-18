@@ -13,7 +13,7 @@ import re
 import socket
 import traceback
 from dataclasses import dataclass, field, replace
-from typing import Any, Final, NoReturn
+from typing import Any, ClassVar, Final, NoReturn
 
 from mailferret.imap import grammar
 from mailferret.imap.caps import CommandCaps, LiteralItem, default_caps
@@ -83,6 +83,9 @@ def apply_line_cap(limits: Limits) -> None:
 
 class GuardMixin(imaplib.IMAP4):
     """Put in front of ``IMAP4WithTimeout`` and ``IMAP4_TLS``; needs ``limits=`` at construction."""
+
+    # Chosen by the class, never by an instance, argument or config value (A§6).
+    policy: ClassVar[grammar.ReadPolicy] = grammar.READ_POLICY
 
     def __init__(
         self, *args: Any, limits: Limits, handle: ConnectHandle | None = None, **kwargs: Any
@@ -206,7 +209,7 @@ class GuardMixin(imaplib.IMAP4):
         try:
             self._alive()
             try:
-                grammar.vet_name(name, args[0] if args else None)
+                self.policy.vet_name(name, args[0] if args else None)
             except ReadOnlyViolation:
                 self._mf.dead = True
                 raise
@@ -276,7 +279,7 @@ class GuardMixin(imaplib.IMAP4):
             s.phase = "open"
             s.tail = b""
         elif phase == "auth":
-            if not grammar.is_auth_reply(data):
+            if not self.policy.is_auth_reply(data):
                 self._violate("send_outside_command")
         elif phase == "await":
             self._violate("literal_before_continuation")
@@ -285,10 +288,10 @@ class GuardMixin(imaplib.IMAP4):
 
     def _vet_armed(self, data: bytes) -> None:
         s = self._mf
-        command = grammar.parse_armed(data, s.tag)
+        command = self.policy.parse_armed(data, s.tag)
         s.vetted.add(s.tag)
         s.vetted_total += 1
-        if command.verb not in grammar.RAW_VERBS:
+        if command.verb not in self.policy.raw_verbs:
             s.phase = "auth" if command.verb == "AUTHENTICATE" else "response"
         elif command.announced is not None:
             s.phase, s.literal_left = "await", command.announced

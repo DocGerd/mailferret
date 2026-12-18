@@ -24,11 +24,12 @@ from mailferret.imap.errors import (
     LimitBreach,
     ReadOnlyViolation,
 )
+from mailferret.imap.grammar import READ_POLICY
 from mailferret.imap.guard import GuardMixin, apply_line_cap
 from mailferret.imap.handle import ConnectHandle
 from mailferret.imap.probe import NoProbe, PreTlsBytes, client_buffer
-from mailferret.imap.selfcheck import check_hooks, check_instance
-from mailferret.imap.session import ReadOnlySession
+from mailferret.imap.selfcheck import check_classes, check_hooks, check_instance
+from mailferret.imap.session import GuardedSession, ReadOnlySession
 from mailferret.imap.tls import TlsMode, build_context
 from mailferret.limits import Limits
 from mailferret.logging import pin_imapclient_logging
@@ -170,6 +171,32 @@ def connect(
     no socket was registered with means the ``_create_socket`` hook did not run. ``mode`` is
     matched by value and anything else raises ``ValueError`` before a socket exists.
     """
+    return _connect(
+        host,
+        port,
+        mode,
+        limits=limits,
+        ca_file=ca_file,
+        handle=handle,
+        client_cls=_Client,
+        session_cls=ReadOnlySession,
+        policy=READ_POLICY,
+    )
+
+
+def _connect[S: GuardedSession](
+    host: str,
+    port: int,
+    mode: TlsMode,
+    *,
+    limits: Limits,
+    ca_file: Path | None,
+    handle: ConnectHandle | None,
+    client_cls: type[_Client],
+    session_cls: type[S],
+    policy: object,
+) -> S:
+    """The one connect path: the caller names the client class, the session class and the policy."""
     try:
         mode = TlsMode(mode)
     except ValueError:
@@ -177,6 +204,7 @@ def connect(
     if mode is not TlsMode.IMPLICIT and mode is not TlsMode.STARTTLS:
         raise ValueError("unknown TLS mode")
     check_hooks()
+    check_classes(client_cls, policy)
     pin_imapclient_logging()
     apply_line_cap(limits)
     timeout = SocketTimeout(limits.imap_connect_seconds, limits.imap_read_seconds)
@@ -187,7 +215,7 @@ def connect(
     client: Any = None
     failure: ConnectError
     try:
-        client = _Client(
+        client = client_cls(
             host,
             port,
             ssl=mode is TlsMode.IMPLICIT,
@@ -199,14 +227,14 @@ def connect(
         if handle is not None and not handle.registered:
             raise HookBypassed("create_socket")
         imap = client._imap
-        check_instance(imap, limits)
+        check_instance(imap, limits, policy)
         starttls = mode is TlsMode.STARTTLS
         capabilities = (
             _starttls(client, ctx) if starttls else parse_capabilities(client.capabilities())
         )
         imap.verify_liveness(starttls=starttls)
         imap.clear_command_log()
-        return ReadOnlySession(client, capabilities, limits)
+        return session_cls(client, capabilities, limits)
     except Exception as exc:
         failure = _map(exc)
         if client is not None:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from mailferret.content.invisible import strip_invisible
-from mailferret.imap import CommandRejected, ReadOnlySession
+from mailferret.imap import CommandRejected, GuardedSession, ReadOnlySession
 from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import QueryError
@@ -104,18 +104,61 @@ def _flag(raw: object) -> str:
     return (raw.decode("ascii", "replace") if isinstance(raw, bytes) else str(raw)).lower()
 
 
-def _entries(listing: Iterable[Any]) -> list[tuple[frozenset[str], str | None, str]]:
+def _parse_entries(
+    listing: Iterable[Any],
+) -> tuple[list[tuple[frozenset[str], str | None, str]], int]:
+    """The parsable LIST entries, and how many were skipped as unparsable."""
     out: list[tuple[frozenset[str], str | None, str]] = []
+    skipped = 0
     for entry in listing:
         try:
             flags, delimiter, name = entry
         except (TypeError, ValueError):
+            skipped += 1
             continue
         if not isinstance(name, str):
+            skipped += 1
             continue
         sep = delimiter.decode("ascii", "replace") if isinstance(delimiter, bytes) else delimiter
         out.append((frozenset(_flag(f) for f in flags), sep, name))
-    return out
+    return out, skipped
+
+
+def _entries(listing: Iterable[Any]) -> list[tuple[frozenset[str], str | None, str]]:
+    return _parse_entries(listing)[0]
+
+
+@dataclass(frozen=True, slots=True)
+class FolderEntry:
+    """One LIST entry: ``name`` is the server's spelling (for the server only), ``display`` the
+    form shown and addressed by, ``attributes`` the lower-cased flags."""
+
+    name: str
+    display: str
+    delimiter: str | None
+    attributes: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class FolderEntries:
+    """Every parsable entry, uncut, and the count of entries that could not be parsed."""
+
+    entries: tuple[FolderEntry, ...]
+    skipped: int
+
+
+def folder_entries(session: GuardedSession, *, special_use: bool = False) -> FolderEntries:
+    """All LIST entries; ``special_use`` asks for ``RETURN (SPECIAL-USE)`` instead.
+
+    A caller that must see every entry refuses on ``skipped``: an entry it cannot read may be
+    one it would have had to protect.
+    """
+    listing = session.list_special_use() if special_use else session.list_folders()
+    parsed, skipped = _parse_entries(listing)
+    return FolderEntries(
+        tuple(FolderEntry(name, display_name(name)[0], sep, flags) for flags, sep, name in parsed),
+        skipped,
+    )
 
 
 def _count(value: object) -> int | None:

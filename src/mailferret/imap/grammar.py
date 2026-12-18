@@ -149,3 +149,29 @@ def vet_name(name: str, first_arg: object) -> None:
 def is_auth_reply(data: bytes) -> bool:
     """An AUTHENTICATE reply: a base64 token, the cancel ``*``, or the closing CRLF."""
     return data == CRLF or _AUTH_REPLY.fullmatch(data) is not None
+
+
+class ReadPolicy:
+    """The command policy of a read connection; ``READ_POLICY`` is its one instance (A§6).
+
+    Only this object satisfies the per-connection self-check of a read connection.
+    """
+
+    __slots__ = ()
+
+    raw_verbs = RAW_VERBS
+
+    @staticmethod
+    def vet_name(name: str, first_arg: object) -> None:
+        vet_name(name, first_arg)
+
+    @staticmethod
+    def parse_armed(data: bytes, tag: bytes) -> Command:
+        return parse_armed(data, tag)
+
+    @staticmethod
+    def is_auth_reply(data: bytes) -> bool:
+        return is_auth_reply(data)
+
+
+READ_POLICY: Final = ReadPolicy()

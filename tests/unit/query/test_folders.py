@@ -10,6 +10,7 @@ from mailferret.aliases import AliasRules
 from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
 from mailferret.query import (
     QueryError,
+    folder_entries,
     list_aliases,
     list_folders,
     open_folder,
@@ -471,3 +472,38 @@ def test_a_keycap_or_info_selector_in_a_folder_name_is_kept(
     assert display_name(name) == (name, False)
     _install(server, "INBOX", name)
     assert resolve_folder(opener(server), name) == name
+
+
+def test_folder_entries_report_the_entries_they_skip(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    server.on(
+        "LIST",
+        [
+            b'* LIST (\\Trash) "/" Trash\r\n',
+            b'* LIST () "/" 1234\r\n',
+            "{tag} OK done\r\n",
+        ],
+    )
+    got = folder_entries(opener(server))
+    assert [(e.name, e.delimiter, e.attributes) for e in got.entries] == [
+        ("Trash", "/", frozenset({"\\trash"})),
+        ("1234", "/", frozenset()),
+    ]
+    assert got.skipped == 0
+
+
+def test_folder_entries_count_unparsable_entries() -> None:
+    from mailferret.query.folders import _parse_entries
+
+    entries, skipped = _parse_entries([((), b"/", "A"), "junk", ((), b"/", 5), ((), b"/", "B")])
+    assert [e[2] for e in entries] == ["A", "B"]
+    assert skipped == 2
+
+
+def test_folder_entries_give_the_server_name_and_the_display_form(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    _install(server, "INBOX", "a\u200bb")
+    got = folder_entries(opener(server))
+    assert [(e.name, e.display) for e in got.entries] == [("INBOX", "INBOX"), ("a\u200bb", "ab")]

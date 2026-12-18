@@ -1,4 +1,4 @@
-"""``ReadOnlySession``: the type boundary around the one ``IMAPClient`` (A§6).
+"""``GuardedSession`` and ``ReadOnlySession``: the boundary around the one ``IMAPClient`` (A§6).
 
 The raw client is private and never returned. Only read methods exist. Every library failure
 is mapped to a fixed-code ``SessionError`` outside the handler, so no server text survives in
@@ -72,8 +72,12 @@ class _Credentials:
         self._pair = None
 
 
-class ReadOnlySession:
-    """An open, guarded session. Not thread-safe except ``expire`` and ``close``."""
+class GuardedSession:
+    """The shared base: login, lifecycle, read methods and error mapping (A§6).
+
+    Not thread-safe except ``expire`` and ``close``. Never used directly: a connection builds
+    a subclass, and no subclass is a subtype of another.
+    """
 
     def __init__(self, client: Any, capabilities: Capabilities, limits: Limits) -> None:
         self._client = client
@@ -163,6 +167,21 @@ class ReadOnlySession:
 
     def list_folders(self, directory: str = "", pattern: str = "*") -> Any:
         return self._run(None, lambda c: c.list_folders(directory, pattern))
+
+    def list_special_use(self) -> Any:
+        """``LIST "" "*" RETURN (SPECIAL-USE)``, parsed like ``list_folders`` (RFC 6154).
+
+        imapclient has no call for it and imaplib's ``list`` would quote the return option.
+        """
+        return self._run(None, self._special_use)
+
+    @staticmethod
+    def _special_use(client: Any) -> Any:
+        imap = client._imap
+        status, _ = imap.xatom("LIST", '""', '"*"', "RETURN", "(SPECIAL-USE)")
+        if status != "OK":
+            raise imaplib.IMAP4.error("LIST")
+        return client._proc_folder_list(imap.response("LIST")[1])
 
     def folder_status(self, folder: str, what: list[str]) -> Any:
         return self._run(None, lambda c: c.folder_status(folder, what))
@@ -274,3 +293,7 @@ class ReadOnlySession:
             isinstance(exc, ProtocolError | RecursionError) and completion is not None
         )
         return ServerError(session_usable=kept)
+
+
+class ReadOnlySession(GuardedSession):
+    """The session of a read connection: the read-only policy, nothing added."""

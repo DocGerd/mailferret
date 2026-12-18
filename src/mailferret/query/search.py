@@ -259,7 +259,7 @@ def search(
         scan.notes.append(Note("sort_unavailable"))
     uidnext = start.uidnext if start else info.uidnext
     scan.run(uidnext, start)
-    hits, notes = _summaries(session, scan.results, limits, deadline)
+    hits, notes = summaries(session, scan.results, limits, deadline)
     next_cursor = None
     if scan.stop is not None:
         stop = scan.stop
@@ -330,7 +330,7 @@ def _hit(uid: int, fields: dict[bytes, Any], limits: Limits, notes: list[Note]) 
     )
 
 
-def _summaries(
+def summaries(
     session: ReadOnlySession, uids: list[int], limits: Limits, deadline: Deadline
 ) -> tuple[tuple[Hit, ...], list[Note]]:
     got = fetch_batched(session, uids, SUMMARY_ITEMS, None, limits, deadline)
