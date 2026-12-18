@@ -12,6 +12,7 @@ import pytest
 
 from mailferret.content import css as css_module
 from mailferret.content import hoisting
+from mailferret.content import html as html_module
 from mailferret.content.css import (
     Expired,
     Sheet,
@@ -1337,3 +1338,57 @@ def test_a_sheet_with_many_rules_on_a_block_named_selector_ends_at_the_deadline(
     assert NOTE_LIMIT_DEADLINE in result.notes
     assert result.text.count("x") < 2000
     assert len(reads) <= 2 * 30000 + 100
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<style title="</style>" media="(prefers-color-scheme:{c}dark)">',
+        "<style title='</style>' media='(prefers-color-scheme:{c}dark)'>",
+        '<style title="</style >" data-x=\'</style/\' media="(prefers-color-scheme:{c}dark)">',
+    ],
+)
+def test_an_end_tag_in_a_quoted_attribute_does_not_end_the_span(tag: str, char: str) -> None:
+    page = f"<style>{_UNDONE}</style>{tag.replace('{c}', char)}{_UNDO_RULE}</style>{_X}"
+    assert not _shown(page)
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize(
+    "text", ["</ style>", "</s-tyle>", "</stylex>", "</style\u200b>", "</sty/**/le>", "</styl>"]
+)
+@pytest.mark.parametrize("where", ["/* {t} */", "a{{content:'{t}'}}", "@x '{t}';"])
+def test_what_a_browser_reads_as_text_does_not_end_the_span(
+    text: str, where: str, char: str
+) -> None:
+    filler = where.replace("{t}", text)
+    undo = f"@media (prefers-color-scheme:{char}dark){{{_UNDO_RULE}}}"
+    assert not _shown(f"<style>{_UNDONE}{filler}{undo}</style>{_X}")
+
+
+@pytest.mark.parametrize("char", CLEANED)
+def test_an_ordinary_selector_and_the_value_it_matches_are_cleaned_alike(
+    char: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = [
+        f'<style>.x{char}{{display:none}}</style><p class="x{char}">{{c}}</p>',
+        f'<style>#x{char}{{display:none}}</style><p id="x{char}">{{c}}</p>',
+        f'<style>p.x{char}y{{display:none}}</style><p class="x{char}y">{{c}}</p>',
+        f"<style>.a{{color:#fff;background:#fff}}.x{char}{{color:#000}}</style>"
+        f'<p class="a x{char}">{{c}}</p>',
+    ]
+    marked = [html_to_text(page.replace("{c}", CANARY)) for page in pages]
+    monkeypatch.setattr(html_module, "mark_cleaned_in_styles", lambda source: source)
+    assert marked == [html_to_text(page.replace("{c}", CANARY)) for page in pages]
+    if char == "\u200b":
+        assert _hidden(pages[0]) and _hidden(pages[2])
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize("title", ['title="</style>"', "title='</style >'", 'title="</style/>"'])
+def test_an_end_tag_in_a_quoted_attribute_does_not_end_the_content_span(
+    title: str, char: str
+) -> None:
+    undo = f"@media (prefers-color-scheme:{char}dark){{{_UNDO_RULE}}}"
+    assert not _shown(f"<style>{_UNDONE}</style><style {title}>{undo}</style>{_X}")
