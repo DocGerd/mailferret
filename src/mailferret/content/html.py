@@ -99,6 +99,7 @@ from mailferret.content.css import (
     normalize,
     parse_declarations,
     parse_stylesheet,
+    read_invalid_references,
     selects_dark,
     settle,
     sized,
@@ -2003,6 +2004,7 @@ def html_to_text(
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
         source = mark_controls_in_math(source)
         unmarked = has_unmarked_controls(source)
+        source = read_invalid_references(source)
         original = source
         source, removed = clean_text(source)
         unended = _unend(source, expired)

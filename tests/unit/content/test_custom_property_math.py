@@ -12,6 +12,7 @@ from mailferret.content.css import (
     has_unmarked_controls,
     mark_controls_in_math,
     parse_declarations,
+    read_invalid_references,
 )
 from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text
 from tests.fixtures import corpus
@@ -213,19 +214,23 @@ def test_a_control_outside_a_custom_property_still_hides_where_main_hides(prefix
     assert not _shown(f'{prefix}<p style="display:none\x0b">{corpus.CANARY}</p>')
 
 
+_TEXT = "<p>It&#146;s here &#150; ok</p>"
+
+
 @pytest.mark.parametrize(
-    "html",
+    "prefix",
     (
-        "<!--[if mso]><![endif]--><p>It&#146;s here &#150; ok</p>",
-        '<p class="btn--primary">It&#146;s here &#150; ok</p>',
-        "<!-- c --><p>It&#146;s here &#150; ok</p>",
-        "<p>a -- b</p><p>It&#146;s here &#150; ok</p>",
-        '<div style="--gap:10px"><p>It&#146;s here &#150; ok</p></div>',
-        '<div style="--a:&quot;"><p>It&#146;s here &#150; ok</p></div>',
+        "<!--[if mso]><![endif]-->",
+        '<p class="btn--primary"></p>',
+        "<!-- c -->",
+        "<p>a -- b</p>",
+        '<div style="--gap:10px"></div>',
+        '<div style="--a:&quot;"></div>',
     ),
 )
-def test_text_around_dashes_is_read_as_before(html: str) -> None:
-    assert html_to_text(html).text.endswith("It\u2019s here \u2013 ok")
+def test_text_around_dashes_is_read_as_before(prefix: str) -> None:
+    assert html_to_text(prefix + _TEXT).text.endswith(html_to_text(_TEXT).text)
+    assert "\ufffd" not in html_to_text(prefix + _TEXT).text
 
 
 @pytest.mark.parametrize(
@@ -297,6 +302,85 @@ def test_the_check_does_not_depend_on_the_libxml2_reading(
         assert corpus.CANARY not in result.text, page
 
 
+def _invalid_in_xml(code: int) -> bool:
+    return (
+        code == 0
+        or (1 <= code < 0x20 and code not in (9, 10, 13))
+        or 0xD800 <= code <= 0xDFFF
+        or code > 0x10FFFF
+        or code in (0xFFFE, 0xFFFF)
+    )
+
+
+def _truncate_style(source: str) -> str:
+    """An older libxml2 (the Windows wheels) ends a style attribute at a reference that XML cannot
+    hold, and what follows it is lost."""
+
+    def value(match: re.Match[str]) -> str:
+        text = match.group(1)
+        for ref in re.finditer(r"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?", text):
+            digits = ref.group(1) or ref.group(2)
+            if len(digits) > 7 or _invalid_in_xml(int(digits, 16 if ref.group(1) else 10)):
+                text = text[: ref.start()]
+                break
+        return f'style="{text}"'
+
+    return re.sub(r'style="([^"]*)"', value, source)
+
+
+_WINDOWS = pytest.mark.parametrize("model", ("space", "truncate"))
+
+
+def _model(monkeypatch: pytest.MonkeyPatch, model: str) -> list[str]:
+    real = html_module._parse
+    calls: list[str] = []
+
+    def parse(source: str) -> Any:
+        calls.append(source)
+        if model == "truncate":
+            return real(_truncate_style(source))
+        return real(re.sub(r"&#(?:x[0-9a-fA-F]+|[0-9]+);", " ", source))
+
+    monkeypatch.setattr(html_module, "_parse", parse)
+    return calls
+
+
+@_WINDOWS
+@pytest.mark.parametrize("route", tuple(_ROUTES))
+@pytest.mark.parametrize(
+    "entity", ("&#11;", "&#xB;", "&#x1;", "&#0;", "&#xD800;", "&#x110000;", "&#99999999999;")
+)
+def test_a_reference_is_read_the_same_whatever_the_libxml2_build(
+    monkeypatch: pytest.MonkeyPatch, model: str, route: str, entity: str
+) -> None:
+    calls = _model(monkeypatch, model)
+    for value in (f"20px{entity}", f"20px{entity}+{entity}2px"):
+        calls.clear()
+        result = html_to_text(_page(route, value))
+        assert calls, "the parse stub did not run"
+        assert NOTE_PARSE_FAILED not in result.notes
+        assert corpus.CANARY not in result.text, (route, value)
+
+
+@_WINDOWS
+@pytest.mark.parametrize("entity", ("&#11;", "&#0;", "&#xD800;"))
+def test_a_declaration_after_a_reference_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, model: str, entity: str
+) -> None:
+    _model(monkeypatch, model)
+    assert not _shown(f'<p style="color:red{entity};display:none">{corpus.CANARY}</p>')
+    assert not _shown(f'<p style="margin:0{entity};font-size:0">{corpus.CANARY}</p>')
+
+
+def test_the_truncating_model_loses_the_declaration_without_the_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _model(monkeypatch, "truncate")
+    monkeypatch.setattr(html_module, "read_invalid_references", lambda text: text)
+    assert _shown(_page("own", "20px&#11;+&#11;2px"))
+    assert _shown(f'<p style="color:red&#11;;display:none">{corpus.CANARY}</p>')
+
+
 def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -336,3 +420,28 @@ def test_the_checks_are_linear_on_hostile_source(unit: str) -> None:
         2000,
         32000,
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "read"),
+    (
+        ("a&#11;b", "a b"),
+        ("a&#xB;&#x1;&#31;&#12;&#xFFFF;b", "a     b"),
+        ("a&#0;&#xD800;&#x110000;&#99999999999;b", "a\ufffd\ufffd\ufffd\ufffdb"),
+        (
+            "a&#9;&#10;&#13;&#32;&#127;&#133;&#146;&#xA0;&#x10FFFF;b",
+            "a&#9;&#10;&#13;&#32;&#127;&#133;&#146;&#xA0;&#x10FFFF;b",
+        ),
+        ("a&#11b", "a b"),
+        ("plain &amp; text", "plain &amp; text"),
+    ),
+)
+def test_a_reference_xml_cannot_hold_is_read_as_the_linux_libxml2_reads_it(
+    text: str, read: str
+) -> None:
+    assert read_invalid_references(text) == read
+
+
+@pytest.mark.parametrize("unit", ("&#", "&#11", "&#x", "&#0;", "&#00000", "&#x0000", "&#11;"))
+def test_reading_references_is_linear_on_hostile_source(unit: str) -> None:
+    assert_scales_linearly(lambda count: read_invalid_references(unit * count), 2000, 32000)

@@ -803,6 +803,30 @@ def _unreadable_value(raw: str) -> bool:
     )
 
 
+def _invalid_reference(match: re.Match[str]) -> str:
+    """U+FFFD for a reference to NUL, a surrogate or a code point past the code space, a space for
+    one to a control XML cannot hold; every other reference as it is."""
+    hexa, decimal = match.group(1), match.group(2)
+    digits = hexa or decimal
+    if len(digits) > (6 if hexa else 7):
+        return chr(0xFFFD)
+    code = int(digits, 16 if hexa else 10)
+    if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+        return chr(0xFFFD)
+    if (code < 0x20 and code not in (0x09, 0x0A, 0x0D)) or code in (0xFFFE, 0xFFFF):
+        return " "
+    return match.group()
+
+
+def read_invalid_references(text: str) -> str:
+    """Each numeric reference that XML cannot hold as libxml2 of the Linux wheels reads it. An
+    older libxml2 (the Windows wheels) drops the reference and the rest of the attribute value
+    with it, so a declaration after one would be lost."""
+    if "&#" not in text:
+        return text
+    return _CONTROL_REFERENCE.sub(_invalid_reference, text)
+
+
 def has_unmarked_controls(text: str) -> bool:
     """Whether text holds a control character, or a numeric reference to a control, a surrogate
     or a code point past the code space, that ``mark_controls_in_math`` left: one outside every
@@ -3843,6 +3867,7 @@ __all__ = [
     "parse_declarations",
     "parse_stylesheet",
     "preprocess",
+    "read_invalid_references",
     "selects_dark",
     "settle",
     "sized",
