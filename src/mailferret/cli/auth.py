@@ -9,6 +9,7 @@ from pathlib import Path
 import click
 
 from mailferret.auth import AuthMarkers
+from mailferret.cli import terminal
 from mailferret.cli.context import (
     Resolved,
     config_option,
@@ -29,14 +30,6 @@ from mailferret.credentials.bindings import remove_binding, write_binding
 from mailferret.limits import AUTH_STDIN_SECONDS
 
 REFUSED = "that secret cannot be stored (empty, multi-line, NUL, not UTF-8 or too long)"
-
-
-def _under_agent() -> bool:
-    return os.environ.get("CLAUDECODE") == "1" or "CLAUDE_CODE_CHILD_SESSION" in os.environ
-
-
-def _is_tty() -> bool:
-    return sys.stdin.isatty()
 
 
 def _read_fd(fd: int, limit: int, timeout: float) -> bytes:
@@ -130,7 +123,7 @@ def prompt_secret(limit: int) -> Secret:
 
 def check_channel(use_stdin: bool, account: str | None = None) -> None:
     if use_stdin:
-        if _under_agent():
+        if terminal.under_agent():
             command = (
                 f"`mailferret auth set {account}`" if account else "the command without --stdin"
             )
@@ -139,12 +132,12 @@ def check_channel(use_stdin: bool, account: str | None = None) -> None:
                 "CLAUDECODE or CLAUDE_CODE_CHILD_SESSION is set); "
                 f"run {command} in your own terminal and type the password at the prompt"
             )
-        if _is_tty():
+        if terminal.is_tty():
             raise click.ClickException(
                 "--stdin is refused on a terminal, which would echo the password; "
                 "run without --stdin to get the hidden prompt"
             )
-    elif not _is_tty():
+    elif not terminal.is_tty():
         raise click.ClickException(
             "stdin is not a terminal; run this in your own terminal (or pass --stdin)"
         )
@@ -169,12 +162,8 @@ def unbind(data_dir: Path, info: Resolved, command: bool, reason: str = "") -> N
 
 def terminal_gate(prompt: str) -> None:
     """Clearing a rejection is terminal-only: refused under the agent variables or off a TTY."""
-    if _under_agent():
-        raise click.ClickException("refused inside Claude Code; run this in your own terminal")
-    if not _is_tty():
-        raise click.ClickException("stdin is not a terminal; run this in your own terminal")
-    if not click.confirm(prompt, default=False):
-        raise click.ClickException("nothing changed")
+    terminal.require_terminal()
+    terminal.confirm(prompt)
 
 
 def store_secret(

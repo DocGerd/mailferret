@@ -6,7 +6,8 @@ import asyncio
 import copy
 import functools
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any, Final, TypeVar
 
@@ -124,16 +125,23 @@ _MAX_CHARS = Annotated[
 ]
 
 
-def _meta(title: str) -> dict[str, Any]:
+def _meta(
+    title: str,
+    *,
+    read_only: bool = True,
+    destructive: bool = False,
+    idempotent: bool = True,
+    open_world: bool = True,
+) -> dict[str, Any]:
     """The tool's title at the top level and in its annotations, written once."""
     return {
         "title": title,
         "annotations": ToolAnnotations(
             title=title,
-            read_only_hint=True,
-            destructive_hint=False,
-            idempotent_hint=True,
-            open_world_hint=True,
+            read_only_hint=read_only,
+            destructive_hint=destructive,
+            idempotent_hint=idempotent,
+            open_world_hint=open_world,
         ),
     }
 
@@ -189,6 +197,7 @@ class _Server(MCPServer):
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.tool_names: list[str] = list(TOOL_NAMES)
         root = logging.getLogger()
         before = list(root.handlers)
         super().__init__(*args, **kwargs)
@@ -205,9 +214,9 @@ class _Server(MCPServer):
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         failure: ToolFailure
-        if name not in TOOL_NAMES:
+        if name not in self.tool_names:
             failure = ToolFailure(
-                "invalid_input", "unknown tool; available: " + ", ".join(TOOL_NAMES)
+                "invalid_input", "unknown tool; available: " + ", ".join(self.tool_names)
             )
             return error_result(failure)
         try:
@@ -232,7 +241,30 @@ def _left(end: float) -> Deadline:
     return Deadline(max(end - DEADLINE_GRACE_SECONDS - now, 0.0))
 
 
-def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
+@dataclass(frozen=True)
+class ServerParts:
+    """What an extra registration gets: the server and the deadline and result scaffolding."""
+
+    server: MCPServer
+    holder: RuntimeHolder
+    active: Callable[[], Awaitable[Runtime]]
+    build: Callable[[str | None, Callable[[], CallToolResult]], Awaitable[CallToolResult]]
+    call_end: Callable[[float, Limits], float]
+    left: Callable[[float], Deadline]
+    built: Callable[[ToolResult, Limits, Deadline], CallToolResult]
+    deadline_text: str
+    tool: Callable[..., Callable[[Any], Any]]
+
+
+Registration = Callable[[ServerParts], None]
+
+
+def build_server(
+    source: Runtime | RuntimeHolder,
+    *,
+    instructions: str = INSTRUCTIONS,
+    register: Iterable[Registration] = (),
+) -> MCPServer:
     """The tool list does not depend on accounts, so a reload never needs ``tools/list_changed``."""
     holder = source if isinstance(source, RuntimeHolder) else RuntimeHolder(source)
 
@@ -247,7 +279,7 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
         the slot until it does, and its late result goes nowhere."""
         return await asyncio.get_running_loop().run_in_executor(holder.build_pool(key), make)
 
-    server = _Server("mailferret", instructions=INSTRUCTIONS, version=__version__)
+    server = _Server("mailferret", instructions=instructions, version=__version__)
 
     async def run(
         account: str | None,
@@ -541,7 +573,33 @@ def build_server(source: Runtime | RuntimeHolder) -> MCPServer:
             alias_list,
         )
 
+    def extra_tool(
+        name: str,
+        title: str,
+        *,
+        read_only: bool = True,
+        destructive: bool = False,
+        idempotent: bool = True,
+        open_world: bool = True,
+    ) -> Callable[[Any], Any]:
+        server.tool_names.append(name)
+        return server.tool(
+            name=name,
+            **_meta(
+                title,
+                read_only=read_only,
+                destructive=destructive,
+                idempotent=idempotent,
+                open_world=open_world,
+            ),
+        )
+
+    parts = ServerParts(
+        server, holder, active, build, _call_end, _left, _built, _DEADLINE_TEXT, extra_tool
+    )
+    for registration in register:
+        registration(parts)
     return server
 
 
-__all__ = ["INSTRUCTIONS", "TOOL_NAMES", "build_server"]
+__all__ = ["INSTRUCTIONS", "TOOL_NAMES", "Registration", "ServerParts", "build_server"]
