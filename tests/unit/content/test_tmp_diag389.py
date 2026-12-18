@@ -10,35 +10,37 @@ from mailferret.limits import MIB, Limits
 from tests.fixtures import generators
 
 PROBE = r"""
-import sys, sysconfig, resource, traceback
-def vm():
-    d = {}
+import sys, resource, traceback
+def vm(key='VmSize'):
     for line in open('/proc/self/status'):
-        if line.startswith(('VmSize', 'VmPeak', 'VmRSS', 'Threads')):
-            k, v = line.split(':')
-            d[k] = v.strip()
-    return d
-print('ver', sys.version.replace(chr(10), ' '))
-print('gil_disabled_cfg', sysconfig.get_config_var('Py_GIL_DISABLED'), 'gil', sys._is_gil_enabled())
-print('rlimit_as', resource.getrlimit(resource.RLIMIT_AS))
-print('vm_start', vm())
-for mib in (512, 1024, 2048, 4096, 16384):
+        if line.startswith(key):
+            return int(line.split()[1]) * 1024
+base = vm()
+print('base VmSize MiB', base >> 20, 'peak', vm('VmPeak') >> 20)
+hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+for extra in (0, 128, 512):
+    pass
+extra = int(sys.argv[1]) if len(sys.argv) > 1 else 512
+resource.setrlimit(resource.RLIMIT_AS, (base + extra * 1048576, hard))
+try:
+    import io
+    from mailferret.content import pdf_worker
+    from mailferret.content.pdf_worker import WorkerLimits
+    from tests.fixtures import generators
+    out = pdf_worker.extract(generators.plain_pdf(), WorkerLimits(10, 10000, 1 << 20, 1 << 29, 1 << 24))
+    print('extract', out)
+    print('after extract VmSize MiB', vm() >> 20, 'peak', vm('VmPeak') >> 20)
+except BaseException as e:
+    print('FAIL', repr(e)[:300])
+for mib in (64, 256, 400, 768):
     try:
-        resource.setrlimit(resource.RLIMIT_AS, (mib * 1048576, resource.getrlimit(resource.RLIMIT_AS)[1]))
-        print(mib, 'set ok', vm())
-    except Exception as e:
-        print(mib, 'set fail', repr(e))
-        continue
-    try:
-        import pypdf
-        print(mib, 'import pypdf ok', vm())
-        import io
-        from mailferret.content import pdf_worker
-        print(mib, 'worker import ok')
-        break
+        x = bytearray(mib * 1048576)
+        for i in range(0, len(x), 4096):
+            x[i] = 1
+        print('alloc', mib, 'ok', 'VmSize', vm() >> 20)
+        del x
     except BaseException as e:
-        print(mib, 'import fail', repr(e))
-        traceback.print_exc(file=sys.stdout)
+        print('alloc', mib, 'fail', repr(e))
 """
 
 
@@ -56,7 +58,8 @@ def with_mem(n: int) -> list[str]:
 def test_diag389() -> None:
     pdf = generators.plain_pdf()
     parts = []
-    parts.append("== probe ==\n" + run([sys.executable, "-I", "-c", PROBE]))
+    for extra in ("0", "128", "512"):
+        parts.append(f"== probe extra={extra} ==\n" + run([sys.executable, "-c", PROBE, extra]))
     parts.append("== worker default ==\n" + run(worker_argv(Limits()), pdf))
     parts.append("== worker 4096MiB ==\n" + run(with_mem(4096 * MIB), pdf))
     parts.append("== worker 16GiB ==\n" + run(with_mem(16384 * MIB), pdf))
