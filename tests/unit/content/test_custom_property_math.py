@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from mailferret.content import hoisting
 from mailferret.content import html as html_module
 from mailferret.content.css import (
     has_unmarked_controls,
@@ -357,7 +358,25 @@ _STYLE_NOT_RAW = (
 )
 
 
-@pytest.mark.parametrize("prefix", _STYLE_NOT_RAW)
+# libxml2 builds differ on a self-closed ``textarea`` or ``xmp`` (the Windows wheels: #374, as on
+# main), so those are judged only where the installed one is the one the replay models.
+_SELF_CLOSED_BY_BUILD = (
+    "<textarea/><!--</textarea><style>.x{{{d}}}/*-->*/</style>",
+    "<xmp/><!--</xmp><style>.x{{{d}}}/*-->*/</style>",
+)
+_BUILD_DEPENDENT = pytest.mark.skipif(
+    hoisting.etree.LIBXML_VERSION[:2] != hoisting.LIBXML2_MODELLED,
+    reason="a self-closed textarea or xmp is read per libxml2 build (#374)",
+)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    (
+        *_STYLE_NOT_RAW,
+        *(pytest.param(p, marks=_BUILD_DEPENDENT) for p in _SELF_CLOSED_BY_BUILD),
+    ),
+)
 @pytest.mark.parametrize("ref", ("&#11;", "&#1;", "&#0;"))
 def test_a_sheet_after_a_self_closed_raw_text_element_is_read_as_before(
     prefix: str, ref: str
