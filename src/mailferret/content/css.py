@@ -3781,6 +3781,7 @@ def _media_grammar(prefix: str, blank: str) -> re.Pattern[str]:
 
 _MEDIA_SCHEME: Final = _media_grammar(r"@media(?: (?:only )?(?:screen|all) and | ?)", " ?")
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
+_MARK: Final = chr(0xFFFD)  # a character the cleaner would have dropped or changed (html.py)
 _DARK: Final = "dark"
 _LIGHT: Final = "light"
 _SIZED: Final = "+"  # joins a scheme and a size condition in the name of a rule's readings
@@ -3868,7 +3869,7 @@ def _reading(prelude: str, body: str) -> str | None:
     if found is not None:
         scheme, size = _scheme_form(found)
         return scheme if size is None else f"{scheme}{_SIZED}({size[0]}: {size[1]})"
-    named = _SCHEME_FEATURE in normalize(prelude) or _SCHEME_FEATURE in body
+    named = _SCHEME_FEATURE in normalize(prelude) or _SCHEME_FEATURE in body or _MARK in prelude
     return _UNTRUSTED if named else None
 
 
@@ -4037,7 +4038,8 @@ def media_attribute(value: str) -> str | None:
         scheme, size = _scheme_form(found)
         extra = "" if size is None else f" and ({size[0]}: {size[1]})"
         return f"@media (prefers-color-scheme: {scheme}){extra}"
-    return _UNTRUSTED_MEDIA if _SCHEME_FEATURE in normalize(value) else None
+    named = _SCHEME_FEATURE in normalize(value) or _MARK in value
+    return _UNTRUSTED_MEDIA if named else None
 
 
 def parse_media_stylesheet(

@@ -24,6 +24,7 @@ from mailferret.content.html import (
     NOTE_LIMIT_DEADLINE,
     NOTE_PARSE_FAILED,
     html_to_text,
+    mark_cleaned_in_styles,
 )
 from mailferret.limits import MAX_SIZED_CONDITIONS
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
@@ -1085,3 +1086,68 @@ def test_a_comment_in_math_hides_where_a_block_holds_the_rule(value: str) -> Non
         assert _hidden(page), place
     for place, page in _sized(".a{font-size:calc(20px + 2px)}").items():
         assert _shown(page), place
+
+
+# --- a character the cleaner drops or changes, in a prelude or a media value ---------------------
+
+CLEANED = (
+    "\u200b",
+    "\ufeff",
+    "\u202e",
+    "\u00ad",
+    "\u3164",
+    "\ufe0f",
+    "\x00",
+    "\x01",
+    "\x0b",
+    "\x7f",
+    "\x85",
+)
+SPELLINGS = (
+    "(prefers-color-scheme:{c}dark)",
+    "(prefers-color-{c}scheme: dark)",
+    "(prefers-color-scheme: da{c}rk)",
+    "(prefers-color-scheme: dark){c}and (min-width: 0px)",
+    "{c}(prefers-color-scheme: dark)",
+    "(prefers-color-scheme: dark) and (min-width:{c}0px)",
+)
+_UNDONE = f".x{{color:#000;background:#fff}}{DARK}{{.x{{color:#fff}}}}"
+_X = '<p class="x">{c}</p>'
+
+
+@pytest.mark.parametrize("char", CLEANED)
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_character_the_cleaner_drops_in_a_prelude_does_not_make_it_a_reading(
+    spelling: str, char: str
+) -> None:
+    condition = spelling.format(c=char)
+    assert _hidden(f"<style>{_UNDONE}@media {condition}{{.x{{color:#000}}}}</style>{_X}")
+    assert _hidden(
+        f"<style>{_UNDONE}</style><style media='{condition}'>.x{{color:#000}}</style>{_X}"
+    )
+    assert _hidden(
+        f'<style>{_UNDONE}</style><style media="{condition}">.x{{color:#000}}</style>{_X}'
+    )
+
+
+@pytest.mark.parametrize("char", CLEANED)
+def test_a_character_the_cleaner_drops_in_the_at_keyword_does_not_make_a_reading(char: str) -> None:
+    undo = f"@me{char}dia (prefers-color-scheme: dark){{.x{{color:#000}}}}"
+    assert _hidden(f"<style>{_UNDONE}{undo}</style>{_X}")
+
+
+def test_the_cleaner_still_strips_what_is_outside_a_prelude() -> None:
+    page = f"<style>{_UNDONE}</style><p>a\u200bb\x01c</p>"
+    text = html_to_text(page).text
+    assert "a b" not in text
+    assert "ab" in text.replace(" ", "")
+    assert "\ufffd" not in text
+    ordinary = f"<style media='(prefers-color-scheme: dark)'>.y{{color:#fff}}</style>{_X}"
+    assert _shown(ordinary)
+
+
+@pytest.mark.parametrize(
+    "unit", ['<style "', "<style>@", "<style>@a\u200b;", "<style a='>@a\u200b;", "<style></style"]
+)
+def test_marking_what_the_cleaner_changes_costs_linear_time(unit: str) -> None:
+    assert_scales_linearly(lambda n: mark_cleaned_in_styles(unit * n), 5000, 20000)

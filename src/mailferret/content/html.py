@@ -39,6 +39,7 @@ declared; one sized in ``%`` is not judged.
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
@@ -2005,6 +2006,72 @@ def _tidy(text: str) -> str:
     return _NEWLINES.sub("\n\n", lines).strip()
 
 
+_STYLE_START: Final = re.compile(r"<style(?![^\s/>])", re.I)
+_STYLE_END: Final = re.compile(r"</style", re.I)
+_AT_RULE: Final = re.compile(r"@[^{};]*")
+_FILLER: Final = chr(0xFFFD)
+
+
+@functools.lru_cache(maxsize=4096)
+def _cleaned(char: str) -> bool:
+    """Whether the cleaner drops or changes ``char``, which a browser reads as it is. A form feed
+    becomes a space and is one in CSS."""
+    return char != "\x0c" and clean_text(char)[0] != char
+
+
+def _mark_cleaned(text: str) -> str:
+    """U+FFFD for each character in ``text`` the cleaner would drop or change."""
+    if clean_text(text)[0] == text:
+        return text
+    marked = "".join(_FILLER if _cleaned(char) else char for char in text)
+    if clean_text(marked)[0] == marked:
+        return marked
+    return "".join(
+        char if " " <= char <= "~" or char in "\t\n\r\x0c" else _FILLER for char in marked
+    )
+
+
+def _quoted_tag_end(source: str, start: int) -> int:
+    """Where a start tag whose attributes begin at ``start`` ends, past any quoted value; the end
+    of ``source`` if a quote is never closed."""
+    quote = ""
+    for index in range(start, len(source)):
+        char = source[index]
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == ">":
+            return index + 1
+    return len(source)
+
+
+def mark_cleaned_in_styles(source: str) -> str:
+    """``source`` with U+FFFD for each character the cleaner would drop or change (a zero-width
+    or formatting character, a filler, a control) in a ``<style>`` start tag and in the at-rules of
+    a ``<style>`` element. A browser reads such a character as part of the name or as a delimiter,
+    but the cleaner leaves an ASCII ``@media`` prelude or ``media`` value that names a colour
+    scheme, which would then be read as one. It is over-wide: a span that is not an at-rule
+    prelude or a media list is marked too, and nothing in it is shown."""
+    if "<" not in source:
+        return source
+    parts: list[str] = []
+    last = 0
+    for start in _STYLE_START.finditer(source):
+        if start.start() < last:
+            continue
+        opening = _quoted_tag_end(source, start.end())
+        closing = _STYLE_END.search(source, opening)
+        end = len(source) if closing is None else closing.start()
+        parts.append(source[last : start.start()])
+        parts.append(_mark_cleaned(source[start.start() : opening]))
+        content = source[opening:end]
+        parts.append(_AT_RULE.sub(lambda found: _mark_cleaned(found.group()), content))
+        last = end
+    parts.append(source[last:])
+    return "".join(parts)
+
+
 def html_to_text(
     html: bytes | str,
     charset: str | bytes | None = None,
@@ -2035,7 +2102,7 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
-        source = mark_controls_in_math(source)
+        source = mark_cleaned_in_styles(mark_controls_in_math(source))
         original = source
         source, removed = clean_text(source)
         unended = _unend(source, expired)
