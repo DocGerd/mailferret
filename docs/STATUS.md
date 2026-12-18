@@ -17,7 +17,7 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 - 0.2.0 carries alias trust labels (#332), registration backup limits (#331) and new hidden-content classes (#334).
 - 0.2.1 carried alias provider presets (#333), secret-frame hygiene (#14) and pypdf/lxml updates (#353).
 - 0.2.2 carried the hidden-content fixes #355 (#335), #364 (#337), #362 (#361) and #367 (#366).
-- Merged for the next release: text hidden only in dark mode (#371, issue #349) and custom properties inside math (#372, issue #369).
+- Merged for the next release: text hidden only in dark mode (#371, issue #349) and custom properties inside math (#378, issue #369).
 - Hardening since 0.1.4: see `CHANGELOG.md` sections `[0.2.0]`, `[0.2.1]` and `[0.2.2]`.
 
 ## Next
