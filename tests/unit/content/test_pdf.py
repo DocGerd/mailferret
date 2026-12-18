@@ -828,8 +828,10 @@ def test_the_real_worker_applies_the_memory_limit_to_itself() -> None:
     code = (
         "import resource, sys\n"
         "from mailferret.content import pdf_worker\n"
+        "base = pdf_worker.address_space_bytes()\n"
+        "pdf_worker.address_space_bytes = lambda: base\n"
         f"pdf_worker.main({argv!r})\n"
-        "sys.stdout.write('\\n%d' % resource.getrlimit(resource.RLIMIT_AS)[0])\n"
+        "sys.stdout.write('\\n%d\\n%d' % (resource.getrlimit(resource.RLIMIT_AS)[0], base))\n"
     )
     result = run_bounded(
         python(code),
@@ -838,9 +840,50 @@ def test_the_real_worker_applies_the_memory_limit_to_itself() -> None:
         memory_bytes=4096 * MIB,
         stdout_cap=65536,
     )
-    payload, _, limit = result.stdout.rpartition(b"\n")
-    assert int(limit) == memory
+    rest, _, base = result.stdout.rpartition(b"\n")
+    payload, _, limit = rest.rpartition(b"\n")
+    assert int(limit) == memory + int(base) * FREE_THREADED
     assert json.loads(payload)["notes"] == ([["memory_cap_unavailable", None]] * FREE_THREADED)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads VmSize from /proc")
+def test_a_free_threaded_worker_extracts_when_the_cap_is_below_its_start_up_size() -> None:
+    """Free-threaded builds start with more address space than the cap (#389)."""
+    memory = 400 * MIB
+    argv = worker_argv(Limits(pdf_worker_memory_bytes=memory))[4:]
+    code = (
+        "import mmap, sys\n"
+        "from mailferret.content import pdf_worker\n"
+        "pdf_worker.free_threaded_build = lambda: True\n"
+        f"reserved = mmap.mmap(-1, {2 * memory}, prot=0)\n"
+        f"assert pdf_worker.address_space_bytes() > {memory}\n"
+        f"sys.exit(pdf_worker.main({argv!r}))\n"
+    )
+    result = run_bounded(
+        python(code),
+        generators.plain_pdf(),
+        deadline=30,
+        memory_bytes=4096 * MIB,
+        stdout_cap=65536,
+    )
+    assert result.returncode == 0
+    body = json.loads(result.stdout)
+    assert body["text"] == "Hello PDF"
+    assert body["notes"] == [["memory_cap_unavailable", None]]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="free-threaded Linux path")
+def test_a_free_threaded_worker_fails_closed_when_its_address_space_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list[bytes] = []
+    monkeypatch.setattr(pdf_worker, "free_threaded_build", lambda: True)
+    monkeypatch.setattr(pdf_worker, "address_space_bytes", lambda: None)
+    monkeypatch.setattr(pdf_worker, "extract", lambda data, *a, **k: ran.append(data) or b"")
+    with pytest.raises(pdf_worker.AddressSpaceUnreadableError):
+        pdf_worker.apply_memory_limit(512 * MIB)
+    assert pdf_worker.main(worker_argv(LIMITS)[4:]) == 4
+    assert ran == []
 
 
 def test_missing_memory_cap_is_visible_as_a_note() -> None:
