@@ -3590,6 +3590,9 @@ class Sheet:
     breakpoints of the scheme's conditions (``_cells``). The sheet itself never holds a block's
     rules. What may apply in either scheme, but is not read, hides what its selector matches in
     ``dark``, where no later rule undoes it.
+
+    A reading holds only the selectors that some block names, replayed with the top-level rules
+    on them; every other selector it reads from this sheet (``_base``), which it shares.
     """
 
     def __init__(self, scope: Scope | None = None) -> None:
@@ -3598,6 +3601,8 @@ class Sheet:
         self._log: list[tuple[tuple[_Key, ...], Style, int, tuple[str, ...] | None]] = []
         self._conditions: dict[str, set[str]] = {}  # per scheme, the size conditions in blocks
         self._views: dict[str, Sheet] | None = None
+        self._base: Sheet | None = None  # a reading: the sheet it shares, but for ``_touched``
+        self._touched: frozenset[_Key] = frozenset()
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
@@ -3617,23 +3622,31 @@ class Sheet:
         return self._views
 
     def _build_views(self, expired: Callable[[], bool] | None) -> dict[str, Sheet]:
-        work = 0
         schemes: dict[str, set[str]] = {}
-        for *_, scope in self._log:
+        touched: set[_Key] = set()
+        for keys, _, _, scope in self._log:
             for name in scope or ():
                 scheme, plus, condition = name.partition(_SIZED)
                 found = schemes.setdefault(scheme, set())
                 if plus:
                     found.add(condition)
+                touched.update(keys)
+        replayed = [
+            (named, style, position, scope)
+            for keys, style, position, scope in self._log
+            if (named := tuple(key for key in keys if key in touched))
+        ]
+        work = 0
         views: dict[str, Sheet] = {}
         for scheme, conditions in schemes.items():
             for holding in _cells(conditions):
                 if expired is not None and expired():
                     raise Expired
                 view = Sheet(self.scope)
+                view._base, view._touched = self, frozenset(touched)
                 view.admits_dark, view.dark_only = self.admits_dark, self.dark_only
                 view.scheme = self.scheme
-                for keys, style, position, scope in self._log:
+                for keys, style, position, scope in replayed:
                     work += len(keys) + 1
                     if expired is not None and work >= CHECK_INTERVAL:
                         work = 0
@@ -3735,9 +3748,12 @@ class Sheet:
         flags = Style()
         applicable: list[tuple[int, int, bool, Props]] = []
         for key in self._keys(tag, classes, ident):
-            if key in self._flags:
-                flags = flags.merge(self._flags[key])
-                for (important, _), (position, props) in self._entries[key].items():
+            owner = self
+            if self._base is not None and key not in self._touched:
+                owner = self._base
+            if key in owner._flags:
+                flags = flags.merge(owner._flags[key])
+                for (important, _), (position, props) in owner._entries[key].items():
                     applicable.append((_SPECIFICITY[key[0]], position, important, props))
         applicable.sort(key=lambda entry: entry[:2])
         normal = important_props = Props()

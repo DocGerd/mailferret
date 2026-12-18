@@ -6,6 +6,8 @@ names the feature may apply in either. Text hidden in any reading is hidden.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from mailferret.content import css as css_module
@@ -964,11 +966,13 @@ def test_a_media_attribute_with_an_em_size_is_untrusted() -> None:
 
 
 def _many_readings(rules: int) -> str:
-    conditions = "".join(
-        f"{DARK} and ({kind}-{axis}:{size}px){{.c{{color:#222}}}}"
-        for kind, axis, size in FOUR_CONDITIONS
+    """Four size conditions of one scheme, each holding ``rules // 4`` rules."""
+    return "".join(
+        f"{DARK} and ({kind}-{axis}:{size}px){{"
+        + "".join(f".r{n}{{color:#222}}" for n in range(index, rules, 4))
+        + "}"
+        for index, (kind, axis, size) in enumerate(FOUR_CONDITIONS)
     )
-    return conditions + "".join(f".r{n}{{color:#222}}" for n in range(rules))
 
 
 def test_building_the_readings_asks_for_the_deadline() -> None:
@@ -985,27 +989,25 @@ def test_building_the_readings_asks_for_the_deadline() -> None:
     assert sheet._views is None
 
 
-def test_a_sheet_whose_readings_outlast_the_deadline_gives_no_text() -> None:
-    rules = "".join(f".r{n}{{color:#222}}" for n in range(20000))
+def test_a_sheet_whose_readings_outlast_the_deadline_gives_no_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    building: list[bool] = []
+    build = Sheet._build_views
 
-    def asks(css: str, limit: int | None = None) -> tuple[int, str, tuple[str, ...]]:
-        calls: list[int] = []
+    def spy(self: Sheet, expired: Callable[[], bool] | None) -> dict[str, Sheet]:
+        building.append(expired is not None)
+        return build(self, expired)
 
-        def expired() -> bool:
-            calls.append(1)
-            return limit is not None and len(calls) > limit
+    monkeypatch.setattr(Sheet, "_build_views", spy)
+    page = f"<style>{_many_readings(2000)}</style><p>{CANARY}</p>"
+    assert CANARY in html_to_text(page).text
 
-        result = html_to_text(f"<style>{css}</style><p>{CANARY}</p>", expired=expired)
-        return len(calls), result.text, result.notes
-
-    plain, text, _ = asks(rules)
-    assert CANARY in text
-    sized, text, _ = asks(_many_readings(20000))
-    assert CANARY in text
-    assert sized > plain + 100
-    _, text, notes = asks(_many_readings(20000), plain + 20)
-    assert CANARY not in text
-    assert NOTE_LIMIT_DEADLINE in notes
+    building.clear()
+    result = html_to_text(page, expired=lambda: bool(building) and all(building))
+    assert building == [True]
+    assert CANARY not in result.text
+    assert NOTE_LIMIT_DEADLINE in result.notes
 
 
 def test_a_size_in_non_ascii_digits_is_untrusted_and_never_fails_the_parse() -> None:
@@ -1023,3 +1025,31 @@ def test_a_later_block_in_a_form_a_browser_rejects_cannot_undo_a_dark_hide() -> 
     for form in ("(prefers-color-scheme:\u00a0dark)", "(prefers-color-scheme: dar\u212a)"):
         page = _page(f"{hide}@media {form}{{.x{{color:#000}}}}", '<p class="x">{c}</p>')
         assert _hidden(page)
+
+
+# --- what a reading holds -------------------------------------------------------------------
+
+
+def _own_entries(top_level: int) -> tuple[Sheet, int]:
+    css = "".join(f".c{n}{{color:#000;font-size:9px}}" for n in range(top_level))
+    css += f"{DARK} and (max-width:600px){{.x{{color:#222}}}}{DARK}{{.y{{color:#222}}}}"
+    css += ".x{font-size:20px}"
+    sheet = parse_stylesheet(css)
+    return sheet, sum(len(view._entries) + len(view._flags) for view in sheet.views.values())
+
+
+def test_a_reading_holds_only_the_selectors_a_block_names() -> None:
+    small, held = _own_entries(500)
+    large, more = _own_entries(4000)
+    assert held == more
+    assert held <= 4 * len(small.views)
+    assert len(large._entries) >= 4000
+
+
+def test_a_reading_agrees_with_the_sheet_on_a_selector_no_block_names() -> None:
+    sheet, _ = _own_entries(50)
+    for view in sheet.views.values():
+        assert view.style_for("p", ["c7"], None) == sheet.style_for("p", ["c7"], None)
+        assert view.style_for("p", ["x"], None).normal.size is not None
+    assert sheet.style_for("p", ["x"], None).normal.color is None
+    assert sheet.views["dark+(max-width: 600px)"].style_for("p", ["x"], None).normal.color

@@ -176,8 +176,7 @@ MAX_RECEIVED: Final = 64
 # L-91: backups of one client config `register` keeps; the oldest beyond it are removed.
 BACKUPS_KEPT: Final = 3
 # L-92: distinct size conditions of one colour scheme read in `@media` blocks, which are
-# read as one reading per viewport region (at most 25 regions); a block past it hides what its
-# selector matches.
+# read as one reading per viewport region; a block past it hides what its selector matches.
 MAX_SIZED_CONDITIONS: Final = 4
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
