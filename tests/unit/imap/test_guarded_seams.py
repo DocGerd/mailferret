@@ -10,12 +10,13 @@ import pytest
 import mailferret
 from mailferret.imap import ConnectError, GuardedSession, ReadOnlySession, TlsMode, connect
 from mailferret.imap.capabilities import parse_capabilities
-from mailferret.imap.grammar import READ_POLICY
+from mailferret.imap.grammar import READ_POLICY, Command
 from mailferret.imap.guard import GuardMixin
 from mailferret.imap.transport import GuardedPlain, GuardedTLS, _Client, _connect
 from mailferret.limits import Limits
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.unit.imap.conftest import HOST, Opener
+from tests.unit.imap.support import arm, line, make_sink
 
 OK = "{tag} OK done\r\n"
 
@@ -240,3 +241,45 @@ def test_folder_entries_has_no_caller_outside_the_query_package_reexport() -> No
         if "folder_entries" in p.read_text(encoding="utf-8")
     }
     assert users == {"query/folders.py", "query/__init__.py"}
+
+
+def _loose() -> Any:
+    class Loose(_Other):
+        raw_verbs: frozenset[str] = frozenset()
+
+        @staticmethod
+        def parse_armed(data: bytes, tag: bytes) -> Command:
+            return Command("STORE", False, None, True)
+
+        @staticmethod
+        def is_auth_reply(data: bytes) -> bool:
+            return False
+
+    return Loose()
+
+
+def test_an_instance_policy_does_not_admit_a_tagged_line() -> None:
+    imap = make_sink()
+    imap.policy = _loose()  # type: ignore[misc]
+    tag = arm(imap)
+    with pytest.raises(mailferret.imap.ReadOnlyViolation):
+        imap.send(line(tag, b"STORE 1 +FLAGS (\\Seen)\r\n"))
+    assert imap.sent == []
+
+
+def test_an_instance_policy_does_not_change_the_raw_verbs() -> None:
+    imap = make_sink()
+    imap.policy = _loose()  # type: ignore[misc]
+    tag = arm(imap)
+    imap.send(line(tag, b"UID SEARCH TEXT"))
+    imap.send(b" ALL")
+    assert len(imap.sent) == 2
+
+
+def test_an_instance_policy_does_not_change_the_authenticate_replies() -> None:
+    imap = make_sink()
+    imap.policy = _loose()  # type: ignore[misc]
+    tag = arm(imap)
+    imap.send(line(tag, b"AUTHENTICATE PLAIN\r\n"))
+    imap.send(b"AAAA")
+    assert len(imap.sent) == 2
