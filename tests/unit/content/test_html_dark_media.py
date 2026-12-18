@@ -17,7 +17,12 @@ from mailferret.content.css import (
     parse_media_stylesheet,
     parse_stylesheet,
 )
-from mailferret.content.html import NOTE_HIDDEN, NOTE_LIMIT_DEADLINE, html_to_text
+from mailferret.content.html import (
+    NOTE_HIDDEN,
+    NOTE_LIMIT_DEADLINE,
+    NOTE_PARSE_FAILED,
+    html_to_text,
+)
 from mailferret.limits import MAX_SIZED_CONDITIONS
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
@@ -193,6 +198,20 @@ UNRECOGNISED = [
     "(prefers-color-scheme: dark) and (min-width:1in)",
     "(max-width:600) and (prefers-color-scheme: light)",
     "(prefers-color-scheme: dark) and (min-width:1PX1)",
+    "(prefers-color-scheme: dar\u212a)",
+    "(prefers-color-scheme:\u00a0dark)",
+    "(prefers-color-scheme:\u2003dark)",
+    "(prefers-color-scheme:\u3000dark)",
+    "\\28 prefers-color-scheme: dark)",
+    "(prefers-color-scheme\\3a dark)",
+    "(prefers-color-scheme: dark) and (min-width: \\30 px)",
+    "(prefers-color-scheme: dark)\u00a0and (min-width: 0px)",
+    "(prefers-color-scheme: dark) and\u00a0(min-width: 0px)",
+    "(prefers-color-scheme: dark) and (min-width: \u0660px)",
+    "(prefers-color-scheme: dark) and (max-width: \u0666\u0660\u0660px)",
+    "(prefers-color-scheme: dark) and (max-width: \uff16\uff10\uff10px)",
+    "(prefers-color-scheme: dark)and (min-width: 0px)",
+    "(prefers-color-scheme: dark) and(min-width: 0px)",
     "not (prefers-color-scheme: dark) and (min-width:0)",
     "(min-width:0) or (prefers-color-scheme: dark)",
     "(prefers-color-scheme: dark) and not (min-width:0)",
@@ -987,3 +1006,20 @@ def test_a_sheet_whose_readings_outlast_the_deadline_gives_no_text() -> None:
     _, text, notes = asks(_many_readings(20000), plain + 20)
     assert CANARY not in text
     assert NOTE_LIMIT_DEADLINE in notes
+
+
+def test_a_size_in_non_ascii_digits_is_untrusted_and_never_fails_the_parse() -> None:
+    for size in ("\u0660px", "\u0666\u0660\u0660px", "\uff16\uff10\uff10px"):
+        result = html_to_text(
+            _page(f"{DARK} and (max-width: {size}){{.a{{color:#222}}}}").replace("{c}", CANARY)
+        )
+        assert CANARY not in result.text
+        assert NOTE_HIDDEN in result.notes
+        assert NOTE_PARSE_FAILED not in result.notes
+
+
+def test_a_later_block_in_a_form_a_browser_rejects_cannot_undo_a_dark_hide() -> None:
+    hide = f".x{{color:#000;background:#fff}}{DARK}{{.x{{color:#fff}}}}"
+    for form in ("(prefers-color-scheme:\u00a0dark)", "(prefers-color-scheme: dar\u212a)"):
+        page = _page(f"{hide}@media {form}{{.x{{color:#000}}}}", '<p class="x">{c}</p>')
+        assert _hidden(page)
