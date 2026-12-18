@@ -777,16 +777,19 @@ def _control_reference(match: re.Match[str]) -> str:
     return match.group()
 
 
-def mark_controls_in_math(text: str) -> str:
+def mark_controls_in_math(text: str, references: bool = True) -> str:
     """U+FFFD for each control character, or numeric reference to one, inside a math function: a
     browser does not read one as whitespace, but the cleaner of the source (and, by the libxml2
-    in some wheels, the parser) leaves a space."""
-    if _CONTROL.search(text) is None and "&#" not in text:
+    in some wheels, the parser) leaves a space. ``references`` is false for the text of a raw
+    text element, where a reference is not decoded."""
+    if _CONTROL.search(text) is None and not (references and "&#" in text):
         return text
     parts: list[str] = []
     last = 0
     for begin, end in _math_spans(text):
-        span = _CONTROL_REFERENCE.sub(_control_reference, text[begin:end])
+        span = text[begin:end]
+        if references:
+            span = _CONTROL_REFERENCE.sub(_control_reference, span)
         parts += (text[last:begin], _CONTROL.sub(chr(0xFFFD), span))
         last = end
     parts.append(text[last:])
@@ -803,18 +806,11 @@ def _unreadable_value(raw: str) -> bool:
     )
 
 
-_STYLE_OR_REFERENCE: Final = re.compile(
-    r"<style\b.*?(?:</style|\Z)|" + _CONTROL_REFERENCE.pattern, re.IGNORECASE | re.DOTALL
-)
-
-
 def _invalid_reference(match: re.Match[str]) -> str:
     """What the libxml2 of the Linux wheels leaves of a reference XML cannot hold, as far as the
     declaration reader tells it apart: the character, which is a space to ``str.split`` for some
     controls, else U+FFFD (NUL, a surrogate, past the code space, any other control or
-    noncharacter). Any other reference, and the text of a style element, as it is."""
-    if match.group().startswith("<"):
-        return match.group()
+    noncharacter). Any other reference as it is."""
     hexa, decimal = match.group(1), match.group(2)
     digits = hexa or decimal
     if len(digits) > (6 if hexa else 7):
@@ -828,22 +824,24 @@ def _invalid_reference(match: re.Match[str]) -> str:
 
 
 def read_invalid_references(text: str) -> str:
-    """Each numeric reference that XML cannot hold, outside a style element, as the declaration
-    reader takes it from the libxml2 of the Linux wheels (which keeps a control, and reads NUL, a
-    surrogate and a code point past the code space as U+FFFD). An older libxml2 (the Windows
-    wheels) ends the attribute value at such a reference, so a declaration after one would be
-    lost."""
+    """Each numeric reference that XML cannot hold, as the declaration reader takes it from the
+    libxml2 of the Linux wheels (which keeps a control, and reads NUL, a surrogate and a code point
+    past the code space as U+FFFD). An older libxml2 (the Windows wheels) ends the attribute value
+    at such a reference, so a declaration after one would be lost. Not for the text of a raw text
+    element, where a reference is not decoded."""
     if "&#" not in text:
         return text
-    return _STYLE_OR_REFERENCE.sub(_invalid_reference, text)
+    return _CONTROL_REFERENCE.sub(_invalid_reference, text)
 
 
-def has_unmarked_controls(text: str) -> bool:
+def has_unmarked_controls(text: str, references: bool = True) -> bool:
     """Whether text holds a control character, or a numeric reference to a control, a surrogate
     or a code point past the code space, that ``mark_controls_in_math`` left: one outside every
-    math function, where it may sit in a custom property value that is substituted into one."""
-    return _CONTROL.search(text) is not None or any(
-        _control_reference(m) != m.group() for m in _CONTROL_REFERENCE.finditer(text)
+    math function, where it may sit in a custom property value that is substituted into one.
+    ``references`` is false for the text of a raw text element."""
+    return _CONTROL.search(text) is not None or (
+        references
+        and any(_control_reference(m) != m.group() for m in _CONTROL_REFERENCE.finditer(text))
     )
 
 

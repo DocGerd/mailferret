@@ -1732,6 +1732,25 @@ def _pieces(
             position = stop
 
 
+# Elements whose text a browser reads as it is: a reference in it is not decoded.
+_RAW_TEXT: Final = frozenset({"script", "style", "xmp", "iframe", "noembed", "noframes"})
+
+
+def _read_references(source: str, expired: Callable[[], bool] | None = None) -> tuple[str, bool]:
+    """``source`` with the controls and references that a math function or a custom property
+    would read as a space marked or read as the Linux libxml2 reads them, piece by piece, so that
+    the text of a raw text element keeps its references. Also whether a control is left outside
+    every math function (``has_unmarked_controls``)."""
+    parts: list[str] = []
+    unmarked = raw = False
+    for text, _, name, ending, closing in _pieces(source):
+        marked = mark_controls_in_math(text, references=not raw)
+        unmarked = unmarked or has_unmarked_controls(marked, references=not raw)
+        parts.append(marked if raw else read_invalid_references(marked))
+        raw = bool(name) and not ending and name in _RAW_TEXT and closing != _SELF_CLOSING
+    return "".join(parts), unmarked
+
+
 def _unend(source: str, expired: Callable[[], bool] | None = None) -> str:
     """Rename every ``</body`` and ``</html`` end tag, so libxml2 ignores it.
 
@@ -2002,9 +2021,7 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
-        source = mark_controls_in_math(source)
-        unmarked = has_unmarked_controls(source)
-        source = read_invalid_references(source)
+        source, unmarked = _read_references(source)
         original = source
         source, removed = clean_text(source)
         unended = _unend(source, expired)

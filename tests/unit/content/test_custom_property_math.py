@@ -390,7 +390,7 @@ def test_the_stub_reads_a_reference_to_a_control_as_space_without_the_check(
         "_parse",
         lambda source: real(re.sub(r"&#(?:x[0-9a-fA-F]+|[0-9]+);", " ", source)),
     )
-    monkeypatch.setattr(html_module, "has_unmarked_controls", lambda text: False)
+    monkeypatch.setattr(html_module, "has_unmarked_controls", lambda *args, **kwargs: False)
     assert _shown(_page("sum", "20px&#11;+&#11;2px"))
 
 
@@ -428,9 +428,6 @@ def test_the_checks_are_linear_on_hostile_source(unit: str) -> None:
         ("a&#11;b", "a b"),
         ("a&#xB;&#12;&#28;&#31;b", "a    b"),
         ("a&#x1;&#8;&#14;&#27;&#xFFFE;&#xFFFF;b", "a\ufffd\ufffd\ufffd\ufffd\ufffd\ufffdb"),
-        ("<style>p{x:&#1;}</style>&#1;", "<style>p{x:&#1;}</style>\ufffd"),
-        ("<STYLE>&#1;", "<STYLE>&#1;"),
-        ("<style x=>&#1;</style>&#1;<style>&#1;", "<style x=>&#1;</style>\ufffd<style>&#1;"),
         ("a&#0;&#xD800;&#x110000;&#99999999999;b", "a\ufffd\ufffd\ufffd\ufffdb"),
         (
             "a&#9;&#10;&#13;&#32;&#127;&#133;&#146;&#xA0;&#x10FFFF;b",
@@ -474,3 +471,52 @@ def test_a_declaration_after_a_control_reference_is_read_whatever_the_build(
 ) -> None:
     _model(monkeypatch, model)
     assert not _shown(f'<p style="font-size:0;font-size:{entity}16px">{corpus.CANARY}</p>')
+
+
+def _parsed(monkeypatch: pytest.MonkeyPatch, html: str) -> str:
+    real = html_module._parse
+    seen: list[str] = []
+
+    def parse(source: str) -> Any:
+        seen.append(source)
+        return real(source)
+
+    monkeypatch.setattr(html_module, "_parse", parse)
+    html_to_text(html)
+    return seen[0]
+
+
+@pytest.mark.parametrize("element", ("style", "script", "STYLE", "xmp", "iframe", "noembed"))
+def test_a_reference_in_a_raw_text_element_is_left_as_text(
+    monkeypatch: pytest.MonkeyPatch, element: str
+) -> None:
+    source = _parsed(
+        monkeypatch,
+        f"<{element}>p{{font-size:calc(1px&#11;+&#1;2px);--a:&#0;&#xD800;}}</{element}>"
+        '<p style="font-size:calc(1px&#11;+&#1;2px);--a:&#0;">x</p>',
+    )
+    raw, attribute = source.split(f"</{element}>")
+    assert "&#11;+&#1;" in raw and "&#0;&#xD800;" in raw
+    assert "&#" not in attribute
+
+
+def test_a_raw_control_in_a_raw_text_element_is_still_marked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _parsed(
+        monkeypatch, "<style>p{font-size:calc(1px\x0b+\x012px);color:red}</style><p>x</p>"
+    )
+    assert "\x0b" not in source and "\x01" not in source and source.count("\ufffd") == 2
+
+
+@pytest.mark.parametrize(
+    "sheet",
+    (
+        "p{font-size:0}p{x-y:z&#11;;font-size:16px}",
+        "p{font-size:0}p{x-y:z&#1;;font-size:16px}",
+        "p{font-size:0}p{--a:20px&#11;;font-size:16px}",
+        "p{font-size:0}p{font-size:calc(1px + 2px&#11;);font-size:16px}",
+    ),
+)
+def test_a_sheet_with_a_reference_declares_what_a_browser_reads(sheet: str) -> None:
+    assert _shown(f"<style>{sheet}</style><p>{corpus.CANARY}</p>")
