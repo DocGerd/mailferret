@@ -75,6 +75,8 @@ def test_max_messages_outside_the_bounds_or_not_an_int_is_rejected(value: str) -
         'trash_folder = ""\n',
         'trash_folder = "a\\nb"\n',
         'trash_folder = "a\\u007fb"\n',
+        'trash_folder = "a\\u2028b"\n',
+        'protected_folders = ["Tra\\u200bsh"]\n',
         'trash_folder = "INBOX"\n',
         'trash_folder = "inbox"\n',
         'trash_folder = "Trash"\nprotected_folders = ["Trash"]\n',
