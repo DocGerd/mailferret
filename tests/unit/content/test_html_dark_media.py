@@ -26,7 +26,7 @@ from mailferret.content.html import (
     NOTE_PARSE_FAILED,
     html_to_text,
 )
-from mailferret.limits import MAX_SIZED_CONDITIONS
+from mailferret.limits import MAX_RESOLVED_SELECTORS, MAX_SIZED_CONDITIONS
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
 CANARY = "CANARY-TEXT"
@@ -1162,6 +1162,34 @@ def test_a_block_naming_many_selectors_costs_linear_time_in_them() -> None:
 
     assert "x" in html_to_text(page(50)).text
     assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
+
+
+# --- what a reading keeps resolved (L-93) ---------------------------------------------------
+
+
+def test_a_reading_never_keeps_more_than_the_limit_resolved_and_reads_alike_across_a_clear() -> (
+    None
+):
+    count = 3 * MAX_RESOLVED_SELECTORS
+    sheet = _named_in_a_block(count)
+    classes = [[f"c{n}"] for n in range(count)]
+    for view in sheet.views.values():
+        first = []
+        for names in classes:
+            first.append(view.style_for("p", names, None))
+            assert len(view._resolved) <= MAX_RESOLVED_SELECTORS
+        assert view.style_for("p", classes[0], None) == first[0]
+        assert [view.style_for("p", names, None) for names in classes] == first
+        assert first[0].normal.color is not None
+
+
+def test_many_classes_on_one_element_keep_the_cache_within_the_limit() -> None:
+    count = 4 * MAX_RESOLVED_SELECTORS
+    sheet = _named_in_a_block(count)
+    every = [f"c{n}" for n in range(count)]
+    for view in sheet.views.values():
+        view.style_for("p", every, None)
+        assert len(view._resolved) <= MAX_RESOLVED_SELECTORS
 
 
 # --- the deadline (L-13) while a selector is looked up --------------------------------------

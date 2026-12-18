@@ -178,6 +178,9 @@ BACKUPS_KEPT: Final = 3
 # L-92: distinct size conditions of one colour scheme read in `@media` blocks, which are
 # read as one reading per viewport region; a block past it hides what its selector matches.
 MAX_SIZED_CONDITIONS: Final = 4
+# L-93: selectors one colour-scheme reading keeps resolved at once; the cache is emptied when it
+# reaches this, so a selector is resolved again, never read wrongly.
+MAX_RESOLVED_SELECTORS: Final = 1024
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.

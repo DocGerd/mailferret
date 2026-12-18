@@ -83,6 +83,7 @@ from mailferret.limits import (
     COLOUR_TEXT_CHARS,
     MAX_BACKDROP_COLOURS,
     MAX_MATH_DEPTH,
+    MAX_RESOLVED_SELECTORS,
     MAX_SIZED_CONDITIONS,
     MAX_VAR_CUSTOM_PROPERTIES,
     MAX_VAR_SCAN_CHARS,
@@ -3729,6 +3730,8 @@ class Sheet:
                     segment = _rule_parts(style, position)
                 flags = segment[0] if flags is None else flags.merge(segment[0])
                 entries = segment[1] if entries is None else _merged(entries, segment[1], 0)
+            if len(self._resolved) >= MAX_RESOLVED_SELECTORS:
+                self._resolved.clear()
             self._resolved[key] = None if flags is None or entries is None else (flags, entries)
         return self._resolved[key]
 
