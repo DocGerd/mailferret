@@ -39,7 +39,6 @@ declared; one sized in ``%`` is not judged.
 
 from __future__ import annotations
 
-import functools
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
@@ -2006,112 +2005,6 @@ def _tidy(text: str) -> str:
     return _NEWLINES.sub("\n\n", lines).strip()
 
 
-# ``style`` with anything but a letter, a digit or a bracket between its letters, so a character the
-# cleaner drops inside the name (or before it) does not hide a start tag. An end tag is strict: a
-# browser reads anything else after ``</style`` as text.
-_GAP: Final = r"[^A-Za-z0-9<>]*"
-_STYLE_START: Final = re.compile(rf"<{_GAP}s{_GAP}t{_GAP}y{_GAP}l{_GAP}e", re.I | re.A)
-_STYLE_END: Final = re.compile(r"</style(?=[\t\n\f\r />])", re.I | re.A)
-# A comment, a string or an escape is one token; so are the braces and the semicolon that end a
-# prelude, and the ``@`` that starts an at-rule.
-_CSS_TOKEN: Final = re.compile(
-    r"/\*.*?(?:\*/|\Z)|\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?|\\.|[{};@]|"
-    r"[^{};@/\"'\\]+|/",
-    re.S,
-)
-_FILLER: Final = chr(0xFFFD)
-
-
-@functools.lru_cache(maxsize=4096)
-def _cleaned(char: str) -> bool:
-    """Whether the cleaner drops or changes ``char``, which a browser reads as it is. A form feed
-    becomes a space and is one in CSS."""
-    return char != "\x0c" and clean_text(char)[0] != char
-
-
-def _mark_cleaned(text: str) -> str:
-    """U+FFFD for each character in ``text`` the cleaner would drop or change."""
-    if clean_text(text)[0] == text:
-        return text
-    marked = "".join(_FILLER if _cleaned(char) else char for char in text)
-    if clean_text(marked)[0] == marked:
-        return marked
-    return "".join(
-        char if " " <= char <= "~" or char in "\t\n\r\x0c" else _FILLER for char in marked
-    )
-
-
-def _quoted_tag_end(source: str, start: int) -> int:
-    """Where a start tag whose attributes begin at ``start`` ends, past any quoted value; the end
-    of ``source`` if a quote is never closed."""
-    quote = ""
-    for index in range(start, len(source)):
-        char = source[index]
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        elif char == ">":
-            return index + 1
-    return len(source)
-
-
-def _preludes(css: str, begin: int, end: int) -> Iterator[tuple[int, int]]:
-    """The spans of ``css[begin:end]`` that hold an ``@``: each from the end of the rule before to
-    its ``{``, ``}`` or ``;``, past any comment, string or escape."""
-    run, at = begin, False
-    for token in _CSS_TOKEN.finditer(css, begin, end):
-        text = token.group()
-        if text == "@":
-            at = True
-        elif len(text) == 1 and text in "{};":
-            if at:
-                yield run, token.start()
-            run, at = token.end(), False
-    if at:
-        yield run, end
-
-
-def mark_cleaned_in_styles(source: str) -> str:
-    """``source`` with U+FFFD for each character the cleaner would drop or change (a zero-width
-    or formatting character, a filler, a control) in a ``<style`` start tag, however spelt, and
-    in each at-rule prelude before the next ``</style``. A browser reads such a character as part
-    of a name or as a delimiter, but the cleaner leaves an ASCII ``@media`` prelude or ``media``
-    value that names a colour scheme, or a ``<style>`` tag, which would then be read as one. It is
-    over-wide on purpose: the span of a prelude is the text from the end of the rule before it,
-    and an ordinary selector or declaration is left to the cleaner, which acts alike on a
-    selector and on the attribute it matches."""
-    if "<" not in source:
-        return source
-    spans: list[tuple[int, int]] = []
-    scanned = inside = 0
-    for start in _STYLE_START.finditer(source):
-        if start.start() < inside:
-            continue
-        opening = _quoted_tag_end(source, start.end())
-        spans.append((start.start(), opening))
-        inside = opening
-        if opening >= scanned:
-            closing = _STYLE_END.search(source, opening)
-            scanned = len(source) if closing is None else closing.start()
-            spans.extend(_preludes(source, opening, scanned))
-        if opening >= len(source):
-            break
-    if not spans:
-        return source
-    parts: list[str] = []
-    last = 0
-    for begin, end in sorted(spans):
-        if end <= last:
-            continue
-        begin = max(begin, last)
-        parts.append(source[last:begin])
-        parts.append(_mark_cleaned(source[begin:end]))
-        last = end
-    parts.append(source[last:])
-    return "".join(parts)
-
-
 def html_to_text(
     html: bytes | str,
     charset: str | bytes | None = None,
@@ -2142,7 +2035,7 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
-        source = mark_cleaned_in_styles(mark_controls_in_math(source))
+        source = mark_controls_in_math(source)
         original = source
         source, removed = clean_text(source)
         unended = _unend(source, expired)

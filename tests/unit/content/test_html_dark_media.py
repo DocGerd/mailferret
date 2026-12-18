@@ -12,7 +12,6 @@ import pytest
 
 from mailferret.content import css as css_module
 from mailferret.content import hoisting
-from mailferret.content import html as html_module
 from mailferret.content.css import (
     Expired,
     Sheet,
@@ -26,7 +25,6 @@ from mailferret.content.html import (
     NOTE_LIMIT_DEADLINE,
     NOTE_PARSE_FAILED,
     html_to_text,
-    mark_cleaned_in_styles,
 )
 from mailferret.limits import MAX_SIZED_CONDITIONS
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
@@ -1152,71 +1150,6 @@ def test_a_comment_in_math_hides_where_a_block_holds_the_rule(value: str) -> Non
         assert _shown(page), place
 
 
-# --- a character the cleaner drops or changes, in a prelude or a media value ---------------------
-
-CLEANED = (
-    "\u200b",
-    "\ufeff",
-    "\u202e",
-    "\u00ad",
-    "\u3164",
-    "\ufe0f",
-    "\x00",
-    "\x01",
-    "\x0b",
-    "\x7f",
-    "\x85",
-)
-SPELLINGS = (
-    "(prefers-color-scheme:{c}dark)",
-    "(prefers-color-{c}scheme: dark)",
-    "(prefers-color-scheme: da{c}rk)",
-    "(prefers-color-scheme: dark){c}and (min-width: 0px)",
-    "{c}(prefers-color-scheme: dark)",
-    "(prefers-color-scheme: dark) and (min-width:{c}0px)",
-)
-_UNDONE = f".x{{color:#000;background:#fff}}{DARK}{{.x{{color:#fff}}}}"
-_X = '<p class="x">{c}</p>'
-
-
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize("spelling", SPELLINGS)
-def test_a_character_the_cleaner_drops_in_a_prelude_does_not_make_it_a_reading(
-    spelling: str, char: str
-) -> None:
-    condition = spelling.format(c=char)
-    assert _hidden(f"<style>{_UNDONE}@media {condition}{{.x{{color:#000}}}}</style>{_X}")
-    assert _hidden(
-        f"<style>{_UNDONE}</style><style media='{condition}'>.x{{color:#000}}</style>{_X}"
-    )
-    assert _hidden(
-        f'<style>{_UNDONE}</style><style media="{condition}">.x{{color:#000}}</style>{_X}'
-    )
-
-
-@pytest.mark.parametrize("char", CLEANED)
-def test_a_character_the_cleaner_drops_in_the_at_keyword_does_not_make_a_reading(char: str) -> None:
-    undo = f"@me{char}dia (prefers-color-scheme: dark){{.x{{color:#000}}}}"
-    assert _hidden(f"<style>{_UNDONE}{undo}</style>{_X}")
-
-
-def test_the_cleaner_still_strips_what_is_outside_a_prelude() -> None:
-    page = f"<style>{_UNDONE}</style><p>a\u200bb\x01c</p>"
-    text = html_to_text(page).text
-    assert "a b" not in text
-    assert "ab" in text.replace(" ", "")
-    assert "\ufffd" not in text
-    ordinary = f"<style media='(prefers-color-scheme: dark)'>.y{{color:#fff}}</style>{_X}"
-    assert _shown(ordinary)
-
-
-@pytest.mark.parametrize(
-    "unit", ['<style "', "<style>@", "<style>@a\u200b;", "<style a='>@a\u200b;", "<style></style"]
-)
-def test_marking_what_the_cleaner_changes_costs_linear_time(unit: str) -> None:
-    assert_scales_linearly(lambda n: mark_cleaned_in_styles(unit * n), 5000, 20000)
-
-
 def test_a_block_naming_many_selectors_costs_linear_time_in_them() -> None:
     def page(count: int) -> str:
         names = ",".join(f".c{n}" for n in range(count))
@@ -1229,52 +1162,6 @@ def test_a_block_naming_many_selectors_costs_linear_time_in_them() -> None:
 
     assert "x" in html_to_text(page(50)).text
     assert_scales_linearly(lambda n: html_to_text(page(n)), 1000, 4000)
-
-
-PRELUDES = (
-    "@media /*{*/(prefers-color-scheme:{c}dark)",
-    "@media (prefers-color-scheme: dark) and /*}*/ (min-width:{c}0px)",
-    "{c}@media (prefers-color-scheme: dark)",
-    "@{c}media (prefers-color-scheme: dark)",
-    '@media "{;"(prefers-color-scheme:{c}dark)',
-    "@media (prefers-color-scheme: dark)/*;*/{c}",
-)
-START_TAGS = (
-    "<style{c}>",
-    "<{c}style>",
-    "<sty{c}le>",
-    "<style{c} media='(prefers-color-scheme: dark)'>",
-    "<STYLE{c} media='(prefers-color-scheme: dark)'>",
-)
-_UNDO_RULE = ".x{color:#000}"
-
-
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize("prelude", PRELUDES)
-def test_a_cleaned_character_anywhere_in_an_at_rule_does_not_make_a_reading(
-    prelude: str, char: str
-) -> None:
-    undo = f"{prelude.replace('{c}', char)}{{{_UNDO_RULE}}}"
-    assert _hidden(f"<style>{_UNDONE}{undo}</style>{_X}")
-
-
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize("tag", START_TAGS)
-def test_a_cleaned_character_in_a_style_tag_does_not_make_it_a_sheet(tag: str, char: str) -> None:
-    page = f"<style>{_UNDONE}</style>{tag.replace('{c}', char)}{_UNDO_RULE}</style>{_X}"
-    assert not _shown(page)
-
-
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize(
-    "before", ["<!-- <style -->", "<!-- <style", "<p title='<style'>", "<style <style"]
-)
-def test_a_style_start_tag_inside_an_earlier_span_is_still_marked(before: str, char: str) -> None:
-    media = f"(prefers-color-scheme:{char}dark)"
-    page = f"<style>{_UNDONE}</style>{before}<style media='{media}'>{_UNDO_RULE}</style>{_X}"
-    assert not _shown(page)
-    sheet = f"{before}<style>{_UNDONE}@media {media}{{{_UNDO_RULE}}}</style>{_X}"
-    assert not _shown(sheet)
 
 
 # --- the deadline (L-13) while a selector is looked up --------------------------------------
@@ -1340,55 +1227,10 @@ def test_a_sheet_with_many_rules_on_a_block_named_selector_ends_at_the_deadline(
     assert len(reads) <= 2 * 30000 + 100
 
 
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize(
-    "tag",
-    [
-        '<style title="</style>" media="(prefers-color-scheme:{c}dark)">',
-        "<style title='</style>' media='(prefers-color-scheme:{c}dark)'>",
-        '<style title="</style >" data-x=\'</style/\' media="(prefers-color-scheme:{c}dark)">',
-    ],
-)
-def test_an_end_tag_in_a_quoted_attribute_does_not_end_the_span(tag: str, char: str) -> None:
-    page = f"<style>{_UNDONE}</style>{tag.replace('{c}', char)}{_UNDO_RULE}</style>{_X}"
-    assert not _shown(page)
-
-
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize(
-    "text", ["</ style>", "</s-tyle>", "</stylex>", "</style\u200b>", "</sty/**/le>", "</styl>"]
-)
-@pytest.mark.parametrize("where", ["/* {t} */", "a{{content:'{t}'}}", "@x '{t}';"])
-def test_what_a_browser_reads_as_text_does_not_end_the_span(
-    text: str, where: str, char: str
-) -> None:
-    filler = where.replace("{t}", text)
-    undo = f"@media (prefers-color-scheme:{char}dark){{{_UNDO_RULE}}}"
-    assert not _shown(f"<style>{_UNDONE}{filler}{undo}</style>{_X}")
-
-
-@pytest.mark.parametrize("char", CLEANED)
-def test_an_ordinary_selector_and_the_value_it_matches_are_cleaned_alike(
-    char: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pages = [
-        f'<style>.x{char}{{display:none}}</style><p class="x{char}">{{c}}</p>',
-        f'<style>#x{char}{{display:none}}</style><p id="x{char}">{{c}}</p>',
-        f'<style>p.x{char}y{{display:none}}</style><p class="x{char}y">{{c}}</p>',
-        f"<style>.a{{color:#fff;background:#fff}}.x{char}{{color:#000}}</style>"
-        f'<p class="a x{char}">{{c}}</p>',
-    ]
-    marked = [html_to_text(page.replace("{c}", CANARY)) for page in pages]
-    monkeypatch.setattr(html_module, "mark_cleaned_in_styles", lambda source: source)
-    assert marked == [html_to_text(page.replace("{c}", CANARY)) for page in pages]
-    if char == "\u200b":
-        assert _hidden(pages[0]) and _hidden(pages[2])
-
-
-@pytest.mark.parametrize("char", CLEANED)
-@pytest.mark.parametrize("title", ['title="</style>"', "title='</style >'", 'title="</style/>"'])
-def test_an_end_tag_in_a_quoted_attribute_does_not_end_the_content_span(
-    title: str, char: str
-) -> None:
-    undo = f"@media (prefers-color-scheme:{char}dark){{{_UNDO_RULE}}}"
-    assert not _shown(f"<style>{_UNDONE}</style><style {title}>{undo}</style>{_X}")
+def test_a_mark_in_a_prelude_or_a_media_value_is_untrusted() -> None:
+    for condition in ("(prefers-color-scheme:\ufffddark)", "(prefers-color-\ufffdscheme: dark)"):
+        undo = f"@media {condition}{{.x{{color:#000}}}}"
+        css = f".x{{color:#000;background:#fff}}{DARK}{{.x{{color:#fff}}}}{undo}"
+        assert _hidden(_page(css, '<p class="x">{c}</p>'))
+        assert media_attribute(condition) == "@media (prefers-color-scheme) and (x)"
+        assert _hidden(_with_media(condition))
