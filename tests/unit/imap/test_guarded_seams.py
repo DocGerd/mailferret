@@ -117,12 +117,12 @@ def test_move_and_namespace_are_parsed_as_flags() -> None:
 def test_no_read_path_reaches_the_special_use_list() -> None:
     root = pathlib.Path(mailferret.__file__).parent
     users = {
-        str(p.relative_to(root))
+        p.relative_to(root).as_posix()
         for p in root.rglob("*.py")
         if "list_special_use" in p.read_text(encoding="utf-8")
     }
     assert users == {"imap/session.py", "query/folders.py"}
-    folders = (root / "query/folders.py").read_text(encoding="utf-8")
+    folders = (root / "query" / "folders.py").read_text(encoding="utf-8")
     assert folders.count("list_special_use") == 1
 
 
