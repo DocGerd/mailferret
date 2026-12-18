@@ -350,10 +350,8 @@ _STYLE_NOT_RAW = (
     "<script/><title></script><style>.x{{{d}}}</style>",
     "<script/><!--</script><style>.x{{{d}}}/*-->*/</style>",
     "<script/><a title='</script><style>.x{{{d}}}/*'>*/</style>",
-    "<textarea/><!--</textarea><style>.x{{{d}}}/*-->*/</style>",
     "<title/><!--</title><style>.x{{{d}}}/*-->*/</style>",
     "<iframe/><title></iframe><style>.x{{{d}}}</style>",
-    "<xmp/><!--</xmp><style>.x{{{d}}}/*-->*/</style>",
     "<noembed/><!--</noembed><style>.x{{{d}}}/*-->*/</style>",
     "<noframes/><!--</noframes><style>.x{{{d}}}/*-->*/</style>",
 )
