@@ -17,12 +17,12 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 - 0.2.0 carries alias trust labels (#332), registration backup limits (#331) and new hidden-content classes (#334).
 - 0.2.1 carried alias provider presets (#333), secret-frame hygiene (#14) and pypdf/lxml updates (#353).
 - 0.2.2 carried the hidden-content fixes #355 (#335), #364 (#337), #362 (#361) and #367 (#366).
-- Merged for the next release: text hidden only in dark mode (#371, issue #349) and custom properties inside math (#378, issue #369).
+- Merged for the next release: text hidden only in dark mode (#371, issue #349).
 - Hardening since 0.1.4: see `CHANGELOG.md` sections `[0.2.0]`, `[0.2.1]` and `[0.2.2]`.
 
 ## Next
 
-1. Issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source. Then the GreenMail 2.1.18 bump.
+1. Issue #369: finish the parked PR #378 (custom properties inside math) with the redesign noted on the issue. Then issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source. Then the GreenMail 2.1.18 bump.
 2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
@@ -34,7 +34,7 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 - Write features, issues #206 to #210 and #214 to #216: follow ADR 0001 (`docs/adr/`); first release scope is flag, move and create-folder; the decision issues remain open.
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures).
-- Hidden-content follow-up: issue #374 (cleaning before the CSS parse; includes the Windows libxml2 attribute cut).
+- Hidden-content follow-ups: issue #369 (PR #378 parked) and issue #374 (cleaning before the CSS parse; includes the Windows libxml2 attribute cut).
 - Manual check only: issue #308 (does Claude Desktop set `CLAUDECODE`, T-20).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.
