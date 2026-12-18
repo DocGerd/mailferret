@@ -3749,19 +3749,21 @@ class Sheet:
         return replace(flags, normal=normal, important=important_props)
 
 
-def _media_grammar(prefix: str, blank: str, flags: int = 0) -> re.Pattern[str]:
-    """A condition for a colour scheme: the feature alone, or with one size feature in either
-    order (``and`` only). Groups: scheme, then scheme and size, then size and scheme."""
+def _media_grammar(prefix: str, blank: str) -> re.Pattern[str]:
+    """A condition for a colour scheme in ASCII: the feature alone, or with one size feature in
+    either order (``and`` only). It is matched against text whose ASCII blanks are single spaces
+    and whose letters are lower-case (``_ascii_blanks``). Groups: scheme, then scheme and size,
+    then size and scheme."""
     scheme = rf"\({blank}prefers-color-scheme{blank}:{blank}(dark|light){blank}\)"
     size = (
         rf"\({blank}((?:min|max)-(?:width|height)){blank}:{blank}"
-        rf"(\d+(?:\.\d+)?(?:px|pt)|0){blank}\)"
+        rf"((?:[0-9]+(?:\.[0-9]+)?(?:px|pt))|0){blank}\)"
     )
-    join = rf"{blank}\band\b{blank}"
-    return re.compile(rf"{prefix}(?:{scheme}|{scheme}{join}{size}|{size}{join}{scheme})", flags)
+    join = " and "
+    return re.compile(rf"{prefix}(?:{scheme}|{scheme}{join}{size}|{size}{join}{scheme})", re.ASCII)
 
 
-_MEDIA_SCHEME: Final = _media_grammar(r"@media(?:\s+(?:only\s+)?(?:screen|all)\s+and)?\s*", r"\s*")
+_MEDIA_SCHEME: Final = _media_grammar(r"@media(?: (?:only )?(?:screen|all) and | ?)", " ?")
 _SCHEME_FEATURE: Final = "prefers-color-scheme"
 _DARK: Final = "dark"
 _LIGHT: Final = "light"
@@ -3836,7 +3838,8 @@ def _scheme_form(found: re.Match[str]) -> tuple[str, tuple[str, str] | None]:
 
 
 def _reading(prelude: str, body: str) -> str | None:
-    """The reading in which the rules of an at-rule apply, from its normalized prelude and body:
+    """The reading in which the rules of an at-rule apply, from its prelude (comments gone, nothing
+    decoded) and its normalized body, read by the ASCII rules of ``media_attribute``:
     ``dark`` or ``light`` for the ``@media`` forms in ``_MEDIA_SCHEME``, and one reading of the
     scheme per size condition that joins it (``dark+(max-width: 600px)``), in which that size
     holds and the rules of the scheme alone apply too; the scheme alone is read without them. Any
@@ -3845,11 +3848,12 @@ def _reading(prelude: str, body: str) -> str | None:
     feature, an unparsable form, a nested or other at-rule) is ``untrusted``: it may apply in
     either, so its rules are not read as a cascade. One that does not is a condition that no
     colour scheme decides, and is ``None``: not read."""
-    found = _MEDIA_SCHEME.fullmatch(prelude)
+    found = _MEDIA_SCHEME.fullmatch(_ascii_blanks(prelude)) if _plain(prelude) else None
     if found is not None:
         scheme, size = _scheme_form(found)
         return scheme if size is None else f"{scheme}{_SIZED}({size[0]}: {size[1]})"
-    return _UNTRUSTED if _SCHEME_FEATURE in prelude or _SCHEME_FEATURE in body else None
+    named = _SCHEME_FEATURE in normalize(prelude) or _SCHEME_FEATURE in body
+    return _UNTRUSTED if named else None
 
 
 def _blocks(text: str, expired: Callable[[], bool] | None) -> list[tuple[str, str, int, bool]]:
@@ -3899,7 +3903,7 @@ def _add_conditional(
     each hides what its selector matches, whatever a later rule says, as does a style rule that
     holds a block. A rule that is not a lone simple selector, or sits in a rule that is not an
     at-rule, is not read (its ``color-scheme`` already is)."""
-    reading = _reading(normalize(prelude), text)
+    reading = _reading(prelude, text)
     if reading is None or "{" not in body:
         return
     scheme, plus, condition = reading.partition(_SIZED)
@@ -3987,7 +3991,7 @@ def _add_style(
 
 # The whole value of a ``<style media>`` for a colour scheme: nothing is decoded, so an escape, a
 # quote, a comment or a brace never matches.
-_MEDIA_ATTRIBUTE: Final = _media_grammar(r"(?:(?:only )?(?:screen|all) and )?", " ?", re.ASCII)
+_MEDIA_ATTRIBUTE: Final = _media_grammar(r"(?:(?:only )?(?:screen|all) and )?", " ?")
 _UNTRUSTED_MEDIA: Final = "@media (prefers-color-scheme) and (x)"
 
 
@@ -4002,12 +4006,17 @@ def _ascii_blanks(value: str) -> str:
     return _ASCII_BLANKS.sub(" ", lowered).strip(" ")
 
 
+def _plain(text: str) -> bool:
+    """Whether ``text`` is ASCII with no escape, so nothing in it is decoded or folded."""
+    return text.isascii() and "\\" not in text
+
+
 def media_attribute(value: str) -> str | None:
     """The prelude to read a ``<style>`` under, from its ``media`` attribute: a recognised form of
     ``_MEDIA_SCHEME`` in its canonical form, an untrusted one when the value names the feature in
     any other form (an escape spelling it, or a non-ASCII character in it, included), else
     ``None``: the sheet is read as part of the base."""
-    found = None if not value.isascii() else _MEDIA_ATTRIBUTE.fullmatch(_ascii_blanks(value))
+    found = _MEDIA_ATTRIBUTE.fullmatch(_ascii_blanks(value)) if _plain(value) else None
     if found is not None:
         scheme, size = _scheme_form(found)
         extra = "" if size is None else f" and ({size[0]}: {size[1]})"
