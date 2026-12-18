@@ -1054,7 +1054,7 @@ def _rule_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return reads
 
 
-def test_a_reading_reads_no_rule_until_a_selector_is_looked_up(
+def test_a_reading_reads_only_the_block_rules_on_a_selector_it_looks_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for top_level in (500, 4000):
@@ -1062,12 +1062,37 @@ def test_a_reading_reads_no_rule_until_a_selector_is_looked_up(
         reads = _rule_reads(monkeypatch)
         views = sheet.views
         assert len(views) > 4
-        assert reads == []
+        assert len(reads) <= top_level + 1  # the top-level rules, once, not once a reading
         assert sum(len(view._resolved) for view in views.values()) == 0
+        reads.clear()
         for view in views.values():
             view.style_for("p", ["c7"], None)
-        assert len(reads) <= 2 * len(views)
-        assert sum(len(view._resolved) for view in views.values()) <= 2 * len(views)
+        assert len(reads) <= len(views)
+        assert sum(len(view._resolved) for view in views.values()) <= len(views)
+
+
+def test_many_rules_on_one_selector_that_blocks_name_cost_a_reading_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def sheet(count: int) -> Sheet:
+        css = f"{DARK}{{.c{{color:#222}}}}" + f"{LIGHT}{{.c{{color:#333}}}}"
+        css += "".join(
+            f"{DARK} and ({kind}-{axis}:{size}px){{.c{{color:#444}}}}"
+            for kind, axis, size in FOUR_CONDITIONS
+        )
+        return parse_stylesheet(css + ".c{color:#000}" * count)
+
+    reads = _rule_reads(monkeypatch)
+    counts = []
+    for count in (1000, 8000):
+        reads.clear()
+        built = sheet(count)
+        views = built.views
+        reads.clear()
+        for view in views.values():
+            view.style_for("p", ["c"], None)
+        counts.append(len(reads))
+    assert counts[0] == counts[1] <= 5 * len(views)
 
 
 def test_a_selector_no_block_names_is_read_from_the_sheet() -> None:
@@ -1249,3 +1274,66 @@ def test_a_style_start_tag_inside_an_earlier_span_is_still_marked(before: str, c
     assert not _shown(page)
     sheet = f"{before}<style>{_UNDONE}@media {media}{{{_UNDO_RULE}}}</style>{_X}"
     assert not _shown(sheet)
+
+
+# --- the deadline (L-13) while a selector is looked up --------------------------------------
+
+
+def test_a_lookup_that_folds_many_block_rules_asks_for_the_deadline() -> None:
+    css = "".join(f"{DARK}{{.c{{color:#22{n % 10}}}}}" for n in range(5000))
+    sheet = parse_stylesheet(css)
+    armed: list[bool] = []
+    sheet.build_views(lambda: bool(armed))
+    armed.append(True)
+    view = sheet.views["dark"]
+    with pytest.raises(Expired):
+        view.style_for("p", ["c"], None)
+    assert view._resolved == {}
+
+
+def test_many_top_level_rules_on_a_block_named_selector_are_merged_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocks = (
+        "".join(
+            f"{DARK} and ({kind}-{axis}:{size}px){{.c{{color:#222}}}}"
+            for kind, axis, size in FOUR_CONDITIONS
+        )
+        + f"{LIGHT} and (min-width:1px){{.c{{color:#222}}}}{DARK}{{.c{{color:#222}}}}"
+    )
+    sheet = parse_stylesheet(blocks + ".c{color:#000}" * 20000)
+    reads = _rule_reads(monkeypatch)
+    views = sheet.views
+    assert len(views) > 8
+    assert len(reads) <= 20001
+    reads.clear()
+    for view in views.values():
+        view.style_for("p", ["c"], None)
+    assert len(reads) <= 5 * len(views)
+
+
+def test_a_sheet_with_many_rules_on_a_block_named_selector_ends_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[bool] = []
+    build = Sheet.build_views
+
+    def after(self: Sheet, expired: Callable[[], bool] | None = None) -> dict[str, Sheet]:
+        views = build(self, expired)
+        built.append(True)
+        return views
+
+    monkeypatch.setattr(Sheet, "build_views", after)
+    blocks = (
+        "".join(
+            f"{DARK} and ({kind}-{axis}:{size}px){{.a{{color:#000}}}}"
+            for kind, axis, size in FOUR_CONDITIONS
+        )
+        + f"{DARK}{{.a{{color:#000}}}}{LIGHT}{{.a{{color:#000}}}}"
+    )
+    reads = _rule_reads(monkeypatch)
+    page = f"<style>{blocks}{'.a{color:#000}' * 30000}</style>" + "<p class=a>x</p>" * 2000
+    result = html_to_text(page, expired=lambda: bool(built))
+    assert NOTE_LIMIT_DEADLINE in result.notes
+    assert result.text.count("x") < 2000
+    assert len(reads) <= 2 * 30000 + 100

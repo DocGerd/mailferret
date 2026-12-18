@@ -3512,6 +3512,7 @@ _COLOR_SCHEME: Final = re.compile(r"(?<![\w-])color-scheme\s*:([^;{}]*)")
 _Key = tuple[str, str]
 # Per selector, the last effect on each inherited property and level: (rule position, value).
 _Entries = dict[tuple[bool, str], tuple[int, Props]]
+_Segment = tuple[Style, _Entries] | int
 
 
 def _single_properties(props: Props) -> list[tuple[str, Props]]:
@@ -3609,9 +3610,10 @@ class Sheet:
     rules. What may apply in either scheme, but is not read, hides what its selector matches in
     ``dark``, where no later rule undoes it.
 
-    A reading holds no rule: for a selector that some block names it picks, from the rules logged
-    once for every reading, those that apply to it, when the selector is first looked up; every
-    other selector it reads from this sheet (``_base``), which it shares.
+    A reading holds no rule. For a selector that some block names, this sheet keeps the top-level
+    rules on it merged once between the block rules (``_segments``), and a reading folds in those
+    block rules that apply to it when the selector is first looked up; every other selector it
+    reads from this sheet (``_base``), which it shares.
     """
 
     def __init__(self, scope: Scope | None = None) -> None:
@@ -3620,8 +3622,11 @@ class Sheet:
         self._log: list[tuple[tuple[_Key, ...], Style, int, tuple[str, ...] | None]] = []
         self._conditions: dict[str, set[str]] = {}  # per scheme, the size conditions in blocks
         self._views: dict[str, Sheet] | None = None
-        # per selector that a block names, the rules on it in ``_log``, by index
-        self._rules: dict[_Key, list[int]] = {}
+        # per selector that a block names, in source order: the top-level rules on it between two
+        # block rules merged, or the index in ``_log`` of a block rule
+        self._segments: dict[_Key, list[_Segment]] = {}
+        self._expired: Callable[[], bool] | None = None
+        self._work = 0
         self._base: Sheet | None = None  # a reading: the sheet it shares
         self._reading: tuple[str, frozenset[str]] = ("", frozenset())  # its scheme and sizes
         self._resolved: dict[_Key, tuple[Style, _Entries] | None] = {}
@@ -3640,8 +3645,17 @@ class Sheet:
     def build_views(self, expired: Callable[[], bool] | None = None) -> dict[str, Sheet]:
         """``views``, asking the L-13 deadline ``expired`` while they are built (``Expired``)."""
         if self._views is None:
+            self._expired = expired
             self._views = self._build_views(expired)
         return self._views
+
+    def _tick(self) -> None:
+        """One unit of work towards the next look at the deadline."""
+        self._work += 1
+        if self._expired is not None and self._work >= CHECK_INTERVAL:
+            self._work = 0
+            if self._expired():
+                raise Expired
 
     def _build_views(self, expired: Callable[[], bool] | None) -> dict[str, Sheet]:
         schemes: dict[str, set[str]] = {}
@@ -3655,16 +3669,32 @@ class Sheet:
                 if plus:
                     found.add(condition)
                 touched.update(keys)
-        self._rules = {}
-        for index, (keys, *_) in enumerate(self._log):
+        self._segments = {}
+        running: dict[_Key, tuple[Style, _Entries]] = {}
+        for index, (keys, style, position, scope) in enumerate(self._log):
             work += len(keys)
             if expired is not None and work >= CHECK_INTERVAL:
                 work = 0
                 if expired():
                     raise Expired
+            parts = _rule_parts(style, position) if scope is None and touched else None
             for key in keys:
-                if key in touched:
-                    self._rules.setdefault(key, []).append(index)
+                if key not in touched:
+                    continue
+                segments = self._segments.setdefault(key, [])
+                if parts is None:
+                    if key in running:
+                        segments.append(running.pop(key))
+                    segments.append(index)
+                else:
+                    known = running.get(key)
+                    running[key] = (
+                        parts
+                        if known is None
+                        else (known[0].merge(parts[0]), _merged(known[1], parts[1], 0))
+                    )
+        for key, merged in running.items():
+            self._segments[key].append(merged)
         views: dict[str, Sheet] = {}
         for scheme, conditions in schemes.items():
             for holding in _cells(conditions):
@@ -3683,18 +3713,22 @@ class Sheet:
         base = self._base
         if base is None:
             return (self._flags[key], self._entries[key]) if key in self._flags else None
-        if key not in base._rules:
+        segments = base._segments.get(key)
+        if segments is None:
             return base._lookup(key)
         if key not in self._resolved:
             scheme, holding = self._reading
             flags: Style | None = None
             entries: _Entries | None = None
-            for index in base._rules[key]:
-                _, style, position, scope = base._log[index]
-                if scope is None or any(_applies(name, scheme, holding) for name in scope):
-                    rule_flags, slots = _rule_parts(style, position)
-                    flags = rule_flags if flags is None else flags.merge(rule_flags)
-                    entries = slots if entries is None else _merged(entries, slots, 0)
+            for segment in segments:
+                base._tick()
+                if isinstance(segment, int):
+                    _, style, position, scope = base._log[segment]
+                    if not any(_applies(name, scheme, holding) for name in scope or ()):
+                        continue
+                    segment = _rule_parts(style, position)
+                flags = segment[0] if flags is None else flags.merge(segment[0])
+                entries = segment[1] if entries is None else _merged(entries, segment[1], 0)
             self._resolved[key] = None if flags is None or entries is None else (flags, entries)
         return self._resolved[key]
 
