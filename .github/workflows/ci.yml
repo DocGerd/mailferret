@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.14.0"
           python-version: ${{ matrix.python }}
           enable-cache: true
       - if: runner.os == 'Linux'
@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.14.0"
           python-version: ${{ matrix.python }}
           enable-cache: true
       - if: runner.os == 'Linux'
@@ -131,7 +131,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.14.0"
           python-version: 3.15t
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
@@ -149,7 +149,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.14.0"
           python-version: "3.13"
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
@@ -172,7 +172,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12" # exact uv for CI and release, inside pyproject `required-version`; bump by hand
+          version: "0.14.0" # exact uv for CI and release, inside pyproject `required-version`; bump by hand
           enable-cache: true
       - name: lock
         run: uv lock --check
@@ -217,7 +217,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.14.0"
           enable-cache: true
       - name: Build, check the dist, export the constraints (project uv)
         run: |
@@ -262,7 +262,7 @@ jobs:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.14.0"
           enable-cache: false
       - name: Build and install the dist into a fresh venv
         run: |
