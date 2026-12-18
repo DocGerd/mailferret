@@ -32,7 +32,7 @@ httpx2==2.18.1
     # via mcp
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-idna==3.21
+idna==3.22
     # via
     #   anyio
     #   httpx2
@@ -66,7 +66,7 @@ more-itertools==11.2.1
     #   jaraco-functools
 opentelemetry-api==1.46.1
     # via mcp
-platformdirs==4.14.9
+platformdirs==4.15.1
     # via mailferret
 pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
@@ -79,7 +79,7 @@ pydantic-core==2.50.5
     # via pydantic
 pyjwt==2.15.1
     # via mcp
-pypdf==7.3.1
+pypdf==7.4.0
     # via mailferret
 python-multipart==0.0.34
     # via mcp
@@ -122,5 +122,5 @@ typing-inspection==0.4.5
     # via
     #   mcp
     #   pydantic
-uvicorn==0.56.0 ; sys_platform != 'emscripten'
+uvicorn==0.57.0 ; sys_platform != 'emscripten'
     # via mcp
