@@ -59,7 +59,7 @@ requires = ["uv_build>=0.13,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv]
-required-version = ">=0.13.7,<0.15"
+required-version = ">=0.13.7"
 
 [tool.ruff]
 line-length = 100
