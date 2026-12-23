@@ -87,6 +87,8 @@ def kinds(result: DecodedPart) -> list[str]:
 
 @pytest.fixture(params=sorted(EXTRACTORS))
 def extract(request: pytest.FixtureRequest) -> Extract:
+    if request.param == "application/pdf":
+        request.getfixturevalue("pdf_extraction")
     extractor: Extract = EXTRACTORS[request.param]
     return extractor
 
@@ -350,6 +352,7 @@ def corpus_hostile_html() -> bytes:
     ).encode()
 
 
+@pytest.mark.usefixtures("pdf_extraction")
 def test_parts_inside_a_forwarded_message_go_through_the_same_extractors() -> None:
     pdf = base64.encodebytes(generators.unicode_text_pdf("forwarded figures"))
     inner = (

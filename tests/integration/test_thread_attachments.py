@@ -159,8 +159,10 @@ def test_attachments_are_listed_with_their_declared_sizes(alice: ReadOnlySession
     ],
 )
 def test_the_text_of_an_attachment_is_extracted(
-    alice: ReadOnlySession, name: str, expected: str
+    alice: ReadOnlySession, name: str, expected: str, request: pytest.FixtureRequest
 ) -> None:
+    if name == "pdf":
+        request.getfixturevalue("pdf_extraction")
     got = get_attachment_text(alice, FOLDER, UIDS[name], _validity(alice), "2")
     assert got.text is not None and expected in got.text
     assert "CANARY" not in got.text

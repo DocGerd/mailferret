@@ -3,8 +3,9 @@
 Reads one PDF from stdin and writes one JSON result to stdout. It runs under the host's wall
 time and, per OS, a memory limit; on POSIX it applies ``RLIMIT_AS`` to itself before ``pypdf``
 is imported. Where that limit is not enforced (macOS, free-threaded builds) every result carries
-a ``memory_cap_unavailable`` note. Notes carry fixed kinds and L-table IDs only, never pypdf or
-PDF text.
+a ``memory_cap_unavailable`` note. Where the limit leaves no room to load ``pypdf``, the PDF is
+refused: no text, with ``unsupported`` and ``memory_cap_unavailable`` notes, and the limit is
+neither raised nor skipped. Notes carry fixed kinds and L-table IDs only, never pypdf or PDF text.
 """
 
 from __future__ import annotations
@@ -265,11 +266,54 @@ def parse_arguments(argv: Sequence[str]) -> WorkerLimits | None:
     )
 
 
+def _pypdf_imports() -> bool:
+    try:
+        import pypdf  # noqa: F401
+    except Exception:  # why is measured, never read from the error
+        return False
+    return True
+
+
+def room_under_cap_missing() -> bool:
+    """Whether the address space limit leaves no room to map a compiled module.
+
+    Probed by loading ``lxml.etree``: always a shared object, not loaded at start-up. A bare
+    ``mmap`` is not among the modules ``content/`` may import (A§1).
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        import lxml.etree  # noqa: F401
+    except ModuleNotFoundError:
+        return False
+    except (ImportError, MemoryError, OSError):
+        return True
+    return False
+
+
+def _import_failure() -> bytes:
+    result = _Result()
+    if room_under_cap_missing():
+        result.failed("unsupported")
+        result.note("memory_cap_unavailable")
+    else:
+        result.failed("part_failed")
+    return result.encode()
+
+
+def _reply(payload: bytes) -> int:
+    sys.stdout.buffer.write(payload)
+    sys.stdout.buffer.flush()
+    return 0
+
+
 def main(argv: Sequence[str]) -> int:
     limits = parse_arguments(argv)
     if limits is None:
         return 2
     capped = apply_memory_limit(limits.memory) or sys.platform == "win32"  # Windows: host job
+    if not _pypdf_imports():
+        return _reply(_import_failure())  # before stdin: no PDF is read, whatever it is
     try:
         data = sys.stdin.buffer.read(limits.input_bytes + 1)
     except OSError:
@@ -280,9 +324,7 @@ def main(argv: Sequence[str]) -> int:
         payload = result.encode()
     else:
         payload = extract(data, limits, memory_capped=capped)
-    sys.stdout.buffer.write(payload)
-    sys.stdout.buffer.flush()
-    return 0
+    return _reply(payload)
 
 
 if __name__ == "__main__":

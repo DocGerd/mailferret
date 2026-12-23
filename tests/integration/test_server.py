@@ -29,6 +29,7 @@ from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 from tests.integration.test_thread_attachments import (
     MESSAGES as THREAD_MESSAGES,
 )
+from tests.support.pdf import pdf_refused_here
 from tests.unit.server.test_wire import _captured
 
 ALICE = "alice@example.com"
@@ -187,8 +188,12 @@ def test_every_tool_works_and_nothing_is_marked_seen(served: Any, seeded: Greenm
         ]
     ref, attachment = pdfs[0]
     text = alice.data("get_attachment_text", {"message_ref": ref, "section": attachment["section"]})
-    assert text["text"]["kind"] == "attachment_text"
-    assert "Quarterly figures" in text["text"]["text"]
+    if pdf_refused_here():
+        assert not text.get("text")
+        assert {n["kind"] for n in text["notes"]} == {"unsupported", "memory_cap_unavailable"}
+    else:
+        assert text["text"]["kind"] == "attachment_text"
+        assert "Quarterly figures" in text["text"]["text"]
 
     aliases = alice.data("list_aliases", {"folder": FOLDER})
     assert aliases["scanned"] >= 1
