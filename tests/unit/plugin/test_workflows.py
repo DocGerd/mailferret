@@ -90,13 +90,24 @@ def needs(job: list[str]) -> set[str]:
     return set()
 
 
-def project_uv_range() -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """`required-version` as (inclusive lower, exclusive upper); any other form fails loudly."""
+def project_uv_floor() -> tuple[int, ...]:
+    """`required-version` must be a lower bound only: a newer uv must not block the hooks."""
     required = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["tool"]["uv"][
         "required-version"
     ]
-    m = re.fullmatch(r">=(\d+(?:\.\d+)*),<(\d+(?:\.\d+)*)", str(required).replace(" ", ""))
-    assert m, f"unsupported required-version form: {required!r}"
+    m = re.fullmatch(r">=(\d+(?:\.\d+)*)", str(required).replace(" ", ""))
+    assert m, f"required-version must be a lower bound only: {required!r}"
+    return _version(m[1])
+
+
+def uv_build_range() -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """The `uv_build` requirement as (inclusive lower, exclusive upper)."""
+    requires = tomllib.loads((REPO / "pyproject.toml").read_text("utf-8"))["build-system"][
+        "requires"
+    ]
+    assert len(requires) == 1, requires
+    m = re.fullmatch(r"uv_build>=(\d+(?:\.\d+)*),<(\d+(?:\.\d+)*)", requires[0].replace(" ", ""))
+    assert m, f"unsupported uv_build requirement: {requires[0]!r}"
     return _version(m[1]), _version(m[2])
 
 
@@ -561,8 +572,10 @@ def test_every_setup_uv_step_states_the_exact_project_uv_or_the_floor() -> None:
     assert quoted is not None
     m = re.fullmatch(r'"(\d+\.\d+\.\d+)"', quoted)
     assert m, f"setup-uv version must be one quoted exact version: {quoted}"
-    lower, upper = project_uv_range()
-    assert lower <= _version(m[1]) < upper
+    exact_uv = _version(m[1])
+    assert project_uv_floor() <= exact_uv
+    lower, upper = uv_build_range()
+    assert lower <= exact_uv < upper
 
 
 def test_ci_triggers_are_exactly_these() -> None:
