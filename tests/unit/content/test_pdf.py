@@ -962,7 +962,8 @@ def test_a_broken_pypdf_with_room_under_the_cap_is_not_called_a_refusal() -> Non
     )
     result = extract_pdf(generators.plain_pdf(), argv=python(code))
     assert result.text is None
-    assert all_notes(result) == [("part_failed", None)]
+    host = [("memory_cap_unavailable", None)] * pdf_worker.cap_unenforced_here()  # macOS
+    assert all_notes(result) == [*host, ("part_failed", None)]
 
 
 @pytest.mark.parametrize(
