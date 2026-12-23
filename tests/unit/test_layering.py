@@ -33,6 +33,7 @@ ALLOWED: Final[dict[str, frozenset[str]]] = {
     "write": frozenset(),
     "smtp": frozenset(),
     "aliases": frozenset({"content"}),
+    "approval": frozenset(),
     "auth": frozenset({"credentials", "imap"}),
     "cli": frozenset(
         {
