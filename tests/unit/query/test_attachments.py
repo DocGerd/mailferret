@@ -242,6 +242,7 @@ def test_bad_message_inputs_are_refused_before_any_command(
 # --- text ---------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("pdf_extraction")
 def test_a_pdf_is_read_in_the_worker_by_one_peek_of_its_part(
     server: FakeImapServer, text_of: TextRun
 ) -> None:
@@ -256,6 +257,7 @@ def test_a_pdf_is_read_in_the_worker_by_one_peek_of_its_part(
     assert_read_only(server, box)
 
 
+@pytest.mark.usefixtures("pdf_extraction")
 def test_format_controls_in_pdf_text_are_removed_and_noted(text_of: TextRun) -> None:
     pdf = generators.format_control_pdf()
     got = text_of(build(stored(mixed(leaf("application/pdf", 9000)), {"2": b64(pdf)})))
@@ -654,6 +656,7 @@ def test_attachments_inside_a_forwarded_message_are_listed(listing: ListRun) -> 
     assert gen.NESTED_CANARY not in repr(got)
 
 
+@pytest.mark.usefixtures("pdf_extraction")
 def test_a_pdf_inside_a_forwarded_message_is_read_by_its_nested_section(
     server: FakeImapServer, text_of: TextRun
 ) -> None:

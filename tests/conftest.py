@@ -52,23 +52,6 @@ def fake_imap_tls(tls_material: TlsMaterial) -> Iterator[FakeImapServer]:
         yield server
 
 
-# Tests of layers above content/ that need PDF text and carry no ``pdf_extraction`` mark.
-_NEEDS_PDF_TEXT = frozenset(
-    f"tests/unit/query/test_attachments.py::{name}"
-    for name in (
-        "test_a_pdf_is_read_in_the_worker_by_one_peek_of_its_part",
-        "test_format_controls_in_pdf_text_are_removed_and_noted",
-        "test_a_pdf_inside_a_forwarded_message_is_read_by_its_nested_section",
-    )
-)
-
-
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    for item in items:
-        if item.nodeid in _NEEDS_PDF_TEXT:
-            item.fixturenames.append("pdf_extraction")  # type: ignore[attr-defined]
-
-
 @pytest.fixture(scope="session")
 def pdf_extraction() -> None:
     """For tests that need PDF text; test_pdf.py asserts that a GIL build is never refused."""
