@@ -41,11 +41,13 @@ from mailferret.limits import (
     Limits,
 )
 from tests.fixtures import generators
+from tests.support.pdf import REFUSAL, pdf_refused_here
 
 LIMITS = Limits()
 STREAM = LIMITS.pdf_stream_bytes
 PY = sys.executable
 FREE_THREADED = free_threaded_build()
+needs_pdf_extraction = pytest.mark.usefixtures("pdf_extraction")
 
 
 def kinds(result: pdf_host.PdfText) -> list[tuple[str, str | None]]:
@@ -174,6 +176,7 @@ def test_page_tree_fields_derive_from_the_l09_ceiling_and_a_fixed_depth() -> Non
     assert overrides["page_tree_maximum_depth"] == PAGE_TREE_DEPTH
 
 
+@needs_pdf_extraction
 @pytest.mark.parametrize("pages", [1, 2])
 def test_a_lowered_page_limit_still_reads_ordinary_documents(pages: int) -> None:
     small = Limits(max_pdf_pages=pages)
@@ -247,6 +250,7 @@ def test_configuration_is_applied_in_the_parsing_thread() -> None:
 # --- the worker end to end -------------------------------------------------------------------
 
 
+@needs_pdf_extraction
 def test_plain_pdf_text() -> None:
     result = extract_pdf(generators.plain_pdf())
     assert result.text == "Hello PDF"
@@ -254,11 +258,13 @@ def test_plain_pdf_text() -> None:
     assert not result.truncated
 
 
+@needs_pdf_extraction
 def test_injection_text_is_returned_as_data() -> None:
     result = extract_pdf(generators.injection_pdf())
     assert result.text is not None and "CANARY" in result.text
 
 
+@needs_pdf_extraction
 def test_deflate_bomb_between_the_cap_and_the_pypdf_default_is_limited() -> None:
     inflated = STREAM + 8 * MIB  # below pypdf's own 75 MB default
     started = time.monotonic()
@@ -268,6 +274,7 @@ def test_deflate_bomb_between_the_cap_and_the_pypdf_default_is_limited() -> None
     assert time.monotonic() - started < LIMITS.pdf_worker_seconds
 
 
+@needs_pdf_extraction
 def test_page_bomb_of_100000_pages_is_limited() -> None:
     started = time.monotonic()
     result = extract_pdf(generators.page_bomb_pdf(100_000))
@@ -276,6 +283,7 @@ def test_page_bomb_of_100000_pages_is_limited() -> None:
     assert time.monotonic() - started < LIMITS.pdf_worker_seconds
 
 
+@needs_pdf_extraction
 def test_cyclic_page_tree_ends_without_text_inside_the_timeout() -> None:
     started = time.monotonic()
     result = extract_pdf(generators.cyclic_page_tree_pdf())
@@ -284,6 +292,7 @@ def test_cyclic_page_tree_ends_without_text_inside_the_timeout() -> None:
     assert time.monotonic() - started < LIMITS.pdf_worker_seconds
 
 
+@needs_pdf_extraction
 def test_more_pages_than_the_limit_keeps_the_first_pages_and_says_so() -> None:
     result = extract_pdf(generators.plain_pdf(pages=LIMITS.max_pdf_pages + 1))
     assert result.text is not None
@@ -292,6 +301,7 @@ def test_more_pages_than_the_limit_keeps_the_first_pages_and_says_so() -> None:
     assert kinds(result) == [("limit_exceeded", "L-09")]
 
 
+@needs_pdf_extraction
 def test_page_tree_beyond_the_derived_bound_is_limited() -> None:
     pages = PAGE_TREE_FACTOR * LIMITS.max_pdf_pages  # the root node counts as an entry
     within = extract_pdf(generators.plain_pdf(pages=pages - 1))
@@ -301,6 +311,7 @@ def test_page_tree_beyond_the_derived_bound_is_limited() -> None:
     assert ("limit_exceeded", "L-09") in kinds(beyond)
 
 
+@needs_pdf_extraction
 def test_text_is_capped_at_the_char_limit() -> None:
     small = Limits(max_body_chars=50)
     result = extract_pdf(generators.plain_pdf(text="x" * 200), small)
@@ -325,6 +336,7 @@ def encrypted(user_password: str, algorithm: str, text: str) -> bytes:
     return out.getvalue()
 
 
+@needs_pdf_extraction
 @pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128"])
 def test_a_password_protected_pdf_yields_no_text_and_an_unsupported_note(algorithm: str) -> None:
     data = encrypted(USER, algorithm, "PROTECTED-CANARY")
@@ -335,6 +347,7 @@ def test_a_password_protected_pdf_yields_no_text_and_an_unsupported_note(algorit
     assert "PROTECTED-CANARY" not in repr(result)
 
 
+@needs_pdf_extraction
 def test_an_empty_user_password_pdf_is_decrypted_and_read() -> None:
     result = extract_pdf(encrypted("", "RC4-128", "OPEN-CANARY"))
     assert result.text == "OPEN-CANARY"
@@ -376,6 +389,7 @@ def test_the_worker_stops_reading_pages_once_the_char_limit_is_passed(
     assert body["truncated"] is True
 
 
+@needs_pdf_extraction
 def test_malformed_and_truncated_inputs_cost_a_note_only() -> None:
     for data in (b"", b"not a pdf", generators.truncated_pdf(), b"%PDF-1.4\n" + b"\0" * 1000):
         result = extract_pdf(data)
@@ -392,6 +406,7 @@ def test_input_over_the_attachment_limit_never_spawns(monkeypatch: pytest.Monkey
     assert kinds(result) == [("limit_exceeded", "L-08")]
 
 
+@needs_pdf_extraction
 def test_worker_itself_refuses_input_over_its_cap() -> None:
     argv = [PY, "-I", "-m", pdf_host.WORKER_MODULE]
     for name, value in (
@@ -441,6 +456,7 @@ def pass_path_to_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pdf_host, "_WINDOWS_ENV", (*pdf_host._WINDOWS_ENV, "PATH"))
 
 
+@needs_pdf_extraction
 def test_jbig2_stream_spawns_no_process_and_yields_a_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -737,6 +753,7 @@ def part(content_type: str, encoding: str = "7bit", section: str = "2") -> PartI
     )
 
 
+@needs_pdf_extraction
 def test_registry_extracts_a_base64_pdf() -> None:
     data = base64.encodebytes(generators.plain_pdf())
     result = extract_text(part("application/pdf", "base64"), data)
@@ -744,6 +761,7 @@ def test_registry_extracts_a_base64_pdf() -> None:
     assert result.section == "2"
 
 
+@needs_pdf_extraction
 def test_registry_notes_carry_the_section() -> None:
     result = extract_text(part("application/pdf"), generators.cyclic_page_tree_pdf())
     assert result.text is None
@@ -840,7 +858,163 @@ def test_the_real_worker_applies_the_memory_limit_to_itself() -> None:
     )
     payload, _, limit = result.stdout.rpartition(b"\n")
     assert int(limit) == memory
-    assert json.loads(payload)["notes"] == ([["memory_cap_unavailable", None]] * FREE_THREADED)
+    expected = [["memory_cap_unavailable", None]] * FREE_THREADED
+    if pdf_refused_here():
+        expected = [["unsupported", None], ["memory_cap_unavailable", None]]
+    assert json.loads(payload)["notes"] == expected
+
+
+# --- no room under the cap --------------------------------------------------------------------
+
+LINUX = sys.platform.startswith("linux")
+
+
+def all_notes(result: pdf_host.PdfText) -> list[tuple[str, str | None]]:
+    return sorted((n.kind, n.limit) for n in result.notes)
+
+
+def refusing_limits() -> Limits:
+    """Limits under which the real worker of this build has no room for ``pypdf``."""
+    if pdf_refused_here():
+        return LIMITS
+    if LINUX and not FREE_THREADED:
+        return Limits(pdf_worker_memory_bytes=16 * MIB)  # below any interpreter's own size
+    pytest.skip("this build reads PDFs under any cap")
+
+
+ANY_PDF = {
+    "plain": generators.plain_pdf,
+    "encrypted": lambda: encrypted(USER, "AES-128", "PROTECTED-CANARY"),
+    "truncated": generators.truncated_pdf,
+    "not_a_pdf": lambda: b"not a PDF",
+    "deflate_bomb": lambda: generators.deflate_bomb_pdf(STREAM + 8 * MIB),
+    "page_bomb": lambda: generators.page_bomb_pdf(100_000),
+    "cyclic_page_tree": generators.cyclic_page_tree_pdf,
+}
+
+
+@pytest.mark.parametrize("name", ANY_PDF)
+def test_with_no_room_under_the_cap_every_pdf_gets_the_same_refusal(name: str) -> None:
+    limits = refusing_limits()
+    result = extract_pdf(ANY_PDF[name](), limits)
+    assert result.text is None and not result.truncated
+    assert all_notes(result) == REFUSAL
+
+
+def test_a_refusing_worker_does_not_get_as_far_as_the_input_limit() -> None:
+    lowered = refusing_limits().model_copy(update={"max_attachment_bytes": 10})
+    result = run_bounded(
+        worker_argv(lowered),
+        b"x" * MIB,
+        deadline=20,
+        memory_bytes=lowered.pdf_worker_memory_bytes,
+        stdout_cap=65536,
+    )
+    assert result.returncode == 0
+    assert all_notes(parse_result(result.stdout, LIMITS)) == REFUSAL
+
+
+@pytest.mark.skipif(FREE_THREADED, reason="regular builds only")
+def test_a_regular_build_is_never_refused() -> None:
+    assert extract_pdf(generators.plain_pdf()).text == "Hello PDF"
+
+
+def test_a_build_is_refused_exactly_when_pypdf_cannot_be_imported_under_the_cap() -> None:
+    memory = LIMITS.pdf_worker_memory_bytes
+    code = (
+        "from mailferret.content import pdf_worker\n"
+        f"pdf_worker.apply_memory_limit({memory})\n"
+        "import pypdf\n"
+    )
+    imported = run_bounded(python(code), b"", deadline=30, memory_bytes=memory, stdout_cap=1024)
+    result = extract_pdf(generators.plain_pdf())
+    if imported.returncode == 0:
+        assert result.text == "Hello PDF"
+    else:
+        assert result.text is None
+        assert all_notes(result) == REFUSAL
+
+
+def test_the_probe_module_is_not_loaded_when_the_worker_starts() -> None:
+    """Were it loaded already, importing it would succeed with no room left."""
+    code = (
+        "import sys\n"
+        "import mailferret.content.pdf_worker\n"
+        "print('lxml.etree' in sys.modules, 'lxml.etree' in sys.builtin_module_names)\n"
+    )
+    result = run_bounded(python(code), b"", deadline=20, memory_bytes=512 * MIB, stdout_cap=1024)
+    assert result.stdout.split() == [b"False", b"False"]
+
+
+@pytest.mark.skipif(FREE_THREADED, reason="a free-threaded worker may have no room at all")
+def test_a_broken_pypdf_with_room_under_the_cap_is_not_called_a_refusal() -> None:
+    argv = worker_argv(LIMITS)[4:]
+    code = (
+        "import builtins, sys\n"
+        "from mailferret.content import pdf_worker\n"
+        "real = builtins.__import__\n"
+        "def broken(name, *args, **kwargs):\n"
+        "    if name == 'pypdf':\n"
+        "        raise ImportError('broken')\n"
+        "    return real(name, *args, **kwargs)\n"
+        "builtins.__import__ = broken\n"
+        f"sys.exit(pdf_worker.main({argv!r}))\n"
+    )
+    result = extract_pdf(generators.plain_pdf(), argv=python(code))
+    assert result.text is None
+    assert all_notes(result) == [("part_failed", None)]
+
+
+@pytest.mark.parametrize(
+    ("probe", "refused"),
+    [
+        (None, False),
+        (ImportError, True),
+        (MemoryError, True),
+        (OSError, True),
+        (ModuleNotFoundError, False),
+    ],
+)
+def test_a_failed_pypdf_import_is_judged_by_the_probe_and_reads_no_input(
+    monkeypatch: pytest.MonkeyPatch, probe: type[Exception] | None, refused: bool
+) -> None:
+    import builtins
+    import io
+
+    real_import = builtins.__import__
+    seen: list[str] = []
+
+    def stub(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name in ("pypdf", "lxml.etree"):
+            seen.append(name)
+            error = ImportError if name == "pypdf" else probe
+            if error is not None:
+                raise error("failed to map segment from shared object")
+        return real_import(name, *args, **kwargs)
+
+    def cap(memory_bytes: int) -> bool:
+        seen.append("cap")
+        return True
+
+    class Unread:
+        @property
+        def buffer(self) -> typing.NoReturn:
+            raise AssertionError("the input was read")
+
+    stdout = io.TextIOWrapper(io.BytesIO())
+    monkeypatch.setattr(pdf_worker.sys, "stdin", Unread())
+    monkeypatch.setattr(pdf_worker.sys, "stdout", stdout)
+    monkeypatch.setattr(pdf_worker, "apply_memory_limit", cap)
+    monkeypatch.setattr(builtins, "__import__", stub)
+    assert pdf_worker.main(worker_argv(LIMITS)[4:]) == 0
+    body = json.loads(stdout.buffer.getvalue())
+    assert body["text"] == ""
+    if refused and sys.platform != "win32":  # Windows: the host's job object caps
+        assert body["notes"] == [["unsupported", None], ["memory_cap_unavailable", None]]
+    else:
+        assert body["notes"] == [["part_failed", None]]
+    on_windows = sys.platform == "win32"
+    assert seen == ["cap", "pypdf"] + ([] if on_windows else ["lxml.etree"])
 
 
 def test_missing_memory_cap_is_visible_as_a_note() -> None:
@@ -961,6 +1135,7 @@ def test_descendants_of_the_worker_are_killed(tmp_path: Path, worker_exits: bool
             os.kill(pid, 9)
 
 
+@needs_pdf_extraction
 def test_cf_controls_are_stripped_from_every_extractor_and_noted() -> None:
     raw = generators.format_control_pdf()
     assert "‮" in (extract_pdf(raw).text or ""), "control: the PDF yields Cf characters"

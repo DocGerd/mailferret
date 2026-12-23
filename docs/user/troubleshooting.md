@@ -60,6 +60,10 @@ The command's own output, arguments and environment are never shown.
 - A slow first launch can exceed the client's MCP startup timeout; reconnect with `/mcp` once the download is cached.
 - On a free-threaded Python, `doctor` advises installing the GIL build of the same minor.
 
+## A PDF attachment has no text
+
+- Notes `unsupported` and `memory_cap_unavailable` together: the PDF worker's memory cap leaves no room to load the PDF reader. On a free-threaded Python, install the GIL build of the same minor; if you lowered `pdf_worker_memory_bytes` under `[limits]`, raise it again.
+
 ## Config file not found
 
 - `accounts list`, `doctor` and `serve` fail when `--config` or `MAILFERRET_CONFIG` names a file that does not exist; `register` has no `--config` and checks only `MAILFERRET_CONFIG`. Fix the path, or run `mailferret setup --config <path>` to create it.
