@@ -132,6 +132,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
           python-version: 3.15t
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
@@ -150,6 +151,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
           python-version: "3.13"
           enable-cache: true
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pass
@@ -173,6 +175,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0" # exact uv for CI and release, inside pyproject `required-version`; bump by hand
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
           enable-cache: true
       - name: lock
         run: uv lock --check
@@ -218,6 +221,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
           enable-cache: true
       - name: Build, check the dist, export the constraints (project uv)
         run: |

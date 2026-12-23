@@ -538,8 +538,8 @@ def test_the_floor_smoke_installs_one_interpreter_and_forbids_downloads() -> Non
         assert "--expect-uv" in job
 
 
-def setup_uv_versions() -> list[tuple[str, str, str | None]]:
-    """(workflow, job, `version` input) for every setup-uv step of every workflow."""
+def setup_uv_versions() -> list[tuple[str, str, str | None, str | None, str]]:
+    """(workflow, job, `version`, `checksum`, job's `runs-on`) for every setup-uv step."""
     found = []
     for name in ALL_WORKFLOWS:
         for job, lines in jobs((WORKFLOWS / name).read_text("utf-8")).items():
@@ -553,8 +553,13 @@ def setup_uv_versions() -> list[tuple[str, str, str | None]]:
                     if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= base:
                         break
                     step.append(nxt)
-                v = re.search(r"^\s+version: (.*?)\s*(?:#.*)?$", "\n".join(step), re.M)
-                found.append((name, job, v[1] if v else None))
+                body = "\n".join(step)
+                v = re.search(r"^\s+version: (.*?)\s*(?:#.*)?$", body, re.M)
+                c = re.search(r"^\s+checksum: (.*?)\s*(?:#.*)?$", body, re.M)
+                runs_on = re.search(r"^    runs-on: (.*?)\s*$", "\n".join(lines), re.M)
+                assert runs_on, (name, job)
+                checksum = c[1] if c else None
+                found.append((name, job, v[1] if v else None, checksum, runs_on[1]))
     return found
 
 
@@ -576,6 +581,16 @@ def test_every_setup_uv_step_states_the_exact_project_uv_or_the_floor() -> None:
     assert project_uv_floor() <= exact_uv
     lower, upper = uv_build_range()
     assert lower <= exact_uv < upper
+
+
+def test_the_linux_project_uv_steps_pin_one_archive_checksum() -> None:
+    steps = setup_uv_versions()
+    pinned = [s for s in steps if s[2] != "${{ env.UV_FLOOR }}" and s[4] == "ubuntu-latest"]
+    assert {s[0] for s in pinned} >= {"ci.yml", "release.yml"}
+    checksums = {s[3] for s in pinned}
+    assert len(checksums) == 1, pinned
+    assert re.fullmatch(r'"[0-9a-f]{64}"', checksums.pop() or ""), pinned
+    assert [s for s in steps if s not in pinned and s[3] is not None] == []
 
 
 def test_ci_triggers_are_exactly_these() -> None:
