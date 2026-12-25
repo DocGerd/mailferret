@@ -32,7 +32,7 @@ httpx2==2.18.1
     # via mcp
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-idna==3.21
+idna==3.22
     # via
     #   anyio
     #   httpx2
@@ -56,17 +56,17 @@ keyring==25.7.0
     # via mailferret
 lxml==6.2.1
     # via mailferret
-mcp==2.3.0
+mcp==2.4.0
     # via mailferret
-mcp-types==2.3.0
+mcp-types==2.4.0
     # via mcp
 more-itertools==11.2.1
     # via
     #   jaraco-classes
     #   jaraco-functools
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via mcp
-platformdirs==4.14.9
+platformdirs==4.16.0
     # via mailferret
 pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
@@ -79,9 +79,9 @@ pydantic-core==2.50.5
     # via pydantic
 pyjwt==2.15.1
     # via mcp
-pypdf==7.3.1
+pypdf==7.4.2
     # via mailferret
-python-multipart==0.0.34
+python-multipart==0.0.37
     # via mcp
 pywin32==312 ; sys_platform == 'win32'
     # via mcp
@@ -99,7 +99,7 @@ secretstorage==3.5.0 ; sys_platform == 'linux'
     # via keyring
 sse-starlette==3.7.1
     # via mcp
-starlette==1.10.0
+starlette==1.11.2
     # via
     #   mcp
     #   sse-starlette
@@ -122,5 +122,5 @@ typing-inspection==0.4.5
     # via
     #   mcp
     #   pydantic
-uvicorn==0.56.0 ; sys_platform != 'emscripten'
+uvicorn==0.58.0 ; sys_platform != 'emscripten'
     # via mcp
