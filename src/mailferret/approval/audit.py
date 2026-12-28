@@ -70,7 +70,7 @@ AUDIT_FIELDS: Final = (
     "steps",
     "error_code",
 )
-MAX_STEPS: Final = 16
+MAX_STEPS: Final = 2 * MAX_CREATE_FOLDER_LEVELS  # CREATE and SUBSCRIBE per level
 MAX_FOLDERS: Final = MAX_CREATE_FOLDER_LEVELS + 2
 MAX_UID: Final = 2**32 - 1
 

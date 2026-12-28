@@ -17,6 +17,7 @@ from mailferret.approval import audit as audit_module
 from mailferret.limits import (
     MAX_AUDIT_FILE_BYTES,
     MAX_AUDIT_KIND_BYTES,
+    MAX_CREATE_FOLDER_LEVELS,
     MAX_FOLDER_NAME_BYTES,
     WRITE_MAX_MESSAGES_CEILING,
 )
@@ -168,7 +169,7 @@ def test_the_escape_is_unambiguous() -> None:
         {"outcome": "Done"},
         {"error_code": "a\nb"},
         {"steps": ("ok", "has space")},
-        {"steps": ("a",) * 17},
+        {"steps": ("a",) * (2 * MAX_CREATE_FOLDER_LEVELS + 1)},
         {"folders": ("f",) * 13},
         {"folders": ("x" * (MAX_FOLDER_NAME_BYTES + 1),)},
         {"folders": (1,)},
@@ -195,6 +196,16 @@ def test_the_bounds_are_inclusive() -> None:
         folders=("x" * MAX_FOLDER_NAME_BYTES,),
         uidvalidity=2**32 - 1,
     )
+
+
+def test_the_result_of_a_full_depth_create_folder_is_written(
+    log: AuditLog, audit_dir: Path
+) -> None:
+    levels = tuple("/".join("a" * n) for n in range(1, MAX_CREATE_FOLDER_LEVELS + 1))
+    steps = ("create", "subscribe") * MAX_CREATE_FOLDER_LEVELS
+    log.append(record("result", operation="create_folder", folders=levels, steps=steps))
+    (line,) = lines(files(audit_dir, "commits")[0])
+    assert line["steps"] == list(steps)
 
 
 def test_an_unknown_event_and_a_result_without_outcome_are_refused() -> None:
