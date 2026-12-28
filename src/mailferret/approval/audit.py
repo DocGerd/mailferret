@@ -36,11 +36,17 @@ if sys.platform == "win32":
     def _lock_exclusive(fd: int) -> None:
         """Windows refuses to remove an open file, so there is nothing to lock."""
 
+    def _lock_shared(fd: int) -> None:
+        """As above."""
+
 else:
     import fcntl
 
     def _lock_exclusive(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _lock_shared(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
 
 Kind = Literal["proposals", "commits"]
@@ -199,27 +205,39 @@ class _OpenFile:
     size: int
 
 
-def _try_remove(directory: PrivateDir, name: str) -> bool:
-    """Remove `name` unless some process still holds it open; True if it is gone."""
-    if not POSIX:
+def _unlink(directory: PrivateDir, name: str) -> bool:
+    try:
+        directory.unlink(name)
+    except OSError:
+        # Windows does not say reliably that a peer was first.
         try:
-            directory.unlink(name)
+            directory.lstat(name)
+        except FileNotFoundError:
+            return True
         except OSError:
             return False
-        return True
+        return False
+    return True
+
+
+def _try_remove(directory: PrivateDir, name: str) -> bool:
+    """Remove `name` unless a writer still holds it open; True if it is gone."""
+    if not POSIX:
+        return _unlink(directory, name)
     try:
         fd = directory.open_file(name, os.O_RDONLY | _O_NONBLOCK)
+    except FileNotFoundError:
+        return True
     except OSError:
         return False
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return False
         try:
-            _lock_exclusive(fd)
-            directory.unlink(name)
+            _lock_shared(fd)  # shared: a peer removing the same file is not a writer
         except OSError:
             return False
-        return True
+        return _unlink(directory, name)
     finally:
         os.close(fd)
 
