@@ -13,7 +13,7 @@ import pytest
 
 from mailferret.server import serve as serve_module
 
-PREFIXES = ("mailferret.write", "mailferret.smtp")
+PREFIXES = ("mailferret.write", "mailferret.smtp", "mailferret.imap.write")
 
 
 def _forbidden() -> list[str]:
@@ -66,7 +66,14 @@ def test_concurrent_import_cannot_break_the_scan() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["mailferret.writer_x", "mailferret.smtp_x", "mailferret.write", "mailferret.smtp.api"],
+    [
+        "mailferret.writer_x",
+        "mailferret.smtp_x",
+        "mailferret.write",
+        "mailferret.smtp.api",
+        "mailferret.imap.write_grammar",
+        "mailferret.imap.write_session",
+    ],
 )
 @pytest.mark.usefixtures("untouched")
 def test_serve_refuses_before_anything_else(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,3 +93,15 @@ def test_dynamic_import_of_the_interface_package_is_refused(name: str) -> None:
     importlib.import_module(name)
     with pytest.raises(serve_module.ServeRefused, match=name):
         serve_module.check_read_only_imports()
+
+
+@pytest.mark.parametrize("name", ["mailferret.imap.write_grammar", "mailferret.imap.write_session"])
+def test_an_import_of_a_write_module_is_refused(name: str) -> None:
+    package = sys.modules["mailferret.imap"]
+    try:
+        importlib.import_module(name)
+        with pytest.raises(serve_module.ServeRefused, match=name):
+            serve_module.check_read_only_imports()
+    finally:
+        for module in ("write_grammar", "write_session"):
+            vars(package).pop(module, None)

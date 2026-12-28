@@ -12,7 +12,7 @@ from mailferret.server.app import build_server
 from mailferret.server.errors import terminal
 from mailferret.server.runtime import Runtime, RuntimeHolder, build_runtime
 
-_FORBIDDEN_PREFIXES = ("mailferret.write", "mailferret.smtp")
+_FORBIDDEN_PREFIXES = ("mailferret.write", "mailferret.smtp", "mailferret.imap.write")
 
 
 class ServeRefused(Exception):
