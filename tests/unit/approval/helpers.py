@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +26,25 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+def link_file(target: Path, link: Path) -> None:
+    try:
+        os.symlink(target, link)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        pytest.skip("cannot create a symbolic link")
+
+
+def link_directory(target: Path, link: Path) -> None:
+    """A symlink, on Windows a junction: it needs no privilege and lstat calls it a directory."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link)
 
 
 def make_proposal(
