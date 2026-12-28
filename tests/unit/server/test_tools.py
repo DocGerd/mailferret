@@ -77,16 +77,24 @@ def _titles(node: Any) -> list[str]:
 
 def test_input_schemas_carry_no_schema_titles_and_keep_their_shape(make: Make) -> None:
     harness = make({})
-    served, _ = _tools(make)
-    cached = {
-        info.name: info.parameters
-        for info in harness.mcp._tool_manager.list_tools()  # type: ignore[attr-defined]
-    }
-    assert any(_titles(schema) for schema in cached.values())
+    infos = harness.mcp._tool_manager.list_tools()  # type: ignore[attr-defined]
+    for info in infos:  # mcp < 2.4 generates these titles itself
+        info.parameters["title"] = "Generated"
+        for prop in info.parameters["properties"].values():
+            prop["title"] = "Generated"
+    cached = {info.name: info.parameters for info in infos}
+
+    async def go() -> list[Tool]:
+        async with Client(harness.mcp) as client:
+            return (await client.list_tools()).tools
+
+    served = asyncio.run(go())
+    assert {t.name for t in served} == set(cached)
     for tool in served:
         schema = tool.input_schema
         assert not _titles(schema), tool.name
         original = cached[tool.name]
+        assert original["title"] == "Generated", tool.name
         assert schema["type"] == original["type"], tool.name
         assert schema.get("required") == original.get("required"), tool.name
         assert list(schema["properties"]) == list(original["properties"]), tool.name
