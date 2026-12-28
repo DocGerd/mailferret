@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from mailferret.imap import ReadOnlyViolation
@@ -262,7 +262,7 @@ _REST = st.one_of(
     st.binary(max_size=30),
 )
 # Written out here: every write line that may leave a guard whose next step is the move of 1,2.
-_ALLOWED_WRITES = re.compile(rb'A1 (?:SELECT ("?)INBOX\1|UID MOVE 1,2 ("?)Trash\2)\r\n')
+_ALLOWED_WRITES = re.compile(rb'(?:SELECT ("?)INBOX\1|UID MOVE 1,2 ("?)Trash\2)\r\n')
 _READ_VERBS = frozenset(
     b"SEARCH FETCH SORT THREAD NOOP LOGOUT CAPABILITY STARTTLS LOGIN AUTHENTICATE ID "
     b"NAMESPACE LIST LSUB STATUS".split()
@@ -279,17 +279,21 @@ def _bound_sink(g: Any, s: Any, *, selected: bool) -> Sink:
 
 
 @given(rest=_REST, selected=st.booleans())
+@example(rest=b"SELECT INBOX", selected=False)
+@example(rest=b'UID MOVE 1,2 "Trash"', selected=True)
+@example(rest=b'UID MOVE 1,2 "Trash"', selected=False)
 @settings(deadline=None, max_examples=600)
 def test_only_the_next_command_of_the_scope_leaves(rest: bytes, selected: bool) -> None:
     with write_modules() as (g, s):
         imap = _bound_sink(g, s, selected=selected)
-        data = imap._new_tag() + b" " + rest + b"\r\n"
+        line = rest + b"\r\n"
+        data = imap._new_tag() + b" " + line
         try:
             imap.send(data)
         except ReadOnlyViolation:
             assert imap.sent == []
             return
-        if _ALLOWED_WRITES.fullmatch(data) is None:
+        if _ALLOWED_WRITES.fullmatch(line) is None:
             words = rest.split(b" ")
             verb = words[1] if words[0].upper() == b"UID" else words[0]
             assert verb.upper() in _READ_VERBS
@@ -303,6 +307,7 @@ def test_the_property_guard_admits_the_lines_of_its_scope(line: bytes) -> None:
         imap = _bound_sink(g, s, selected=True)
         imap.send(imap._new_tag() + b" " + line + b"\r\n")
         assert len(imap.sent) == 1
+        assert _ALLOWED_WRITES.fullmatch(line + b"\r\n")
 
 
 @pytest.mark.parametrize(
