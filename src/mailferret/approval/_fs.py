@@ -84,7 +84,7 @@ class PrivateDir:
             st = os.lstat(self.path)
         except OSError:
             raise ApprovalError("changed") from None
-        if _is_link(st) or not stat.S_ISDIR(st.st_mode) or _ident(st) != self._ident:
+        if not stat.S_ISDIR(st.st_mode) or _ident(st) != self._ident:
             raise ApprovalError("changed")
 
     def open_file(self, name: str, flags: int, mode: int = 0o600) -> int:
@@ -212,7 +212,7 @@ def open_private_dir(path: Path, *, create: bool) -> PrivateDir | None:
             return None
         except OSError:
             raise ApprovalError("directory") from None
-        if _is_link(st) or not stat.S_ISDIR(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode):
             raise ApprovalError("directory")
         return PrivateDir(path, None, _ident(st))
     try:
