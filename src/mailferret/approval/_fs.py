@@ -200,7 +200,7 @@ def open_private_dir(path: Path, *, create: bool) -> PrivateDir | None:
     if create:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            os.mkdir(path, 0o700)
+            os.mkdir(path, 0o777 if sys.platform == "win32" else 0o700)
         except FileExistsError:
             pass
         except OSError:
