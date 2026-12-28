@@ -15,6 +15,7 @@ from typing import Any
 
 from mailferret.imap.errors import (
     CommandRejected,
+    ConnectionDropped,
     DeadlineExceeded,
     ReadOnlyViolation,
     ServerError,
@@ -80,6 +81,7 @@ class _Progress:
     selected: bool = False
     read_only: bool = False
     next_step: int = 0
+    sent: int | None = None  # the last step whose line may have left
     pending: _Pending | None = None
     results: dict[int, StepResult] = field(default_factory=dict)
 
@@ -101,6 +103,7 @@ class WriteGuardMixin(GuardMixin):
 
     def _vet_armed(self, data: bytes) -> None:
         command = parse_write(data, self._mf.tag)
+        index: int | None = None
         if command is not None:
             progress = self._progress
             if progress is None:
@@ -116,6 +119,8 @@ class WriteGuardMixin(GuardMixin):
                 progress.next_step = index + 1
                 progress.pending = _Pending(self._mf.tag, index)
         super()._vet_armed(data)
+        if index is not None and self._progress is not None:
+            self._progress.sent = index
 
     @staticmethod
     def _admit(
@@ -283,10 +288,12 @@ class WriteSession(GuardedSession):
         """Send one command of the scope; the guard refuses any other, or out of turn.
 
         A tagged ``NO`` or ``BAD`` is a result. Any other failure raises ``SessionError``, and
-        the command's outcome is then unknown, unless it is a ``ReadOnlyViolation``.
+        the command's outcome is then unknown. A ``ReadOnlyViolation`` alone means it was not
+        sent.
         """
         progress = self._imap._progress
         index = progress.next_step if progress is not None else 0
+        lost = False
         try:
             self._run(None, lambda c: _issue(c, step))
         except CommandRejected:
@@ -294,6 +301,13 @@ class WriteSession(GuardedSession):
             if refused is None or refused.ok:
                 raise
             return refused
+        except ReadOnlyViolation:
+            # A ``close`` from another thread makes the guard refuse to read the answer.
+            if progress is None or progress.sent != index:
+                raise
+            lost = True
+        if lost:
+            raise ConnectionDropped
         result: StepResult | None = progress.results.get(index)
         if result is None or not result.ok:
             self.close()

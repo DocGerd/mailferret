@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -389,6 +390,64 @@ def test_a_bye_without_a_completion_is_not_success(
     with pytest.raises((ConnectionDropped, ServerError)):
         session.send(session.scope.steps[0])
     assert not session.usable
+
+
+@pytest.mark.parametrize("hook", ["_command_complete", "readline"])
+def test_a_close_from_another_thread_after_the_line_left_is_no_violation(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open, hook: str
+) -> None:
+    arrived = threading.Event()
+    closed: list[bool] = []
+
+    def receive(_: Any) -> list[Any]:
+        arrived.set()
+        return [Stall()]
+
+    server.on("UID MOVE", receive)
+    session = _ready(opener(_move(w)))
+    original = getattr(session._imap, hook)
+
+    def close_first(*args: Any) -> Any:
+        if not closed and session._imap._progress.next_step:
+            assert arrived.wait(10)
+            other = threading.Thread(target=session.close)
+            other.start()
+            other.join()
+            closed.append(True)
+        return original(*args)
+
+    setattr(session._imap, hook, close_first)
+    with pytest.raises(ConnectionDropped):
+        session.send(session.scope.steps[0])
+    assert closed
+    assert session.wrote and not session.usable
+    assert _wire(server) == ['SELECT "INBOX"', 'UID MOVE 1,2 "Trash"']
+
+
+@pytest.mark.parametrize("loss", ["closed", "dropped"])
+def test_begin_write_on_a_lost_session_sets_no_mark(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open, loss: str
+) -> None:
+    server.on("NOOP", [Close()])
+    session = opener(_move(w))
+    session.select_source()
+    if loss == "closed":
+        session.close()
+    else:
+        with pytest.raises(ConnectionDropped):
+            session.noop()
+    with pytest.raises(ReadOnlyViolation):
+        session.begin_write()
+    assert not session.wrote
+
+
+def test_the_trailer_of_a_literal_is_not_read_as_a_response(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open
+) -> None:
+    trailer = [b"* 1 FETCH (X {1}\r\n", b"a", b"* OK [COPYUID 7 1,2 20,21] )\r\n"]
+    server.on("UID COPY", [*trailer, COPIED])
+    session = _ready(opener(_fallback(w)))
+    assert session.send(session.scope.steps[0]).copied == {1: 10, 2: 11}
 
 
 def test_no_write_before_begin_write(
