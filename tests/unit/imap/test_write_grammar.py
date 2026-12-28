@@ -185,6 +185,8 @@ def test_the_four_shapes(w: SimpleNamespace) -> None:
         lambda g: g.WriteScope.move("a", "b", [1], target_uidvalidity=0),
         lambda g: g.WriteScope.move("a", "b", [1], target_uidvalidity=None),
         lambda g: g.WriteScope.copy_delete("", "b", [1], target_uidvalidity=1),
+        lambda g: g.WriteScope.move("Inbox", "INBOX", [1], target_uidvalidity=1),
+        lambda g: g.WriteScope.copy_delete("INBOX", "inbox", [1], target_uidvalidity=1),
         lambda g: g.WriteScope.create([]),
         lambda g: g.WriteScope.create(["a", "b"]),
         lambda g: g.WriteScope.create(["a", "a"]),
@@ -210,6 +212,11 @@ def test_the_four_shapes(w: SimpleNamespace) -> None:
 def test_no_other_scope_can_be_built(w: SimpleNamespace, build: Any) -> None:
     with pytest.raises(ValueError):
         build(w.g)
+
+
+def test_only_inbox_ignores_case(w: SimpleNamespace) -> None:
+    w.g.WriteScope.move("a", "A", [1], target_uidvalidity=1)
+    w.g.WriteScope.move("INBOX", "inbox/a", [1], target_uidvalidity=1)
 
 
 @given(name=st.text(min_size=1, max_size=20))
@@ -333,6 +340,7 @@ def test_failure_codes(w: SimpleNamespace, line: bytes, code: str | None) -> Non
         (b"1,2", b"10,11", {1: 10, 2: 11}),
         (b"1:3", b"10:12", {1: 10, 2: 11, 3: 12}),
         (b"1,1:3", b"10,10:12", {1: 10, 2: 11, 3: 12}),
+        (b"1:3,1:3,1", b"10:12,10:12,10", None),
         (b"2", b"11", {2: 11}),
         (b"1,2", b"10", None),
         (b"2:1", b"10:11", None),
