@@ -23,6 +23,8 @@ from tests.unit.approval.helpers import (
     ID_A,
     ID_B,
     Clock,
+    link_directory,
+    link_file,
     make_decision,
     make_proposal,
     posix_only,
@@ -227,7 +229,6 @@ def test_a_file_open_to_group_or_other_is_refused(store: ApprovalStore, mode: in
     assert reason_of(lambda: store.read_decision(ID_A)) == "mode"
 
 
-@posix_only
 def test_a_symlinked_file_is_refused_and_never_followed(
     store: ApprovalStore, tmp_path: Path
 ) -> None:
@@ -235,8 +236,8 @@ def test_a_symlinked_file_is_refused_and_never_followed(
     target = tmp_path / "forged.json"
     target.write_bytes(encode_proposal(make_proposal()))
     target.chmod(0o600)
-    os.symlink(target, store.directory / (ID_A + PROPOSAL_SUFFIX))
-    os.symlink(tmp_path / "missing.json", store.directory / (ID_A + DECISION_SUFFIX))
+    link_file(target, store.directory / (ID_A + PROPOSAL_SUFFIX))
+    link_file(tmp_path / "missing.json", store.directory / (ID_A + DECISION_SUFFIX))
     assert reason_of(lambda: store.read_proposal(ID_A)) == "not_regular"
     assert reason_of(lambda: store.read_decision(ID_A)) == "not_regular"
 
@@ -255,13 +256,12 @@ def test_a_symlinked_file_is_replaced_not_followed_by_a_write(
     assert store.read_decision(ID_A) is not None
 
 
-@posix_only
 def test_a_symlinked_directory_is_refused(store: ApprovalStore, tmp_path: Path) -> None:
     real = tmp_path / "elsewhere"
     real.mkdir(mode=0o700)
     (real / (ID_A + PROPOSAL_SUFFIX)).write_bytes(encode_proposal(make_proposal()))
     store.directory.parent.mkdir(parents=True)
-    os.symlink(real, store.directory)
+    link_directory(real, store.directory)
     for call in (
         lambda: store.read_proposal(ID_A),
         lambda: store.write_proposal(make_proposal(ID_B)),

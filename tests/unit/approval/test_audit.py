@@ -22,7 +22,7 @@ from mailferret.limits import (
     MAX_FOLDER_NAME_BYTES,
     WRITE_MAX_MESSAGES_CEILING,
 )
-from tests.unit.approval.helpers import ID_A, ID_B, Clock, posix_only
+from tests.unit.approval.helpers import ID_A, ID_B, Clock, link_directory, posix_only
 
 MIB = 1024 * 1024
 
@@ -235,16 +235,17 @@ def test_the_directory_and_files_are_private(log: AuditLog, audit_dir: Path) -> 
 
 
 @posix_only
-def test_a_loose_or_symlinked_directory_is_refused(
-    audit_dir: Path, clock: Clock, tmp_path: Path
-) -> None:
+def test_a_loose_directory_is_refused(audit_dir: Path, clock: Clock) -> None:
     audit_dir.mkdir(parents=True)
     audit_dir.chmod(0o755)
     assert reason_of(lambda: AuditLog(audit_dir, clock=clock).append(record())) == "mode"
+
+
+def test_a_symlinked_directory_is_refused(clock: Clock, tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir(mode=0o700)
     link = tmp_path / "link"
-    os.symlink(other, link)
+    link_directory(other, link)
     assert reason_of(lambda: AuditLog(link, clock=clock).append(record())) == "directory"
     assert os.listdir(other) == []
 
