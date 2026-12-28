@@ -78,6 +78,12 @@ def wire_name(name: str) -> bytes:
     return encoded
 
 
+def _folder_key(name: str) -> bytes:
+    """Equal for two names of one folder: ``INBOX`` ignores ASCII case (RFC 3501 5.1)."""
+    encoded = wire_name(name)
+    return b"INBOX" if encoded.upper() == b"INBOX" else encoded
+
+
 def _is_number(value: object) -> bool:
     return type(value) is int and 1 <= value <= MAX_UID
 
@@ -164,7 +170,7 @@ class WriteScope:
         source, target, uids = self.source, first.name, first.uids
         if source is None or target is None or not _is_number(self.target_uidvalidity):
             raise ValueError("a move needs a source, a target and the target's UIDVALIDITY")
-        if wire_name(source) == wire_name(target):
+        if _folder_key(source) == _folder_key(target):
             raise ValueError("the target is the source")
         if type(uids) is not tuple or not uids or not all(_is_number(uid) for uid in uids):
             raise ValueError("a move needs UIDs")
