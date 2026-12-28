@@ -14,6 +14,7 @@ import pytest
 
 from mailferret.approval import ApprovalError, AuditLog, AuditRecord, escape_folder
 from mailferret.approval import audit as audit_module
+from mailferret.approval._fs import PrivateDir
 from mailferret.limits import (
     MAX_AUDIT_FILE_BYTES,
     MAX_AUDIT_KIND_BYTES,
@@ -386,6 +387,87 @@ def test_when_every_old_file_is_in_use_the_cleanup_ends_and_removes_nothing(
     newest = AuditLog(audit_dir, clock=clock, pid=4)
     newest.append(record("proposed"))
     assert all(path.exists() for path in paths)
+
+
+def peer_removes_first(
+    monkeypatch: pytest.MonkeyPatch, method: str, victim: Path, error: type[OSError] | None
+) -> list[str]:
+    """A peer removes `victim` right before this process's first `method` call on it."""
+    real = getattr(PrivateDir, method)
+    fired: list[str] = []
+
+    def racing(self: PrivateDir, name: str, *args: int) -> object:
+        if name == victim.name and not fired:
+            fired.append(name)
+            victim.unlink()
+            if error is not None:
+                raise error
+        return real(self, name, *args)
+
+    monkeypatch.setattr(PrivateDir, method, racing)
+    return fired
+
+
+@pytest.mark.parametrize(
+    ("posix", "method", "error"),
+    [
+        pytest.param(True, "open_file", None, marks=posix_only, id="posix-open"),
+        pytest.param(True, "unlink", None, marks=posix_only, id="posix-unlink"),
+        pytest.param(False, "unlink", None, id="other-not-found"),
+        pytest.param(False, "unlink", PermissionError, id="other-denied"),
+    ],
+)
+def test_l102_a_file_a_peer_removed_first_counts_as_removed(
+    log: AuditLog,
+    audit_dir: Path,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    posix: bool,
+    method: str,
+    error: type[OSError] | None,
+) -> None:
+    old = fill(audit_dir, "proposals", [6 * MIB] * 3, clock)
+    monkeypatch.setattr(audit_module, "POSIX", posix)
+    fired = peer_removes_first(monkeypatch, method, old[0], error)
+    log.append(record("proposed"))
+    assert fired
+    assert [p.exists() for p in old] == [False, True, True]
+
+
+@posix_only
+def test_l102_a_peer_removing_the_same_file_does_not_protect_it(
+    log: AuditLog, audit_dir: Path, clock: Clock
+) -> None:
+    import fcntl
+
+    old = fill(audit_dir, "proposals", [6 * MIB] * 3, clock)
+    peer = os.open(old[0], os.O_RDONLY)
+    try:
+        fcntl.flock(peer, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        log.append(record("proposed"))
+    finally:
+        os.close(peer)
+    assert [p.exists() for p in old] == [False, True, True]
+
+
+def test_l102_a_file_that_cannot_be_removed_is_kept_and_still_counted(
+    log: AuditLog, audit_dir: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = fill(audit_dir, "proposals", [6 * MIB] * 3, clock)
+    real = PrivateDir.unlink
+    refused: list[str] = []
+
+    def refusing(self: PrivateDir, name: str) -> None:
+        if name == old[0].name:
+            refused.append(name)
+            raise PermissionError
+        real(self, name)
+
+    monkeypatch.setattr(audit_module, "POSIX", False)
+    monkeypatch.setattr(PrivateDir, "unlink", refusing)
+    log.append(record("proposed"))
+    assert refused
+    assert [p.exists() for p in old] == [True, False, True]
 
 
 def test_a_file_of_a_server_that_ended_is_removable(audit_dir: Path, clock: Clock) -> None:
