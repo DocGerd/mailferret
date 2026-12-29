@@ -18,11 +18,12 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 - 0.2.1 carried alias provider presets (#333), secret-frame hygiene (#14) and pypdf/lxml updates (#353).
 - 0.2.2 carried the hidden-content fixes #355 (#335), #364 (#337), #362 (#361) and #367 (#366).
 - Merged for the next release: text hidden only in dark mode (#371, issue #349).
+- Merged for the next release: mailbox writes, PLAN phase 2h (W1 to W14), opt-in per account and off by default (#207, #208, #214, #216, #217).
 - Hardening since 0.1.4: see `CHANGELOG.md` sections `[0.2.0]`, `[0.2.1]` and `[0.2.2]`.
 
 ## Next
 
-1. Next release: PLAN phase 2h (W1 to W14) is merged; writes are opt-in per account and off by default.
+1. Release the next version with the mailbox writes.
 2. Issue #369: finish the parked PR #378 (custom properties inside math) with the redesign noted on the issue. Then issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source.
 3. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
@@ -32,7 +33,7 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 
 - Issue #50 (OpenSSF): the user submits the project at bestpractices.dev (ID 17229).
 - Issue #218 (usage skills): blocked on the eval secret above.
-- Writes (ADR 0001 as amended, A§2.5): the first release has move (#207), move to Trash (#208), create folder (#214) and delete an empty folder (#216), approved with `mailferret approve` (#217). Not in it: drafts (#206), flags, permanent deletion, rename (#215), tidy (#209), calendar invitations (#210), elicitation; verifying clients for elicitation is open (ADR OQ7).
+- Writes (ADR 0001 as amended, A§2.5), not in the first release: drafts (#206), flags, permanent deletion, rename (#215), tidy (#209), calendar invitations (#210), elicitation; verifying clients for elicitation is open (ADR OQ7).
 - `CLAUDE.md` needs its lines on write interfaces and the config gate updated for writes being enabled (main session only).
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures).

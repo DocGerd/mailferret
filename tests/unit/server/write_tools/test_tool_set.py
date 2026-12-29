@@ -297,7 +297,7 @@ def test_a_commit_hands_the_engine_what_is_left_of_the_server_deadline(
     proposal_id = server.approved("move")
     built: list[bool] = []
 
-    def from_limits(limits: object) -> SimpleNamespace:
+    def from_limits(limits: object, clock: object = None) -> SimpleNamespace:
         built.append(True)
         return SimpleNamespace(remaining=lambda: 0.0)
 
