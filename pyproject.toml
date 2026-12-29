@@ -1,12 +1,12 @@
 [project]
 name = "mailferret"
-version = "0.2.2"
+version = "0.3.0"
 description = "A read-only-by-default IMAP MCP server and Claude Code plugin"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
-keywords = ["imap", "mcp", "claude", "email", "read-only"]
+keywords = ["imap", "mcp", "claude", "email"]
 authors = [{ name = "DocGerd" }]
 classifiers = [
     "Development Status :: 4 - Beta",
