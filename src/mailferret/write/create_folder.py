@@ -115,6 +115,18 @@ def _parent(
     return name if name in view.entries else None
 
 
+def _below_trash(view: folders.FolderView, name: str) -> bool:
+    """Is any ancestor of ``name``, listed or not, a Trash folder?"""
+    delimiters = {view.delimiter, *(space.delimiter for space in view.namespaces or ())}
+    configured = view.policy.trash_folder
+    ancestors = (name[:at] for at, char in enumerate(name) if char in delimiters)
+    return any(
+        (configured is not None and _fold(above) == _fold(configured))
+        or (above in view.entries and view.is_trash(above))
+        for above in ancestors
+    )
+
+
 def _check_rules(
     view: folders.FolderView, names: _Names, create_parents: bool
 ) -> tuple[tuple[str, ...], str | None]:
@@ -122,6 +134,10 @@ def _check_rules(
     missing = tuple(name for name in names.levels if name not in view.entries)
     if not missing:
         raise WriteError("refused", "the folder exists")
+    root = names.root
+    # CREATE below an unlisted prefix folder may create it too, unasked and not shown.
+    if root and root not in view.entries and not (root.isascii() and root.upper() == "INBOX"):
+        raise WriteError("refused", "the server does not list the personal namespace's folder")
     # Also refuses a listed level below an unlisted one, so ``missing`` is the end of the path.
     if names.delimiter and any(
         _fold(entry.display).startswith(_fold(name) + names.delimiter)
@@ -129,13 +145,16 @@ def _check_rules(
         for entry in view.entries.values()
     ):
         raise WriteError("refused", "the server lists folders below one that it does not list")
+    taken = {_fold(entry.display) for entry in view.entries.values()} | {_fold("INBOX")}
+    # Ahead of create_parents, which cannot help against a look-alike.
+    if any(_fold(name) in taken for name in missing):
+        raise WriteError("refused", "a folder with a look-alike name exists")
     if len(missing) > 1 and not create_parents:
         raise WriteError("refused", "a parent folder is missing and create_parents was not set")
-    taken = {_fold(entry.display) for entry in view.entries.values()} | {_fold("INBOX")}
     for name in missing:
-        if _fold(name) in taken:
-            raise WriteError("refused", "a folder with a look-alike name exists")
         view.check_new(name)
+        if _below_trash(view, name):
+            raise WriteError("refused", "no folder can be created below the Trash folder")
     parent = _parent(view, names.levels, len(missing), names.root)
     if parent is not None:
         view.check(parent, "create_below", "create_folder")
