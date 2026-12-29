@@ -128,6 +128,14 @@ def test_a_look_alike_is_refused(
     assert "look-alike" in _refused(harness, *path)
 
 
+@pytest.mark.parametrize("parents", [True, False])
+def test_a_look_alike_parent_is_named_with_and_without_the_option(
+    harness: Harness, box: Box, parents: bool
+) -> None:
+    box.add("Wo\u200brk")
+    assert "look-alike" in _refused(harness, "Work", "a", parents=parents)
+
+
 def test_an_inbox_variant_is_refused_when_inbox_is_not_listed(harness: Harness, box: Box) -> None:
     del box.folders["INBOX"]
     assert "look-alike" in _refused(harness, "Inbox")
@@ -265,6 +273,25 @@ def test_the_prefix_folder_is_checked_without_a_list_delimiter(
     assert "below it" in _refused(make(box), "a")
 
 
+@pytest.mark.parametrize("parents", [True, False])
+@pytest.mark.parametrize("above", [None, "u"])
+def test_an_unlisted_prefix_folder_is_refused(
+    harness: Harness, box: Box, above: str | None, parents: bool
+) -> None:
+    box.namespaces = ([("u/me/", "/")], None, None)
+    if above:
+        box.add(above, "\\Noinferiors")
+    assert "namespace's folder" in _refused(harness, "a", parents=parents)
+
+
+def test_inbox_as_the_prefix_folder_may_be_spelled_in_any_case(
+    make: Callable[..., Harness], make_box: Any
+) -> None:
+    box = make_box(delimiter=".")
+    box.namespaces = ([("inbox.", ".")], None, None)
+    assert _propose(make(box), "a").count == 1
+
+
 def test_a_prefix_that_does_not_end_at_a_level(harness: Harness) -> None:
     harness.box.namespaces = ([("mine", "/")], None, None)
     assert "level" in _refused(harness, "a")
@@ -304,6 +331,37 @@ def test_the_parent_must_allow_a_child(
 ) -> None:
     box.add("P", *attributes)
     assert rule in _refused(harness, "P", "a")
+
+
+@pytest.mark.parametrize("first", ["Bin", "BIN"])
+def test_nothing_below_the_configured_trash_that_is_not_listed(
+    make: Callable[..., Harness], first: str
+) -> None:
+    assert "below the Trash" in _refused(make(trash_folder="Bin"), first, "x")
+
+
+@pytest.mark.parametrize(
+    ("configured", "attributes"), [("Bin", ()), (None, ("\\Trash",))], ids=["config", "server"]
+)
+def test_nothing_deeper_below_a_listed_trash(
+    make: Callable[..., Harness], box: Box, configured: str | None, attributes: tuple[str, ...]
+) -> None:
+    box.add("Bin", *attributes)
+    box.add("Bin/x")
+    harness = make(trash_folder=configured)
+    assert "below the Trash" in _refused(harness, "Bin", "x", "y", parents=False)
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["delimiter", "no-list-delimiter"])
+def test_a_trash_folder_above_the_prefix_folder(
+    make: Callable[..., Harness], make_box: Any, listed: bool
+) -> None:
+    box = make_box(delimiter=".")
+    if not listed:
+        box.folders["INBOX"].delimiter = None
+    box.add("x.me").delimiter = "." if listed else None
+    box.namespaces = ([("x.me.", ".")], None, None)
+    assert "below the Trash" in _refused(make(box, trash_folder="x"), "a")
 
 
 # -- limits ----------------------------------------------------------------------------------
@@ -383,13 +441,19 @@ def test_a_parent_that_went_is_state_changed(harness: Harness, box: Box, gone: s
     assert _after_approval(harness, change, "p", "q", "a") == "state_changed"
 
 
-@pytest.mark.parametrize("attributes", [(), ("\\Noselect",)])
-def test_a_prefix_folder_that_appeared_is_state_changed(
-    harness: Harness, box: Box, attributes: tuple[str, ...]
-) -> None:
+def test_a_prefix_folder_that_went_is_state_changed(harness: Harness, box: Box) -> None:
     box.namespaces = ([("pub/", "/")], None, None)
-    change = lambda: box.add("pub", *attributes)  # noqa: E731
+    box.add("pub")
+    change = lambda: box.folders.pop("pub")  # noqa: E731
     assert _after_approval(harness, change, "a") == "state_changed"
+
+
+def test_a_prefix_folder_that_went_from_above_the_parent(harness: Harness, box: Box) -> None:
+    box.namespaces = ([("pub/", "/")], None, None)
+    box.add("pub")
+    box.add("pub/q")
+    change = lambda: box.folders.pop("pub")  # noqa: E731
+    assert _after_approval(harness, change, "q", "a") == "refused"
 
 
 @pytest.mark.parametrize("path", [("x",), ("Me", "x")])
@@ -404,13 +468,16 @@ def test_a_changed_prefix_is_state_changed(
     assert _after_approval(harness, change, *path) == "state_changed"
 
 
-def test_a_changed_delimiter_is_state_changed(harness: Harness, box: Box) -> None:
+@pytest.mark.parametrize("path", [("a.b",), ("a", "b")])
+def test_a_changed_delimiter_is_state_changed(
+    harness: Harness, box: Box, path: tuple[str, ...]
+) -> None:
     def change() -> None:
         for folder in box.folders.values():
             folder.delimiter = "."
         box.namespaces = ([("", ".")], None, None)
 
-    assert _after_approval(harness, change, "a.b") == "state_changed"
+    assert _after_approval(harness, change, *path) == "state_changed"
 
 
 def test_a_parent_that_now_refuses_children(harness: Harness, box: Box) -> None:
