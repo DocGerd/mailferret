@@ -109,8 +109,10 @@ def _state(
         return "copied_marked_deleted" if store.status == "ok" else "copied"
     if not ok or expunge.status in ("refused", "unknown"):
         return "unknown"
-    # An OK EXPUNGE follows only a COPYUID naming every message; no STORE OK ends here without one.
-    return "moved" if expunge.status == "ok" else "copied"
+    # Here the EXPUNGE got an OK, or was never sent: after a STORE OK too, if the guard refused it.
+    if expunge.status == "ok":
+        return "moved"
+    return "copied_marked_deleted" if store.status == "ok" else "copied"
 
 
 def _kind(states: set[MessageStateKind], all_ok: bool) -> OutcomeKind:
@@ -252,9 +254,13 @@ class MoveOperation:
                 if new_uid is None
                 else MessageState(uid, state, target, plan.target_uidvalidity, new_uid)
             )
+        states = {m.state for m in messages}
         kind: OutcomeKind = "unknown"
         if left is not None:
-            kind = _kind({m.state for m in messages}, all(s.status == "ok" for s in sent))
+            kind = _kind(states, all(s.status == "ok" for s in sent))
+        elif states <= {"copied", "copied_marked_deleted"}:
+            # The answers alone show a copy and no removal.
+            kind = "partial"
         return Outcome(kind, tuple(messages), notes=tuple(notes))
 
 
