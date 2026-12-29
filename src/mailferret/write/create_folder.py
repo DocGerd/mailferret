@@ -107,11 +107,18 @@ def _names(view: folders.FolderView, path: tuple[str, ...]) -> _Names:
     return _Names(levels, root or None, delimiter)
 
 
+def _is_inbox(name: str) -> bool:
+    return name.isascii() and name.upper() == "INBOX"
+
+
 def _parent(
     view: folders.FolderView, levels: tuple[str, ...], missing: int, root: str | None
 ) -> str | None:
     """The nearest existing folder above the ``missing`` last levels."""
     name = levels[-missing - 1] if missing < len(levels) else root
+    # A prefix may spell INBOX in another case than LIST does.
+    if name is not None and name not in view.entries and _is_inbox(name):
+        name = "INBOX"
     return name if name in view.entries else None
 
 
@@ -136,7 +143,7 @@ def _check_rules(
         raise WriteError("refused", "the folder exists")
     root = names.root
     # CREATE below an unlisted prefix folder may create it too, unasked and not shown.
-    if root and root not in view.entries and not (root.isascii() and root.upper() == "INBOX"):
+    if root and root not in view.entries and not _is_inbox(root):
         raise WriteError("refused", "the server does not list the personal namespace's folder")
     # Also refuses a listed level below an unlisted one, so ``missing`` is the end of the path.
     if names.delimiter and any(
