@@ -67,7 +67,11 @@ def _namespaces(session: GuardedSession) -> tuple[Namespace, ...]:
             if not (isinstance(entry, tuple) and len(entry) == 2):
                 raise unreadable
             prefix, delimiter = entry
-            if not isinstance(prefix, str) or not (delimiter is None or isinstance(delimiter, str)):
+            # imapclient gives "" for a non-ASCII delimiter: the bare root would not be found.
+            readable = delimiter is None or (
+                isinstance(delimiter, str) and delimiter != "" and delimiter.isascii()
+            )
+            if not isinstance(prefix, str) or not readable:
                 raise unreadable
             found.append(Namespace(prefix, delimiter, index == 0))
     return tuple(found)
