@@ -2,8 +2,8 @@
 
 ``w`` loads the write modules for one test (``tests.support.write_modules``); ``serve`` refuses
 to run while they are loaded, so nothing here imports them at module level. The operations are
-the fakes of ``tests/unit/write``, each with a fixed request: the stubs refuse before any IMAP
-command, and a real operation builds its own request from the arguments below.
+the fakes of ``tests/unit/write``, each with a fixed request; with ``stubs=True`` the real ones,
+which build their own request from the arguments below.
 """
 
 from __future__ import annotations

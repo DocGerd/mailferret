@@ -182,7 +182,7 @@ Reached when all of:
 - Every task through E5 and F2 is merged with its gate passed.
 - The full unit and fake-server suite is green on Linux, Windows and macOS.
 - The GreenMail integration suite is green against Docker GreenMail, including `test_no_mutation`, the LOGIN leg of `test_login_redaction` (its AUTHENTICATE PLAIN leg is in the fake-server suite), the two-account tests and the TLS `ca_file` tests.
-- Every `T-nn` in SECURITY §4 has its verification test, and every `L-nn` has a test that crosses it (T-25 to T-34 and L-94 to L-102 follow with phase 2h). The plugin-side parts of T-04, T-15 and T-18 are verified by P2 and P3 (`scripts/run_plugin_evals.py`, A§9.8); open: the subagent-mode tool list (not observable; `/smoke-test`), the PowerShell rule (manual, Windows) and the first CI run (needs the repository secret).
+- Every `T-nn` in SECURITY §4 has its verification test, and every `L-nn` has a test that crosses it (T-25 to T-34 and L-94 to L-103 came with phase 2h). The plugin-side parts of T-04, T-15 and T-18 are verified by P2 and P3 (`scripts/run_plugin_evals.py`, A§9.8); open: the subagent-mode tool list (not observable; `/smoke-test`), the PowerShell rule (manual, Windows) and the first CI run (needs the repository secret).
 - `claude plugin validate --strict` passes on P1.
 
 Plugin components (P2, P3), the README (G1) and the release (G2) follow Checkpoint 2.

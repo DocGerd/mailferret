@@ -176,18 +176,6 @@ def test_the_message_cap_of_the_config_is_applied(make: Make, box: Box) -> None:
     assert box.writes() == []
 
 
-def test_a_stub_answers_refused_and_writes_nothing(
-    w: SimpleNamespace, make: Make, box: Box
-) -> None:
-    server = make(stubs=True)
-    for name in ALL:
-        if not getattr(getattr(w, name), "STUB", False):
-            continue
-        result = server.propose(name)
-        assert result.is_error and text_of(result).startswith("[refused] "), name
-    assert box.writes() == []
-
-
 def test_the_instructions_with_writes(make: Make) -> None:
     server = make(stubs=True)
     shown = server.writes.instructions
