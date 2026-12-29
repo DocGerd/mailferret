@@ -12,18 +12,98 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, cast
 
 from mailferret.aliases import AliasRules
 from mailferret.auth import AuthMarkers, PasswordAuth, guard_connect
 from mailferret.config import Account, Config, default_data_dir
-from mailferret.credentials import CredentialRejected, EntryKey
-from mailferret.imap import AccountSession, ConnectHandle, ReadOnlySession, TlsMode, connect
+from mailferret.credentials import CredentialBackend, CredentialRejected, EntryKey
+from mailferret.imap import (
+    AccountSession,
+    ConnectHandle,
+    GuardedSession,
+    ReadOnlySession,
+    TlsMode,
+    connect,
+)
 from mailferret.limits import Limits
 from mailferret.logging import event, get_logger
 from mailferret.providers import BackendFactory, ProviderError, default_backend, resolve_account
 from mailferret.server.errors import NO_ACCOUNTS, ToolFailure, broken_account
 
 _LOG = get_logger("server")
+
+
+class ScopedConnect[Scope, S: GuardedSession](Protocol):
+    """A connect for one limited use: ``scope`` is what the session may do."""
+
+    def __call__(
+        self,
+        host: str,
+        port: int,
+        mode: TlsMode,
+        *,
+        scope: Scope,
+        deadline: float,
+        started: float,
+        limits: Limits,
+        ca_file: Path | None = None,
+        handle: ConnectHandle | None = None,
+    ) -> S: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    """What the read session and every other connection of an account share (T-16)."""
+
+    host: str
+    port: int
+    mode: TlsMode
+    ca_file: Path | None
+    limits: Limits
+    auth: PasswordAuth
+    key: EntryKey
+    backend: CredentialBackend
+
+    def guard(
+        self, open_session: Callable[[ConnectHandle], GuardedSession]
+    ) -> Callable[[ConnectHandle], GuardedSession]:
+        # `guard_connect` is typed for the read session and looks at none of it.
+        return guard_connect(
+            self.auth, self.key, cast("Callable[[ConnectHandle], ReadOnlySession]", open_session)
+        )
+
+    def log_in(self, session: GuardedSession) -> None:
+        self.auth.authenticate(session, self.key, self.backend)
+
+
+class AccountConnector[Scope, S: GuardedSession]:
+    """``open_with`` bound to one account: its server, TLS, login marker and login."""
+
+    def __init__(self, binding: _Binding, open_with: ScopedConnect[Scope, S]) -> None:
+        self._binding = binding
+        self._open = open_with
+
+    def connect(self, scope: Scope, handle: ConnectHandle, *, deadline: float, started: float) -> S:
+        bound = self._binding
+
+        def open_session(handle: ConnectHandle) -> S:
+            return self._open(
+                bound.host,
+                bound.port,
+                bound.mode,
+                scope=scope,
+                deadline=deadline,
+                started=started,
+                limits=bound.limits,
+                ca_file=bound.ca_file,
+                handle=handle,
+            )
+
+        return cast("S", bound.guard(open_session)(handle))
+
+    def log_in(self, session: S) -> None:
+        self._binding.log_in(session)
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +115,12 @@ class AccountRuntime:
     rules: AliasRules
     limits: Limits
     session: AccountSession
+    binding: _Binding
+
+    def connector[Scope, S: GuardedSession](
+        self, open_with: ScopedConnect[Scope, S]
+    ) -> AccountConnector[Scope, S]:
+        return AccountConnector(self.binding, open_with)
 
 
 class Runtime:
@@ -44,7 +130,9 @@ class Runtime:
         broken: frozenset[str],
         default_account: str | None,
         limits: Limits,
+        data_dir: Path | None = None,
     ) -> None:
+        self.data_dir = data_dir
         self.accounts = dict(accounts)
         self.broken = broken
         self.default_account = default_account
@@ -95,16 +183,14 @@ def _build(
     ca_file = Path(resolved.ca_file).expanduser() if resolved.ca_file else None
     mode = TlsMode.IMPLICIT if tls == "implicit" else TlsMode.STARTTLS
 
+    binding = _Binding(host, port, mode, ca_file, limits, auth, key, backend)
+
     def open_session(handle: ConnectHandle) -> ReadOnlySession:
         return connect(host, port, mode, limits=limits, ca_file=ca_file, handle=handle)
 
-    def log_in(session: ReadOnlySession) -> None:
-        auth.authenticate(session, key, backend)
-
-    session = AccountSession(guard_connect(auth, key, open_session), log_in, limits)
-    return AccountRuntime(
-        account_id, host, port, tls, AliasRules.from_config(resolved.aliases), limits, session
-    )
+    session = AccountSession(guard_connect(auth, key, open_session), binding.log_in, limits)
+    rules = AliasRules.from_config(resolved.aliases)
+    return AccountRuntime(account_id, host, port, tls, rules, limits, session, binding)
 
 
 def build_runtime(
@@ -125,7 +211,7 @@ def build_runtime(
             )
         except (ProviderError, ValueError, CredentialRejected):
             broken.add(account_id)
-    return Runtime(accounts, frozenset(broken), config.default_account, limits)
+    return Runtime(accounts, frozenset(broken), config.default_account, limits, directory)
 
 
 class RuntimeHolder:
