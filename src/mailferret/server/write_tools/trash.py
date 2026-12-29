@@ -38,6 +38,6 @@ def handler(propose: Propose) -> Callable[..., Awaitable[CallToolResult]]:
         message_refs: _REFS,
         account: ACCOUNT_ARGUMENT = None,
     ) -> CallToolResult:
-        return await propose(account, lambda target: None)
+        return await propose(account, lambda target, policy: None)
 
     return propose_trash_messages

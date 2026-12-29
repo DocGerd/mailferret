@@ -8,6 +8,7 @@ import functools
 import importlib
 import logging
 import sys
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -194,6 +195,35 @@ def test_serve_itself_imports_the_write_tools_when_an_account_enables_one(
     shown, instructions = seen[0]
     assert set(shown) - set(READ_ONLY_TOOLS) == {TOOL["move"], "commit_write"}
     assert instructions is not None and "approves in a terminal" in instructions
+
+
+def test_with_writes_enabled_smtp_loaded_by_the_build_is_refused(
+    box: Box,
+    tls_material: TlsMaterial,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    writes_enableable: None,
+    unloaded: None,
+) -> None:
+    real = serve_module.build_server
+    registered: list[bool] = []
+    ran: list[bool] = []
+
+    def build(holder: RuntimeHolder, **kwargs: Any) -> Any:
+        registered.append("register" in kwargs)
+        monkeypatch.setitem(sys.modules, "mailferret.smtp", types.ModuleType("mailferret.smtp"))
+        return real(holder, **kwargs)
+
+    monkeypatch.setattr(serve_module, "build_server", build)
+    with pytest.raises(serve_module.ServeRefused, match=r"mailferret\.smtp"):
+        _serve(
+            monkeypatch,
+            tmp_path,
+            _toml(box, tls_material, _ENABLED),
+            lambda server, _: ran.append(True),
+        )
+    assert registered == [True]
+    assert not ran
 
 
 def test_a_server_proposal_is_approved_by_the_command_and_committed(

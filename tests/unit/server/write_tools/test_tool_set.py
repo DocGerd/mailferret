@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import itertools
 import re
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from mcp import Client
-from mcp.types import ElicitationCapability, ElicitResult, Tool
+from mcp.types import CallToolResult, ElicitationCapability, ElicitResult, Tool
 
 from mailferret.server.app import INSTRUCTIONS, TOOL_NAMES
+from mailferret.server.errors import ToolFailure
 from tests.support.imap_fake import FakeImapServer, TlsMaterial
 from tests.support.imap_verbs import assert_read_only
 from tests.support.write_boxes import Box
@@ -82,10 +84,90 @@ def test_the_operations_of_all_accounts_are_listed_and_checked_per_account(
         result = server.propose(operation, account)
         assert result.is_error and text_of(result).startswith("[refused] "), account
         assert "tell the user; do not retry" in text_of(result)
-    # The answer does not depend on what the operation would make of the arguments.
-    garbage = {"message_refs": ["x"], "target_folder": "x", "account": "home"}
-    assert text_of(server.call(TOOL["move"], garbage)).startswith("[refused] ")
     assert box.server.connections == 0
+
+
+def _replace_move_request(
+    w: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, request: Callable[..., object]
+) -> None:
+    def handler(propose: Any) -> Callable[..., Any]:
+        async def propose_move_messages(account: str | None = None) -> CallToolResult:
+            return await propose(account, request)
+
+        return propose_move_messages
+
+    monkeypatch.setattr(w.tools.move, "handler", handler)
+
+
+def test_the_request_is_built_with_the_policy_after_the_enabled_check(
+    w: SimpleNamespace, make: Make, box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[tuple[str, Any]] = []
+
+    def request(target: Any, policy: Any) -> object:
+        built.append((target.id, policy))
+        raise ToolFailure("invalid_input", "bad arguments")
+
+    _replace_move_request(w, monkeypatch, request)
+    server = make(
+        {"work": ["move"], "home": ["create_folder"]}, write={"work": {"max_messages": 3}}
+    )
+    refused = server.call(TOOL["move"], {"account": "home"})
+    assert text_of(refused).startswith("[refused] ")
+    assert not built
+    result = server.call(TOOL["move"], {"account": "work"})
+    assert text_of(result).startswith("[invalid_input] ")
+    [(account, policy)] = built
+    assert (account, policy.account, policy.max_messages) == ("work", "work", 3)
+    assert policy.operations == {"move"}
+    assert box.server.connections == 0
+
+
+def test_a_switched_off_account_adds_no_tool_and_is_refused(make: Make, box: Box) -> None:
+    server = make(
+        {"work": ["move"], "off": ["move", "create_folder"]}, write={"off": {"enabled": False}}
+    )
+    names = [t.name for t in server.tools()]
+    assert names == [*TOOL_NAMES, TOOL["move"], "commit_write"]
+    result = server.propose("move", "off")
+    assert result.is_error and text_of(result).startswith("[refused] ")
+    assert box.server.connections == 0
+
+
+def test_the_account_policy_of_the_config_reaches_the_plan(make: Make) -> None:
+    server = make(
+        write={"work": {"trash_folder": "Old", "protected_folders": ["Private"], "max_messages": 3}}
+    )
+    seen: list[Any] = []
+    move = server.operations["move"]
+    original = move.plan
+
+    def plan(session: Any, asked: Any, policy: Any, deadline: Any) -> Any:
+        seen.append(policy)
+        return original(session, asked, policy, deadline)
+
+    move.plan = plan
+    server.proposed("move")
+    [policy] = seen
+    assert policy.trash_folder == "Old"
+    assert policy.protected_folders == ("Private",)
+    assert policy.max_messages == 3
+
+
+def test_a_protected_folder_of_the_config_is_refused(make: Make, box: Box) -> None:
+    server = make(write={"work": {"protected_folders": ["Archive"]}})
+    result = server.propose("move")
+    assert result.is_error and text_of(result).startswith("[refused] ")
+    assert "protected" in text_of(result)
+    assert box.writes() == []
+
+
+def test_the_message_cap_of_the_config_is_applied(make: Make, box: Box) -> None:
+    server = make(write={"work": {"max_messages": 1}})
+    result = server.propose("move")
+    assert result.is_error and text_of(result).startswith("[limit_exceeded] ")
+    assert "L-94" in text_of(result)
+    assert box.writes() == []
 
 
 def test_a_stub_answers_refused_and_writes_nothing(
