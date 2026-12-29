@@ -13,6 +13,14 @@ Every change takes three steps:
 
 ## Enable writes
 
+Writes are enabled per account in the config, not per assistant.
+Every client that reads this config gets the write tools, and so can any shell of your user, which can start `mailferret serve` itself.
+A separate `--config` limits which client is offered the tools; it does not stop a shell.
+Do not enable writes while any assistant with a shell you do not supervise runs as your user.
+
+Every mailferret that reads this config (plugin, registered client, command line) must be a release that supports writes.
+An older one rejects the whole config if the section holds anything but `enabled = false`, even with writes off, so its mail reading stops too.
+
 Edit the [config file](configuration.md):
 
 ```toml
@@ -37,10 +45,11 @@ Restart the client afterwards: the server reads this section only when it starts
 
 Both keys compare names exactly.
 Another letter case, another Unicode form (for example decomposed accents) or a trailing delimiter does not match.
-Only a leading `INBOX` matches in any case.
+In `protected_folders`, only a leading `INBOX` matches in any case.
+Write `trash_folder` exactly as `list_folders` shows it, including the letter case of a leading `INBOX`.
 
-- A `protected_folders` entry that matches no folder protects nothing. The only sign is the note `protected_folder_missing` on proposals.
-- A `trash_folder` that matches no folder gives no note. A trash proposal is then refused, but move and delete do not treat your real Trash folder as Trash unless the server marks it so.
+- A `protected_folders` entry that matches no folder does not protect the folder you meant; it only blocks creating that name and using folders below it. The only sign is the note `protected_folder_missing` on proposals.
+- A `trash_folder` that does not match gives no note. A trash proposal is then refused, and move and delete may not treat your real Trash folder as Trash unless the server marks it so.
 
 ## Folder rules
 
@@ -64,7 +73,8 @@ If the server does not say which folders are shared or special, mailferret canno
 ## Approve a change
 
 A proposal answers with a `proposal_id`, a preview and `expires_in_seconds`.
-In your own terminal run:
+In your own terminal run the command below.
+Type it yourself, with only the id, rather than pasting a longer line the assistant offers.
 
 ```console
 $ uvx mailferret approve <id>
@@ -79,6 +89,12 @@ Running it again before the commit replaces your answer, so you can withdraw an 
 Then tell the assistant to commit.
 A restart of the server drops all proposals.
 
+A proposal may carry notes:
+
+- `protected_folder_missing`: see [check folder names](#check-folder-names-carefully).
+- `message_unreadable`: a message's details, such as subject and sender, could not be read. Look at it in your mail program before you approve.
+- `mail_delivered_during_delete_is_lost`: a reminder on every folder deletion, see [delete an empty folder](#delete-an-empty-folder).
+
 `approve` refuses:
 
 - where `CLAUDECODE=1` or `CLAUDE_CODE_CHILD_SESSION` is set, which includes IDE terminals opened by Claude Code;
@@ -92,7 +108,7 @@ If the proposal expires while you are reading, your answer still prints `approve
 
 Proposals and decisions are files in the `approvals` directory inside the mailferret data directory of the machine that runs the server.
 `approve` must see the same directory.
-`mailferret doctor` prints it.
+`mailferret doctor` prints the one `approve` uses in that terminal, which need not be the server's.
 
 - Server in WSL (for example `register claude-desktop` from WSL): run `approve` inside that WSL distribution.
 - Server on Windows (for example the Desktop plugin): run `approve` in a Windows terminal, not in WSL.
@@ -104,7 +120,7 @@ Proposals and decisions are files in the `approvals` directory inside the mailfe
 ## Client permissions
 
 `commit_write` asks the client to show its own prompt on every call (`_meta["anthropic/requiresUserInteraction"]`).
-In Claude Code you then confirm twice, and a run with nobody to answer (`claude -p`, `dontAsk`) is meant to be denied.
+For a call that Claude Code makes itself you then confirm twice, and a run with nobody to answer (`claude -p`, `dontAsk`) is meant to be denied.
 Other clients may ignore the request.
 The terminal approval is the control; no client setting replaces it.
 
@@ -114,7 +130,7 @@ In other clients, keep it set to ask every time.
 The tools are `mcp__mailferret__<tool>` with a manual registration and `mcp__plugin_mailferret_mailferret__<tool>` with the plugin.
 The write tools are `propose_move_messages`, `propose_trash_messages`, `propose_create_folder`, `propose_delete_folder` and `commit_write`.
 
-Optional rules for Claude Code `settings.json`:
+Optional rules for Claude Code. Put them in your user settings (`~/.claude/settings.json`); in a project file they cover that project only.
 
 ```json
 {
@@ -134,12 +150,15 @@ Optional rules for Claude Code `settings.json`:
 }
 ```
 
-- The `Edit` path is the Linux default. Use the directory that `mailferret doctor` prints.
+- The `Edit` path is the Linux default. Use the `approvals` directory the server uses; `mailferret doctor` prints the one for its own terminal, see [where approve looks](#where-approve-looks).
+- Write that path as `~/...` or with two leading slashes: `Edit(//<absolute path>/**)`. A path with one leading slash is not absolute in these rules, so the rule does not cover the directory.
+- On Windows the form is `Edit(//c/Users/<user>/AppData/Local/mailferret/approvals/**)`.
 - Add a write tool to `deny` wherever you do not want it used at all.
 - The deny rules match command text and paths only. Another spelling gets past them.
 
 The plugin's `mail-reader` agent has no write tools.
 The plugin has write tools only if the release it pins has them.
+An older pinned release rejects a config whose write section holds anything but `enabled = false`, and you lose the read tools too.
 
 ## Move messages
 
@@ -147,7 +166,7 @@ The plugin has write tools only if the release it pins has them.
 
 - All refs must be from one account and folder, each named once, at most `max_messages`.
 - The server needs `MOVE` or `UIDPLUS`, else the proposal is refused. Without `MOVE`, mailferret copies, marks the originals `\Deleted` and expunges only those.
-- If a message, a folder or the method changed before the commit, the commit answers `state_changed` and writes nothing.
+- If a message, a folder or the method changed before the commit, the commit answers `state_changed`, or `refused` if a folder rule or the server now forbids it. Nothing is written.
 - A server that confirms a move without saying where the copies are is reported `moved`, even if another client removed a message just before.
 
 ## Move to Trash
@@ -158,7 +177,7 @@ It moves like `move`, into the Trash folder.
 - The preview says whether the folder came from your config (`config`) or the server (`server`).
 - A configured `trash_folder` wins over a folder the server marks as Trash. No tool then moves messages into that marked folder.
 - Messages already in the chosen Trash folder answer `invalid_input`. Messages in another Trash folder are `refused`.
-- A change before the commit answers `state_changed`, except when the server no longer names one Trash folder: that answers `refused`.
+- A change before the commit answers `state_changed`, or `refused` if a folder rule or the server now forbids it. Nothing is written.
 - Your server may delete mail in Trash on its own schedule.
 
 ## Create a folder
@@ -182,7 +201,8 @@ Notes: `subscribe_failed` (created, but not subscribed), `read_back_failed` (the
 `propose_delete_folder` takes `folder` and optionally `account`.
 
 The folder must be empty (messages marked `\Deleted` count) and have no folders below it.
-`INBOX`, Trash, Sent, Drafts, Junk, Archive and protected folders cannot be deleted.
+`INBOX`, the Trash folder and protected folders cannot be deleted.
+Sent, Drafts, Junk and Archive cannot be deleted where the server marks them as such; otherwise list them in `protected_folders`.
 
 **Mail can be lost.**
 IMAP cannot delete a folder only if it is still empty.
@@ -210,7 +230,8 @@ Every outcome except `done` is marked as an error.
 Nothing is retried or rolled back.
 
 `commit_write` takes only `proposal_id`.
-A proposal can be committed once, so to try again the assistant must propose again and you must approve again.
+After `approval_required`, or a `timeout` because another commit of this account is running, the proposal stays open: commit the same one again.
+Once a commit has started, the proposal is used up: to try again the assistant must propose again and you must approve again.
 
 | Outcome | Meaning |
 |---|---|
@@ -243,7 +264,7 @@ Other notes: `copy_not_confirmed` (the originals were left alone because the ser
 | `approval_required` | Nobody has decided yet; run `approve`, then commit again |
 | `proposal_invalid` | Unknown, expired, declined, already used, or the approval does not match |
 | `state_changed` | The mailbox changed since the proposal; read and propose again |
-| `refused` | Not enabled, forbidden by a folder rule, or not possible on this server |
+| `refused` | Not enabled, forbidden by a folder rule, not possible on this server, or the `approvals` or `audit` directory cannot be used (run `mailferret doctor`) |
 | `timeout` | Too slow, or another commit of this account is running |
 | `limit_exceeded` | Too many messages, levels, proposals or too large a preview |
 
@@ -265,10 +286,10 @@ Subjects in a preview come from the sender and can mislead.
 **The terminal approval is a speed bump, not a wall.**
 An assistant that can run shell commands runs as you.
 It can use a pseudo-terminal, unset the variables or write the decision file itself.
-Outside Claude Code nothing else stops it.
-Do not enable writes for an assistant that has a shell you do not supervise.
+In Claude Code the extra prompt covers only its own `commit_write` call; a shell goes around that too.
+The config applies to every client that reads it, so do not [enable writes](#enable-writes) while any assistant with a shell you do not supervise runs as your user.
 You are refused too in an IDE terminal where `CLAUDECODE=1` is set.
-On Windows, a data directory that already existed is not checked.
+On Windows, the access list of an `approvals` or `audit` directory that already existed is not checked.
 Previews, with subjects and senders, stay on disk until the proposal is used or found expired.
 
 **Unclear results.**
