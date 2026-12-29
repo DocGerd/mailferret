@@ -15,7 +15,7 @@ from mailferret.cli.setup import setup
 @click.group()
 @click.version_option(__version__, prog_name="mailferret")
 def main() -> None:
-    """Read-only IMAP access for MCP clients."""
+    """IMAP access for MCP clients, read-only by default."""
 
 
 main.add_command(serve)

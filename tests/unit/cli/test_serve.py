@@ -152,3 +152,10 @@ def test_a_control_character_in_the_config_path_is_not_echoed(tmp_path: Path) ->
         assert result.exit_code != 0
         assert "\x1b" not in result.output and "\x07" not in result.output
         assert "x?]0;pwned?y.toml" in result.output
+
+
+@pytest.mark.parametrize("args", [["--help"], ["serve", "--help"]])
+def test_help_says_read_only_is_the_default_not_the_only_mode(args: list[str]) -> None:
+    result = CliRunner().invoke(main, args, terminal_width=200)
+    assert result.exit_code == 0
+    assert "read-only by default" in " ".join(result.output.split())
