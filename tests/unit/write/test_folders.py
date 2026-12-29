@@ -644,3 +644,20 @@ def test_a_non_ascii_delimiter_is_refused(
         view_of()
     assert err.value.code == "refused"
     assert str(err.value) == "the folder list cannot be read"
+
+
+@pytest.mark.parametrize("delimiter", [b'""', b'"\xc3\xa9"'], ids=["empty", "non-ascii"])
+def test_a_namespace_delimiter_that_cannot_be_read_refuses(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], delimiter: bytes
+) -> None:
+    line = b'* NAMESPACE (("" "/")) NIL (("Shared/" ' + delimiter + b"))\r\n"
+    box.script("NAMESPACE", [line, "{tag} OK done\r\n"])
+    with pytest.raises(w.api.WriteError) as err:
+        view_of()
+    assert err.value.code == "refused"
+    assert "namespaces cannot be read" in str(err.value)
+
+
+def test_a_namespace_delimiter_of_nil_is_read(box: Box, view_of: Callable[..., Any]) -> None:
+    box.script("NAMESPACE", [b'* NAMESPACE (("" NIL)) NIL NIL\r\n', "{tag} OK done\r\n"])
+    assert view_of().namespaces[0].delimiter is None
