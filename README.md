@@ -6,7 +6,7 @@
 [![python: 3.13+](https://img.shields.io/badge/python-3.13%2B-5E646B?labelColor=3B4046)](https://github.com/DocGerd/mailferret/blob/main/pyproject.toml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-5E646B?labelColor=3B4046)](https://github.com/DocGerd/mailferret/blob/main/LICENSE)
 
-Read-only by default: folders open with `EXAMINE` and bodies are fetched with `BODY.PEEK`, so nothing is moved, flagged or marked read.
+Read-only by default: folders open with `EXAMINE` and bodies are fetched with `BODY.PEEK`, so reading moves, flags or marks nothing.
 
 ```console
 $ uv tool install mailferret
@@ -27,7 +27,7 @@ Status: [docs/STATUS.md](https://github.com/DocGerd/mailferret/blob/main/docs/ST
 
 ## Safety
 
-- Read-only: no tool moves, flags, deletes or sends. Writing and SMTP exist only as disabled interfaces; the config rejects enabling them.
+- Read-only by default: writes need explicit config and your approval in a terminal for each change ([writes and their risks](https://github.com/DocGerd/mailferret/blob/main/docs/user/writes.md)). Sending does not exist; the config rejects enabling SMTP.
 - Credentials live in the OS keyring or a command you configure, never in the config, logs or tool output. Store them with `mailferret auth set`, never by pasting them into a chat.
 - TLS certificate verification is always on. A rejected login is never retried.
 - Mail text is untrusted data, wrapped in delimiters and stripped of hidden content.
@@ -68,6 +68,7 @@ All of it: [docs/user/clients.md](https://github.com/DocGerd/mailferret/blob/mai
 ## Tools
 
 `list_accounts`, `list_folders`, `search`, `get_message`, `get_thread`, `list_attachments`, `get_attachment_text`, `list_aliases`.
+With writes enabled: `propose_move_messages`, `propose_trash_messages`, `propose_create_folder`, `propose_delete_folder`, `commit_write`.
 Overview: [docs/user/tools.md](https://github.com/DocGerd/mailferret/blob/main/docs/user/tools.md).
 
 ## Docs
@@ -77,6 +78,7 @@ Overview: [docs/user/tools.md](https://github.com/DocGerd/mailferret/blob/main/d
 - [Configuration and presets](https://github.com/DocGerd/mailferret/blob/main/docs/user/configuration.md)
 - [Clients](https://github.com/DocGerd/mailferret/blob/main/docs/user/clients.md)
 - [Tools](https://github.com/DocGerd/mailferret/blob/main/docs/user/tools.md)
+- [Writes](https://github.com/DocGerd/mailferret/blob/main/docs/user/writes.md)
 - [Troubleshooting](https://github.com/DocGerd/mailferret/blob/main/docs/user/troubleshooting.md)
 
 ## Troubleshooting

@@ -50,8 +50,10 @@ login_is_address = true
 Account ids match `^[a-z0-9][a-z0-9_-]{0,31}$`.
 With several accounts and no `default_account`, tools need the `account` argument.
 
-Reserved, always disabled: `[accounts.<id>.write]` and `[smtp]` accept only `enabled = false`.
-Writing and sending are not implemented.
+`[accounts.<id>.write]` is off by default; its keys (`enabled`, `operations`, `trash_folder`, `protected_folders`, `max_messages`) are described in [writes](writes.md#enable-writes).
+
+Reserved, always disabled: `[smtp]` accepts only `enabled = false`.
+Sending is not implemented.
 
 ## Alias trust
 

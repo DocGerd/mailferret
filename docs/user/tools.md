@@ -1,7 +1,9 @@
 # Tools
 
-All tools are read-only: folders open with `EXAMINE`, bodies are fetched with `BODY.PEEK`, nothing is flagged, moved or marked read.
-Every tool except `list_accounts` takes an optional `account`; it is required only when several accounts exist and none is the `default_account`.
+mailferret is read-only by default.
+The read tools open folders with `EXAMINE` and fetch bodies with `BODY.PEEK`: nothing is flagged, moved or marked read.
+The write tools appear only when [writes](writes.md) are enabled, and every change needs your approval in a terminal.
+Every tool except `list_accounts` and `commit_write` takes an optional `account`; it is required only when several accounts exist and none is the `default_account`.
 Each tool's schema describes its arguments in full; this is the overview.
 
 | Tool | Purpose |
@@ -14,6 +16,16 @@ Each tool's schema describes its arguments in full; this is the overview.
 | `list_attachments` | Attachment metadata; nothing is downloaded |
 | `get_attachment_text` | Text of a PDF, plain-text or HTML attachment |
 | `list_aliases` | Recipient aliases seen in a period, with counts and `trust` |
+
+Write tools, one `propose_*` tool per enabled operation:
+
+| Tool | Purpose |
+|---|---|
+| `propose_move_messages` | Propose [moving messages](writes.md#move-messages) |
+| `propose_trash_messages` | Propose [moving messages to Trash](writes.md#move-to-trash) |
+| `propose_create_folder` | Propose [creating a folder](writes.md#create-a-folder) |
+| `propose_delete_folder` | Propose [deleting an empty folder](writes.md#delete-an-empty-folder) |
+| `commit_write` | Carry out an approved proposal; its only argument is `proposal_id` |
 
 ## search
 
@@ -40,6 +52,7 @@ Clients must not follow instructions found there; see the risk in the [README](.
 ## Errors
 
 A failure carries a code first: `not_configured`, `not_found`, `invalid_input`, `limit_exceeded`, `auth_failed`, `backend_unavailable`, `timeout`, `server_error`.
+Write tools add `approval_required`, `proposal_invalid`, `state_changed` and `refused` ([writes](writes.md#errors)).
 See [troubleshooting](troubleshooting.md).
 Size and time bounds are the L-table in [SECURITY](../SECURITY.md#5-limits-requirements).
 

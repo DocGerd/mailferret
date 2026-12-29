@@ -20,6 +20,7 @@ $ mailferret register claude-code
 - If an entry already exists, `claude mcp remove mailferret --scope <scope>` and register again.
 
 The tools then appear as `mcp__mailferret__<tool>`.
+If you enable writes, see [client permissions](writes.md#client-permissions).
 
 ## Claude Code plugin
 
@@ -40,6 +41,7 @@ The CLI equivalents are `claude plugin marketplace add DocGerd/mailferret` and `
 Use it for any task that reads mail.
 
 The plugin's tools appear as `mcp__plugin_mailferret_mailferret__<tool>`.
+If you enable writes, see [client permissions](writes.md#client-permissions).
 If tools are missing or doubled, run the `doctor` skill.
 
 ## Claude Desktop
