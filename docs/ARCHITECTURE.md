@@ -273,7 +273,8 @@ Never a plain `EXPUNGE`, and never `CLOSE`: the connection ends with LOGOUT, whi
 
 Also refused:
 
-- a prefix that does not end at a level, or a path that only looks like the prefix or its folder (it differs in case or in what §2.4 strips);
+- a prefix that does not end at a level;
+- a path that names the prefix folder itself, in its exact spelling or one that differs in case or in what §2.4 strips, and a path whose start only looks like the prefix in that way;
 - a prefix folder that LIST does not show (`INBOX` excepted), since `CREATE` below it may create it too;
 - a missing level below which LIST shows folders;
 - a missing level, a parent as much as the last, that differs from a listed folder or from `INBOX` only in case or in what §2.4 strips, with or without `create_parents`;
