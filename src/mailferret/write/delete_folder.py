@@ -127,8 +127,7 @@ class DeleteFolder:
         kind: OutcomeKind
         if listed is None:
             state = "unknown"
-            unchanged = run.guard_refused or sent[WriteVerb.DELETE] == "refused"
-            kind = "not_done" if unchanged else "unknown"
+            kind = "not_done" if sent[WriteVerb.DELETE] in ("refused", "not_sent") else "unknown"
         elif listed:
             state = "present"
             # An OK that the listing contradicts is not a result anyone can rely on.

@@ -22,6 +22,7 @@ from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 from tests.support.write_modules import write_package
 
 USER = "bob@example.com"
+OTHER = "alice@example.com"
 OP = "delete_folder"
 MESSAGE = b"From: user@example.com\r\nSubject: kept\r\n\r\nbody\r\n"
 
@@ -37,13 +38,13 @@ def w() -> Iterator[SimpleNamespace]:
 class Mailbox:
     """A raw client of the account, for setting up and looking."""
 
-    def __init__(self, greenmail: Greenmail) -> None:
-        self.greenmail = greenmail
+    def __init__(self, greenmail: Greenmail, user: str = USER) -> None:
+        self.greenmail, self.user = greenmail, user
         self.created: list[str] = []
         self.prefix = f"w12-{uuid.uuid4().hex[:8]}"
 
     def run(self, work: Callable[[imaplib.IMAP4_SSL], Any]) -> Any:
-        conn = self.greenmail.connect(USER)
+        conn = self.greenmail.connect(self.user)
         try:
             return work(conn)
         finally:
@@ -188,13 +189,15 @@ def test_an_empty_folder_is_deleted_and_nothing_else_changes(
     mailbox.create("-other", messages=2)
     mailbox.create("-emptyer")
     before = mailbox.snapshot()
+    other = Mailbox(mailbox.greenmail, OTHER)
+    untouched = other.snapshot()
 
     proposal = writer.approved(empty)
     assert mailbox.snapshot() == before
 
     result = writer.engine.commit(proposal).outcome
 
-    # GreenMail drops the subscription with the folder and answers the UNSUBSCRIBE with NO.
+    # GreenMail answers the UNSUBSCRIBE that follows a DELETE with NO.
     assert (result.outcome, result.notes) == ("done", ("unsubscribe_failed",))
     assert [(s.command, s.status) for s in result.steps] == [
         ("DELETE", "ok"),
@@ -203,6 +206,7 @@ def test_an_empty_folder_is_deleted_and_nothing_else_changes(
     assert [(f.name, f.state) for f in result.folders] == [(empty, "deleted")]
     del before[empty]
     assert mailbox.snapshot() == before
+    assert other.snapshot() == untouched
     assert empty not in mailbox.listing()
 
 
@@ -230,6 +234,19 @@ def test_a_folder_with_a_child_is_refused(
         writer.propose(parent)
     assert caught.value.code == "refused" and "below it" in str(caught.value)
     assert mailbox.snapshot() == before
+
+
+def test_a_commit_without_a_decision_changes_nothing(
+    w: SimpleNamespace, mailbox: Mailbox, writer: Writer
+) -> None:
+    name = mailbox.create("-undecided")
+    proposal = writer.propose(name).proposal_id
+    before = mailbox.snapshot()
+    with pytest.raises(w.api.WriteError) as caught:
+        writer.engine.commit(proposal)
+    assert caught.value.code == "approval_required"
+    assert mailbox.snapshot() == before
+    assert name in mailbox.listing()
 
 
 def test_the_server_has_no_namespace_or_special_use(writer: Writer) -> None:
