@@ -174,6 +174,8 @@ def test_redirecting_stderr_hides_neither_the_display_nor_the_question(pty: Term
     pty.start(stderr=subprocess.DEVNULL)
     pty.expect(SUMMARY_END)
     pty.expect(QUESTION, after=SUMMARY_END)
+    pty.send(b"maybe\n")
+    pty.expect(QUESTION, after=b"invalid input")
     pty.send(b"y\n")
     assert pty.finish() == 0, pty.output
     assert pty.decision() == "approved"
