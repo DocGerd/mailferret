@@ -221,7 +221,10 @@ def terminal_columns() -> int:
     try:
         return os.get_terminal_size(sys.stdout.fileno()).columns or UNKNOWN_COLUMNS
     except (OSError, ValueError):
-        return UNKNOWN_COLUMNS
+        # NUL passes isatty on Windows.
+        raise click.ClickException(
+            "stdout is not a terminal with a size; run this in your own terminal"
+        ) from None
 
 
 def _show(lines: list[str], columns: int) -> None:
@@ -241,6 +244,7 @@ def approve(ctx: click.Context, ids: tuple[str, ...]) -> None:
     terminal.require_terminal()
     if not terminal.stdout_is_tty():
         raise click.ClickException("stdout is not a terminal; run this in your own terminal")
+    terminal.require_one_terminal()
     if len(ids) != 1 or not is_valid_id(ids[0]):
         raise click.ClickException("expected one proposal id: 16 lowercase hex digits")
     wanted = ids[0]

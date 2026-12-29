@@ -123,7 +123,10 @@ def _check_private_directory(report: Report, label: str, path: Path) -> None:
     except ApprovalError as error:
         report.fail(f"{label}: unusable, {error.reason} ({path})")
     else:
-        report.ok(f"{label}: private ({path})")
+        if posix():
+            report.ok(f"{label}: private ({path})")
+        else:
+            report.info(f"{label}: present, its access list is not checked ({path})")
 
 
 def _check_links(report: Report, path: Path) -> None:

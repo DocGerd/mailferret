@@ -30,6 +30,23 @@ def require_terminal() -> None:
         raise click.ClickException("stdin is not a terminal; run this in your own terminal")
 
 
+def require_one_terminal() -> None:
+    """What ``approve`` shows must reach the terminal its answer is read from (T-26, T-31).
+
+    On Windows a process has one console, and a stdout that is not it has no terminal size.
+    """
+    if sys.platform != "win32":
+        try:
+            read = os.fstat(sys.stdin.fileno())
+            shown = os.fstat(sys.stdout.fileno())
+        except (OSError, ValueError):
+            raise click.ClickException("cannot check the terminal; nothing changed") from None
+        if (read.st_dev, read.st_rdev) != (shown.st_dev, shown.st_rdev):
+            raise click.ClickException(
+                "stdin and stdout are different terminals; run this in your own terminal"
+            )
+
+
 def discard_pending_input() -> None:
     """Drop what the terminal holds unread, an unterminated line included; raises OSError."""
     if sys.platform == "win32":
@@ -79,11 +96,21 @@ def _require_quiet(lead_in: Callable[[], None] | None) -> None:
 
 
 def ask(prompt: str, lead_in: Callable[[], None] | None = None) -> bool:
-    """A yes/no question, default No. ``lead_in`` prints what stands directly above it."""
+    """A yes/no question on stdout, default No. ``lead_in`` prints what stands directly above it."""
     _require_quiet(lead_in)
-    return click.confirm(prompt, default=False)
+    while True:
+        # Not as input()'s prompt: that goes to stderr, which may be redirected.
+        click.echo(f"{prompt} [y/N]: ", nl=False)
+        answer = click.prompt("", default="", show_default=False, prompt_suffix="")
+        answer = answer.lower().strip()
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("", "n", "no"):
+            return False
+        click.echo("Error: invalid input")
 
 
 def confirm(prompt: str) -> None:
-    if not ask(prompt):
+    _require_quiet(None)
+    if not click.confirm(prompt, default=False):
         raise click.ClickException("nothing changed")

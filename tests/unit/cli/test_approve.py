@@ -6,11 +6,13 @@ import importlib
 import os
 import re
 import socket
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import click
 import pytest
 from click.testing import CliRunner, Result
 from hypothesis import given
@@ -32,6 +34,7 @@ from mailferret.limits import MAX_PREVIEW_FIELD_CHARS
 approve_cli = importlib.import_module("mailferret.cli.approve")
 terminal = importlib.import_module("mailferret.cli.terminal")
 TERMINAL_COLUMNS = approve_cli.terminal_columns
+ONE_TERMINAL = terminal.require_one_terminal
 
 PID = "0123456789abcdef"
 CYRILLIC = "\u0406NBOX"
@@ -46,6 +49,7 @@ LINE_START = re.compile(
 def _terminal(monkeypatch: pytest.MonkeyPatch, tty: Callable[[bool], None]) -> None:
     tty(True)
     monkeypatch.setattr(terminal, "stdout_is_tty", lambda: True)
+    monkeypatch.setattr(terminal, "require_one_terminal", lambda: None)
     monkeypatch.setattr(approve_cli, "terminal_columns", lambda: 200)
 
 
@@ -132,20 +136,24 @@ def test_end_of_input_writes_nothing(data: Path) -> None:
     assert decision(data) is None
 
 
-@pytest.mark.parametrize("where", ["click.confirm", "time.sleep"])
+@pytest.mark.parametrize("where", ["click.prompt", "time.sleep"])
 def test_an_interrupt_writes_nothing(
     data: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
     hit: list[object] = []
 
-    def confirm(
+    def prompt(
         text: str,
-        default: bool | None = False,
-        abort: bool = False,
+        default: Any = None,
+        hide_input: bool = False,
+        confirmation_prompt: bool | str = False,
+        type: Any = None,
+        value_proc: Any = None,
         prompt_suffix: str = ": ",
-        show_default: bool = True,
+        show_default: bool | str = True,
         err: bool = False,
-    ) -> bool:
+        show_choices: bool = True,
+    ) -> Any:
         hit.append(text)
         raise KeyboardInterrupt
 
@@ -154,7 +162,7 @@ def test_an_interrupt_writes_nothing(
         raise KeyboardInterrupt
 
     propose(data)
-    monkeypatch.setattr(where, confirm if where == "click.confirm" else sleep)
+    monkeypatch.setattr(where, prompt if where == "click.prompt" else sleep)
     assert run(data).exit_code != 0
     assert hit
     assert decision(data) is None
@@ -525,9 +533,9 @@ def test_a_too_narrow_terminal_is_refused(data: Path, monkeypatch: pytest.Monkey
     assert_refused(data, run(data, input="y\n"), "too narrow")
 
 
-@pytest.mark.parametrize(("reported", "used"), [(33, 33), (0, 40), (None, 40)])
+@pytest.mark.parametrize(("reported", "used"), [(33, 33), (0, 40), (None, None)])
 def test_the_width_is_the_terminals_own_not_columns_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch, reported: int | None, used: int
+    monkeypatch: pytest.MonkeyPatch, reported: int | None, used: int | None
 ) -> None:
     asked: list[int] = []
 
@@ -545,8 +553,62 @@ def test_the_width_is_the_terminals_own_not_columns_from_the_environment(
     with monkeypatch.context() as patched:
         patched.setattr("os.get_terminal_size", size)
         patched.setattr("sys.stdout", Stdout())
-        columns = TERMINAL_COLUMNS()
+        try:
+            columns = TERMINAL_COLUMNS()
+        except click.ClickException:
+            columns = None
     assert (columns, asked) == (used, [7])
+
+
+def test_a_stdout_terminal_without_a_size_is_refused(
+    data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+
+    def size(fd: int = 1) -> os.terminal_size:
+        asked.append(fd)
+        raise OSError
+
+    def columns() -> int:
+        # CliRunner's stdout has no descriptor, and the size must be what fails.
+        with monkeypatch.context() as patched:
+            patched.setattr(sys.stdout, "fileno", lambda: 1, raising=False)
+            return int(TERMINAL_COLUMNS())
+
+    propose(data)
+    monkeypatch.setattr("os.get_terminal_size", size)
+    monkeypatch.setattr(approve_cli, "terminal_columns", columns)
+    assert_refused(data, run(data, input="y\n"), "not a terminal with a size")
+    assert asked == [1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has one console")
+def test_descriptors_that_cannot_be_statted_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+
+    def fstat(fd: int) -> os.stat_result:
+        asked.append(fd)
+        raise OSError
+
+    class Stream:
+        def fileno(self) -> int:
+            return 7
+
+    with monkeypatch.context() as patched:
+        patched.setattr("sys.stdin", Stream())
+        patched.setattr("sys.stdout", Stream())
+        patched.setattr("os.fstat", fstat)
+        with pytest.raises(click.ClickException, match="cannot check the terminal"):
+            ONE_TERMINAL()
+    assert asked == [7]
+
+
+def test_an_invalid_answer_repeats_the_question(data: Path) -> None:
+    propose(data)
+    result = run(data, input="maybe\ny\n")
+    assert result.output.count(f"Approve proposal {PID}? [y/N]: ") == 2
+    assert "Error: invalid input" in result.output
+    assert decision(data) == "approved"
 
 
 def test_a_decision_that_cannot_be_written_shows_the_reason(
