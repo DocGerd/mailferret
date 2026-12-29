@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import os
 import sys
+import time
+from collections.abc import Callable
 
 import click
+
+from mailferret.limits import APPROVE_QUIET_SECONDS
 
 
 def under_agent() -> bool:
@@ -14,6 +18,10 @@ def is_tty() -> bool:
     return sys.stdin.isatty()
 
 
+def stdout_is_tty() -> bool:
+    return sys.stdout.isatty()
+
+
 def require_terminal() -> None:
     """Refused under the agent variables or off a TTY."""
     if under_agent():
@@ -22,6 +30,60 @@ def require_terminal() -> None:
         raise click.ClickException("stdin is not a terminal; run this in your own terminal")
 
 
+def discard_pending_input() -> None:
+    """Drop what the terminal holds unread, an unterminated line included; raises OSError."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    else:
+        import termios
+
+        try:
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+        except termios.error as exc:  # not an OSError
+            raise OSError(str(exc)) from None
+
+
+def input_pending() -> bool:
+    """Whether input waits to be read; on POSIX only a finished line shows. Raises OSError."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        return bool(msvcrt.kbhit())
+    else:
+        import select
+
+        return bool(select.select([sys.stdin.fileno()], [], [], 0)[0])
+
+
+def _require_quiet(lead_in: Callable[[], None] | None) -> None:
+    """Input typed or pasted before the question never answers it (T-31, L-103)."""
+    try:
+        discard_pending_input()
+        if lead_in is not None:
+            lead_in()
+            sys.stdout.flush()
+        time.sleep(APPROVE_QUIET_SECONDS)
+        arrived = input_pending()
+        # Again: an unfinished line is not "pending", and a later Enter would send it.
+        discard_pending_input()
+    except (OSError, ValueError):
+        raise click.ClickException("cannot discard typed-ahead input; nothing changed") from None
+    if arrived:
+        raise click.ClickException(
+            "input arrived before the question; nothing changed. "
+            "Run it again and answer after the question appears"
+        )
+
+
+def ask(prompt: str, lead_in: Callable[[], None] | None = None) -> bool:
+    """A yes/no question, default No. ``lead_in`` prints what stands directly above it."""
+    _require_quiet(lead_in)
+    return click.confirm(prompt, default=False)
+
+
 def confirm(prompt: str) -> None:
-    if not click.confirm(prompt, default=False):
+    if not ask(prompt):
         raise click.ClickException("nothing changed")

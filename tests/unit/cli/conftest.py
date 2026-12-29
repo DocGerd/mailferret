@@ -78,5 +78,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
 def tty(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
     def set_tty(value: bool) -> None:
         monkeypatch.setattr(terminal, "is_tty", lambda: value)
+        # No real terminal under CliRunner, so there is nothing to discard.
+        monkeypatch.setattr(terminal, "discard_pending_input", lambda: None)
+        monkeypatch.setattr(terminal, "input_pending", lambda: False)
+        monkeypatch.setattr(terminal, "APPROVE_QUIET_SECONDS", 0)
 
     return set_tty
