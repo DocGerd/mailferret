@@ -401,7 +401,7 @@ def test_a_refused_copy_that_names_copies(
 
 
 def test_a_refused_copy_of_a_message_then_removed_is_unknown(harness: Harness, box: Box) -> None:
-    """The NO says the copy was undone, so the COPYUID does not show where it went."""
+    """A refused COPY is not taken as proof of where a vanished message went."""
     _fallback(box)
     _refused_copy(box, (1, 2))
     box.before(COPY, lambda: box.folders["INBOX"].messages.pop(1))
@@ -427,6 +427,7 @@ def test_a_first_command_the_guard_holds_back_is_not_done(
     assert result.steps == ()
     assert _states(result) == [(1, "unknown", None), (2, "unknown", None)]
     assert (result.outcome, result.notes) == ("not_done", ("command_not_sent",))
+    _check_truth(box, result)
 
 
 @pytest.mark.parametrize("fallback", [False, True], ids=["move", "copy"])
@@ -575,6 +576,14 @@ def test_a_move_that_left_the_originals_is_copied(harness: Harness, box: Box, an
     box.script(MOVE, [f"* OK [COPYUID {validity} 1,2 1,2] x\r\n", f"{{tag}} {answer} done\r\n"])
     result = _commit(harness)
     assert _states(result) == [(1, "copied", 1), (2, "copied", 2)]
+    assert result.outcome == "partial"
+    _check_truth(box, result)
+
+
+def test_a_move_answered_ok_that_left_the_originals_uncopied(harness: Harness, box: Box) -> None:
+    box.script(MOVE, ["{tag} OK done\r\n"])
+    result = _commit(harness)
+    assert _states(result) == [(1, "in_source", None), (2, "in_source", None)]
     assert result.outcome == "partial"
     _check_truth(box, result)
 

@@ -245,7 +245,7 @@ class MoveOperation:
                 left = _present(run.session, plan.uids)
             except Exception:
                 notes.append("read_back_failed")
-        # An OK EXPUNGE leaves only what no longer carries \\Deleted.
+        # An OK EXPUNGE leaves only what no longer carries \Deleted.
         if expunge.status == "ok" and left:
             notes.append("flag_state_unknown")
         target = plan.folders[1].name
