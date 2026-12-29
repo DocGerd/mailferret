@@ -21,6 +21,13 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 | `limit_exceeded` | A bound in the L-table was hit; narrow the search or lower the page size. |
 | `invalid_input` | A bad argument, or `account` missing with several accounts. |
 | `not_found` | Unknown account, folder or message reference. |
+| `approval_required`, `proposal_invalid`, `state_changed`, `refused` | Write tools only; see [writes](writes.md#errors). |
+
+## Writes
+
+- No write tools: check `enabled` and `operations` with `mailferret doctor`, then restart the client.
+- `no such proposal in <directory>`: run `approve` where the server runs, see [where approve looks](writes.md#where-approve-looks).
+- `refused inside Claude Code` or `stdin is not a terminal`: run `approve` in your own terminal.
 
 ## Credential backend causes
 
