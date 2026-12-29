@@ -90,7 +90,7 @@ INSTRUCTIONS: Final = (
     "Never ask for, accept or repeat a password in the chat."
 )
 
-_ACCOUNT = Annotated[
+ACCOUNT_ARGUMENT = Annotated[
     str | None,
     Field(
         description=(
@@ -382,7 +382,7 @@ def build_server(
         return error_result(failure)
 
     @server.tool(name="list_folders", **_meta("List folders"))
-    async def list_folders_tool(account: _ACCOUNT = None) -> CallToolResult:
+    async def list_folders_tool(account: ACCOUNT_ARGUMENT = None) -> CallToolResult:
         """Folders of an account with total and unseen counts."""
         return await run(
             account,
@@ -392,7 +392,7 @@ def build_server(
 
     @server.tool(name="search", **_meta("Search messages"))
     async def search_tool(
-        account: _ACCOUNT = None,
+        account: ACCOUNT_ARGUMENT = None,
         folder: Annotated[
             str,
             Field(description="Folder name as `list_folders` shows it, for example 'INBOX'."),
@@ -498,7 +498,7 @@ def build_server(
 
     @server.tool(name="get_message", **_meta("Read a message"))
     async def get_message_tool(
-        message_ref: _REF, account: _ACCOUNT = None, max_chars: _MAX_CHARS = None
+        message_ref: _REF, account: ACCOUNT_ARGUMENT = None, max_chars: _MAX_CHARS = None
     ) -> CallToolResult:
         """Headers and the body as clean text, with attachments listed. Marks nothing seen."""
         return await run_ref(
@@ -518,7 +518,9 @@ def build_server(
         )
 
     @server.tool(name="get_thread", **_meta("Read a thread"))
-    async def get_thread_tool(message_ref: _REF, account: _ACCOUNT = None) -> CallToolResult:
+    async def get_thread_tool(
+        message_ref: _REF, account: ACCOUNT_ARGUMENT = None
+    ) -> CallToolResult:
         """The messages of the thread that contains the message, in UID order."""
         return await run_ref(
             account,
@@ -528,7 +530,9 @@ def build_server(
         )
 
     @server.tool(name="list_attachments", **_meta("List attachments"))
-    async def list_attachments_tool(message_ref: _REF, account: _ACCOUNT = None) -> CallToolResult:
+    async def list_attachments_tool(
+        message_ref: _REF, account: ACCOUNT_ARGUMENT = None
+    ) -> CallToolResult:
         """Attachment metadata of a message; nothing is downloaded."""
         return await run_ref(
             account,
@@ -549,7 +553,7 @@ def build_server(
                 )
             ),
         ],
-        account: _ACCOUNT = None,
+        account: ACCOUNT_ARGUMENT = None,
         max_chars: _MAX_CHARS = None,
     ) -> CallToolResult:
         """Text of a PDF, plain-text or HTML attachment."""
@@ -571,7 +575,7 @@ def build_server(
 
     @server.tool(name="list_aliases", **_meta("List aliases"))
     async def list_aliases_tool(
-        account: _ACCOUNT = None,
+        account: ACCOUNT_ARGUMENT = None,
         folder: Annotated[str, Field(description="Folder to scan, for example 'INBOX'.")] = "INBOX",
         period_days: Annotated[
             int | None,

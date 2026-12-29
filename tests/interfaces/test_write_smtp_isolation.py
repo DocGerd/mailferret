@@ -12,6 +12,8 @@ PKG = SRC / "mailferret"
 INTERFACE_DIRS = (PKG / "smtp",)
 GUARDED_DIRS = (PKG / "write", *INTERFACE_DIRS)
 GUARDED = ("mailferret.write", "mailferret.smtp")
+TOOLS_DIR = PKG / "server" / "write_tools"
+TOOLS = "mailferret.server.write_tools"
 EXPECTED_ENTRIES = {"__init__.py", "api.py"}
 ALLOWED_IMPORTS = {"__future__", "typing", "collections.abc"}
 INTERFACE_BASES = {"Protocol"}
@@ -180,6 +182,8 @@ def test_nothing_else_imports_write_or_smtp() -> None:
     for path in PKG.rglob("*.py"):
         module, is_package = _module_of(path)
         own = tuple(f"mailferret.{d.name}" for d in GUARDED_DIRS if d in path.parents)
+        if TOOLS_DIR in path.parents:
+            own = ("mailferret.write",)
         hits = {
             m
             for m in imported_modules(path.read_text(encoding="utf-8"), module, is_package)
@@ -284,3 +288,43 @@ def test_entries_reject_subpackage_and_stray_files(tmp_path: Path) -> None:
     (tmp_path / "impl").rmdir()
     (tmp_path / "data.json").write_text("{}")
     assert package_entries(tmp_path) != EXPECTED_ENTRIES
+
+
+def _tools_imports(source: str, module: str) -> tuple[bool, bool]:
+    """Whether the module imports the write tools at all, and whether outside a function."""
+    found = imported_modules(source, module)
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            node.body = [ast.Pass()]
+    outside = imported_modules(ast.unparse(tree), module)
+    return (
+        any(f"{name}.".startswith(f"{TOOLS}.") for name in found),
+        any(f"{name}.".startswith(f"{TOOLS}.") for name in outside),
+    )
+
+
+def test_only_serve_imports_the_write_tools_and_never_at_module_level() -> None:
+    importers: dict[str, bool] = {}
+    for path in PKG.rglob("*.py"):
+        module, is_package = _module_of(path)
+        if TOOLS_DIR in path.parents:
+            continue
+        source = path.read_text(encoding="utf-8")
+        found = imported_modules(source, module, is_package)
+        if any(f"{name}.".startswith(f"{TOOLS}.") for name in found):
+            importers[module] = _tools_imports(source, module)[1]
+    assert importers == {"mailferret.server.serve": False}
+
+
+@pytest.mark.parametrize(
+    ("source", "at_module_level"),
+    [
+        ("from mailferret.server import write_tools", True),
+        ("from . import write_tools", True),
+        ("if True:\n    import mailferret.server.write_tools.move", True),
+        ("def f():\n    from mailferret.server import write_tools", False),
+    ],
+)
+def test_the_write_tools_scan_sees_every_import_form(source: str, at_module_level: bool) -> None:
+    assert _tools_imports(source, "mailferret.server.serve") == (True, at_module_level)

@@ -1,4 +1,5 @@
-"""T-28: only the write modules and ``write/`` import ``imap/write_*`` (A§2.5.1)."""
+"""T-28: only the write modules, ``write/`` and ``server/write_tools/`` import ``imap/write_*``
+(A§2.5.1)."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from tests.interfaces.test_write_smtp_isolation import (
 
 PREFIX = "mailferret.imap.write"
 IMPORTERS = {"mailferret.imap.write_grammar", "mailferret.imap.write_session"}
-IMPORTER_PACKAGE = "mailferret.write"
+IMPORTER_PACKAGES = ("mailferret.write", "mailferret.server.write_tools")
+_PACKAGE_PREFIXES = tuple(f"{p}." for p in IMPORTER_PACKAGES)
 
 
 def _hits(source: str, module: str, is_package: bool = False) -> set[str]:
@@ -28,7 +30,9 @@ def test_no_other_module_imports_the_write_session_or_grammar() -> None:
     offenders: dict[str, set[str]] = {}
     for path in PKG.rglob("*.py"):
         module, is_package = _module_of(path)
-        if module in IMPORTERS or f"{module}.".startswith(f"{IMPORTER_PACKAGE}."):
+        if module in IMPORTERS or f"{module}.".startswith(
+            tuple(f"{p}." for p in IMPORTER_PACKAGES)
+        ):
             continue
         if hits := _hits(path.read_text(encoding="utf-8"), module, is_package):
             offenders[str(path.relative_to(SRC))] = hits
@@ -52,7 +56,9 @@ def test_the_read_side_and_the_server_load_no_write_module() -> None:
     code = (
         "import sys\n"
         "import mailferret.imap, mailferret.server.serve, mailferret.cli\n"
-        f"prefixes = ({PREFIX!r}, {IMPORTER_PACKAGE!r})\n"
+        "import mailferret.cli.setup, mailferret.cli.doctor, mailferret.cli.approve\n"
+        "import mailferret.server.app, mailferret.server.runtime\n"
+        f"prefixes = ({PREFIX!r}, 'mailferret.smtp', *{IMPORTER_PACKAGES!r})\n"
         "sys.exit(any(name.startswith(prefixes) for name in sys.modules))\n"
     )
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0  # noqa: S603
