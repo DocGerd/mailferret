@@ -65,6 +65,8 @@ These apply when you propose and again when you commit.
 | Shared or other users' folders | Nothing |
 | Folders that cannot be opened | Nothing |
 
+A folder counts as Trash only if `trash_folder` names it or the server marks it as Trash; its name alone does not protect it.
+
 A folder below Trash is not the Trash folder: unless another rule forbids it, `move` can put messages there.
 Your server's Trash cleanup may delete mail in it too.
 
@@ -189,7 +191,7 @@ It moves like `move`, into the Trash folder.
 - At most 10 levels.
 - A name is refused, never adjusted: empty, `.`, `..`, starting with `~`, surrounding spaces, the server's delimiter, `*`, `%`, `"`, `\`, invisible or control characters, not in composed (NFC) form, or a first name starting with `#`.
 - A name or parent that looks like an existing folder (for example only another case) is refused.
-- Nothing is created below any Trash folder.
+- Nothing is created below any [Trash folder](#folder-rules).
 - Some servers keep all personal folders inside one folder. If that folder is not `INBOX` and the server does not list it, every new folder is refused.
 - A parent removed by someone else just before the commit may be recreated by the server.
 
@@ -201,7 +203,7 @@ Notes: `subscribe_failed` (created, but not subscribed), `read_back_failed` (the
 `propose_delete_folder` takes `folder` and optionally `account`.
 
 The folder must be empty (messages marked `\Deleted` count) and have no folders below it.
-`INBOX`, the Trash folder and protected folders cannot be deleted.
+`INBOX` and protected folders cannot be deleted, nor can Trash if `trash_folder` names it or the server marks it.
 Sent, Drafts, Junk and Archive cannot be deleted where the server marks them as such; otherwise list them in `protected_folders`.
 
 **Mail can be lost.**
