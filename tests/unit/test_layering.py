@@ -62,6 +62,7 @@ ALLOWED: Final[dict[str, frozenset[str]]] = {
         {
             "__init__",
             "aliases",
+            "approval",
             "auth",
             "config",
             "content",
@@ -69,6 +70,7 @@ ALLOWED: Final[dict[str, frozenset[str]]] = {
             "imap",
             "providers",
             "query",
+            "write",
         }
     ),
 }

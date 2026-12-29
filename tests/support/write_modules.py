@@ -1,7 +1,8 @@
 """Load the write modules for one test and unload them again.
 
 ``serve`` refuses to run while they are loaded, and serve tests share the process.
-``mailferret.imap.write_*`` and ``mailferret.write`` go as one unit: unloading only one leaves
+``mailferret.imap.write_*``, ``mailferret.write`` and ``server.write_tools`` go as one unit:
+unloading only one leaves
 two ``WriteScope`` classes, and ``connect_write`` checks the exact type.
 """
 
@@ -15,11 +16,12 @@ from types import ModuleType, SimpleNamespace
 
 _IMAP_PREFIX = "mailferret.imap.write"
 _PACKAGE = "mailferret.write"
+_TOOLS = "mailferret.server.write_tools"
 _MODULES = ("api", "folders", "engine", "move", "trash", "create_folder", "delete_folder")
 
 
 def _unload() -> None:
-    for name in [n for n in sys.modules if n.startswith((_IMAP_PREFIX, _PACKAGE))]:
+    for name in [n for n in sys.modules if n.startswith((_IMAP_PREFIX, _PACKAGE, _TOOLS))]:
         del sys.modules[name]
     imap = sys.modules.get("mailferret.imap")
     if imap is not None:
@@ -28,6 +30,9 @@ def _unload() -> None:
     root = sys.modules.get("mailferret")
     if root is not None and "write" in vars(root):
         delattr(root, "write")
+    server = sys.modules.get("mailferret.server")
+    if server is not None and "write_tools" in vars(server):
+        delattr(server, "write_tools")
 
 
 @contextlib.contextmanager

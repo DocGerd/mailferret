@@ -13,7 +13,12 @@ import pytest
 
 from mailferret.server import serve as serve_module
 
-PREFIXES = ("mailferret.write", "mailferret.smtp", "mailferret.imap.write")
+PREFIXES = (
+    "mailferret.write",
+    "mailferret.smtp",
+    "mailferret.imap.write",
+    "mailferret.server.write",
+)
 
 
 def _forbidden() -> list[str]:
@@ -73,6 +78,9 @@ def test_concurrent_import_cannot_break_the_scan() -> None:
         "mailferret.smtp.api",
         "mailferret.imap.write_grammar",
         "mailferret.imap.write_session",
+        "mailferret.server.write",
+        "mailferret.server.write_tools",
+        "mailferret.server.write_tools.move",
     ],
 )
 @pytest.mark.usefixtures("untouched")
@@ -82,7 +90,7 @@ def test_serve_refuses_before_anything_else(name: str, monkeypatch: pytest.Monke
         serve_module.serve(Path("unused.toml"))
 
 
-@pytest.mark.parametrize("name", ["mailferret.server.write_tools", "mailferret.rewrite"])
+@pytest.mark.parametrize("name", ["mailferret.server.rewrite", "mailferret.rewrite"])
 def test_only_the_module_prefixes_are_refused(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     assert serve_module.check_read_only_imports() is None
@@ -105,3 +113,44 @@ def test_an_import_of_a_write_module_is_refused(name: str) -> None:
     finally:
         for module in ("write_grammar", "write_session"):
             vars(package).pop(module, None)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["mailferret.write", "mailferret.imap.write_session", "mailferret.server.write_tools"],
+)
+def test_with_writes_enabled_the_write_modules_are_expected(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    assert serve_module.check_read_only_imports(writes_enabled=True) is None
+
+
+def test_with_writes_enabled_smtp_is_still_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "mailferret.smtp.api"
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    with pytest.raises(serve_module.ServeRefused, match=name):
+        serve_module.check_read_only_imports(writes_enabled=True)
+
+
+@pytest.mark.parametrize("name", PREFIXES)
+def test_a_module_loaded_while_serving_starts_is_refused(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("schema_version = 1\n", encoding="utf-8")
+    ran: list[str] = []
+
+    class _Server:
+        def run(self, transport: str) -> None:
+            ran.append(transport)
+
+    def build(*_: object) -> _Server:
+        sys.modules[name] = types.ModuleType(name)
+        return _Server()
+
+    monkeypatch.setattr(serve_module, "configure_logging", lambda level: None)
+    monkeypatch.setattr(serve_module, "build_server", build)
+    with pytest.raises(serve_module.ServeRefused, match=name):
+        serve_module.serve(config)
+    assert not ran
