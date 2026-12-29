@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from mailferret.limits import MAX_CREATE_FOLDER_LEVELS
+from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, MAX_FOLDER_NAME_BYTES
 from tests.support.write_boxes import Box
 from tests.unit.server.write_tools.conftest import ALL, Make, Server, text_of
 
@@ -30,7 +30,7 @@ def _propose(server: Server, *path: str, **extra: Any) -> Any:
     ("path", "code", "limit"),
     [
         (["a"] * (MAX_CREATE_FOLDER_LEVELS + 1), "limit_exceeded", "L-100"),
-        (["a" * 1025], "limit_exceeded", "L-41"),
+        (["a" * (MAX_FOLDER_NAME_BYTES + 1)], "limit_exceeded", "L-41"),
         ([".."], "invalid_input", None),
         (["a\nb"], "invalid_input", None),
     ],
