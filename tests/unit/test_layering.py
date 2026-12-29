@@ -38,6 +38,7 @@ ALLOWED: Final[dict[str, frozenset[str]]] = {
     "cli": frozenset(
         {
             "__init__",
+            "approval",
             "auth",
             "config",
             "content",

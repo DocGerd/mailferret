@@ -16,6 +16,7 @@ from pathlib import Path
 import click
 from pydantic import ValidationError
 
+from mailferret.approval import ApprovalError, ApprovalStore
 from mailferret.cli.context import Deps, config_option, deps_of
 from mailferret.cli.doctor_accounts import check_account
 from mailferret.cli.doctor_registrations import check_registrations
@@ -95,6 +96,34 @@ def _check_tree(report: Report, label: str, path: Path, owner: int | None) -> No
 
 def _owner() -> int | None:
     return None if sys.platform == "win32" else euid()
+
+
+def _describe_writes(report: Report, config: Config) -> None:
+    for account_id in sorted(config.accounts):
+        write = config.accounts[account_id].write
+        state = "writes are off"
+        if write.enabled:
+            state = f"writes enabled: {', '.join(write.operations)}"
+        report.info(f"account {account_id}: {state}")
+
+
+def _check_private_directory(report: Report, label: str, path: Path) -> None:
+    """Looks only: an absent directory is left absent."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        report.info(f"{label}: not created yet ({path})")
+        return
+    except OSError:
+        report.fail(f"{label}: cannot be inspected ({path})")
+        return
+    try:
+        # Reading a proposal that cannot exist runs the directory check and creates nothing.
+        ApprovalStore(path).read_proposal("0" * 16)
+    except ApprovalError as error:
+        report.fail(f"{label}: unusable, {error.reason} ({path})")
+    else:
+        report.ok(f"{label}: private ({path})")
 
 
 def _check_links(report: Report, path: Path) -> None:
@@ -177,6 +206,10 @@ def doctor(ctx: click.Context, config_path: Path | None, desktop_config: tuple[P
                     deps.backend_factory,
                     connect_allowed=hooks_ok,
                 )
+    if isinstance(loaded, Config):
+        _describe_writes(report, loaded)
+    for name in ("approvals", "audit"):
+        _check_private_directory(report, f"{name} directory", data_dir / name)
     check_registrations(services, report, desktop_config)
     for line in report.lines():
         click.echo(line)
