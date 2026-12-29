@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from mailferret.imap import SessionError
 from mailferret.limits import Limits
 from mailferret.query.deadline import Deadline
 from tests.support.write_boxes import CAPABILITIES, Box, Harness, Message, quoted
@@ -849,6 +850,52 @@ def test_an_unreadable_target_status_alone_is_refused(harness: Harness, box: Box
     proposal = harness.approved("move", _request(harness))
     _no_status(box)
     _error(harness, lambda: harness.engine.commit(proposal), "refused")
+
+
+def _empty_status(box: Box) -> None:
+    """An OK without a STATUS line also discards the session."""
+    box.script("STATUS", ["{tag} OK done\r\n"])
+
+
+def _search_no(box: Box) -> None:
+    box.script("UID SEARCH", ["{tag} NO no\r\n"])
+
+
+def _select_drops(box: Box) -> None:
+    box.fail("SELECT", "drop_before")
+
+
+@pytest.mark.parametrize(
+    "faults",
+    [(_empty_status,), (_no_status, _search_no), (_no_status, _select_drops)],
+    ids=["empty_status", "search_no", "select_drops"],
+)
+def test_a_later_failed_read_does_not_replace_a_refusal(
+    harness: Harness, box: Box, faults: tuple[Callable[[Box], Any], ...]
+) -> None:
+    proposal = harness.approved("move", _request(harness))
+    for fault in faults:
+        fault(box)
+    _error(harness, lambda: harness.engine.commit(proposal), "refused")
+    assert harness.audit_lines()[-1]["error_code"] == "refused"
+    assert box.writes() == []
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [(_search_no, "command_rejected"), (_select_drops, "connection_dropped")],
+    ids=["search_no", "select_drops"],
+)
+def test_a_failed_read_with_no_refusal_keeps_its_code(
+    harness: Harness, box: Box, fault: Callable[[Box], Any], code: str
+) -> None:
+    proposal = harness.approved("move", _request(harness))
+    fault(box)
+    with pytest.raises(SessionError) as raised:
+        harness.engine.commit(proposal)
+    assert raised.value.code == code
+    assert harness.audit_lines()[-1]["error_code"] == code
+    assert box.writes() == []
 
 
 def test_a_move_capability_that_appears_is_a_change(harness: Harness, box: Box) -> None:

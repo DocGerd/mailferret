@@ -13,7 +13,13 @@ from dataclasses import dataclass
 from typing import Final
 
 from mailferret.approval import JsonObject
-from mailferret.imap import Capabilities, CommandRejected, GuardedSession, ReadOnlySession
+from mailferret.imap import (
+    Capabilities,
+    CommandRejected,
+    GuardedSession,
+    ReadOnlySession,
+    SessionError,
+)
 from mailferret.imap.write_grammar import WriteScope
 from mailferret.imap.write_session import WriteSession
 from mailferret.query.deadline import Deadline
@@ -85,6 +91,9 @@ def _holding(held: list[WriteError]) -> Iterator[None]:
         if error.code != "refused":
             raise
         held.append(error)
+    except SessionError:
+        if not held:
+            raise
 
 
 _NOT_SENT: Final = Sent("not_sent")
