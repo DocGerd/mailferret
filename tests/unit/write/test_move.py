@@ -257,7 +257,8 @@ def test_a_failing_read_back_claims_only_what_the_answers_show(
     box.fail("UID SEARCH", fault, after=1)
     result = harness.engine.commit(proposal).outcome
     assert box.pending("UID SEARCH") == 0
-    assert result.outcome == "unknown"
+    # A refused STORE after an OK COPY is partial on the answers alone.
+    assert result.outcome == ("partial" if state == "copied" else "unknown")
     assert "read_back_failed" in result.notes
     assert [m.state for m in result.messages] == [state, state]
     _check_truth(box, result)
@@ -382,6 +383,32 @@ def test_read_only_during_the_copy_leaves_the_originals(harness: Harness, box: B
     assert _statuses(result) == ["ok", "unknown"]
     assert _states(result) == [(1, "copied", 1), (2, "copied", 2)]
     assert (result.outcome, result.notes) == ("unknown", ("flag_state_unknown",))
+    _check_truth(box, result)
+
+
+@pytest.mark.parametrize(("command", "state"), [(STORE, "copied_marked_deleted"), (COPY, "copied")])
+def test_a_command_the_guard_holds_back_takes_nothing_from_what_was_confirmed(
+    harness: Harness, box: Box, command: str, state: str
+) -> None:
+    """Lower case passes imaplib, so only the guard sees the read-only code."""
+    _fallback(box)
+    validity = box.folders["Archive"].uidvalidity
+    done = "{tag} OK done\r\n"
+    if command == COPY:
+        box.before(COPY, lambda: _by_hand(box, remove=False))
+        done = f"{{tag}} OK [COPYUID {validity} 1,2 1,2] done\r\n"
+    else:
+
+        def flag() -> None:
+            for uid in (1, 2):
+                box.folders["INBOX"].messages[uid].flags.add("\\Deleted")
+
+        box.before(STORE, flag)
+    box.script(command, ["* OK [read-only] now\r\n", done])
+    result = _commit(harness)
+    assert box.writes() == FALLBACK_LINES[: 1 if command == COPY else 2]
+    assert _states(result) == [(1, state, 1), (2, state, 2)]
+    assert (result.outcome, result.notes) == ("partial", ("command_not_sent",))
     _check_truth(box, result)
 
 
