@@ -90,6 +90,12 @@ def _outside(box: Box) -> None:
     box.add("Others/bin", special=["\\Trash"])
 
 
+def _shared(box: Box) -> None:
+    box.namespaces = ([("", "/")], None, [("Shared/", "/")])
+    _mark(box, "Trash")
+    box.add("Shared/bin", special=["\\Trash"])
+
+
 def _unselectable(box: Box) -> None:
     box.folders["Trash"].attributes = ("\\Noselect",)
 
@@ -105,9 +111,17 @@ def _unselectable(box: Box) -> None:
         ),
         (None, {"protected_folders": ("Trash",)}, "protected"),
         (_outside, {}, "personal namespace"),
+        (_shared, {}, "personal namespace"),
         (_unselectable, {}, "cannot be selected"),
     ],
-    ids=["missing", "configured_protected", "marked_protected", "outside", "unselectable"],
+    ids=[
+        "missing",
+        "configured_protected",
+        "marked_protected",
+        "other_users",
+        "shared",
+        "unselectable",
+    ],
 )
 def test_a_trash_folder_that_may_not_be_used(
     w: SimpleNamespace,

@@ -46,3 +46,13 @@ def test_bad_refs_reach_no_server(make: Make, box: Box, kind: str) -> None:
     result = server.call(TOOL, {**refs, "account": "work"})
     assert result.is_error and text_of(result).startswith("[invalid_input] "), text_of(result)
     assert box.commands() == []
+
+
+@pytest.mark.parametrize("target", ["Old", "Trash"], ids=["configured", "marked"])
+def test_move_refuses_a_trash_folder_as_target(make: Make, box: Box, target: str) -> None:
+    server = make({"work": ["move"]}, stubs=True, write={"work": {"trash_folder": "Old"}})
+    args = arguments(box, "move") | {"target_folder": target}
+    result = server.call("propose_move_messages", args)
+    assert result.is_error and text_of(result).startswith("[refused] "), text_of(result)
+    assert "Trash folder" in text_of(result)
+    assert box.writes() == []
