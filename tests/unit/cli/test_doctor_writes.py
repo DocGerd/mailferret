@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 
 from mailferret.approval import ApprovalStore
@@ -13,6 +15,7 @@ from tests.unit.registration.support import posix_only
 __all__ = ["server"]
 
 NAMES = ("approvals", "audit")
+doctor_cli = importlib.import_module("mailferret.cli.doctor")
 
 
 def test_writes_are_off_and_absent_directories_stay_absent(
@@ -38,6 +41,7 @@ def test_enabled_operations_are_listed(
     assert "[info] account work: writes enabled: move, trash" in run(env).output
 
 
+@posix_only
 def test_private_directories_are_ok(
     env: Env, server: FakeImapServer, tls_material: TlsMaterial
 ) -> None:
@@ -48,6 +52,22 @@ def test_private_directories_are_ok(
     for name in NAMES:
         assert f"[ok  ] {name} directory: private" in output
         assert list((env.data_dir / name).iterdir()) == []
+
+
+def test_without_posix_modes_a_directory_is_not_called_private(
+    env: Env,
+    server: FakeImapServer,
+    tls_material: TlsMaterial,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_config(env, server, ca=tls_material.cert_file)
+    for name in NAMES:
+        ApprovalStore(env.data_dir / name).ensure_directory()
+    monkeypatch.setattr(doctor_cli, "posix", lambda: False)
+    output = run(env).output
+    for name in NAMES:
+        assert f"[info] {name} directory: present, its access list is not checked" in output
+        assert f"{name} directory: private" not in output
 
 
 @posix_only

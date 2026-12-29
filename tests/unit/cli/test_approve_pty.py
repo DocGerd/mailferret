@@ -45,12 +45,12 @@ class Terminal:
         self.output = b""
         self.process: subprocess.Popen[bytes] | None = None
 
-    def start(self, window: str = "") -> None:
+    def start(self, window: str = "", stdout: int | None = None, stderr: int | None = None) -> None:
         self.process = subprocess.Popen(  # noqa: S603
             [sys.executable, "-c", DRIVER, str(self.data), window, PID],
             stdin=self.slave,
-            stdout=self.slave,
-            stderr=self.slave,
+            stdout=self.slave if stdout is None else stdout,
+            stderr=self.slave if stderr is None else stderr,
         )
         os.close(self.slave)
         self.slave = -1
@@ -151,3 +151,29 @@ def test_an_unfinished_answer_cannot_be_completed_by_a_later_enter(pty: Terminal
     pty.send(b"\n")
     assert pty.finish() == 0, pty.output
     assert pty.decision() == "declined"
+
+
+def test_a_second_terminal_on_stdout_is_refused(pty: Terminal) -> None:
+    import termios
+
+    other, other_slave = os.openpty()
+    try:
+        termios.tcsetwinsize(other_slave, (50, 200))
+        pty.start(stdout=other_slave)
+        assert pty.finish() != 0
+        assert b"stdin and stdout are different terminals" in pty.output
+        assert QUESTION not in pty.output
+        assert not select.select([other], [], [], 0)[0], os.read(other, 4096)
+        assert pty.decision() is None
+    finally:
+        os.close(other)
+        os.close(other_slave)
+
+
+def test_redirecting_stderr_hides_neither_the_display_nor_the_question(pty: Terminal) -> None:
+    pty.start(stderr=subprocess.DEVNULL)
+    pty.expect(SUMMARY_END)
+    pty.expect(QUESTION, after=SUMMARY_END)
+    pty.send(b"y\n")
+    assert pty.finish() == 0, pty.output
+    assert pty.decision() == "approved"
