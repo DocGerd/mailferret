@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 import re
-import time
+import socket
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,13 +17,21 @@ from hypothesis import given
 from hypothesis import strategies as st
 from imapclient.imap_utf7 import encode as imapclient_encode  # type: ignore[import-untyped]
 
-from mailferret.approval import ApprovalError, ApprovalStore, JsonObject, Proposal
+from mailferret.approval import (
+    ApprovalError,
+    ApprovalStore,
+    DecisionRecord,
+    JsonObject,
+    Proposal,
+    StoredProposal,
+)
 from mailferret.cli import main
 from mailferret.cli.context import Deps
 from mailferret.limits import MAX_PREVIEW_FIELD_CHARS
 
 approve_cli = importlib.import_module("mailferret.cli.approve")
 terminal = importlib.import_module("mailferret.cli.terminal")
+TERMINAL_COLUMNS = approve_cli.terminal_columns
 
 PID = "0123456789abcdef"
 CYRILLIC = "\u0406NBOX"
@@ -59,12 +67,13 @@ def propose(
     target: JsonObject | None = None,
     preview: JsonObject | None = None,
     created: datetime | None = None,
+    operation: str = "move",
 ) -> str:
     created = created or datetime.now(UTC).replace(microsecond=0)
     return ApprovalStore(data / "approvals").write_proposal(
         Proposal(
             PID,
-            "move",
+            operation,
             "work",
             created,
             created + timedelta(minutes=5),
@@ -129,12 +138,23 @@ def test_an_interrupt_writes_nothing(
 ) -> None:
     hit: list[object] = []
 
-    def interrupt(*args: object, **_: object) -> str:
-        hit.append(args)
+    def confirm(
+        text: str,
+        default: bool | None = False,
+        abort: bool = False,
+        prompt_suffix: str = ": ",
+        show_default: bool = True,
+        err: bool = False,
+    ) -> bool:
+        hit.append(text)
+        raise KeyboardInterrupt
+
+    def sleep(seconds: float) -> None:
+        hit.append(seconds)
         raise KeyboardInterrupt
 
     propose(data)
-    monkeypatch.setattr(where, interrupt)
+    monkeypatch.setattr(where, confirm if where == "click.confirm" else sleep)
     assert run(data).exit_code != 0
     assert hit
     assert decision(data) is None
@@ -181,7 +201,7 @@ def test_refused_when_stdout_is_not_a_terminal(data: Path, monkeypatch: pytest.M
 def test_a_bad_id_is_refused_before_any_file_access_and_never_echoed(
     data: Path, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...]
 ) -> None:
-    def no_access(*_: object) -> None:
+    def no_access(self: ApprovalStore, proposal_id: str) -> None:
         raise AssertionError("the store was read")
 
     monkeypatch.setattr(ApprovalStore, "read_proposal", no_access)
@@ -318,14 +338,68 @@ def test_every_leaf_gets_a_labelled_line(data: Path) -> None:
         assert line in lines
 
 
-def test_the_summary_is_directly_above_the_question(data: Path) -> None:
-    propose(data, targets("INBOX", "Old", count=3))
+@pytest.mark.parametrize(
+    ("operation", "roles", "count"),
+    [
+        ("move", ("source", "target"), 3),
+        ("trash", ("source", "target"), 1),
+        ("create_folder", ("create", "create"), 2),
+        ("delete_folder", ("delete",), 0),
+    ],
+)
+def test_the_summary_is_directly_above_the_question(
+    data: Path, operation: str, roles: tuple[str, ...], count: int
+) -> None:
+    folders: Any = [{"role": role, "name": f"Box{i}"} for i, role in enumerate(roles)]
+    propose(data, {"folders": folders, "count": count}, operation=operation)
     lines = run(data).output.splitlines()
     question = next(i for i, line in enumerate(lines) if line.startswith("Approve proposal"))
-    assert lines[question - 1] == (
-        'Summary: move in account work; source "INBOX", target "Old"; count 3'
-    )
-    assert lines.index("Operation: move") < lines.index("preview: {} (empty)") < question - 1
+    where = ", ".join(f'{role} "Box{i}"' for i, role in enumerate(roles))
+    assert lines[question - 1] == f"Summary: {operation} in account work; {where}; count {count}"
+    assert lines[:2] == [f"Operation: {operation}", "Account: work"]
+    for i, role in enumerate(roles):
+        assert f'Folder ({role}): "Box{i}"' in lines
+    assert lines.index(f"Count: {count}") < lines.index("preview: {} (empty)") < question - 1
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ('a"b\\c', '"a\\"b\\\\c"'),
+        ("\\x0a", '"\\\\x0a"'),
+        ("\n", '"\\x0a"'),
+    ],
+)
+def test_quotes_and_backslashes_are_escaped(data: Path, value: str, shown: str) -> None:
+    propose(data, preview={"v": value})
+    assert f"preview.v: {shown}" in run(data).output.splitlines()
+
+
+def test_the_decision_binds_the_bytes_that_were_shown(
+    data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = propose(data)
+    reads: list[str] = []
+    swapped: list[str] = []
+    read = ApprovalStore.read_proposal
+
+    def read_proposal(self: ApprovalStore, proposal_id: str) -> StoredProposal | None:
+        reads.append(proposal_id)
+        return read(self, proposal_id)
+
+    def ask(prompt: str, lead_in: Callable[[], None] | None = None) -> bool:
+        ApprovalStore(data / "approvals").delete(PID)
+        swapped.append(propose(data, targets("Other", "Elsewhere")))
+        return True
+
+    monkeypatch.setattr(ApprovalStore, "read_proposal", read_proposal)
+    monkeypatch.setattr(terminal, "ask", ask)
+    assert run(data).exit_code == 0
+    stored = ApprovalStore(data / "approvals").read_decision(PID)
+    assert stored is not None
+    assert swapped and swapped[0] != digest
+    assert reads == [PID]
+    assert stored.decision.proposal_sha256 == digest
 
 
 @pytest.mark.parametrize("key", ["subject", "sender"])
@@ -467,19 +541,18 @@ def test_the_width_is_the_terminals_own_not_columns_from_the_environment(
         def fileno(self) -> int:
             return 7
 
-    monkeypatch.undo()
     monkeypatch.setenv("COLUMNS", "999")
-    monkeypatch.setattr("os.get_terminal_size", size)
-    monkeypatch.setattr("sys.stdout", Stdout())
-    columns = approve_cli.terminal_columns()
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr("os.get_terminal_size", size)
+        patched.setattr("sys.stdout", Stdout())
+        columns = TERMINAL_COLUMNS()
     assert (columns, asked) == (used, [7])
 
 
 def test_a_decision_that_cannot_be_written_shows_the_reason(
     data: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail(*_: object) -> None:
+    def fail(self: ApprovalStore, decision: DecisionRecord) -> None:
         raise ApprovalError("io")
 
     propose(data)
@@ -495,13 +568,11 @@ def test_it_needs_no_config_credential_or_audit_log(
     broken = tmp_path / "broken.toml"
     broken.write_text("not = [toml", encoding="utf-8")
     monkeypatch.setenv("MAILFERRET_CONFIG", str(broken))
-    monkeypatch.setattr(time, "time_ns", time.time_ns)
 
-    def no_access(*_: object, **__: object) -> None:
-        raise AssertionError("config or connection used")
+    def connect(self: socket.socket, address: object) -> None:
+        raise AssertionError("a connection was opened")
 
-    monkeypatch.setattr("mailferret.config.store.load", no_access)
-    monkeypatch.setattr("socket.socket.connect", no_access)
+    monkeypatch.setattr("socket.socket.connect", connect)
     propose(data)
     result = run(data, input="y\n")
     assert result.exit_code == 0, result.output
