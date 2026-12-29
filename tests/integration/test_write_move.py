@@ -24,6 +24,7 @@ from mailferret.limits import Limits
 from mailferret.server.app import INSTRUCTIONS, build_server
 from mailferret.server.runtime import RuntimeHolder, build_runtime
 from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
+from tests.integration.test_server import _snapshot
 from tests.support.write_modules import write_package
 
 USER = "alice@example.com"
@@ -137,6 +138,7 @@ def test_messages_move_with_flags_dates_and_bodies(
     try:
         mcp = build_server(holder, instructions=writes.instructions, register=[writes.register])
         before = _folder(greenmail, source)
+        account = _snapshot(greenmail, USER)
         hits = _call(mcp, "search", {"folder": source})["hits"]
         refs = [h["message_ref"] for h in hits if h["subject"]["text"] != "move 3"][:count]
         proposed = _call(
@@ -163,6 +165,11 @@ def test_messages_move_with_flags_dates_and_bodies(
         runtime.close()
 
     assert done["outcome"] == "done"
+    after = _snapshot(greenmail, USER)
+    assert after.keys() == account.keys()
+    assert {source, target, "INBOX"} <= after.keys()
+    for name in after.keys() - {source, target}:
+        assert after[name] == account[name], name
     expected = ["UID MOVE"] if not fallback else ["UID COPY", r"UID STORE +FLAGS.SILENT (\Deleted)"]
     if fallback:
         expected.append("UID EXPUNGE")

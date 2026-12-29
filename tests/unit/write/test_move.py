@@ -75,10 +75,15 @@ def _subjects(box: Box, folder: str) -> set[str]:
     return {m.subject for m in box.folders[folder].messages.values()}
 
 
-def _check_truth(box: Box, result: Any, target: str = "Archive") -> None:
-    """No message is lost, and no state claims more than the mailbox shows."""
+def _check_truth(
+    box: Box, result: Any, target: str = "Archive", removed: tuple[int, ...] = ()
+) -> None:
+    """No message is lost, and no state claims more than the mailbox shows.
+
+    ``removed``: the UIDs another client deleted.
+    """
     source, copies = _subjects(box, "INBOX"), _subjects(box, target)
-    assert set(SUBJECTS.values()) <= source | copies
+    assert {s for uid, s in SUBJECTS.items() if uid not in removed} <= source | copies
     for message in result.messages:
         subject = SUBJECTS[message.uid]
         match message.state:
@@ -309,12 +314,15 @@ def test_an_unreadable_copyuid_counts_as_none(
 def test_a_short_copyuid(harness: Harness, box: Box, fallback: bool) -> None:
     if fallback:
         _fallback(box)
-    box.copyuid = "short"
+        _copy_only_the_first(box)
+    else:
+        box.copyuid = "short"
     result = _commit(harness)
     if fallback:
         assert box.writes() == [COPY_LINE]
-        assert _states(result) == [(1, "copied", 1), (2, "copied", None)]
+        assert _states(result) == [(1, "copied", 1), (2, "in_source", None)]
         assert result.notes == ("copy_not_confirmed",)
+        assert _subjects(box, "Archive") == {"s1"}
     else:
         # The server's own list of what it moved leaves the second one out.
         assert box.writes() == [MOVE_LINE]
@@ -329,6 +337,96 @@ def test_a_short_copyuid_and_no_read_back(harness: Harness, box: Box) -> None:
     result = _commit(harness)
     assert _states(result) == [(1, "moved", 1), (2, "unknown", None)]
     assert result.outcome == "unknown"
+    _check_truth(box, result)
+
+
+def _commit_without_read_back(harness: Harness) -> Any:
+    proposal = harness.approved("move", _request(harness))
+    # The recheck searches first.
+    harness.box.fail("UID SEARCH", "no", after=1)
+    result = harness.engine.commit(proposal).outcome
+    assert harness.box.pending("UID SEARCH") == 0
+    assert "read_back_failed" in result.notes
+    return result
+
+
+def test_a_partial_copy_and_no_read_back(harness: Harness, box: Box) -> None:
+    _fallback(box)
+    _copy_only_the_first(box)
+    result = _commit_without_read_back(harness)
+    assert _states(result) == [(1, "copied", 1), (2, "unknown", None)]
+    assert result.outcome == "unknown"
+    _check_truth(box, result)
+
+
+@pytest.mark.parametrize(
+    ("copyuid", "states"),
+    [
+        ("normal", [(1, "unknown", None), (2, "copied", 1)]),
+        ("absent", [(1, "unknown", None), (2, "unknown", None)]),
+    ],
+)
+def test_a_removed_message_is_not_claimed_without_a_read_back(
+    harness: Harness, box: Box, copyuid: str, states: list[tuple[int, str, int | None]]
+) -> None:
+    _fallback(box)
+    box.copyuid = copyuid
+    box.before(COPY, lambda: box.folders["INBOX"].messages.pop(1))
+    result = _commit_without_read_back(harness)
+    assert _states(result) == states
+    assert result.outcome == "unknown"
+    _check_truth(box, result, removed=(1,))
+
+
+def _refused_copy(box: Box, named: tuple[int, ...]) -> None:
+    """A COPY that copies ``named``, says so, and answers NO all the same."""
+    validity = box.folders["Archive"].uidvalidity
+    uids = ",".join(map(str, named))
+    box.before(COPY, lambda: _by_hand(box, remove=False, uids=named))
+    box.script(COPY, [f"* OK [COPYUID {validity} {uids} {uids}] x\r\n", "{tag} NO refused\r\n"])
+
+
+@pytest.mark.parametrize("named", [(1, 2), (1,)], ids=["all", "one"])
+def test_a_refused_copy_that_names_copies(
+    harness: Harness, box: Box, named: tuple[int, ...]
+) -> None:
+    _fallback(box)
+    _refused_copy(box, named)
+    result = _commit(harness)
+    assert box.writes() == [COPY_LINE]
+    second = (2, "copied", 2) if 2 in named else (2, "in_source", None)
+    assert _states(result) == [(1, "copied", 1), second]
+    assert result.outcome == "partial"
+    _check_truth(box, result)
+
+
+def test_a_refused_copy_of_a_message_then_removed_is_unknown(harness: Harness, box: Box) -> None:
+    """The NO says the copy was undone, so the COPYUID does not show where it went."""
+    _fallback(box)
+    _refused_copy(box, (1, 2))
+    box.before(COPY, lambda: box.folders["INBOX"].messages.pop(1))
+    result = _commit(harness)
+    assert _states(result) == [(1, "unknown", 1), (2, "copied", 2)]
+    assert result.outcome == "partial"
+    _check_truth(box, result, removed=(1,))
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["move", "copy"])
+def test_a_first_command_the_guard_holds_back_is_not_done(
+    harness: Harness, box: Box, fallback: bool
+) -> None:
+    if fallback:
+        _fallback(box)
+    proposal = harness.approved("move", _request(harness))
+    box.script(
+        "UID SEARCH",
+        ["* SEARCH 1 2\r\n", "* OK [read-only] now\r\n", "{tag} OK done\r\n"],
+    )
+    result = harness.engine.commit(proposal).outcome
+    assert box.writes() == []
+    assert result.steps == ()
+    assert _states(result) == [(1, "unknown", None), (2, "unknown", None)]
+    assert (result.outcome, result.notes) == ("not_done", ("command_not_sent",))
 
 
 @pytest.mark.parametrize("fallback", [False, True], ids=["move", "copy"])
@@ -339,15 +437,24 @@ def test_a_repeated_copyuid_pair_counts_once(harness: Harness, box: Box, fallbac
     result = _commit(harness)
     assert _states(result) == [(1, "moved", 1), (2, "moved", 2)]
     assert result.outcome == "done"
+    _check_truth(box, result)
 
 
-def _by_hand(box: Box, *, remove: bool) -> None:
-    """What a scripted MOVE or COPY of UIDs 1 and 2 does to the mailbox."""
+def _by_hand(box: Box, *, remove: bool, uids: tuple[int, ...] = (1, 2)) -> None:
+    """What a scripted MOVE or COPY does to the mailbox."""
     source = box.folders["INBOX"]
-    for uid in (1, 2):
+    for uid in uids:
+        if uid not in source.messages:
+            continue
         box.deliver("Archive", Message(subject=source.messages[uid].subject))
         if remove:
             del source.messages[uid]
+
+
+def _copy_only_the_first(box: Box) -> None:
+    validity = box.folders["Archive"].uidvalidity
+    box.before(COPY, lambda: _by_hand(box, remove=False, uids=(1,)))
+    box.script(COPY, [f"{{tag}} OK [COPYUID {validity} 1 1] done\r\n"])
 
 
 def test_copyuid_lines_that_differ_leave_the_states_and_give_no_refs(
@@ -435,18 +542,30 @@ def test_a_refused_move_that_moved_everything_is_partial(harness: Harness, box: 
     result = _commit(harness)
     assert _states(result) == [(1, "moved", 1), (2, "moved", 2)]
     assert result.outcome == "partial"
+    _check_truth(box, result)
 
 
 def test_a_refused_move_with_copyuid_and_no_read_back_is_unknown(
     harness: Harness, box: Box
 ) -> None:
     validity = box.folders["Archive"].uidvalidity
-    proposal = harness.approved("move", _request(harness))
+    box.before(MOVE, lambda: _by_hand(box, remove=True))
     box.script(MOVE, [f"* OK [COPYUID {validity} 1,2 1,2] x\r\n", "{tag} NO refused\r\n"])
-    box.fail("UID SEARCH", "no", after=1)
-    result = harness.engine.commit(proposal).outcome
+    result = _commit_without_read_back(harness)
     assert _states(result) == [(1, "unknown", 1), (2, "unknown", 2)]
     assert result.outcome == "unknown"
+    _check_truth(box, result)
+
+
+def test_a_refused_copy_with_copyuid_and_no_read_back_is_unknown(
+    harness: Harness, box: Box
+) -> None:
+    _fallback(box)
+    _refused_copy(box, (1, 2))
+    result = _commit_without_read_back(harness)
+    assert _states(result) == [(1, "unknown", 1), (2, "unknown", 2)]
+    assert result.outcome == "unknown"
+    _check_truth(box, result)
 
 
 @pytest.mark.parametrize("answer", ["NO", "OK"])
@@ -460,12 +579,13 @@ def test_a_move_that_left_the_originals_is_copied(harness: Harness, box: Box, an
     _check_truth(box, result)
 
 
-def test_a_message_the_expunge_left_is_marked_deleted(harness: Harness, box: Box) -> None:
+def test_a_message_the_expunge_left_is_copied(harness: Harness, box: Box) -> None:
     _fallback(box)
     box.before(EXPUNGE, lambda: box.folders["INBOX"].messages[1].flags.clear())
     result = _commit(harness)
-    assert _states(result) == [(1, "copied_marked_deleted", 1), (2, "moved", 2)]
-    assert result.outcome == "partial"
+    assert _states(result) == [(1, "copied", 1), (2, "moved", 2)]
+    assert (result.outcome, result.notes) == ("partial", ("flag_state_unknown",))
+    _check_truth(box, result)
 
 
 @pytest.mark.parametrize(
@@ -490,6 +610,7 @@ def test_a_message_another_client_removed_is_never_claimed(
     assert [m.state for m in result.messages] == states
     assert box.writes() == [MOVE_LINE if command == MOVE else COPY_LINE]
     assert result.outcome == ("unknown" if refused else "partial")
+    _check_truth(box, result, removed=(1,))
 
 
 def test_a_copy_of_a_removed_message_is_moved(harness: Harness, box: Box) -> None:

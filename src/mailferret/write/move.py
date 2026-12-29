@@ -89,30 +89,33 @@ def _state(
 ) -> MessageStateKind:
     """What the server's answers show of one message; ``left`` None: no read-back.
 
-    ``first`` is the ``MOVE`` or ``COPY``. ``moved`` needs the message gone, or the OK of the
-    command that removes it; ``in_source`` needs the read-back.
+    ``first`` is the ``MOVE`` or ``COPY``. ``copied`` needs the ``COPYUID`` to name the message,
+    or an OK ``COPY`` without any ``COPYUID`` and the read-back still showing it. ``moved`` needs
+    the message gone, or the OK of the command that removes it; ``in_source`` needs the read-back.
     """
     ok = first.status == "ok"
     named = first.copied is not None and uid in first.copied
-    if method == "move":
-        if left is not None and uid in left:
-            return "copied" if named else "in_source"
-        if named and (ok or left is not None):
-            return "moved"
-        # Without a COPYUID, the OK is what says where the message went.
-        return "moved" if ok and first.copied is None else "unknown"
+    marked = store.status == "ok" and expunge.status != "ok"
     if left is not None:
-        if uid not in left:
-            return "moved" if ok and named else "unknown"
-        if not ok:
-            return "in_source"
-        return "copied_marked_deleted" if store.status == "ok" else "copied"
-    if not ok or expunge.status in ("refused", "unknown"):
+        if uid in left:
+            if named:
+                return "copied_marked_deleted" if marked else "copied"
+            # A COPY skips a missing UID silently, but this one is there.
+            return "copied" if method != "move" and ok and first.copied is None else "in_source"
+        if method == "move":
+            if named:
+                return "moved"
+            # Without a COPYUID, the OK is what says where the message went.
+            return "moved" if ok and first.copied is None else "unknown"
+        return "moved" if ok and named else "unknown"
+    if method == "move":
+        return "moved" if ok and (named or first.copied is None) else "unknown"
+    if not (ok and named) or expunge.status in ("refused", "unknown"):
         return "unknown"
     # Here the EXPUNGE got an OK, or was never sent: after a STORE OK too, if the guard refused it.
     if expunge.status == "ok":
         return "moved"
-    return "copied_marked_deleted" if store.status == "ok" else "copied"
+    return "copied_marked_deleted" if marked else "copied"
 
 
 def _kind(states: set[MessageStateKind], all_ok: bool) -> OutcomeKind:
@@ -242,13 +245,14 @@ class MoveOperation:
                 left = _present(run.session, plan.uids)
             except Exception:
                 notes.append("read_back_failed")
+        # An OK EXPUNGE leaves only what no longer carries \\Deleted.
+        if expunge.status == "ok" and left:
+            notes.append("flag_state_unknown")
         target = plan.folders[1].name
         messages: list[MessageState] = []
         for uid in plan.uids:
             state = _state(method, uid, first, store, expunge, left)
-            new_uid = None
-            if first.copied is not None and state != "in_source":
-                new_uid = first.copied.get(uid)
+            new_uid = None if first.copied is None else first.copied.get(uid)
             messages.append(
                 MessageState(uid, state)
                 if new_uid is None
@@ -256,7 +260,9 @@ class MoveOperation:
             )
         states = {m.state for m in messages}
         kind: OutcomeKind = "unknown"
-        if left is not None:
+        if first.status == "not_sent":
+            kind = "not_done"
+        elif left is not None:
             kind = _kind(states, all(s.status == "ok" for s in sent))
         elif states <= {"copied", "copied_marked_deleted"}:
             # The answers alone show a copy and no removal.
