@@ -7,7 +7,8 @@ extra preview facts. It runs at plan and again at recheck; another answer is ``s
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Final
 
@@ -74,6 +75,16 @@ def _present(session: GuardedSession, uids: tuple[int, ...]) -> frozenset[int]:
 
 def _validity(session: GuardedSession, name: str) -> int:
     return folder_status(session, name, ["UIDVALIDITY"])["UIDVALIDITY"]
+
+
+@contextmanager
+def _holding(held: list[WriteError]) -> Iterator[None]:
+    try:
+        yield
+    except WriteError as error:
+        if error.code != "refused":
+            raise
+        held.append(error)
 
 
 _NOT_SENT: Final = Sent("not_sent")
@@ -194,23 +205,30 @@ class MoveOperation:
         source, target = (folder.name for folder in plan.folders)
         if source not in view.entries or target not in view.entries:
             raise _changed()
-        if self._resolve(view, plan.request) != (target, plan.facts):
+        # A refusal waits until every bound fact that can be read is compared.
+        held: list[WriteError] = []
+        with _holding(held):
+            if self._resolve(view, plan.request) != (target, plan.facts):
+                raise _changed()
+        with _holding(held):
+            if _validity(session, target) != plan.target_uidvalidity:
+                raise _changed()
+        if _method(session.capabilities) != plan.method:
             raise _changed()
-        target_uidvalidity = _validity(session, target)
-        try:
-            selected = session.select_source()
-        except CommandRejected:
-            raise _refused("the source folder cannot be selected") from None
-        # A READ-ONLY answer has no UIDVALIDITY, so this comes before the comparison.
-        if not selected.writable:
-            raise _refused("the source folder is read-only")
-        if (
-            selected.uidvalidity != plan.uidvalidity
-            or target_uidvalidity != plan.target_uidvalidity
-            or _present(session, plan.uids) != frozenset(plan.uids)
-            or _method(session.capabilities) != plan.method
-        ):
-            raise _changed()
+        with _holding(held):
+            try:
+                selected = session.select_source()
+            except CommandRejected:
+                raise _refused("the source folder cannot be selected") from None
+            # A READ-ONLY answer has no UIDVALIDITY, so this comes before the comparison.
+            if not selected.writable:
+                raise _refused("the source folder is read-only")
+            if selected.uidvalidity != plan.uidvalidity or _present(session, plan.uids) != (
+                frozenset(plan.uids)
+            ):
+                raise _changed()
+        if held:
+            raise held[0]
         view.check(source, "source", self.name)
         view.check(target, "target", self.name)
 
