@@ -1,0 +1,348 @@
+"""``write/folders.py``: the matrix, namespaces, lookup and Trash (A§2.5.6, T-33)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from mailferret.limits import MAX_FOLDER_NAME_BYTES
+from mailferret.query.errors import QueryError
+from mailferret.query.folders import resolve_folder
+from tests.support.write_boxes import ACCOUNT, Box, Harness
+from tests.unit.write.fakes import move_request
+
+USES = ("source", "target", "delete", "create_below")
+ALL = (True, True, True, True)
+NONE = (False, False, False, False)
+
+
+@pytest.fixture
+def view_of(w: SimpleNamespace, box: Box, tmp_path: Any) -> Callable[..., Any]:
+    def view(**policy: Any) -> Any:
+        harness = Harness(w, box, tmp_path, operations={}, **policy)
+        return harness.read(lambda s: w.folders.load_view(s, harness.policy))
+
+    return view
+
+
+def _allowed(w: SimpleNamespace, view: Any, name: str, operation: str) -> tuple[bool, ...]:
+    found = []
+    for use in USES:
+        try:
+            view.check(name, use, operation)
+        except w.api.WriteError as error:
+            assert error.code == "refused"
+            found.append(False)
+        else:
+            found.append(True)
+    return tuple(found)
+
+
+# name, attributes, then source, target, delete, create below for a move.
+MATRIX = [
+    ("INBOX", (), (True, True, False, True)),
+    ("Plain", (), ALL),
+    ("Trash", ("\\Trash",), (True, False, False, False)),
+    ("Sent", ("\\Sent",), (True, True, False, True)),
+    ("Drafts", ("\\Drafts",), (True, True, False, True)),
+    ("Junk", ("\\Junk",), (True, True, False, True)),
+    ("Arch", ("\\Archive",), (True, True, False, True)),
+    ("All", ("\\All",), NONE),
+    ("Starred", ("\\Flagged",), NONE),
+    ("Important", ("\\Important",), NONE),
+    ("Vault", (), NONE),
+    ("Vault/sub", (), NONE),
+    ("Shared/x", (), NONE),
+    ("Closed", ("\\Noselect",), NONE),
+    ("Gone", ("\\NonExistent",), NONE),
+    ("Leaf", ("\\Noinferiors",), (True, True, True, False)),
+    ("Trash and more", ("\\Trash", "\\Sent"), (True, False, False, False)),
+    ("Sent view", ("\\Sent", "\\All"), NONE),
+]
+
+
+def _matrix_box(box: Box) -> None:
+    box.folders.clear()
+    box.namespaces = ([("", "/")], None, [("Shared/", "/")])
+    for name, attributes, _ in MATRIX:
+        box.add(name, *attributes)
+
+
+@pytest.mark.parametrize(("name", "attributes", "expected"), MATRIX)
+def test_the_matrix(
+    w: SimpleNamespace,
+    box: Box,
+    view_of: Callable[..., Any],
+    name: str,
+    attributes: tuple[str, ...],
+    expected: tuple[bool, ...],
+) -> None:
+    _matrix_box(box)
+    view = view_of(protected_folders=("Vault",))
+    assert _allowed(w, view, name, "move") == expected
+    if "\\Trash" in attributes:
+        # trash may put into it and nothing else.
+        assert _allowed(w, view, name, "trash") == (False, name != "\\Sent", False, False)
+    else:
+        assert _allowed(w, view, name, "trash") == expected
+
+
+def test_the_configured_trash_is_treated_as_trash(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    view = view_of(trash_folder="Old")
+    assert _allowed(w, view, "Old", "move") == (True, False, False, False)
+    assert _allowed(w, view, "Old", "trash") == (False, True, False, False)
+
+
+@pytest.mark.parametrize("after", ["\\All", "\\Noselect", "\\Trash"])
+def test_attributes_changed_before_the_commit_are_judged_again(
+    harness: Harness, box: Box, after: str
+) -> None:
+    proposal = harness.approved("move", move_request())
+    box.folders["Archive"].special = (after,)
+    with pytest.raises(harness.w.api.WriteError) as err:
+        harness.engine.commit(proposal)
+    assert err.value.code == "refused"
+    assert box.writes() == []
+
+
+def test_special_use_given_only_when_asked_is_merged(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.add("Weg", special=["\\Trash"])
+    del box.folders["Trash"]
+    view = view_of()
+    assert view.is_trash("Weg")
+    assert sum(c.startswith("LIST") for c in box.commands()) == 2
+    box.server.capabilities.remove("SPECIAL-USE")
+    assert not view_of().is_trash("Weg")
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_a_failed_list_refuses(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], after: int
+) -> None:
+    box.fail("LIST", "no", after=after)
+    with pytest.raises(w.api.WriteError) as err:
+        view_of()
+    assert err.value.code == "refused"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b'* LIST () "/"\r\n',
+        b'* LIST () "//" "x"\r\n',
+        b'* LIST NIL "/" "x"\r\n',
+    ],
+)
+def test_an_unreadable_list_entry_refuses(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], line: bytes
+) -> None:
+    box.raw_list = [line]
+    with pytest.raises(w.api.WriteError) as err:
+        view_of()
+    assert err.value.code == "refused"
+
+
+def test_a_dropped_list_is_left_to_the_session(box: Box, view_of: Callable[..., Any]) -> None:
+    from mailferret.imap import ConnectionDropped
+
+    box.fail("LIST", "drop_before")
+    with pytest.raises(ConnectionDropped):
+        view_of()
+
+
+@pytest.mark.parametrize("kind", ["no", "bad"])
+def test_a_failed_namespace_refuses(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], kind: str
+) -> None:
+    box.fail("NAMESPACE", kind)
+    with pytest.raises(w.api.WriteError) as err:
+        view_of()
+    assert err.value.code == "refused"
+
+
+@pytest.mark.parametrize(
+    ("namespaces", "personal", "foreign"),
+    [
+        (([("", "/")], None, None), ["INBOX", "a", "a/b"], []),
+        (
+            ([("", "/")], [("Other/", "/")], [("Shared/", "/")]),
+            ["a", "Sharedx", "Othersx/y"],
+            ["Shared", "Shared/a", "SHARED/a", "other/u", "Sh\u200bared/a"],
+        ),
+        (([("INBOX.", ".")], None, None), ["INBOX", "INBOX.a"], ["a", "inbox.a", "INBOXa"]),
+        (
+            ([("INBOX.", ".")], None, [("", ".")]),
+            ["INBOX", "INBOX.a", "INBOX.a.b"],
+            ["a", "public.a"],
+        ),
+        # A tie between personal and another class.
+        (([("x/", "/")], None, [("x/", "/")]), ["INBOX"], ["x/a", "x", "y"]),
+        ((None, None, None), ["INBOX"], ["a"]),
+    ],
+)
+def test_namespace_shapes(
+    w: SimpleNamespace,
+    box: Box,
+    view_of: Callable[..., Any],
+    namespaces: Any,
+    personal: list[str],
+    foreign: list[str],
+) -> None:
+    box.namespaces = namespaces
+    view = view_of()
+    assert [n for n in personal if not view.personal(n)] == []
+    assert [n for n in foreign if view.personal(n)] == []
+    for name in foreign:
+        with pytest.raises(w.api.WriteError):
+            view.check_new(name)
+
+
+def test_without_namespace_every_name_is_personal(box: Box, view_of: Callable[..., Any]) -> None:
+    box.server.capabilities.remove("NAMESPACE")
+    view = view_of()
+    assert view.personal("Shared/a") and view.personal_prefix() == ""
+
+
+def test_prefix_and_delimiter(w: SimpleNamespace, box: Box, view_of: Callable[..., Any]) -> None:
+    box.namespaces = ([("INBOX/", "/"), ("x/", "/")], None, None)
+    view = view_of()
+    assert (view.personal_prefix(), view.delimiter) == ("INBOX/", "/")
+    box.namespaces = (None, None, None)
+    with pytest.raises(w.api.WriteError):
+        view_of().personal_prefix()
+
+
+def test_new_names_below_a_protected_folder_are_refused_listed_or_not(
+    w: SimpleNamespace, view_of: Callable[..., Any]
+) -> None:
+    view = view_of(protected_folders=("Keep",))
+    assert view.notes == ("protected_folder_missing",)
+    for name in ("Keep", "Keep/sub", "Ke\u200bep/sub", "Keep\ufe0f/sub"):
+        with pytest.raises(w.api.WriteError):
+            view.check_new(name)
+    view.check_new("Keeper")
+    assert view_of(protected_folders=("inbox", "Old")).notes == ()
+
+
+def test_the_missing_protected_folder_note_reaches_the_proposal(
+    w: SimpleNamespace, box: Box, tmp_path: Any
+) -> None:
+    from tests.unit.write.fakes import operations
+
+    harness = Harness(w, box, tmp_path, operations=operations(w), protected_folders=("Nope",))
+    proposed = harness.propose("move", move_request())
+    assert proposed.notes == ("protected_folder_missing",)
+    stored = harness.store.read_proposal(proposed.proposal_id)
+    assert stored is not None
+    assert stored.proposal.preview["notes"] == ["protected_folder_missing"]
+    assert stored.proposal.account == ACCOUNT
+
+
+LISTED = [
+    ("INBOX", ()),
+    ("Inbox", ()),
+    ("A", ()),
+    ("Tw\u200bin", ()),
+    ("Twin", ()),
+    ("Sel\ufe0f", ()),
+    ("Sel", ()),
+    ("Ctl\tname", ()),
+    ("Bidi\u202e", ()),
+    ("Closed", ("\\Noselect",)),
+    ("x" * (MAX_FOLDER_NAME_BYTES + 1), ()),
+    ("Entw\u00fcrfe", ()),
+    ('q"uote\\', ()),
+]
+ASKED = [
+    *(name for name, _ in LISTED),
+    "inbox",
+    "Bidi",
+    "a",
+    "",
+    "Sel\ufe0e",
+    "A\r\n",
+    "In\u200bbox",
+    "missing",
+]
+
+
+@pytest.mark.parametrize("asked", ASKED)
+def test_lookup_agrees_with_resolve_folder(
+    w: SimpleNamespace, box: Box, tmp_path: Any, asked: str
+) -> None:
+    box.folders.clear()
+    for name, attributes in LISTED:
+        box.add(name, *attributes)
+    harness = Harness(w, box, tmp_path, operations={})
+
+    def both(session: Any) -> tuple[Any, Any]:
+        try:
+            read: Any = resolve_folder(session, asked)
+        except QueryError:
+            read = None
+        try:
+            write: Any = w.folders.load_view(session, harness.policy).find(asked)
+        except w.api.WriteError as error:
+            assert error.code == "not_found"
+            write = None
+        return read, write
+
+    read, write = harness.read(both)
+    assert read == write
+
+
+@pytest.mark.parametrize(
+    ("marked", "configured", "expected"),
+    [
+        (["Trash"], None, ("Trash", "server")),
+        ([], None, None),
+        (["Trash", "Bin"], None, None),
+        (["Trash", "Bin"], "Bin", ("Bin", "config")),
+        ([], "Old", ("Old", "config")),
+        ([], "Nowhere", None),
+        (["Trash"], "Vault/Trash", None),
+    ],
+)
+def test_trash_resolution(
+    w: SimpleNamespace,
+    box: Box,
+    view_of: Callable[..., Any],
+    marked: list[str],
+    configured: str | None,
+    expected: tuple[str, str] | None,
+) -> None:
+    del box.folders["Trash"]
+    for name in marked:
+        box.add(name, special=["\\Trash"])
+    box.add("Vault/Trash")
+    view = view_of(trash_folder=configured, protected_folders=("Vault",))
+    if expected is None:
+        with pytest.raises(w.api.WriteError) as err:
+            w.folders.resolve_trash(view)
+        assert err.value.code == "refused"
+        if configured is None:
+            assert "trash_folder" in str(err.value)
+    else:
+        assert w.folders.resolve_trash(view) == expected
+
+
+def test_folder_status_needs_every_value(w: SimpleNamespace, box: Box, tmp_path: Any) -> None:
+    harness = Harness(w, box, tmp_path, operations={})
+
+    def status(session: Any) -> Any:
+        return w.folders.folder_status(session, "Old", ["MESSAGES", "UIDNEXT", "UIDVALIDITY"])
+
+    assert harness.read(status)["MESSAGES"] == 0
+    box.script("STATUS", ['* STATUS "Old" (MESSAGES 0 UIDNEXT 1)\r\n', "{tag} OK done\r\n"])
+    for _ in range(2):
+        with pytest.raises(w.api.WriteError) as err:
+            harness.read(status)
+        assert err.value.code == "refused"
+        box.script("STATUS", ["{tag} NO no\r\n"])
