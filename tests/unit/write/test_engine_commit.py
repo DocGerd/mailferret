@@ -555,3 +555,28 @@ def test_a_read_only_source_is_refused(harness: Harness, box: Box) -> None:
     box.read_only.add("INBOX")
     _error(harness.w, lambda: harness.engine.commit(proposal), "refused")
     assert box.writes() == []
+
+
+def test_the_connector_gets_the_wall_time_of_the_first_step(
+    harness: Harness, monkeypatch: Any
+) -> None:
+    """L-13 after a suspend: a time read later would hide the time already passed."""
+    proposal_id = harness.approved("move", move_request())
+    begun = harness.wall.now
+    seen: list[float] = []
+    connect = harness.connector.connect
+    append = harness.audit.append
+
+    def late_append(record: Any) -> None:
+        harness.wall.now += 3
+        append(record)
+
+    def spy(scope: Any, handle: Any, *, deadline: float, started: float) -> Any:
+        seen.append(started)
+        return connect(scope, handle, deadline=deadline, started=started)
+
+    monkeypatch.setattr(harness.audit, "append", late_append)
+    monkeypatch.setattr(harness.connector, "connect", spy)
+    harness.engine.commit(proposal_id)
+    assert harness.wall.now > begun
+    assert seen == [begun]
