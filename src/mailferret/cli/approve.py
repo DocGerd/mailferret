@@ -40,13 +40,11 @@ from mailferret.approval import (
 from mailferret.cli import terminal
 from mailferret.cli.context import deps_of
 from mailferret.content.invisible import is_ignorable
-from mailferret.limits import MAX_PREVIEW_FIELD_CHARS
+from mailferret.limits import MAX_PREVIEW_FIELD_CHARS, PROPOSAL_SET_BACK_SECONDS
 from mailferret.registration.runtime import plain
 
 APPROVALS_DIRECTORY: Final = "approvals"
 ROLES: Final = ("source", "target", "create", "delete")
-# A§2.5.4: a wall clock set back further than this before `created_at` ends a proposal.
-CLOCK_BACK_SECONDS: Final = 60
 MAX_NESTING: Final = 8
 CONTINUATION: Final = "  | "
 MIN_COLUMNS: Final = 20
@@ -264,7 +262,7 @@ def approve(ctx: click.Context, ids: tuple[str, ...]) -> None:
     now = clock()
     if (
         now >= proposal.expires_at.timestamp()
-        or now < proposal.created_at.timestamp() - CLOCK_BACK_SECONDS
+        or now < proposal.created_at.timestamp() - PROPOSAL_SET_BACK_SECONDS
     ):
         raise click.ClickException(
             "that proposal has expired (or this clock was set back); nothing changed"

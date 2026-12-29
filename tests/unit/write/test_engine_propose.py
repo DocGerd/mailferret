@@ -384,3 +384,21 @@ def test_a_code_the_plan_raises_passes_unchanged(harness: Harness, code: str) ->
     harness.operations["move"].plan = plan
     _error(harness, lambda: harness.propose("move", move_request()), code)
     _nothing_left(harness)
+
+
+def test_a_folder_of_a_role_the_operation_does_not_have_is_refused(harness: Harness) -> None:
+    create = harness.operations["create_folder"]
+    inner = create.plan
+
+    def stray(*args: Any) -> Any:
+        plan = inner(*args)
+        extra = harness.w.api.FolderRef("target", "Archive")
+        return dataclasses.replace(plan, folders=(*plan.folders, extra))
+
+    create.plan = stray
+    # The commands name only what is to be created, so the other checks of the plan pass.
+    create.scope = lambda plan: harness.w.grammar.WriteScope.create(
+        [f.name for f in plan.folders if f.role == "create"]
+    )
+    _error(harness, lambda: harness.propose("create_folder", ("New",)), "refused")
+    _nothing_left(harness)

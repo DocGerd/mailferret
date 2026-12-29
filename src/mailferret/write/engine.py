@@ -34,6 +34,7 @@ from mailferret.limits import (
     MAX_PREVIEW_FIELD_CHARS,
     MAX_PROPOSALS_PER_MINUTE,
     PROPOSAL_LIFETIME_SECONDS,
+    PROPOSAL_SET_BACK_SECONDS,
 )
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import QueryError
@@ -67,8 +68,6 @@ OPERATIONS: Final[Mapping[str, Operation[Any]]] = {
     )
 }
 
-# A§2.5.4: a wall clock set back further than this ends a proposal.
-SET_BACK_SECONDS: Final = 60
 DECISION_ATTEMPTS: Final = 5
 _DECISION_PAUSE_SECONDS: Final = 0.05
 _KEY: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -572,7 +571,7 @@ class Engine:
         return (
             self._clock() >= opened.deadline
             or now >= opened.expires
-            or now < opened.created - SET_BACK_SECONDS
+            or now < opened.created - PROPOSAL_SET_BACK_SECONDS
         )
 
     def _expire(self) -> None:

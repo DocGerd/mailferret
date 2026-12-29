@@ -188,6 +188,8 @@ WRITE_MAX_MESSAGES_DEFAULT: Final = 25
 WRITE_MAX_MESSAGES_CEILING: Final = 100
 # L-95: lifetime of a proposal, in seconds.
 PROPOSAL_LIFETIME_SECONDS: Final = 300
+# L-95 too: a wall clock set back further than this ends a proposal.
+PROPOSAL_SET_BACK_SECONDS: Final = 60
 # L-96: proposals per minute, per server process.
 MAX_PROPOSALS_PER_MINUTE: Final = 10
 # L-97: open proposals per server process.
