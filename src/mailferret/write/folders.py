@@ -12,7 +12,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
 
-from mailferret.imap import CommandRejected, GuardedSession, ReadOnlySession, ServerError
+from mailferret.imap import (
+    Capabilities,
+    CommandRejected,
+    GuardedSession,
+    ReadOnlySession,
+    ServerError,
+)
+from mailferret.imap.write_grammar import wire_name
 from mailferret.limits import MAX_FOLDER_NAME_BYTES
 from mailferret.query.errors import QueryError
 from mailferret.query.folders import FolderEntry, display_name, folder_entries, resolve_folder
@@ -91,7 +98,10 @@ class FolderView:
         entries: Sequence[FolderEntry],
         namespaces: tuple[Namespace, ...] | None,
         policy: WritePolicy,
+        *,
+        special_use: bool = False,
     ) -> None:
+        self.special_use = special_use
         self.entries = {entry.name: entry for entry in entries}
         self.namespaces = namespaces
         self.policy = policy
@@ -101,6 +111,12 @@ class FolderView:
             for wanted in policy.protected_folders
         )
         self.notes: tuple[str, ...] = ("protected_folder_missing",) if missing else ()
+
+    def lost_capability(self, capabilities: Capabilities) -> bool:
+        """Is NAMESPACE or SPECIAL-USE of this reading gone? Its rules would go unchecked."""
+        return (self.namespaces is not None and not capabilities.namespace) or (
+            self.special_use and not capabilities.special_use
+        )
 
     def find(self, name: str) -> str:
         """The server's spelling of the folder shown as ``name``, else ``not_found``."""
@@ -237,8 +253,13 @@ def load_view(session: GuardedSession, policy: WritePolicy) -> FolderView:
         if listing.skipped:
             raise unreadable
         for entry in listing.entries:
+            # A child is found by the delimiter: a lost or replaced one hides it.
+            if entry.delimiter is not None and not entry.delimiter.isascii():
+                raise unreadable
             known = merged.get(entry.name)
             if known is not None:
+                if known.delimiter != entry.delimiter:
+                    raise unreadable
                 entry = FolderEntry(
                     known.name,
                     known.display,
@@ -247,7 +268,12 @@ def load_view(session: GuardedSession, policy: WritePolicy) -> FolderView:
                 )
             merged[entry.name] = entry
     namespaces = _namespaces(session) if session.capabilities.namespace else None
-    return FolderView(tuple(merged.values()), namespaces, policy)
+    return FolderView(
+        tuple(merged.values()),
+        namespaces,
+        policy,
+        special_use=session.capabilities.special_use,
+    )
 
 
 def resolve_trash(view: FolderView) -> tuple[str, Literal["config", "server"]]:
@@ -269,20 +295,44 @@ def resolve_trash(view: FolderView) -> tuple[str, Literal["config", "server"]]:
     return name, source
 
 
+def _names(mailbox: bytes, name: str, wire: bytes) -> bool:
+    """Does a STATUS answer for ``mailbox`` name the folder ``name``? Bytes only."""
+    if mailbox == wire or (wire.upper() == b"INBOX" and mailbox.upper() == b"INBOX"):
+        return True
+    # An ASCII UTF-8 form can be the modified UTF-7 of another folder (``A&-B``).
+    utf8 = name.encode("utf-8")
+    return not utf8.isascii() and mailbox == utf8
+
+
 def folder_status(session: GuardedSession, name: str, items: Sequence[str]) -> dict[str, int]:
-    """Every asked STATUS value, or ``refused``."""
+    """Every asked STATUS value of the folder ``name``, or ``refused``.
+
+    Every answer must name that folder and all must agree (T-34).
+    """
     unreadable = _refused("the folder's status cannot be read")
     try:
-        data = session.folder_status(name, list(items))
-    except (CommandRejected, ServerError):
+        wire = wire_name(name)
+        answers = session.status_answers(name, list(items))
+    except (ValueError, CommandRejected, ServerError):
         raise unreadable from None
-    if not isinstance(data, dict):
+    data: dict[bytes, Any] | None = None
+    for mailbox, pairs in answers:
+        if not _names(mailbox, name, wire) or len(pairs) % 2:
+            raise unreadable
+        values: dict[bytes, Any] = {}
+        for item, value in zip(pairs[::2], pairs[1::2], strict=True):
+            if not isinstance(item, bytes) or values.setdefault(item.upper(), value) != value:
+                raise unreadable
+        if data is not None and values != data:
+            raise unreadable
+        data = values
+    if data is None:
         raise unreadable
     found: dict[str, int] = {}
-    for item in items:
-        value = data.get(item.encode("ascii"))
-        low = 0 if item in ("MESSAGES", "UNSEEN", "RECENT") else 1
-        if type(value) is not int or not low <= value <= _MAX_NUMBER:
+    for asked in items:
+        number = data.get(asked.encode("ascii"))
+        low = 0 if asked in ("MESSAGES", "UNSEEN", "RECENT") else 1
+        if type(number) is not int or not low <= number <= _MAX_NUMBER:
             raise unreadable
-        found[item] = value
+        found[asked] = number
     return found

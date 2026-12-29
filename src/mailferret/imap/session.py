@@ -21,6 +21,7 @@ from imapclient.exceptions import (  # type: ignore[import-untyped]
     ProtocolError,
 )
 from imapclient.imap_utf7 import decode as decode_utf7  # type: ignore[import-untyped]
+from imapclient.imap_utf7 import encode as encode_utf7
 from imapclient.response_parser import parse_response  # type: ignore[import-untyped]
 
 from mailferret.imap.capabilities import Capabilities, parse_capabilities
@@ -200,6 +201,46 @@ class GuardedSession:
 
     def folder_status(self, folder: str, what: list[str]) -> Any:
         return self._run(None, lambda c: c.folder_status(folder, what))
+
+    def status_answers(self, folder: str, what: list[str]) -> list[tuple[bytes, tuple[Any, ...]]]:
+        """Every untagged STATUS answer to one command: (mailbox bytes as sent, items).
+
+        ``folder_status`` keeps the last line's items and drops its mailbox name (T-34). The guard
+        empties imaplib's untagged store at each new tag, so no earlier line is among these.
+        """
+        return self._run(None, lambda c: self._status(c, folder, what))
+
+    @staticmethod
+    def _status(client: Any, folder: str, what: list[str]) -> list[tuple[bytes, tuple[Any, ...]]]:
+        imap = client._imap
+        name = encode_utf7(folder).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
+        status, data = imap.status(b'"' + name + b'"', f"({' '.join(what)})")
+        if status != "OK":
+            raise imaplib.IMAP4.error("STATUS")
+        answers = []
+        # One response is its (line, literal) tuples and then one plain line.
+        response: list[Any] = []
+        for item in data:
+            if item is None:
+                continue
+            response.append(item)
+            if isinstance(item, tuple):
+                continue
+            parsed = parse_response(response)
+            if len(parsed) != 2 or not isinstance(parsed[1], tuple):
+                raise ProtocolError("STATUS")
+            mailbox = parsed[0]
+            if isinstance(mailbox, int) or mailbox is None:
+                # A digit or NIL atom is not parsed to bytes: take it as sent.
+                first = response[0][0] if isinstance(response[0], tuple) else response[0]
+                mailbox = first.split(None, 1)[0]
+            if not isinstance(mailbox, bytes):
+                raise ProtocolError("STATUS")
+            answers.append((mailbox, parsed[1]))
+            response = []
+        if response:
+            raise ProtocolError("STATUS")
+        return answers
 
     def examine(self, folder: str) -> Any:
         """EXAMINE: never SELECT."""

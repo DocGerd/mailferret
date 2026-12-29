@@ -130,7 +130,15 @@ def test_has_children_in_the_special_use_list_only_is_refused(real: Harness, box
     assert "below it" in _not_proposed(real)
 
 
-@pytest.mark.parametrize("names", [["Old/", "Old/sub"], ["INBOX/"], ["Inbox/Old", "INBOX/Old/sub"]])
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["Old/", "Old/sub"],
+        ["INBOX/"],
+        ["Inbox/Old", "INBOX/Old/sub"],
+        ["INBOX/Old", "Inbox/Old/sub"],
+    ],
+)
 def test_a_child_the_raw_spelling_hides_is_refused(
     real: Harness, box: Box, names: list[str]
 ) -> None:
@@ -210,6 +218,20 @@ def test_a_status_without_a_value_is_refused(real: Harness, box: Box, item: str,
     else:
         proposal = real.approved(OP, "Old")
         box.script("STATUS", reply)
+        _not_committed(real, proposal, "refused")
+
+
+@pytest.mark.parametrize("when", ["plan", "recheck"])
+def test_a_status_of_another_folder_is_refused(real: Harness, box: Box, when: str) -> None:
+    folder = box.folders["Old"]
+    values = f"MESSAGES 0 UIDNEXT {folder.uidnext} UIDVALIDITY {folder.uidvalidity}"
+    reply = [f'* STATUS "Other" ({values})\r\n', OK]
+    proposal = real.approved(OP, "Old") if when == "recheck" else ""
+    box.deliver("Old", Message())
+    box.script("STATUS", reply)
+    if when == "plan":
+        _not_proposed(real)
+    else:
         _not_committed(real, proposal, "refused")
 
 

@@ -11,7 +11,7 @@ import pytest
 from mailferret.limits import MAX_FOLDER_NAME_BYTES
 from mailferret.query.errors import QueryError
 from mailferret.query.folders import display_name, resolve_folder
-from tests.support.write_boxes import ACCOUNT, Box, Harness
+from tests.support.write_boxes import ACCOUNT, Box, Harness, Message
 from tests.unit.write.fakes import move_request
 
 USES = ("source", "target", "delete", "create_below")
@@ -410,3 +410,228 @@ def test_a_uidvalidity_out_of_range_is_refused(
     with pytest.raises(w.api.WriteError) as err:
         harness.read(lambda s: w.folders.folder_status(s, "Old", ["UIDVALIDITY"]))
     assert err.value.code == "refused"
+
+
+def _status_reply(*lines: str | bytes) -> list[str | bytes]:
+    return [*lines, "{tag} OK done\r\n"]
+
+
+def _messages(w: SimpleNamespace, box: Box, tmp_path: Any, name: str) -> int:
+    harness = Harness(w, box, tmp_path, operations={})
+    read = harness.read(lambda s: w.folders.folder_status(s, name, ["MESSAGES"]))
+    return int(read["MESSAGES"])
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("Old", b"Old"),
+        ("Old", b'"Old"'),
+        ("Old", b"{3}\r\nOld"),
+        ("a b", b'"a b"'),
+        ('q"b\\s', b'"q\\"b\\\\s"'),
+        ("caf\u00e9", b'"caf&AOk-"'),
+        ("caf\u00e9", b'"caf\xc3\xa9"'),
+        ("caf\u00e9", b"{5}\r\ncaf\xc3\xa9"),
+        ("A&B", b"A&-B"),
+        ("A&-B", b"A&--B"),
+        ("007", b"007"),
+        ("42", b"42"),
+        ("NIL", b"NIL"),
+        ("INBOX", b"inbox"),
+        ("INBOX", b'"InBox"'),
+    ],
+)
+def test_a_status_answer_naming_the_folder_counts(
+    w: SimpleNamespace, box: Box, tmp_path: Any, name: str, answer: bytes
+) -> None:
+    box.script("STATUS", _status_reply(b"* STATUS " + answer + b" (MESSAGES 4)\r\n"))
+    assert _messages(w, box, tmp_path, name) == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "answers"),
+    [
+        ("Old", []),
+        ("Old", ["Other (MESSAGES 0)"]),
+        ("Old", ["old (MESSAGES 0)"]),
+        ("Old", ["Old/ (MESSAGES 0)"]),
+        ("Old", ["Other (MESSAGES 0)", "Old (MESSAGES 0)"]),
+        ("Old", ["Old (MESSAGES 0)", "Other (MESSAGES 0)"]),
+        ("Old", ["Old (MESSAGES 3)", "Old (MESSAGES 0)"]),
+        ("Old", ["Old (MESSAGES 0 UIDNEXT 1)", "Old (MESSAGES 0)"]),
+        ("Old", ["Old (MESSAGES 3 MESSAGES 0)"]),
+        ("Old", ["Old (MESSAGES 3 messages 0)"]),
+        ("Old", ["Old (MESSAGES 0 MESSAGES)"]),
+        ("Old", ["Old (MESSAGES 0) extra"]),
+        ("Old", ["Old MESSAGES 0"]),
+        ("Old", ["Old", "(MESSAGES 0)"]),
+        ("Old", ["(Old) (MESSAGES 0)"]),
+        ("Old", ["(MESSAGES 0)"]),
+        ("Old", ["", "Old (MESSAGES 0)"]),
+        ("7", ["007 (MESSAGES 0)"]),
+        ("42", ["042 (MESSAGES 0)"]),
+        ("NIL", ["nil (MESSAGES 0)"]),
+        ("A&B", ["A&B (MESSAGES 0)"]),
+        ("A&-B", ["A&-B (MESSAGES 0)"]),
+        ("INBOX/x", ["inbox/x (MESSAGES 0)"]),
+    ],
+)
+def test_any_other_status_answer_is_refused(
+    w: SimpleNamespace, box: Box, tmp_path: Any, name: str, answers: list[str]
+) -> None:
+    box.script("STATUS", _status_reply(*(f"* STATUS {a}\r\n" for a in answers)))
+    harness = Harness(w, box, tmp_path, operations={})
+
+    def work(session: Any) -> None:
+        with pytest.raises(w.api.WriteError) as err:
+            w.folders.folder_status(session, name, ["MESSAGES"])
+        assert err.value.code == "refused"
+        session.noop()
+
+    harness.read(work)
+    assert any(line.startswith("STATUS ") for line in box.commands())
+
+
+def test_status_answers_that_agree_count(w: SimpleNamespace, box: Box, tmp_path: Any) -> None:
+    line = "* STATUS Old (MESSAGES 4)\r\n"
+    box.script("STATUS", _status_reply(line, '* STATUS "Old" (MESSAGES 4)\r\n'))
+    assert _messages(w, box, tmp_path, "Old") == 4
+
+
+def _noop_with_status(box: Box, line: str) -> None:
+    """These pin the guard's clearing of imaplib's untagged store."""
+    box.server.on("NOOP", lambda _: [line, "{tag} OK done\r\n"])
+
+
+def test_a_status_line_of_an_earlier_command_is_no_answer(
+    w: SimpleNamespace, box: Box, tmp_path: Any
+) -> None:
+    _noop_with_status(box, "* STATUS Old (MESSAGES 0)\r\n")
+    box.script("STATUS", _status_reply())
+    harness = Harness(w, box, tmp_path, operations={})
+
+    def work(session: Any) -> Any:
+        session.noop()
+        return w.folders.folder_status(session, "Old", ["MESSAGES"])
+
+    with pytest.raises(w.api.WriteError) as err:
+        harness.read(work)
+    assert err.value.code == "refused"
+
+
+def test_a_status_line_of_an_earlier_command_is_dropped(
+    w: SimpleNamespace, box: Box, tmp_path: Any
+) -> None:
+    _noop_with_status(box, "* STATUS Other (MESSAGES 9)\r\n")
+    harness = Harness(w, box, tmp_path, operations={})
+
+    def work(session: Any) -> Any:
+        session.noop()
+        return w.folders.folder_status(session, "Old", ["MESSAGES"])
+
+    assert harness.read(work) == {"MESSAGES": 0}
+
+
+_ELSEWHERE = _status_reply('* STATUS "Other" (MESSAGES 0)\r\n')
+
+
+def _full_folder_answered_for_another(box: Box) -> None:
+    box.deliver("Old", Message())
+    box.script("STATUS", _ELSEWHERE)
+
+
+def test_delete_proposal_refuses_the_status_of_another_folder(
+    harness: Harness, box: Box, w: SimpleNamespace
+) -> None:
+    _full_folder_answered_for_another(box)
+    with pytest.raises(w.api.WriteError) as err:
+        harness.propose("delete_folder", "Old")
+    assert err.value.code == "refused"
+    assert box.writes() == []
+
+
+def test_delete_recheck_refuses_the_status_of_another_folder(
+    harness: Harness, box: Box, w: SimpleNamespace
+) -> None:
+    proposal = harness.approved("delete_folder", "Old")
+    _full_folder_answered_for_another(box)
+    with pytest.raises(w.api.WriteError) as err:
+        harness.engine.commit(proposal)
+    assert err.value.code == "refused"
+    assert box.writes() == []
+
+
+def test_the_last_status_before_delete_refuses_another_folder(harness: Harness, box: Box) -> None:
+    proposal = harness.approved("delete_folder", "Old")
+    # The recheck's STATUS is answered truly; the folder changes before the next one.
+    box.before(
+        "STATUS",
+        lambda: box.before("STATUS", lambda: _full_folder_answered_for_another(box)),
+    )
+    result = harness.engine.commit(proposal)
+    assert result.outcome.outcome == "not_done"
+    assert result.outcome.notes == ("apply_failed",)
+    assert box.writes() == []
+    assert "Old" in box.folders
+
+
+@pytest.mark.parametrize("capability", ["NAMESPACE", "SPECIAL-USE"])
+@pytest.mark.parametrize(
+    ("operation", "request_"),
+    [("move", move_request()), ("create_folder", ("New",)), ("delete_folder", "Old")],
+)
+def test_a_capability_lost_since_the_proposal_is_state_changed(
+    harness: Harness,
+    box: Box,
+    w: SimpleNamespace,
+    operation: str,
+    request_: Any,
+    capability: str,
+) -> None:
+    proposal = harness.approved(operation, request_)
+    box.server.capabilities.remove(capability)
+    with pytest.raises(w.api.WriteError) as err:
+        harness.engine.commit(proposal)
+    assert err.value.code == "state_changed"
+    assert box.writes() == []
+    assert harness.audit_lines()[-1]["error_code"] == "state_changed"
+
+
+def _special_delimiter(box: Box, name: str, delimiter: str | None) -> None:
+    """``name`` has ``delimiter`` in ``RETURN (SPECIAL-USE)`` only."""
+    listed = box._list
+
+    def relisted(*, special: bool) -> Any:
+        folder = box.folders[name]
+        old = folder.delimiter
+        if special:
+            folder.delimiter = delimiter
+        lines = listed(special=special)
+        folder.delimiter = old
+        return lines
+
+    box._list = relisted  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("delimiter", [".", None])
+def test_two_delimiters_for_one_folder_are_refused(
+    view_of: Callable[..., Any], box: Box, w: SimpleNamespace, delimiter: str | None
+) -> None:
+    _special_delimiter(box, "Old", delimiter)
+    with pytest.raises(w.api.WriteError) as err:
+        view_of()
+    assert err.value.code == "refused"
+    assert str(err.value) == "the folder list cannot be read"
+
+
+def test_a_non_ascii_delimiter_is_refused(
+    view_of: Callable[..., Any], box: Box, w: SimpleNamespace
+) -> None:
+    for folder in box.folders.values():
+        folder.delimiter = None
+    box.raw_list.append(b'* LIST () "\xa7" Odd\r\n')
+    with pytest.raises(w.api.WriteError) as err:
+        view_of()
+    assert err.value.code == "refused"
+    assert str(err.value) == "the folder list cannot be read"
