@@ -335,10 +335,13 @@ def test_the_parent_must_allow_a_child(
     assert rule in _refused(harness, "P", "a")
 
 
+@pytest.mark.parametrize("namespace", [True, False], ids=["namespace", "list-only"])
 @pytest.mark.parametrize("first", ["Bin", "BIN"])
 def test_nothing_below_the_configured_trash_that_is_not_listed(
-    make: Callable[..., Harness], first: str
+    make: Callable[..., Harness], box: Box, first: str, namespace: bool
 ) -> None:
+    if not namespace:
+        box.server.capabilities.remove("NAMESPACE")
     assert "below the Trash" in _refused(make(trash_folder="Bin"), first, "x")
 
 
@@ -403,6 +406,40 @@ def test_a_level_over_l41_needs_no_server(harness: Harness) -> None:
 )
 def test_a_full_name_over_l41(harness: Harness, path: tuple[str, ...]) -> None:
     _error(harness, lambda: _propose(harness, *path, parents=True), "limit_exceeded", "L-41")
+
+
+@pytest.mark.parametrize("below", [None, "/x/y", "/X"], ids=["plain", "listed-below", "alike"])
+def test_a_long_server_prefix_is_refused_before_any_scan(
+    w: SimpleNamespace,
+    harness: Harness,
+    box: Box,
+    monkeypatch: pytest.MonkeyPatch,
+    below: str | None,
+) -> None:
+    prefix = "a/" * (MAX_FOLDER_NAME_BYTES // 2)
+    box.add(prefix.removesuffix("/"))
+    if below:
+        box.add(prefix.removesuffix("/") + below)
+    box.namespaces = ([(prefix, "/")], None, None)
+
+    def below_trash(view: Any, name: str) -> bool:
+        raise AssertionError("scanned")
+
+    def check_new(view: Any, name: str) -> None:
+        raise AssertionError("scanned")
+
+    monkeypatch.setattr(w.create_folder, "_below_trash", below_trash)
+    monkeypatch.setattr(w.folders.FolderView, "check_new", check_new)
+    _error(harness, lambda: _propose(harness, "x"), "limit_exceeded", "L-41")
+
+
+def test_a_full_name_at_l41_is_created(harness: Harness, box: Box) -> None:
+    root = "p" * (MAX_FOLDER_NAME_BYTES - 2)
+    box.add(root)
+    box.namespaces = ([(root + "/", "/")], None, None)
+    result = _commit(harness, "x")
+    assert result.outcome == "done"
+    assert _states(result) == [(root + "/x", "created")]
 
 
 # -- T-25, T-27 ------------------------------------------------------------------------------

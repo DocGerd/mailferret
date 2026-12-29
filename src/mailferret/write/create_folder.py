@@ -52,12 +52,16 @@ def _bad_level(level: str) -> bool:
     )
 
 
+def _too_long(name: str) -> bool:
+    return len(name.encode("utf-8", "surrogatepass")) > MAX_FOLDER_NAME_BYTES
+
+
 def check_path(path: Sequence[str]) -> None:
     """Every rule that needs no server."""
     if len(path) > MAX_CREATE_FOLDER_LEVELS:
         raise WriteError("limit_exceeded", "too many folder levels", "L-100")
     for level in path:
-        if len(level.encode("utf-8", "surrogatepass")) > MAX_FOLDER_NAME_BYTES:
+        if _too_long(level):
             raise WriteError("limit_exceeded", "a folder name is too long", "L-41")
     if not path or path[0].startswith("#") or any(map(_bad_level, path)):
         raise WriteError("invalid_input", "a folder name in the path is not allowed")
@@ -141,6 +145,9 @@ def _check_rules(
     missing = tuple(name for name in names.levels if name not in view.entries)
     if not missing:
         raise WriteError("refused", "the folder exists")
+    # The prefix is the server's and ``_below_trash`` is quadratic: bound before any scan.
+    if any(map(_too_long, missing)):
+        raise WriteError("limit_exceeded", "a folder name is too long", "L-41")
     root = names.root
     # CREATE below an unlisted prefix folder may create it too, unasked and not shown.
     if root and root not in view.entries and not _is_inbox(root):
