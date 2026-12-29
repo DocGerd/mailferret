@@ -45,7 +45,10 @@ def test_off_tty_refused(tty: Callable[[bool], None]) -> None:
 
 
 @pytest.mark.parametrize(("answer", "confirmed"), [("y\n", True), ("n\n", False), ("\n", False)])
-def test_confirm(monkeypatch: pytest.MonkeyPatch, answer: str, confirmed: bool) -> None:
+def test_confirm(
+    monkeypatch: pytest.MonkeyPatch, tty: Callable[[bool], None], answer: str, confirmed: bool
+) -> None:
+    tty(True)
     monkeypatch.setattr("click.termui.visible_prompt_func", lambda _p: answer.strip())
     if confirmed:
         terminal.confirm("Go?")
