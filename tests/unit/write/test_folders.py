@@ -10,7 +10,7 @@ import pytest
 
 from mailferret.limits import MAX_FOLDER_NAME_BYTES
 from mailferret.query.errors import QueryError
-from mailferret.query.folders import resolve_folder
+from mailferret.query.folders import display_name, resolve_folder
 from tests.support.write_boxes import ACCOUNT, Box, Harness
 from tests.unit.write.fakes import move_request
 
@@ -108,6 +108,59 @@ def test_attributes_changed_before_the_commit_are_judged_again(
         harness.engine.commit(proposal)
     assert err.value.code == "refused"
     assert box.writes() == []
+
+
+@pytest.mark.parametrize("attribute", ["\\Noselect", "\\Trash"])
+def test_an_attribute_of_the_plain_list_only_is_kept(
+    box: Box, view_of: Callable[..., Any], attribute: str
+) -> None:
+    box.folders["Old"].plain = (attribute,)
+    view = view_of()
+    assert attribute.lower() in view.entries["Old"].attributes
+
+
+def test_a_selector_after_an_emoji_does_not_unprotect(
+    w: SimpleNamespace, view_of: Callable[..., Any]
+) -> None:
+    name = "Keep\u2764\ufe0f"
+    assert display_name(name)[0] == name
+    view = view_of(protected_folders=("Keep\u2764",))
+    with pytest.raises(w.api.WriteError):
+        view.check_new(f"{name}/sub")
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        ([("NIL", "INBOX"), ('"/"', "Work")], "/"),
+        ([('"."', "Work")], "."),
+        ([("NIL", "INBOX"), ("NIL", "Work")], None),
+    ],
+)
+def test_the_delimiter(
+    box: Box, view_of: Callable[..., Any], lines: list[tuple[str, str]], expected: str | None
+) -> None:
+    box.folders.clear()
+    box.raw_list = [f'* LIST () {sep} "{name}"\r\n'.encode() for sep, name in lines]
+    assert view_of().delimiter == expected
+
+
+@pytest.mark.parametrize(
+    "delimiters", [("/", ".", "."), (None, "/", "."), (".", "/", "/")], ids=str
+)
+def test_several_delimiters_refuse(
+    w: SimpleNamespace,
+    box: Box,
+    view_of: Callable[..., Any],
+    delimiters: tuple[str | None, str, str],
+) -> None:
+    del box.folders["Trash"]
+    for name, delimiter in zip(("INBOX", "Archive", "Old"), delimiters, strict=True):
+        box.folders[name].delimiter = delimiter
+    view = view_of()
+    with pytest.raises(w.api.WriteError) as err:
+        _ = view.delimiter
+    assert err.value.code == "refused"
 
 
 def test_special_use_given_only_when_asked_is_merged(
@@ -346,3 +399,14 @@ def test_folder_status_needs_every_value(w: SimpleNamespace, box: Box, tmp_path:
             harness.read(status)
         assert err.value.code == "refused"
         box.script("STATUS", ["{tag} NO no\r\n"])
+
+
+@pytest.mark.parametrize("validity", [0, 2**32])
+def test_a_uidvalidity_out_of_range_is_refused(
+    w: SimpleNamespace, box: Box, tmp_path: Any, validity: int
+) -> None:
+    harness = Harness(w, box, tmp_path, operations={})
+    box.script("STATUS", [f'* STATUS "Old" (UIDVALIDITY {validity})\r\n', "{tag} OK done\r\n"])
+    with pytest.raises(w.api.WriteError) as err:
+        harness.read(lambda s: w.folders.folder_status(s, "Old", ["UIDVALIDITY"]))
+    assert err.value.code == "refused"

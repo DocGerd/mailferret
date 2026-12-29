@@ -84,6 +84,10 @@ def test_a_refused_subscription_leaves_the_operation_done(
     assert result.outcome == "done"
     refused = [s for s in result.steps if s.status == "refused"]
     assert [(s.command, s.server_code) for s in refused] == [(command, "NOPERM")]
+    if command == "SUBSCRIBE":
+        assert "a/b" in box.folders
+    else:
+        assert "Old" not in box.folders
     assert f"{command.lower()}.refused.noperm" in harness.audit_lines()[-1]["steps"]
 
 
@@ -134,16 +138,39 @@ def test_a_move_of_part_of_the_set(harness: Harness, box: Box) -> None:
     assert result.steps[0].server_code == "LIMIT"
 
 
+def _sends_only_the_first(harness: Harness, operation: str, claimed: str) -> None:
+    def apply(run: Any, plan: Any) -> Any:
+        run.send(run.session.scope.steps[0])
+        return harness.w.api.Outcome(claimed)
+
+    harness.operations[operation].apply = apply
+
+
+@pytest.mark.parametrize(
+    ("operation", "request_", "fallback"),
+    [("move", move_request(), True), ("create_folder", ["a", "a/b"], False)],
+)
+@pytest.mark.parametrize("claimed", ["done", "not_done"])
+def test_a_claim_the_sent_steps_do_not_support_is_partial(
+    harness: Harness, box: Box, operation: str, request_: Any, fallback: bool, claimed: str
+) -> None:
+    if fallback:
+        box.server.capabilities.remove("MOVE")
+    _sends_only_the_first(harness, operation, claimed)
+    result = _commit(harness, operation, request_)
+    assert [s.status for s in result.steps] == ["ok"]
+    assert result.outcome == "partial"
+    assert harness.audit_lines()[-1]["outcome"] == "partial"
+
+
 @pytest.mark.parametrize("command", ["UID SEARCH", "LOGOUT"])
 def test_a_failed_read_back_or_logout_still_gives_a_result(
     harness: Harness, box: Box, command: str
 ) -> None:
     proposal = harness.approved("move", move_request())
-    if command == "UID SEARCH":
-        box.fail(command, "drop_before", after=1)
-    else:
-        box.script(command, [])
+    box.fail(command, "drop_before", after=1 if command == "UID SEARCH" else 0)
     result = harness.engine.commit(proposal).outcome
+    assert box.pending(command) == 0
     assert result.outcome == ("unknown" if command == "UID SEARCH" else "done")
 
 
@@ -160,6 +187,23 @@ def test_an_exception_from_apply_is_a_result(harness: Harness, sends: int, expec
     assert harness.audit_lines()[-1]["outcome"] == expected
 
 
+def test_nothing_is_sent_after_a_refused_command(harness: Harness, box: Box) -> None:
+    sent: list[Any] = []
+    lost: list[bool] = []
+
+    def apply(run: Any, plan: Any) -> Any:
+        sent.extend(run.send(step) for step in run.session.scope.steps)
+        lost.append(run.lost)
+        return harness.w.api.Outcome("not_done")
+
+    harness.operations["create_folder"].apply = apply
+    box.fail("CREATE", "no")
+    result = _commit(harness, "create_folder", ["a", "a/b"])
+    assert [s.status for s in sent] == ["refused", "not_sent", "not_sent", "not_sent"]
+    assert lost == [False]
+    assert (result.outcome, result.notes) == ("not_done", ())
+
+
 def test_a_command_the_guard_refuses_was_not_sent(harness: Harness, box: Box) -> None:
     sent: list[Any] = []
 
@@ -174,6 +218,17 @@ def test_a_command_the_guard_refuses_was_not_sent(harness: Harness, box: Box) ->
     assert [s.status for s in sent] == ["not_sent", "not_sent"]
     assert (result.outcome, result.notes) == ("not_done", ("command_not_sent",))
     assert box.writes() == [] and result.steps == ()
+
+
+def test_a_refusal_by_the_guard_after_every_step_is_partial(harness: Harness) -> None:
+    def apply(run: Any, plan: Any) -> Any:
+        for step in (*run.session.scope.steps, run.session.scope.steps[0]):
+            run.send(step)
+        return harness.w.api.Outcome("done")
+
+    harness.operations["move"].apply = apply
+    result = _commit(harness, "move", move_request())
+    assert (result.outcome, result.notes) == ("partial", ("command_not_sent",))
 
 
 def test_done_without_an_ok_step_is_not_done(harness: Harness) -> None:

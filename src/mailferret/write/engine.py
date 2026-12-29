@@ -75,6 +75,8 @@ _KEY: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _TOKEN: Final = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _RESERVED: Final = frozenset({"messages", "notes", "method", "uidvalidity"})
+# A verb that is not listed goes with no method.
+_METHODS: Final = {WriteVerb.MOVE: "move", WriteVerb.COPY: "copy_delete"}
 _ROLES: Final = {
     "move": {"source", "target"},
     "trash": {"source", "target"},
@@ -257,6 +259,8 @@ def _check_plan(name: str, plan: Plan, scope: WriteScope) -> None:
     if set(named) != _ROLES.get(name):
         raise mismatch
     first = scope.steps[0]
+    if plan.method != _METHODS.get(first.verb):
+        raise mismatch
     uids = plan.uids
     if name in ("move", "trash"):
         if first.verb not in (WriteVerb.MOVE, WriteVerb.COPY):
@@ -350,8 +354,6 @@ def _documents(
     ]
     preview["notes"] = list(notes)
     if plan.method is not None:
-        if _TOKEN.fullmatch(plan.method) is None:
-            raise _unshowable()
         preview["method"] = plan.method
     if plan.uidvalidity is not None:
         preview["uidvalidity"] = plan.uidvalidity
@@ -364,21 +366,21 @@ def _step_token(step: StepReport) -> str:
     return f"{token}.{step.server_code.lower()}" if step.server_code else token
 
 
-def _settle(outcome: Outcome, run: Run) -> Outcome:
-    """Lower an outcome the steps do not support."""
+def _settle(outcome: Outcome, run: Run, scope: WriteScope) -> Outcome:
+    """Correct an outcome the steps do not support."""
     kind: OutcomeKind = outcome.outcome
     if kind not in ("done", "partial", "not_done", "unknown"):
         raise ValueError("not an outcome")
     steps = run.steps
     if any(step.status == "unknown" for step in steps):
         kind = "unknown"
-    elif kind == "done":
-        if run.guard_refused or any(
-            s.status == "refused" and WriteVerb(s.command) not in SUBSCRIPTION_VERBS for s in steps
-        ):
+    else:
+        required = [step for step in scope.steps if step.verb not in SUBSCRIPTION_VERBS]
+        succeeded = [step for step in required if step in run.succeeded]
+        if kind == "done" and (run.guard_refused or succeeded != required):
+            kind = "partial" if succeeded else "not_done"
+        elif kind == "not_done" and succeeded:
             kind = "partial"
-        if not any(step.status == "ok" for step in steps):
-            kind = "not_done"
     notes = outcome.notes + (("command_not_sent",) if run.guard_refused else ())
     return replace(outcome, outcome=kind, steps=steps, notes=notes)
 
@@ -709,7 +711,7 @@ class Engine:
         recorded = False
         try:
             try:
-                outcome = _settle(opened.operation.apply(run, opened.plan), run)
+                outcome = _settle(opened.operation.apply(run, opened.plan), run, opened.scope)
             except Exception:
                 steps = run.steps
                 outcome = Outcome(
