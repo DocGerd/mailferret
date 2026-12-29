@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from mailferret.limits import Limits
+from mailferret.query.deadline import Deadline
 from tests.support.write_boxes import CAPABILITIES, Box, Harness, Message, quoted
 
 MOVE, COPY, STORE, EXPUNGE = "UID MOVE", "UID COPY", "UID STORE", "UID EXPUNGE"
@@ -163,6 +164,14 @@ def test_a_server_with_neither_method_is_refused_at_proposal(harness: Harness, b
     _fallback(box)
     box.server.capabilities.remove("UIDPLUS")
     _error(harness, lambda: harness.propose("move", _request(harness)), "refused")
+    # The operation itself, without the engine's check of the plan behind it.
+    plan = harness.w.move.OPERATION.plan
+    deadline = Deadline.from_limits(harness.limits)
+    _error(
+        harness,
+        lambda: harness.read(lambda s: plan(s, _request(harness), harness.policy, deadline)),
+        "refused",
+    )
 
 
 # -- faults at every write command -------------------------------------------------------------
@@ -399,6 +408,18 @@ def test_a_refused_move_that_moved_everything_is_partial(harness: Harness, box: 
     result = _commit(harness)
     assert _states(result) == [(1, "moved", 1), (2, "moved", 2)]
     assert result.outcome == "partial"
+
+
+def test_a_refused_move_with_copyuid_and_no_read_back_is_unknown(
+    harness: Harness, box: Box
+) -> None:
+    validity = box.folders["Archive"].uidvalidity
+    proposal = harness.approved("move", _request(harness))
+    box.script(MOVE, [f"* OK [COPYUID {validity} 1,2 1,2] x\r\n", "{tag} NO refused\r\n"])
+    box.fail("UID SEARCH", "no", after=1)
+    result = harness.engine.commit(proposal).outcome
+    assert _states(result) == [(1, "unknown", 1), (2, "unknown", 2)]
+    assert result.outcome == "unknown"
 
 
 @pytest.mark.parametrize("answer", ["NO", "OK"])
