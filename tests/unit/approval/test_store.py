@@ -306,6 +306,34 @@ def test_the_directory_swapped_for_a_symlink_during_a_read_is_detected(
     assert swapped == [True]
 
 
+def test_a_read_never_asks_for_more_than_one_byte_past_its_limit(
+    store: ApprovalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.ensure_directory()
+    name = ID_A + PROPOSAL_SUFFIX
+    (store.directory / name).touch(mode=0o600)
+    directory = fs_module.open_private_dir(store.directory, create=False)
+    assert directory is not None
+    limit = 100
+    handed = 0
+    over: list[int] = []
+
+    def endless(fd: int, size: int) -> bytes:
+        """A file that outgrew its ``fstat`` size, read in pieces."""
+        nonlocal handed
+        if size > limit + 1 - handed:
+            over.append(size)
+        piece = min(size, 40)
+        handed += piece
+        return b"x" * piece
+
+    with directory, monkeypatch.context() as patched:
+        patched.setattr(fs_module.os, "read", endless)
+        assert reason_of(lambda: directory.read_file(name, limit)) == "too_large"
+    assert over == []
+    assert handed == limit + 1
+
+
 @posix_only
 def test_a_fifo_is_refused_without_blocking(store: ApprovalStore) -> None:
     store.ensure_directory()

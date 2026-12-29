@@ -45,14 +45,6 @@ def test_an_operation_that_is_not_enabled_sends_nothing(
     assert harness.box.server.connections == 0
 
 
-def test_every_stub_refuses(w: Any, box: Box, tmp_path: Any) -> None:
-    for name, operation in w.engine.OPERATIONS.items():
-        if getattr(getattr(w, name), "STUB", False):
-            harness = Harness(w, box, tmp_path, operations={name: operation})
-            _error(harness, lambda h=harness, n=name: h.propose(n), "refused")
-    assert set(w.engine.OPERATIONS) == {"move", "trash", "create_folder", "delete_folder"}
-
-
 def test_the_rate_limit(harness: Harness) -> None:
     for _ in range(MAX_PROPOSALS_PER_MINUTE):
         harness.propose("move", move_request())

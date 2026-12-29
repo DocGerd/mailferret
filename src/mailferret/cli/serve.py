@@ -11,7 +11,10 @@ from mailferret.config import ConfigError
 @click.command()
 @config_option
 def serve(config_path: Path | None) -> None:
-    """Serve the read-only tools over stdio."""
+    """Serve over stdio, read-only by default.
+
+    Write tools are offered only when the config enables them.
+    """
     from mailferret.server.serve import ServeRefused
     from mailferret.server.serve import serve as run
 
