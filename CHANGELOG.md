@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+At the time of this release the Claude Code plugin still pins mailferret 0.2.2, until its own update. 0.2.2 rejects the whole config if an account's `write` section holds anything but `enabled = false`, so its mail reading stops too.
+
+### Added
+
+- Mailbox writes, off by default: an account that sets `[accounts.<id>.write]` can let an agent propose moving messages, moving them to Trash, creating a folder or deleting an empty one, and each proposal is carried out only after you approve it in a terminal with `mailferret approve`. Docs: https://github.com/DocGerd/mailferret/blob/main/docs/user/writes.md (#207, #208, #214, #216, #217).
+- `mailferret doctor` lists the write operations each account enables and checks the `approvals` and `audit` directories (#406).
+
+### Changed
+
+- The packaged dependency pins move to cryptography 51, MCP SDK 2.4, sse-starlette 4, pypdf 7.4 and other updates (#387).
+- With MCP SDK 2.4 or newer, text tool arguments are taken literally: JSON-looking text such as `null` or `[1]` is no longer decoded first, so `account="null"` is an unknown account (#401).
+
+### Fixed
+
+- Text hidden only under `@media (prefers-color-scheme: dark)` or `light`, a `<style media>` that names the feature, or a media condition that names it in a form not recognised, is now hidden (#349).
+- A PDF is refused with `unsupported` and `memory_cap_unavailable` notes, instead of failing as `part_failed`, where the PDF worker's memory cap leaves no room to load its PDF reader, as on some free-threaded Python builds (#389).
+
+### Security
+
+- The confirmation of `mailferret auth retry`, and of `auth set` when it binds a `command` credential, now discards input typed or pasted before the question and refuses input that arrives just before it (#406).
+
 ## [0.2.2] - 2026-12-17
 
 ### Fixed
@@ -157,7 +180,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/DocGerd/mailferret/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/DocGerd/mailferret/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/DocGerd/mailferret/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DocGerd/mailferret/compare/v0.1.4...v0.2.0
