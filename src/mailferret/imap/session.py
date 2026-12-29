@@ -231,9 +231,9 @@ class GuardedSession:
                 raise ProtocolError("STATUS")
             mailbox = parsed[0]
             if isinstance(mailbox, int) or mailbox is None:
-                # A digit or NIL atom is not parsed to bytes: take it as sent.
-                first = response[0][0] if isinstance(response[0], tuple) else response[0]
-                mailbox = first.split(None, 1)[0]
+                # A digit or NIL atom is not parsed to bytes. The line is not split again:
+                # the lexer also ends an atom at "(".
+                mailbox = b"NIL" if mailbox is None else b"%d" % mailbox
             if not isinstance(mailbox, bytes):
                 raise ProtocolError("STATUS")
             answers.append((mailbox, parsed[1]))
