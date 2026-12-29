@@ -1,4 +1,4 @@
-"""``propose_trash_messages`` (A§2.5.3): the request is not built yet."""
+"""``propose_trash_messages`` (A§2.5.3): the refs as for ``move``, and no target."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from mailferret.server.app import ACCOUNT_ARGUMENT
+from mailferret.server.write_tools.move import move_request
 
 if TYPE_CHECKING:
     from mailferret.server.write_tools import Propose
 
-STUB: Final = True
+STUB: Final = False
 DESCRIPTION: Final = (
     "Propose moving messages to the Trash folder. "
     "Changes nothing: returns a preview and a `proposal_id` that the user approves in a "
@@ -38,6 +39,8 @@ def handler(propose: Propose) -> Callable[..., Awaitable[CallToolResult]]:
         message_refs: _REFS,
         account: ACCOUNT_ARGUMENT = None,
     ) -> CallToolResult:
-        return await propose(account, lambda target, policy: None)
+        return await propose(
+            account, lambda target, policy: move_request(message_refs, target, policy)
+        )
 
     return propose_trash_messages
