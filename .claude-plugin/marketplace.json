@@ -1,12 +1,12 @@
 {
   "name": "mailferret",
   "owner": {"name": "mailferret contributors"},
-  "metadata": {"description": "The mailferret plugin: read-only IMAP mail access for Claude Code"},
+  "metadata": {"description": "The mailferret plugin: IMAP mail access for Claude Code, read-only by default"},
   "plugins": [
     {
       "name": "mailferret",
       "source": "./plugin",
-      "description": "Read-only IMAP mail access for Claude Code through the mailferret MCP server"
+      "description": "IMAP mail access for Claude Code through the mailferret MCP server, read-only by default"
     }
   ]
 }
