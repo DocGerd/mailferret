@@ -290,6 +290,8 @@ def test_inbox_as_the_prefix_folder_may_be_spelled_in_any_case(
     box = make_box(delimiter=".")
     box.namespaces = ([("inbox.", ".")], None, None)
     assert _propose(make(box), "a").count == 1
+    box.folders["INBOX"].attributes = ("\\Noinferiors",)
+    assert "below it" in _refused(make(box), "a")
 
 
 def test_a_prefix_that_does_not_end_at_a_level(harness: Harness) -> None:
