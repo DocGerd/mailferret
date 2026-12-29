@@ -99,12 +99,23 @@ def arguments(box: Box, operation: str, account: str = "work") -> dict[str, Any]
 
 
 def config_for(
-    server: Any, tls: TlsMaterial, enabled: Mapping[str, Sequence[str]], **limits: int
+    server: Any,
+    tls: TlsMaterial,
+    enabled: Mapping[str, Sequence[str]],
+    *,
+    write: Mapping[str, Mapping[str, Any]] | None = None,
+    **limits: int,
 ) -> Config:
-    """One account per key, all on ``server``; an empty list leaves writes disabled."""
+    """One account per key, all on ``server``; an empty list leaves writes disabled.
+
+    ``write`` adds or replaces keys of an account's ``write`` table.
+    """
+    extra = write or {}
     accounts = {
         name: account_config(
-            server, tls, write={"enabled": bool(wanted), "operations": list(wanted)}
+            server,
+            tls,
+            write={"enabled": bool(wanted), "operations": list(wanted), **extra.get(name, {})},
         )
         for name, wanted in enabled.items()
     }
@@ -133,6 +144,8 @@ class Server:
         data: Path,
         enabled: Mapping[str, Sequence[str]],
         operations: Mapping[str, Any],
+        *,
+        write: Mapping[str, Mapping[str, Any]] | None = None,
         **limits: int,
     ) -> None:
         self.w, self.box, self.data = w, box, data
@@ -141,7 +154,7 @@ class Server:
         # Near the real time: the store's sweep compares it with file times.
         self.wall = Clock(int(time.time()) + 0.5)
         self.timers: list[Timer] = []
-        config = config_for(box.server, tls, enabled, **limits)
+        config = config_for(box.server, tls, enabled, write=write, **limits)
         self.runtime = build_runtime(config, data_dir=data, backend_factory=memory_backend(config))
         self.holder = RuntimeHolder(self.runtime)
         self.writes = w.tools.build(
@@ -232,7 +245,11 @@ def make(w: SimpleNamespace, box: Box, tls_material: TlsMaterial, tmp_path: Path
     built: list[Server] = []
 
     def factory(
-        enabled: Mapping[str, Sequence[str]] | None = None, *, stubs: bool = False, **limits: int
+        enabled: Mapping[str, Sequence[str]] | None = None,
+        *,
+        stubs: bool = False,
+        write: Mapping[str, Mapping[str, Any]] | None = None,
+        **limits: int,
     ) -> Server:
         server = Server(
             w,
@@ -241,6 +258,7 @@ def make(w: SimpleNamespace, box: Box, tls_material: TlsMaterial, tmp_path: Path
             tmp_path / "data",
             {"work": ALL} if enabled is None else enabled,
             w.engine.OPERATIONS if stubs else fake_operations(w),
+            write=write,
             **limits,
         )
         built.append(server)

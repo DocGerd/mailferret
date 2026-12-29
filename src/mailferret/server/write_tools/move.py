@@ -42,6 +42,6 @@ def handler(propose: Propose) -> Callable[..., Awaitable[CallToolResult]]:
         target_folder: _TARGET,
         account: ACCOUNT_ARGUMENT = None,
     ) -> CallToolResult:
-        return await propose(account, lambda target: None)
+        return await propose(account, lambda target, policy: None)
 
     return propose_move_messages

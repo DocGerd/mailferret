@@ -30,9 +30,7 @@ def test_no_other_module_imports_the_write_session_or_grammar() -> None:
     offenders: dict[str, set[str]] = {}
     for path in PKG.rglob("*.py"):
         module, is_package = _module_of(path)
-        if module in IMPORTERS or f"{module}.".startswith(
-            tuple(f"{p}." for p in IMPORTER_PACKAGES)
-        ):
+        if module in IMPORTERS or f"{module}.".startswith(_PACKAGE_PREFIXES):
             continue
         if hits := _hits(path.read_text(encoding="utf-8"), module, is_package):
             offenders[str(path.relative_to(SRC))] = hits

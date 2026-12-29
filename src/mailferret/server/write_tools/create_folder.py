@@ -39,6 +39,6 @@ def handler(propose: Propose) -> Callable[..., Awaitable[CallToolResult]]:
         create_parents: _CREATE_PARENTS = False,
         account: ACCOUNT_ARGUMENT = None,
     ) -> CallToolResult:
-        return await propose(account, lambda target: None)
+        return await propose(account, lambda target, policy: None)
 
     return propose_create_folder

@@ -31,6 +31,6 @@ def handler(propose: Propose) -> Callable[..., Awaitable[CallToolResult]]:
         folder: _FOLDER,
         account: ACCOUNT_ARGUMENT = None,
     ) -> CallToolResult:
-        return await propose(account, lambda target: None)
+        return await propose(account, lambda target, policy: None)
 
     return propose_delete_folder

@@ -8,9 +8,10 @@ Each operation has its own file here (and in ``write/``), which holds:
 - ``STUB``: ``True`` until the operation is implemented;
 - ``DESCRIPTION``: the tool description;
 - ``handler(propose)``: the tool function. Its signature is the tool's final input schema. It
-  awaits ``propose(account, request)``, where ``request(target)`` builds the operation's own
-  request from the arguments for the resolved ``AccountRuntime``. It runs before any IMAP
-  command and may raise ``ToolFailure``.
+  awaits ``propose(account, request)``, where ``request(target, policy)`` builds the operation's
+  own request from the arguments for the resolved ``AccountRuntime`` and its ``WritePolicy``.
+  It runs after the check that the account enables the operation and before any IMAP command,
+  and may raise ``ToolFailure``.
 
 The tool name, annotations, registration, engine call, errors and result are all here.
 """
@@ -114,7 +115,7 @@ _CODE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # As many as `L-96` allows within one `L-95`.
 _REMEMBERED_PROPOSALS: Final = MAX_PROPOSALS_PER_MINUTE * PROPOSAL_LIFETIME_SECONDS // 60
 
-Request = Callable[[AccountRuntime], object]
+Request = Callable[[AccountRuntime, WritePolicy], object]
 Propose = Callable[[str | None, Request], Awaitable[CallToolResult]]
 
 
@@ -355,11 +356,11 @@ class WriteTools:
         self,
         engine: Engine,
         operations: tuple[str, ...],
-        enabled: Mapping[str, frozenset[str]],
+        policies: Mapping[str, WritePolicy],
         instructions: str,
     ) -> None:
         self.engine = engine
-        self._enabled = enabled
+        self._policies = policies
         self.instructions = instructions
         self._operations = operations
         # For the error texts of a commit that fails: which account it was for.
@@ -417,9 +418,10 @@ class WriteTools:
                 scope.reschedule(end)
                 deadline = parts.left(end)
                 # Before the request is built, so its checks cannot answer for a disabled one.
-                if operation not in self._enabled.get(target.id, frozenset()):
+                policy = self._policies.get(target.id)
+                if policy is None or operation not in policy.operations:
                     raise WriteError("refused", "the operation is not enabled for this account")
-                asked = request(target)
+                asked = request(target, policy)
                 proposed = await asyncio.to_thread(self._open, target, operation, asked, deadline)
                 self._remember(proposed)
                 return await parts.build(
@@ -535,9 +537,9 @@ def build(
         wall=wall,
         **extra,
     )
-    enabled = {account: policy.operations for account, (policy, _) in accounts.items()}
+    policies = {account: policy for account, (policy, _) in accounts.items()}
     return WriteTools(
-        engine, enabled_operations(config), enabled, writes_instructions(instructions)
+        engine, enabled_operations(config), policies, writes_instructions(instructions)
     )
 
 
