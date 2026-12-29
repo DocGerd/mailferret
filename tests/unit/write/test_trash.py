@@ -194,6 +194,19 @@ def test_a_trash_folder_that_changed_before_the_commit(
     assert harness.audit_lines()[-1]["error_code"] == code
 
 
+@pytest.mark.parametrize("change", [_second, _unselectable], ids=["second_appears", "unselectable"])
+@pytest.mark.parametrize("message_gone", [True, False], ids=["message_gone", "alone"])
+def test_a_missing_message_wins_over_the_trash_rules(
+    harness: Harness, box: Box, change: Callable[[Box], Any], message_gone: bool
+) -> None:
+    proposal = harness.approved("trash", _request(harness))
+    change(box)
+    if message_gone:
+        box.folders["INBOX"].messages.pop(2)
+    code = "state_changed" if message_gone else "refused"
+    _error(harness, lambda: harness.engine.commit(proposal), code)
+
+
 @pytest.mark.parametrize(
     ("configured", "marked", "target"),
     [

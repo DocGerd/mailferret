@@ -818,6 +818,39 @@ def test_a_change_before_the_commit_stops_all_of_it(
     assert harness.audit_lines()[-1]["error_code"] == code
 
 
+def _no_status(box: Box) -> None:
+    box.script("STATUS", ["{tag} NO no\r\n"])
+
+
+REFUSALS: dict[str, tuple[Callable[[Box], Any], tuple[str, ...]]] = {
+    "target_status": (_no_status, ("source_recreated", "one_message_gone", "move_dropped")),
+    "source_read_only": (CHANGES["source_read_only"][0], ("target_recreated", "move_dropped")),
+    "source_unselectable": (
+        CHANGES["source_unselectable"][0],
+        ("target_recreated", "move_dropped"),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("refusal", "change"),
+    [(refusal, change) for refusal, (_, changes) in REFUSALS.items() for change in changes],
+)
+def test_a_changed_fact_wins_over_a_refusal(
+    harness: Harness, box: Box, refusal: str, change: str
+) -> None:
+    proposal = harness.approved("move", _request(harness))
+    REFUSALS[refusal][0](box)
+    CHANGES[change][0](box)
+    _error(harness, lambda: harness.engine.commit(proposal), "state_changed")
+
+
+def test_an_unreadable_target_status_alone_is_refused(harness: Harness, box: Box) -> None:
+    proposal = harness.approved("move", _request(harness))
+    _no_status(box)
+    _error(harness, lambda: harness.engine.commit(proposal), "refused")
+
+
 def test_a_move_capability_that_appears_is_a_change(harness: Harness, box: Box) -> None:
     _fallback(box)
     proposal = harness.approved("move", _request(harness))
