@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, Limits
+from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, MAX_FOLDER_NAME_BYTES, Limits
 from tests.support.write_boxes import Box, Harness
 
 FAILURES = ["no", "bad", "drop_before", "drop_during", "drop_after", "stall"]
@@ -133,7 +133,7 @@ def test_an_inbox_variant_is_refused_when_inbox_is_not_listed(harness: Harness, 
     assert "look-alike" in _refused(harness, "Inbox")
 
 
-@pytest.mark.parametrize("path", [("A",), ("A", "B"), ("A", "C"), ("a",)])
+@pytest.mark.parametrize("path", [("A",), ("A", "B"), ("A", "C"), ("A", "B", "C"), ("a",)])
 def test_a_folder_listed_below_an_unlisted_level_refuses(
     harness: Harness, box: Box, path: tuple[str, ...]
 ) -> None:
@@ -157,6 +157,9 @@ def test_a_folder_listed_below_an_unlisted_level_refuses(
         "a\x00",
         "a\x7f",
         "a\x85b",
+        "\x1b[2J",
+        "\x1b]0;x\x07",
+        "\x9b1m",
         "a\u2028b",
         "a\u2029b",
         "a\u200bb",
@@ -252,6 +255,16 @@ def test_the_prefix_folder_must_allow_children(make: Callable[..., Harness], mak
     assert "below it" in _refused(make(box), "a")
 
 
+def test_the_prefix_folder_is_checked_without_a_list_delimiter(
+    make: Callable[..., Harness], make_box: Any
+) -> None:
+    box = make_box()
+    box.folders["INBOX"].delimiter = None
+    box.folders["INBOX"].attributes = ("\\Noinferiors",)
+    box.namespaces = ([("INBOX.", ".")], None, None)
+    assert "below it" in _refused(make(box), "a")
+
+
 def test_a_prefix_that_does_not_end_at_a_level(harness: Harness) -> None:
     harness.box.namespaces = ([("mine", "/")], None, None)
     assert "level" in _refused(harness, "a")
@@ -311,11 +324,23 @@ def test_l100_levels_are_created(harness: Harness, box: Box) -> None:
 
 
 def test_a_level_over_l41_needs_no_server(harness: Harness) -> None:
-    _error(harness, lambda: _propose(harness, "a" * 1025), "limit_exceeded", "L-41")
+    _error(
+        harness,
+        lambda: _propose(harness, "a" * (MAX_FOLDER_NAME_BYTES + 1)),
+        "limit_exceeded",
+        "L-41",
+    )
     assert not any(line.startswith("LIST") for line in harness.box.commands())
 
 
-@pytest.mark.parametrize("path", [("a" * 600, "b" * 600), ("\u00fc" * 500,)])
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("a" * (MAX_FOLDER_NAME_BYTES // 2), "b" * (MAX_FOLDER_NAME_BYTES // 2)),
+        # Within the limit as UTF-8, over it as modified UTF-7.
+        ("\u00fc" * (MAX_FOLDER_NAME_BYTES // 2),),
+    ],
+)
 def test_a_full_name_over_l41(harness: Harness, path: tuple[str, ...]) -> None:
     _error(harness, lambda: _propose(harness, *path, parents=True), "limit_exceeded", "L-41")
 
@@ -419,6 +444,28 @@ def test_a_failed_recheck_writes_nothing(
     assert box.pending(command) == 0
     assert box.writes() == []
     assert harness.audit_lines()[-1]["outcome"] == "not_done"
+
+
+@pytest.mark.parametrize("command", ["LIST", "NAMESPACE"])
+def test_a_read_timeout_at_recheck_writes_nothing(
+    make: Callable[..., Harness], box: Box, command: str
+) -> None:
+    harness = make(limits=Limits(imap_read_seconds=1))
+    proposal = _approved(harness, "New")
+    box.fail(command, "stall")
+    with pytest.raises(Exception):  # noqa: B017 - the connection's own error
+        harness.engine.commit(proposal)
+    assert box.pending(command) == 0
+    assert box.writes() == []
+    assert harness.audit_lines()[-1]["outcome"] == "not_done"
+
+
+def test_a_folder_that_appears_after_the_recheck_listed(harness: Harness, box: Box) -> None:
+    proposal = _approved(harness, "New")
+    box.before("NAMESPACE", lambda: box.add("New"))
+    result = harness.engine.commit(proposal).outcome
+    assert (result.outcome, _states(result)) == ("not_done", [("New", "not_created")])
+    assert box.writes() == ['CREATE "New"']
 
 
 # -- T-32 ------------------------------------------------------------------------------------

@@ -87,9 +87,12 @@ def _names(view: folders.FolderView, path: tuple[str, ...]) -> _Names:
     if delimiter is None and len(path) > 1:
         raise WriteError("refused", "the server has no folder hierarchy")
     prefix = view.personal_prefix()
-    if prefix and delimiter and not prefix.endswith(delimiter):
+    # With no delimiter in LIST, the prefix folder is still found by the namespace's own.
+    spaces = (space.delimiter for space in view.namespaces or () if space.prefix == prefix)
+    end = delimiter or next(spaces, None)
+    if prefix and end and not prefix.endswith(end):
         raise WriteError("refused", "the personal namespace does not end at a level")
-    root = prefix.removesuffix(delimiter) if delimiter else prefix
+    root = prefix.removesuffix(end) if end else prefix
     joined = (delimiter or "").join(path)
     if joined.startswith(prefix):
         rest = joined[len(prefix) :]
