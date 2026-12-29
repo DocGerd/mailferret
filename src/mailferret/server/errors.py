@@ -35,6 +35,10 @@ ErrorCode = Literal[
     "backend_unavailable",
     "timeout",
     "server_error",
+    "approval_required",
+    "proposal_invalid",
+    "state_changed",
+    "refused",
 ]
 
 _LOG: Final = get_logger("server")
