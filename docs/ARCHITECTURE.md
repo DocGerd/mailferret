@@ -122,7 +122,7 @@ A folder name is the round-trip key, so it has a display form: the name without 
 
 ### 2.5 Writes: propose, approve, commit
 
-This section, the write session in §6 and the write parts of §1 to §4 and §9 describe the state after PLAN phase 2h; until W14 no write can be enabled (§2.5.2).
+This section, the write session in §6 and the write parts of §1 to §4 and §9 describe the writes of PLAN phase 2h.
 
 Policy: ADR 0001. Four operations, each off by default: `move`, `trash`, `create_folder`, `delete_folder` (an empty folder only). A write needs three steps: a `propose_*` tool builds a preview and changes nothing; the user approves it in a terminal with `mailferret approve <id>`; `commit_write` carries out exactly that proposal, once. Flags, drafts, permanent message deletion, non-empty folder deletion and rename have no code. `smtp/` stays interface-only (§2.5.8).
 
@@ -163,7 +163,7 @@ max_messages = 25                    # default 25, 1 to 100 (L-94)
 
 Validation: unknown keys, an unknown or repeated operation, `enabled = true` with no operation, `max_messages` out of range, and a folder name that is empty, has a control character, is over `L-41` or (`trash_folder`) is `INBOX` or also protected are config errors. `enabled = false` switches everything off whatever else is set. Folder names are written as `list_folders` shows them (§2.4); a protected name that matches no folder still blocks creating it, and every proposal for the account carries a note that one is missing, so a typing error does not stay silent. `[smtp] enabled = true` stays an error.
 
-The section is read once, at server start, with the rest of the config: a change takes effect at the next start. Until PLAN W14 the schema still rejects `enabled = true` ("not supported in this version"), so no release can ship a part of the feature.
+The section is read once, at server start, with the rest of the config: a change takes effect at the next start.
 
 #### 2.5.3 Tools
 
@@ -237,7 +237,7 @@ Deadline: the whole commit has `L-13`. `begin_write()` sets a "sent" mark before
 
 #### 2.5.6 Operations
 
-Folder matrix (`write/folders.py`), applied at proposal and again at commit, on the attributes the server lists and the configured names. It sees every LIST entry, not the `L-21` cut, and an entry that cannot be parsed refuses. With `SPECIAL-USE` advertised, the attributes are those of the plain LIST plus those of `LIST "" "*" RETURN (SPECIAL-USE)`: RFC 6154 makes them optional in the plain one. imapclient has no call for it, so the session sends it with imaplib's public `xatom` and parses it like the plain one. A refusal names the rule. Where several rows match, the strictest answer counts.
+Folder matrix (`write/folders.py`), applied at proposal and again at commit, on the attributes the server lists and the configured names. It sees every LIST entry, not the `L-21` cut, and an entry that cannot be parsed refuses, as do a LIST delimiter that is not ASCII or two different ones for one folder. With `SPECIAL-USE` advertised, the attributes are those of the plain LIST plus those of `LIST "" "*" RETURN (SPECIAL-USE)`: RFC 6154 makes them optional in the plain one. imapclient has no call for it, so the session sends it with imaplib's public `xatom` and parses it like the plain one. A refusal names the rule. Where several rows match, the strictest answer counts.
 
 | Folder | Message source | Message target | Delete | Create below it |
 |---|---|---|---|---|
@@ -253,7 +253,7 @@ Folder matrix (`write/folders.py`), applied at proposal and again at commit, on 
 
 Existing folders are found by display form with the rules of `resolve_folder` (§2.4); the server's own spelling goes into the plan.
 
-Namespaces, one rule for listed folders and for every level to be created, whether or not the server lists the namespace's root: `INBOX` is personal. With `NAMESPACE` advertised, any other name belongs to the namespace with the longest prefix it starts with, or equals without the trailing delimiter; other-users and shared prefixes match in any ASCII case. Only personal names pass: a tie between a personal and another class, or no match, is refused. Without `NAMESPACE` the server gives no way to tell, and `protected_folders` is the remedy.
+Namespaces, one rule for listed folders and for every level to be created, whether or not the server lists the namespace's root: `INBOX` is personal. With `NAMESPACE` advertised, any other name belongs to the namespace with the longest prefix it starts with, or equals without the trailing delimiter; other-users and shared prefixes match in any ASCII case. Only personal names pass: a tie between a personal and another class, or no match, is refused. So is an empty or non-ASCII NAMESPACE delimiter. A NAMESPACE or SPECIAL-USE capability that the proposal used and the commit's connection lacks is `state_changed`. Without `NAMESPACE` the server gives no way to tell, and `protected_folders` is the remedy.
 
 Names travel as modified UTF-7 in a quoted string: imapclient builds it and imaplib passes a quoted string on unchanged, so it is printable ASCII and no write ever needs a literal (W6 pins the wire form on every supported minor; the guard refuses a literal in a write line). `UTF8=ACCEPT` is never enabled.
 
@@ -273,7 +273,7 @@ Never a plain `EXPUNGE`, and never `CLOSE`: the connection ends with LOGOUT, whi
 
 RFC 3501 lets a server create missing parents by itself, so the check is ours: every missing level is listed in the preview, more than one is refused without `create_parents`, and each is created by its own `CREATE`, then `SUBSCRIBE`, top down. Every level to be created must pass the namespace rule, and the nearest existing parent must allow children and be selectable. Bound to the exact list of levels to create; recheck: LIST shows the same ones missing and the same parent. A refused level stops the sequence; folders already created stay and are reported (`partial`). A failed `SUBSCRIBE` is a note, not a failure. No special-use attribute is ever set. Residual: a parent removed between the recheck and `CREATE` is recreated by the server unasked.
 
-**`delete_folder`.** Refused unless the matrix allows it, it has no child (no LIST name below it, no `\HasChildren`), and STATUS gives `MESSAGES 0`; messages flagged `\Deleted` count, since they are still in the folder. Bound to: name, UIDVALIDITY, UIDNEXT, 0 messages, no children. Recheck: LIST, then STATUS as the last command before `DELETE`, with nothing selected; a different UIDNEXT means mail arrived and is `state_changed`, even if the folder is empty again. After a tagged OK, `UNSUBSCRIBE` (a failure is a note) and a LIST. Residual: IMAP has no conditional delete, so a message delivered between that STATUS and `DELETE` is lost with the folder; the preview says so (T-34).
+**`delete_folder`.** Refused unless the matrix allows it, it has no child (no LIST name below it, no `\HasChildren`), and STATUS gives `MESSAGES 0`; messages flagged `\Deleted` count, since they are still in the folder. Every STATUS answer must name the folder and all must agree, else `refused`. Bound to: name, UIDVALIDITY, UIDNEXT, 0 messages, no children. Recheck: LIST, then STATUS as the last command before `DELETE`, with nothing selected; a different UIDNEXT means mail arrived and is `state_changed`, even if the folder is empty again. After a tagged OK, `UNSUBSCRIBE` (a failure is a note) and a LIST. Residual: IMAP has no conditional delete, so a message delivered between that STATUS and `DELETE` is lost with the folder; the preview says so (T-34).
 
 #### 2.5.7 Audit log
 
@@ -590,7 +590,7 @@ Each item belongs to a spike in `docs/PLAN.md` phase 2a (V1–V4; evidence in `d
 22. `wsl.exe --exec` argument passing. **Decided (V4):** quoting of space paths and JSON args is undocumented, so the former fallback is the design: a generated Linux-side launcher script at an absolute path from the allowlist `[A-Za-z0-9._/+@-]` (as are `-d` and `-u`), run via `--exec` (§9.6). **Open (manual, a user):** `-d`, `-u` and `--exec` on a real install.
 23. Credential subprocesses off Linux. **Job object tested on windows; platform-keyring probe conditional (B4, B5; windows and macos CI runners):** V3 ran Linux and WSL only. The `ctypes` job object with kill-on-close is covered by windows-only tests in `tests/unit/credentials/`: a grandchild holding stdout past the deadline, and one that tries to leave the job with `CREATE_BREAKAWAY_FROM_JOB` (`test_job_object_kills_descendant_that_tries_to_break_away`). The keyring probe through Keychain and Credential Locker within `L-27` is `test_real_probe_through_the_platform_keyring` (macos, windows); it skips on a runner with no usable platform keyring, so it counts only where it ran. On Linux the probe's bound is `test_mute_bus_repro_with_the_real_keyring`.
 24. Eval runs start no MCP server. **Resolved (P3), with the limits stated:** an eval run lists the mailferret server as a mock; the runner polls the run's process tree for any mailferret process and any socket to remote port 143 or 993 and fails on one (a process shorter than the poll interval can be missed); the eval child gets its own `HOME` and `XDG_CONFIG_HOME`, and a caller's `MAILFERRET_CONFIG` does not reach it (§9.8). Authentication under the isolated `HOME` is by `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the environment, with no credential file copied. **Open:** a run with a valid token under the isolated `HOME`, and the first CI run, which needs the repository secret of `plugin-evals.yml`; a process that starts a session of its own and is reparented is outside the watch.
-25. `_meta["anthropic/requiresUserInteraction"]` on `commit_write` (§9.7). **Documented, not observed:** PLAN W14 checks with the pinned CLI that `claude -p` is denied the call although an allow rule names the tool. The design does not depend on it.
+25. `_meta["anthropic/requiresUserInteraction"]` on `commit_write` (§9.7). **Observed** with the pinned CLI: `claude -p` denies the call although an allow rule names the tool (it is listed in `permission_denials`), while a `propose_*` call under the same rules runs. Interactive sessions are not covered. The design does not depend on it.
 
 ## 11. Decisions (Checkpoint 1)
 

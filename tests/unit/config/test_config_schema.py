@@ -141,10 +141,10 @@ def test_smtp_rejects_enabled() -> None:
         parse(ACCOUNT + "[smtp]\nenabled = true\n")
 
 
-def test_write_rejects_enabled_while_the_release_constant_is_off() -> None:
+def test_write_accepts_enabled_with_an_operation() -> None:
     parse(ACCOUNT + "[accounts.work.write]\nenabled = false\n")
-    with pytest.raises(ConfigError, match="writes cannot be enabled in this version"):
-        parse(ACCOUNT + '[accounts.work.write]\nenabled = true\noperations = ["move"]\n')
+    cfg = parse(ACCOUNT + '[accounts.work.write]\nenabled = true\noperations = ["move"]\n')
+    assert cfg.accounts["work"].write.enabled
 
 
 def floor_of(key: str) -> int:

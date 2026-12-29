@@ -32,7 +32,7 @@ Kept = tuple[bytes, bytes, bytes]  # flags, INTERNALDATE, the message
 
 
 @pytest.fixture
-def w(writes_enableable: None) -> Iterator[SimpleNamespace]:
+def w() -> Iterator[SimpleNamespace]:
     with write_package() as modules:
         modules.tools = importlib.import_module("mailferret.server.write_tools")
         yield modules

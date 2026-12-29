@@ -30,7 +30,7 @@ def test_writes_are_off_and_absent_directories_stay_absent(
 
 
 def test_enabled_operations_are_listed(
-    env: Env, server: FakeImapServer, tls_material: TlsMaterial, writes_enableable: None
+    env: Env, server: FakeImapServer, tls_material: TlsMaterial
 ) -> None:
     write_config(
         env,
