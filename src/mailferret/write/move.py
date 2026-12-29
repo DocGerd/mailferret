@@ -109,9 +109,8 @@ def _state(
         return "copied_marked_deleted" if store.status == "ok" else "copied"
     if not ok or expunge.status in ("refused", "unknown"):
         return "unknown"
-    if expunge.status == "ok":
-        return "moved" if named else "unknown"
-    return "copied_marked_deleted" if store.status == "ok" else "copied"
+    # An OK EXPUNGE follows only a COPYUID naming every message; no STORE OK ends here without one.
+    return "moved" if expunge.status == "ok" else "copied"
 
 
 def _kind(states: set[MessageStateKind], all_ok: bool) -> OutcomeKind:
