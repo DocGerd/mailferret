@@ -517,7 +517,7 @@ def test_a_folder_someone_else_deleted_is_not_done(real: Harness, box: Box) -> N
 
 @pytest.mark.parametrize(
     ("verb", "outcome", "state", "steps"),
-    [("DELETE", "not_done", "unknown", 0), ("UNSUBSCRIBE", "partial", "unknown", 1)],
+    [("DELETE", "not_done", "unknown", 0), ("UNSUBSCRIBE", "unknown", "unknown", 1)],
 )
 def test_a_command_the_guard_refuses(
     real: Harness,
