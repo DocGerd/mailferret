@@ -1,10 +1,242 @@
-"""The ``create_folder`` operation (A§2.5.6): not implemented yet."""
+"""The ``create_folder`` operation (A§2.5.6): one ``CREATE`` and ``SUBSCRIBE`` per missing level."""
 
 from __future__ import annotations
 
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Final
 
-from mailferret.write.api import StubOperation
+from mailferret.imap import ReadOnlySession
+from mailferret.imap.write_grammar import WriteScope, WriteVerb
+from mailferret.imap.write_session import WriteSession
+from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, MAX_FOLDER_NAME_BYTES
+from mailferret.query.deadline import Deadline
+from mailferret.query.folders import display_name
+from mailferret.write import folders
+from mailferret.write.api import (
+    FolderRef,
+    FolderState,
+    Outcome,
+    OutcomeKind,
+    Plan,
+    Run,
+    WriteError,
+    WritePolicy,
+)
 
-STUB: Final = True
-OPERATION: Final = StubOperation("create_folder")
+STUB: Final = False
+
+_FORBIDDEN: Final = frozenset('*%"\\')
+# Controls, lone surrogates, line and paragraph separators.
+_BROKEN: Final = frozenset({"Cc", "Cs", "Zl", "Zp"})
+_SELECTORS: Final = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+
+@dataclass(frozen=True)
+class CreateRequest:
+    path: tuple[str, ...]
+    create_parents: bool = False
+
+
+def _bad_level(level: str) -> bool:
+    """``.``, ``..`` and a leading ``~`` mean a directory or a home to some servers."""
+    return (
+        level in ("", ".", "..")
+        or level.startswith("~")
+        or level != level.strip()
+        or any(c in _FORBIDDEN or unicodedata.category(c) in _BROKEN for c in level)
+        or display_name(level)[0] != level
+        or not unicodedata.is_normalized("NFC", level)
+    )
+
+
+def check_path(path: Sequence[str]) -> None:
+    """Every rule that needs no server."""
+    if len(path) > MAX_CREATE_FOLDER_LEVELS:
+        raise WriteError("limit_exceeded", "too many folder levels", "L-100")
+    for level in path:
+        if len(level.encode("utf-8", "surrogatepass")) > MAX_FOLDER_NAME_BYTES:
+            raise WriteError("limit_exceeded", "a folder name is too long", "L-41")
+    if not path or path[0].startswith("#") or any(map(_bad_level, path)):
+        raise WriteError("invalid_input", "a folder name in the path is not allowed")
+
+
+def _fold(name: str) -> str:
+    """Equal for names that differ only in case or in what A§2.4 strips."""
+    shown = _SELECTORS.sub("", display_name(name)[0])
+    return unicodedata.normalize("NFC", shown.casefold())
+
+
+@dataclass(frozen=True)
+class _Names:
+    """``levels``: the full name of each level below the personal prefix. ``root``: the folder
+    the prefix names, if there is a prefix."""
+
+    levels: tuple[str, ...]
+    root: str | None
+    delimiter: str | None
+
+
+def _names(view: folders.FolderView, path: tuple[str, ...]) -> _Names:
+    delimiter = view.delimiter
+    separators = {delimiter, *(space.delimiter for space in view.namespaces or ())}
+    if any(sep and sep in level for sep in separators for level in path):
+        raise WriteError("invalid_input", "a folder name in the path holds a hierarchy delimiter")
+    if delimiter is None and len(path) > 1:
+        raise WriteError("refused", "the server has no folder hierarchy")
+    prefix = view.personal_prefix()
+    if prefix and delimiter and not prefix.endswith(delimiter):
+        raise WriteError("refused", "the personal namespace does not end at a level")
+    root = prefix.removesuffix(delimiter) if delimiter else prefix
+    joined = (delimiter or "").join(path)
+    if joined.startswith(prefix):
+        rest = joined[len(prefix) :]
+    elif _fold(joined) == _fold(root) or _fold(joined).startswith(_fold(prefix)):
+        raise WriteError("refused", "the path looks like the personal namespace prefix")
+    else:
+        rest = joined
+    if not rest:
+        raise WriteError("refused", "the folder exists")
+    parts = rest.split(delimiter) if delimiter else [rest]
+    levels = tuple(prefix + (delimiter or "").join(parts[: n + 1]) for n in range(len(parts)))
+    return _Names(levels, root or None, delimiter)
+
+
+def _parent(
+    view: folders.FolderView, levels: tuple[str, ...], missing: int, root: str | None
+) -> str | None:
+    """The nearest existing folder above the ``missing`` last levels."""
+    name = levels[-missing - 1] if missing < len(levels) else root
+    return name if name in view.entries else None
+
+
+def _check_rules(
+    view: folders.FolderView, names: _Names, create_parents: bool
+) -> tuple[tuple[str, ...], str | None]:
+    """``(the levels to create, the parent)``."""
+    missing = tuple(name for name in names.levels if name not in view.entries)
+    if not missing:
+        raise WriteError("refused", "the folder exists")
+    # Also refuses a listed level below an unlisted one, so ``missing`` is the end of the path.
+    if names.delimiter and any(
+        _fold(entry.display).startswith(_fold(name) + names.delimiter)
+        for name in missing
+        for entry in view.entries.values()
+    ):
+        raise WriteError("refused", "the server lists folders below one that it does not list")
+    if len(missing) > 1 and not create_parents:
+        raise WriteError("refused", "a parent folder is missing and create_parents was not set")
+    taken = {_fold(entry.display) for entry in view.entries.values()} | {_fold("INBOX")}
+    for name in missing:
+        if _fold(name) in taken:
+            raise WriteError("refused", "a folder with a look-alike name exists")
+        view.check_new(name)
+    parent = _parent(view, names.levels, len(missing), names.root)
+    if parent is not None:
+        view.check(parent, "create_below", "create_folder")
+    return missing, parent
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreatePlan(Plan):
+    """Bound: ``names`` (every level), the ``levels`` of it to create and the ``parent``."""
+
+    path: tuple[str, ...]
+    create_parents: bool
+    names: tuple[str, ...]
+    levels: tuple[str, ...]
+    parent: str | None
+    root: str | None
+
+
+def _changed() -> WriteError:
+    return WriteError("state_changed", "the mailbox changed since the proposal")
+
+
+class CreateFolder:
+    name: Final = "create_folder"
+
+    def plan(
+        self,
+        session: ReadOnlySession,
+        request: CreateRequest,
+        policy: WritePolicy,
+        deadline: Deadline,
+    ) -> CreatePlan:
+        check_path(request.path)
+        view = folders.load_view(session, policy)
+        names = _names(view, request.path)
+        levels, parent = _check_rules(view, names, request.create_parents)
+        return CreatePlan(
+            policy=policy,
+            view=view,
+            folders=tuple(FolderRef("create", name) for name in levels),
+            count=len(levels),
+            path=request.path,
+            create_parents=request.create_parents,
+            names=names.levels,
+            levels=levels,
+            parent=parent,
+            root=names.root,
+        )
+
+    def recheck(self, session: WriteSession, plan: CreatePlan) -> None:
+        view = folders.load_view(session, plan.policy)
+        missing = tuple(name for name in plan.names if name not in view.entries)
+        if (
+            missing != plan.levels
+            or _parent(view, plan.names, len(plan.levels), plan.root) != plan.parent
+        ):
+            raise _changed()
+        try:
+            names = _names(view, plan.path)
+        except WriteError:
+            raise _changed() from None
+        if names.levels != plan.names or names.root != plan.root:
+            raise _changed()
+        _check_rules(view, names, plan.create_parents)
+
+    def scope(self, plan: CreatePlan) -> WriteScope:
+        return WriteScope.create(plan.levels)
+
+    def apply(self, run: Run, plan: CreatePlan) -> Outcome:
+        states = dict.fromkeys(plan.levels, "not_created")
+        notes: list[str] = []
+        for step in run.session.scope.steps:
+            status = run.send(step).status
+            if step.verb is WriteVerb.CREATE and status in ("ok", "unknown"):
+                states[str(step.name)] = "created" if status == "ok" else "unknown"
+            elif step.verb is WriteVerb.SUBSCRIBE and status == "refused":
+                notes.append("subscribe_failed")
+        created = sum(state == "created" for state in states.values())
+        outcome: OutcomeKind = "partial" if created else "not_done"
+        if created == len(plan.levels):
+            outcome = self._read_back(run, plan, states, notes)
+        return Outcome(
+            outcome,
+            folders=tuple(FolderState(name, state) for name, state in states.items()),
+            notes=tuple(dict.fromkeys(notes)),
+        )
+
+    def _read_back(
+        self, run: Run, plan: CreatePlan, states: dict[str, str], notes: list[str]
+    ) -> OutcomeKind:
+        """``done`` only if LIST shows every level. Never raises: the commands were sent."""
+        if run.lost:
+            return "unknown"
+        try:
+            listed = folders.load_view(run.session, plan.policy).entries
+        except Exception:
+            notes.append("read_back_failed")
+            return "unknown"
+        absent = [name for name in plan.levels if name not in listed]
+        if not absent:
+            return "done"
+        states.update(dict.fromkeys(absent, "unknown"))
+        notes.append("not_listed")
+        return "unknown"
+
+
+OPERATION: Final = CreateFolder()

@@ -1,4 +1,4 @@
-"""``propose_create_folder`` (A§2.5.3): the request is not built yet."""
+"""``propose_create_folder`` (A§2.5.3)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,14 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from mailferret.server.app import ACCOUNT_ARGUMENT
+from mailferret.write.create_folder import CreateRequest, check_path
 
 if TYPE_CHECKING:
+    from mailferret.server.runtime import AccountRuntime
     from mailferret.server.write_tools import Propose
+    from mailferret.write.api import WritePolicy
 
-STUB: Final = True
+STUB: Final = False
 DESCRIPTION: Final = (
     "Propose creating a folder. "
     "Changes nothing: returns a preview and a `proposal_id` that the user approves in a "
@@ -39,6 +42,10 @@ def handler(propose: Propose) -> Callable[..., Awaitable[CallToolResult]]:
         create_parents: _CREATE_PARENTS = False,
         account: ACCOUNT_ARGUMENT = None,
     ) -> CallToolResult:
-        return await propose(account, lambda target, policy: None)
+        def request(_target: AccountRuntime, _policy: WritePolicy) -> CreateRequest:
+            check_path(path)
+            return CreateRequest(tuple(path), create_parents)
+
+        return await propose(account, request)
 
     return propose_create_folder
