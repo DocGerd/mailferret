@@ -472,6 +472,8 @@ def test_a_status_answer_naming_the_folder_counts(
         ("7", ["007 (MESSAGES 0)"]),
         ("42", ["042 (MESSAGES 0)"]),
         ("NIL", ["nil (MESSAGES 0)"]),
+        ("7(MESSAGES", ["7(MESSAGES 0)"]),
+        ("NIL(MESSAGES", ["NIL(MESSAGES 0)"]),
         ("A&B", ["A&B (MESSAGES 0)"]),
         ("A&-B", ["A&-B (MESSAGES 0)"]),
         ("INBOX/x", ["inbox/x (MESSAGES 0)"]),
@@ -491,6 +493,13 @@ def test_any_other_status_answer_is_refused(
 
     harness.read(work)
     assert any(line.startswith("STATUS ") for line in box.commands())
+
+
+def test_a_status_answered_no_is_refused(w: SimpleNamespace, box: Box, tmp_path: Any) -> None:
+    box.script("STATUS", ["{tag} NO Old (MESSAGES 0)\r\n"])
+    with pytest.raises(w.api.WriteError) as err:
+        _messages(w, box, tmp_path, "Old")
+    assert err.value.code == "refused"
 
 
 def test_status_answers_that_agree_count(w: SimpleNamespace, box: Box, tmp_path: Any) -> None:
