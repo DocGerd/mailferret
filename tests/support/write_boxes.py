@@ -6,6 +6,8 @@ UID MOVE/COPY/STORE/EXPUNGE, CREATE, DELETE, SUBSCRIBE, UNSUBSCRIBE.
 
 - State: ``box.add(name, ...)``, ``box.folders``, ``box.namespaces``, ``box.raw_list``,
   ``box.server.capabilities``.
+- A folder's ``delimiter`` (None is ``NIL``) and ``plain`` attributes (plain LIST only) can be
+  set on it; ``box.pending(command)`` counts the faults not yet used.
 - ``box.fail(command, kind)``: ``no``, ``bad``, ``drop_before`` (nothing done),
   ``drop_during`` (done, no tagged answer), ``drop_after`` (done and answered, then dropped),
   ``stall``. ``command`` is ``"UID MOVE"``, ``"CREATE"``, ``"STATUS"``, ...
@@ -55,6 +57,11 @@ FAULTS = ("no", "bad", "drop_before", "drop_during", "drop_after", "stall")
 
 _TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([^ "()]+|\([^)]*\))')
 _OK = "{tag} OK done\r\n"
+_VERBS = "LOGIN LOGOUT LIST NAMESPACE STATUS SELECT EXAMINE UID CREATE DELETE SUBSCRIBE UNSUBSCRIBE"
+# What ``fail``, ``before`` and ``script`` can act on.
+COMMANDS = frozenset(_VERBS.split()) - {"UID"} | {
+    f"UID {sub}" for sub in ("SEARCH", "FETCH", "MOVE", "COPY", "STORE", "EXPUNGE")
+}
 
 
 @dataclass
@@ -74,6 +81,8 @@ class Folder:
     uidvalidity: int = 1
     uidnext: int = 1
     messages: dict[int, Message] = field(default_factory=dict)
+    delimiter: str | None = "/"
+    plain: tuple[str, ...] = ()
 
 
 def _args(text: str) -> list[str]:
@@ -131,8 +140,7 @@ class Box:
         self._selected: dict[int, str] = {}
         self._validity = 1
         self.add("INBOX")
-        verbs = "LOGIN LIST NAMESPACE STATUS SELECT EXAMINE UID CREATE DELETE SUBSCRIBE UNSUBSCRIBE"
-        for verb in verbs.split():
+        for verb in _VERBS.split():
             self.server.on(verb, self._handle)
 
     def __enter__(self) -> Self:
@@ -152,7 +160,7 @@ class Box:
         messages: int = 0,
     ) -> Folder:
         self._validity += 1
-        folder = Folder(name, attributes, tuple(special), self._validity)
+        folder = Folder(name, attributes, tuple(special), self._validity, delimiter=self.delimiter)
         for _ in range(messages):
             self.deliver(folder, Message())
         self.folders[name] = folder
@@ -178,12 +186,18 @@ class Box:
     def fail(self, command: str, kind: str, *, code: str | None = None, after: int = 0) -> None:
         """Fail the next ``command``, or the one after ``after`` good ones."""
         assert kind in FAULTS, kind
+        assert command in COMMANDS, command
         self._faults.setdefault(command, []).extend([("", None)] * after + [(kind, code)])
 
+    def pending(self, command: str) -> int:
+        return len(self._faults.get(command, ()))
+
     def before(self, command: str, call: Callable[[], None]) -> None:
+        assert command in COMMANDS, command
         self._hooks.setdefault(command, []).append(call)
 
     def script(self, command: str, reply: Sequence[Part]) -> None:
+        assert command in COMMANDS, command
         self._scripts[command] = reply
 
     def commands(self, conn: int | None = None) -> list[str]:
@@ -219,6 +233,8 @@ class Box:
             return [Stall()]
         if key == "LOGIN":
             return [_OK]
+        if key == "LOGOUT":
+            return ["* BYE bye\r\n", _OK, Close()]
         text = command.line.split(" ", 3 if command.verb == "UID" else 2)[-1]
         args = _args(text) if command.line.count(" ") > (2 if command.verb == "UID" else 1) else []
         untagged, tagged = self._answer(key, args, command.conn)
@@ -284,8 +300,9 @@ class Box:
     def _list(self, *, special: bool) -> list[Part]:
         lines: list[Part] = []
         for folder in self.folders.values():
-            flags = [*folder.attributes, *(folder.special if special else ())]
-            lines.append(f'* LIST ({" ".join(flags)}) "{self.delimiter}" {quoted(folder.name)}\r\n')
+            flags = [*folder.attributes, *(folder.special if special else folder.plain)]
+            sep = "NIL" if folder.delimiter is None else f'"{folder.delimiter}"'
+            lines.append(f"* LIST ({' '.join(flags)}) {sep} {quoted(folder.name)}\r\n")
         return [*lines, *self.raw_list]
 
     def _status(self, name: str, items: str) -> tuple[list[Part], str]:

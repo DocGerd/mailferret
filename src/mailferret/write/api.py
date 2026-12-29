@@ -28,7 +28,13 @@ nothing in between, so whatever must be last (a ``STATUS`` before ``DELETE``) is
 
 ``apply(run, plan)`` sends the scope's steps through ``run.send`` (which never raises for a send)
 and reads back over ``run.session`` unless ``run.lost``. It returns an ``Outcome``; the engine
-sets ``steps`` and lowers an ``outcome`` the steps do not support.
+sets ``steps`` and corrects an ``outcome`` the steps do not support: an unanswered step makes it
+``unknown``; ``done`` needs an OK for every step of the scope except (UN)SUBSCRIBE, else it is
+``partial``, or ``not_done`` when none of them succeeded; ``not_done`` with one that succeeded is
+``partial``.
+
+``Plan.method`` is ``"move"`` for a ``MOVE`` scope, ``"copy_delete"`` for a copy-delete scope and
+``None`` for every other.
 
 The proposal document ``mailferret approve`` renders, built by the engine alone:
 
@@ -182,6 +188,12 @@ class Run:
         self.guard_refused = False
         self._stopped = False
         self._steps: list[StepReport] = []
+        self._succeeded: list[Step] = []
+
+    @property
+    def succeeded(self) -> tuple[Step, ...]:
+        """The steps the server answered with OK."""
+        return tuple(self._succeeded)
 
     @property
     def steps(self) -> tuple[StepReport, ...]:
@@ -202,6 +214,8 @@ class Run:
             self._steps.append(StepReport(step.verb.value, "unknown"))
             return Sent("unknown")
         status: StepStatus = "ok" if result.ok else "refused"
+        if result.ok:
+            self._succeeded.append(step)
         self._steps.append(StepReport(step.verb.value, status, result.server_code))
         if not result.ok and step.verb not in SUBSCRIPTION_VERBS:
             self._stopped = True

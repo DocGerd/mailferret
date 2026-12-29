@@ -5,6 +5,8 @@ T-29).
 from __future__ import annotations
 
 import dataclasses
+import os
+import threading
 from typing import Any
 
 import pytest
@@ -16,6 +18,7 @@ from mailferret.limits import (
     MAX_OPEN_PROPOSALS,
     MAX_PREVIEW_FIELD_CHARS,
     MAX_PROPOSALS_PER_MINUTE,
+    PROPOSAL_LIFETIME_SECONDS,
 )
 from tests.support.write_boxes import Box, Harness, Message
 from tests.unit.write.fakes import move_request
@@ -74,6 +77,52 @@ def test_the_open_limit_and_that_expiry_frees_it(harness: Harness) -> None:
     assert harness.events().count("expired") == MAX_OPEN_PROPOSALS
 
 
+def test_a_plan_in_progress_holds_an_open_place(harness: Harness) -> None:
+    for index in range(MAX_OPEN_PROPOSALS - 1):
+        if index % MAX_PROPOSALS_PER_MINUTE == 0:
+            harness.clock.now += 60
+        harness.propose("move", move_request())
+    harness.clock.now += 60
+    inside, release = threading.Event(), threading.Event()
+    operation = harness.operations["move"]
+    plan = operation.plan
+
+    def held(*args: Any) -> Any:
+        if not inside.is_set():
+            inside.set()
+            assert release.wait(10)
+        return plan(*args)
+
+    operation.plan = held
+    thread = threading.Thread(target=lambda: harness.propose("move", move_request()))
+    thread.start()
+    try:
+        assert inside.wait(10)
+        _error(harness, lambda: harness.propose("move", move_request()), "limit_exceeded", "L-97")
+    finally:
+        release.set()
+        thread.join(20)
+
+
+def test_every_proposal_removes_old_files(harness: Harness) -> None:
+    directory = harness.directory / "approvals"
+    harness.propose("move", move_request())
+    old, young = (directory / f"{digit * 16}.proposal.json" for digit in "ab")
+    for path in (old, young):
+        path.write_text("{}")
+    past = harness.wall.now - PROPOSAL_LIFETIME_SECONDS * 2
+    os.utime(old, (past, past))
+    harness.propose("move", move_request())
+    assert not old.exists() and young.exists()
+
+
+def test_a_policy_under_another_account_is_refused(harness: Harness) -> None:
+    with pytest.raises(ValueError, match="another account"):
+        harness.w.engine.Engine(
+            {"other": (harness.policy, harness.connector)}, harness.store, harness.audit
+        )
+
+
 def test_a_failed_plan_gives_back_its_place(harness: Harness) -> None:
     for _ in range(MAX_PROPOSALS_PER_MINUTE + MAX_OPEN_PROPOSALS):
         _error(harness, lambda: harness.propose("move", move_request(target="No")), "not_found")
@@ -107,8 +156,12 @@ def test_more_than_the_configured_messages_is_refused(w: Any, box: Box, tmp_path
 
 @pytest.mark.parametrize(
     "name",
-    ["x" * (MAX_FOLDER_NAME_BYTES + 1), "&" * (MAX_FOLDER_NAME_BYTES // 2 + 1)],
-    ids=["utf8", "wire"],
+    [
+        "x" * (MAX_FOLDER_NAME_BYTES + 1),
+        "&" * (MAX_FOLDER_NAME_BYTES // 2 + 1),
+        "\u6587" * 380,
+    ],
+    ids=["ascii", "wire", "utf8"],
 )
 def test_an_over_long_name_is_a_limit_before_any_audit_record(harness: Harness, name: str) -> None:
     _error(harness, lambda: harness.propose("create_folder", [name]), "limit_exceeded", "L-41")
@@ -154,12 +207,99 @@ def test_a_scope_that_is_not_the_plan_is_refused(harness: Harness) -> None:
         grammar.WriteScope.move("INBOX", "Trash", [1, 2], target_uidvalidity=1),
         grammar.WriteScope.move("Old", "Archive", [1, 2], target_uidvalidity=1),
         grammar.WriteScope.move("INBOX", "Archive", [1, 3], target_uidvalidity=1),
+        # The plan says ``move``.
+        grammar.WriteScope.copy_delete("INBOX", "Archive", [1, 2], target_uidvalidity=1),
         grammar.WriteScope.delete("Old"),
         None,
     ):
         operation.scope = lambda plan, made=scope: made
         _error(harness, lambda: harness.propose("move", move_request()), "refused")
     _nothing_left(harness)
+
+
+def test_the_utf8_case_passes_in_wire_form(w: Any) -> None:
+    name = "\u6587" * 380
+    assert len(w.grammar.wire_name(name)) <= MAX_FOLDER_NAME_BYTES < len(name.encode())
+
+
+@pytest.mark.parametrize(
+    ("operation", "changes"),
+    [
+        ("move", {"method": None}),
+        ("create_folder", {"method": "move"}),
+        ("create_folder", {"count": 1}),
+        ("create_folder", {"uids": (1,)}),
+        ("create_folder", {"messages": "one"}),
+        ("delete_folder", {"method": "move"}),
+        ("delete_folder", {"count": 1}),
+        ("delete_folder", {"uids": (1,)}),
+        ("delete_folder", {"messages": "one"}),
+    ],
+)
+def test_a_plan_that_says_other_than_its_commands_is_refused(
+    harness: Harness, operation: str, changes: dict[str, Any]
+) -> None:
+    if changes.get("messages") == "one":
+        changes = {"messages": (harness.w.api.PreviewMessage(1),)}
+    made = harness.operations[operation]
+    plan = made.plan
+    made.plan = lambda *args: dataclasses.replace(plan(*args), **changes)
+    request = {"move": move_request(), "create_folder": ["a", "a/b"], "delete_folder": "Old"}
+    _error(harness, lambda: harness.propose(operation, request[operation]), "refused")
+    _nothing_left(harness)
+
+
+@pytest.mark.parametrize(
+    ("operation", "shape", "names"),
+    [
+        ("create_folder", "create", ["a", "a/c"]),
+        ("create_folder", "create", ["a"]),
+        ("create_folder", "delete", "a"),
+        ("delete_folder", "delete", "Archive"),
+        ("delete_folder", "create", ["Old"]),
+    ],
+)
+def test_a_folder_scope_that_is_not_the_plan_is_refused(
+    harness: Harness, operation: str, shape: str, names: Any
+) -> None:
+    scope = getattr(harness.w.grammar.WriteScope, shape)(names)
+    harness.operations[operation].scope = lambda plan: scope
+    request = {"create_folder": ["a", "a/b"], "delete_folder": "Old"}[operation]
+    _error(harness, lambda: harness.propose(operation, request), "refused")
+    _nothing_left(harness)
+
+
+def test_a_view_made_under_another_policy_is_refused(harness: Harness) -> None:
+    other = dataclasses.replace(harness.policy, max_messages=1)
+    operation = harness.operations["move"]
+    plan = operation.plan
+
+    def altered(*args: Any) -> Any:
+        made = plan(*args)
+        view = harness.w.folders.FolderView(
+            tuple(made.view.entries.values()), made.view.namespaces, other
+        )
+        return dataclasses.replace(made, view=view)
+
+    operation.plan = altered
+    _error(harness, lambda: harness.propose("move", move_request()), "refused")
+    _nothing_left(harness)
+
+
+def test_the_engine_cleans_the_strings_of_every_operation(harness: Harness) -> None:
+    # Line breaks and terminal controls, then what only hides or reorders text.
+    raw = "a\r\nb\x1b\x85c\x9b\u2028d\u202ee\u200bf"
+    shown = "a  b  c  def"
+    _changed(
+        harness,
+        messages=tuple(harness.w.api.PreviewMessage(uid, raw, 1, raw, raw) for uid in (1, 2)),
+    )
+    proposed = harness.propose("move", move_request())
+    stored = harness.store.read_proposal(proposed.proposal_id)
+    assert stored is not None
+    documented: Any = stored.proposal.preview["messages"]
+    assert [(m["date"], m["subject"], m["sender"]) for m in documented] == [(shown,) * 3] * 2
+    assert [(m.date, m.subject, m.sender) for m in proposed.messages] == [(shown,) * 3] * 2
 
 
 def test_the_document_has_the_shape_approve_reads(harness: Harness, box: Box) -> None:

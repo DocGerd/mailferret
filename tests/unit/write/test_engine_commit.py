@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import socket
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -9,7 +11,7 @@ from typing import Any
 import pytest
 
 from mailferret.approval import ApprovalError
-from mailferret.imap import ConnectError, LoginRejected
+from mailferret.imap import ConnectError, ConnectionDropped, LoginRejected
 from tests.support.write_boxes import Box, Harness
 from tests.unit.write.fakes import move_request
 
@@ -25,6 +27,19 @@ def _nothing_opened(harness: Harness, connections: int) -> None:
     assert harness.box.server.connections == connections
     assert harness.connector.logins == 0
     assert harness.box.writes() == []
+
+
+@pytest.mark.parametrize("operation", ["move", "create_folder", "delete_folder"])
+def test_a_registered_operation_the_account_has_not_enabled_is_refused(
+    harness: Harness, operation: str
+) -> None:
+    harness.policy = dataclasses.replace(
+        harness.policy, operations=harness.policy.operations - {operation}
+    )
+    harness.engine = harness.new_engine()
+    request = {"move": move_request(), "create_folder": ["a"], "delete_folder": "Old"}[operation]
+    _error(harness.w, lambda: harness.propose(operation, request), "refused")
+    _nothing_opened(harness, 0)
 
 
 def test_an_approved_move_runs_once_on_one_connection_and_login(harness: Harness, box: Box) -> None:
@@ -407,17 +422,85 @@ def test_not_found_in_recheck_is_state_changed(harness: Harness, source: str) ->
     assert harness.audit_lines()[-1]["error_code"] == "state_changed"
 
 
-def test_capabilities_are_refreshed_and_nothing_is_sent_between_recheck_and_write(
-    harness: Harness, box: Box
-) -> None:
+def test_nothing_is_sent_between_recheck_and_write(harness: Harness, box: Box) -> None:
     proposal = harness.approved("move", move_request())
     before = box.server.connections
     harness.engine.commit(proposal)
     lines = box.commands(before + 1)
-    login = next(i for i, line in enumerate(lines) if line.startswith("LOGIN"))
-    assert "CAPABILITY" in lines[login + 1 :]
     write = lines.index('UID MOVE 1,2 "Archive"')
     assert lines[write - 1] == "UID SEARCH UID 1,2"
+
+
+def test_attributes_advertised_only_after_login_are_asked_for(harness: Harness, box: Box) -> None:
+    proposal = harness.approved("move", move_request())
+    box.server.capabilities.remove("SPECIAL-USE")
+    box.folders["Archive"].special = ("\\All",)
+    box.before("LOGIN", lambda: box.server.capabilities.append("SPECIAL-USE"))
+    _error(harness.w, lambda: harness.engine.commit(proposal), "refused")
+    assert box.writes() == []
+
+
+@pytest.mark.parametrize("command", ["LOGIN", "LIST", "STATUS", "SELECT"])
+def test_a_drop_before_the_write_mark_is_not_re_opened(
+    harness: Harness, box: Box, command: str
+) -> None:
+    proposal = harness.approved("move", move_request())
+    before = box.server.connections
+    box.fail(command, "drop_before")
+    with pytest.raises(ConnectionDropped):
+        harness.engine.commit(proposal)
+    assert box.pending(command) == 0
+    assert box.server.connections == before + 1
+    assert harness.connector.logins == 1
+    assert [line.split(" ")[0] for line in box.commands(before + 1)].count("LOGIN") == 1
+    assert box.writes() == []
+
+
+def test_the_deadline_timer_runs_while_connecting(harness: Harness, monkeypatch: Any) -> None:
+    proposal = harness.approved("move", move_request())
+    connect = harness.connector.connect
+    started: list[bool] = []
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        started.append(harness.timers[-1].started)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(harness.connector, "connect", watched)
+    harness.engine.commit(proposal)
+    assert started == [True]
+
+
+def test_the_deadline_cuts_a_blocked_connect(harness: Harness, monkeypatch: Any) -> None:
+    proposal = harness.approved("move", move_request())
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        silent.settimeout(10)
+        monkeypatch.setattr(harness.box.server, "port", silent.getsockname()[1])
+        thread, got = _in_thread(harness, proposal)
+        peer, _ = silent.accept()
+        with peer:
+            peer.settimeout(10)
+            # The client's handshake has begun, so its socket is with the handle.
+            assert peer.recv(1)
+            harness.expire_deadline()
+            thread.join(5)
+            assert not thread.is_alive()
+    assert got[0].code == "timeout"
+
+
+def test_a_deadline_between_the_connect_and_the_login_sends_no_login(
+    harness: Harness, monkeypatch: Any
+) -> None:
+    proposal = harness.approved("move", move_request())
+    connect = harness.connector.connect
+
+    def late(*args: Any, **kwargs: Any) -> Any:
+        session = connect(*args, **kwargs)
+        harness.expire_deadline()
+        return session
+
+    monkeypatch.setattr(harness.connector, "connect", late)
+    _error(harness.w, lambda: harness.engine.commit(proposal), "timeout")
+    assert harness.connector.logins == 0
 
 
 def test_a_folder_gone_before_the_commit_is_state_changed(harness: Harness, box: Box) -> None:

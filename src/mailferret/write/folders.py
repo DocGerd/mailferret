@@ -152,10 +152,7 @@ class FolderView:
 
     @property
     def delimiter(self) -> str | None:
-        """The hierarchy delimiter of ``INBOX``, else the one all folders share."""
-        inbox = self.entries.get("INBOX")
-        if inbox is not None:
-            return inbox.delimiter
+        """The one hierarchy delimiter of the listed folders; None only if no folder has one."""
         found = {e.delimiter for e in self.entries.values() if e.delimiter is not None}
         if len(found) > 1:
             raise _refused("the server uses several hierarchy delimiters")
