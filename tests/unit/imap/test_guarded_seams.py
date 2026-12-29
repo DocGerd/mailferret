@@ -233,14 +233,15 @@ def test_a_policy_set_on_the_instance_after_connect_is_not_used(
         session._imap._command("STORE", "1", "+FLAGS", "(\\Seen)")
 
 
-def test_folder_entries_has_no_caller_outside_the_query_package_reexport() -> None:
+def test_folder_entries_is_reached_only_by_query_and_the_write_folders() -> None:
     root = pathlib.Path(mailferret.__file__).parent
     users = {
         p.relative_to(root).as_posix()
         for p in root.rglob("*.py")
         if "folder_entries" in p.read_text(encoding="utf-8")
     }
-    assert users == {"query/folders.py", "query/__init__.py"}
+    # `special_use=True` leads to the special-use LIST; only the write tools ask for it.
+    assert users == {"query/folders.py", "query/__init__.py", "write/folders.py"}
 
 
 def _loose() -> Any:

@@ -1,8 +1,8 @@
 """Package layering (A§1, A§2): the import graph over every module in `src/mailferret`.
 
-Covers function-local and `TYPE_CHECKING` imports and resolves relative ones. The `write/` and
-`smtp/` interface-only rules live in `tests/interfaces/test_write_smtp_isolation.py`; here they
-are only nodes with no edges.
+Covers function-local and `TYPE_CHECKING` imports and resolves relative ones. The `smtp/`
+interface-only rules live in `tests/interfaces/test_write_smtp_isolation.py`; here it is only a
+node with no edges.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ PKG: Final = SRC / "mailferret"
 # Nodes: top-level packages, plus `limits`, `logging` and the root `__init__`/`__main__` modules.
 # `__init__` is the version import (`from mailferret import __version__`).
 SHARED: Final = frozenset({"limits", "logging"})
-LEAVES: Final = frozenset({"limits", "logging", "subproc", "__init__", "write", "smtp"})
+LEAVES: Final = frozenset({"limits", "logging", "subproc", "__init__", "smtp"})
 
 # Each node -> nodes it may import, besides SHARED (which every non-leaf may import).
 ALLOWED: Final[dict[str, frozenset[str]]] = {
@@ -30,7 +30,7 @@ ALLOWED: Final[dict[str, frozenset[str]]] = {
     "limits": frozenset(),
     "logging": frozenset(),
     "subproc": frozenset(),
-    "write": frozenset(),
+    "write": frozenset({"approval", "imap", "query"}),
     "smtp": frozenset(),
     "aliases": frozenset({"content"}),
     "approval": frozenset(),
