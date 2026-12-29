@@ -46,6 +46,8 @@ If tools are missing or doubled, run the `doctor` skill.
 
 ## Claude Desktop
 
+If you enable writes, see [client permissions](writes.md#client-permissions).
+
 Plugin route: Customize, Plugins, Add, Add marketplace, `DocGerd/mailferret`, then install mailferret.
 The plugin's MCP server runs on your own computer, so it works in Desktop sessions that run locally and in Claude Code, not in sessions that run in the cloud.
 It needs `uv` and a one-time `mailferret setup` on that same machine. When Desktop runs on Windows, that means the Windows side, not WSL; if mailferret is set up in WSL, use `mailferret register claude-desktop` from WSL instead.
@@ -114,6 +116,7 @@ Add a stdio server whose command is `mailferret` with the argument `serve`:
 - Use an absolute path for `command` if the client's PATH lacks it.
 - `serve` takes `--config FILE`; `MAILFERRET_CONFIG` also works.
 - Give the entry no secrets: the server reads its own config and credential store.
+- If you enable writes, see [client permissions](writes.md#client-permissions).
 
 ## claude.ai (zip upload)
 

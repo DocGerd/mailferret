@@ -26,6 +26,7 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 ## Writes
 
 - No write tools: check `enabled` and `operations` with `mailferret doctor`, then restart the client.
+- All mail tools are gone after you edited `[accounts.<id>.write]`: a mailferret that reads this config is older than writes and rejects it. Update it, or remove the section; see [enable writes](writes.md#enable-writes). `doctor` from a newer install does not show this.
 - `no such proposal in <directory>`: run `approve` where the server runs, see [where approve looks](writes.md#where-approve-looks).
 - `refused inside Claude Code` or `stdin is not a terminal`: run `approve` in your own terminal.
 
