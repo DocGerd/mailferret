@@ -45,6 +45,10 @@ def test_an_operation_that_is_not_enabled_sends_nothing(
     assert harness.box.server.connections == 0
 
 
+def test_the_engine_registers_every_operation(w: Any) -> None:
+    assert set(w.engine.OPERATIONS) == {"move", "trash", "create_folder", "delete_folder"}
+
+
 def test_the_rate_limit(harness: Harness) -> None:
     for _ in range(MAX_PROPOSALS_PER_MINUTE):
         harness.propose("move", move_request())
