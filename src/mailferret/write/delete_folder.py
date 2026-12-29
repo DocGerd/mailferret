@@ -39,19 +39,35 @@ class DeletePlan(Plan):
     uidnext: int
 
 
+def _fold_inbox(name: str, delimiters: set[str]) -> str:
+    """A leading ``INBOX`` in upper case; with no ``delimiters``, whatever follows it."""
+    head, tail = name[:5], name[5:]
+    whole = not tail or not delimiters or tail.startswith(tuple(delimiters))
+    return "INBOX" + tail if whole and head.isascii() and head.upper() == "INBOX" else name
+
+
 def _has_children(view: FolderView, name: str) -> bool:
-    """Either sign is enough. Without a delimiter to go by, any longer name counts."""
+    """Any sign is enough. Without a delimiter to go by, any longer name counts."""
     entry = view.entries[name]
     if _HAS_CHILDREN in entry.attributes:
         return True
     delimiters = {e.delimiter for e in view.entries.values() if e.delimiter}
     delimiters |= {s.delimiter for s in view.namespaces or () if s.delimiter}
+    if name.endswith(tuple(delimiters)):
+        return True
     prefixes: tuple[str, ...]
+    boundaries: set[str] = set()
     if not entry.delimiter or not delimiters:
         prefixes = (name,)
     else:
         prefixes = tuple(name + delimiter for delimiter in delimiters)
-    return any(other != name and other.startswith(prefixes) for other in view.entries)
+        boundaries = delimiters
+    folded = tuple(_fold_inbox(prefix, boundaries) for prefix in prefixes)
+    return any(
+        other != name
+        and (other.startswith(prefixes) or _fold_inbox(other, boundaries).startswith(folded))
+        for other in view.entries
+    )
 
 
 def _status(session: GuardedSession, name: str) -> dict[str, int]:

@@ -130,6 +130,35 @@ def test_has_children_in_the_special_use_list_only_is_refused(real: Harness, box
     assert "below it" in _not_proposed(real)
 
 
+@pytest.mark.parametrize("names", [["Old/", "Old/sub"], ["INBOX/"], ["Inbox/Old", "INBOX/Old/sub"]])
+def test_a_child_the_raw_spelling_hides_is_refused(
+    real: Harness, box: Box, names: list[str]
+) -> None:
+    for name in names:
+        box.add(name)
+    assert "below it" in _not_proposed(real, names[0])
+
+
+def test_a_trailing_delimiter_counts_without_one_on_the_folder(real: Harness, box: Box) -> None:
+    box.add("Gone/").delimiter = None
+    assert "below it" in _not_proposed(real, "Gone/")
+
+
+def test_without_a_delimiter_on_the_folder_the_inbox_case_is_folded(
+    real: Harness, box: Box
+) -> None:
+    box.add("Inbox/Old").delimiter = None
+    box.add("INBOX/Old2")
+    assert "below it" in _not_proposed(real, "Inbox/Old")
+
+
+def test_a_child_in_another_inbox_case_at_commit(real: Harness, box: Box) -> None:
+    box.add("Inbox/Old")
+    proposal = real.approved(OP, "Inbox/Old")
+    box.add("INBOX/Old/sub")
+    _not_committed(real, proposal, "state_changed")
+
+
 def test_a_longer_sibling_is_no_child(real: Harness, box: Box) -> None:
     box.add("Older")
     box.add("Old.x")
