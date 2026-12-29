@@ -208,6 +208,31 @@ def test_a_missing_message_wins_over_the_trash_rules(
 
 
 @pytest.mark.parametrize(
+    ("change", "command", "reply"),
+    [
+        (None, "STATUS", "{tag} OK done\r\n"),
+        (_second, "STATUS", "{tag} OK done\r\n"),
+        (_second, "UID SEARCH", "{tag} NO no\r\n"),
+    ],
+    ids=["empty_status", "second_and_empty_status", "second_and_search_no"],
+)
+def test_a_later_failed_read_does_not_replace_a_refusal(
+    harness: Harness,
+    box: Box,
+    change: Callable[[Box], Any] | None,
+    command: str,
+    reply: str,
+) -> None:
+    proposal = harness.approved("trash", _request(harness))
+    if change:
+        change(box)
+    box.script(command, [reply])
+    _error(harness, lambda: harness.engine.commit(proposal), "refused")
+    assert harness.audit_lines()[-1]["error_code"] == "refused"
+    assert box.writes() == []
+
+
+@pytest.mark.parametrize(
     ("configured", "marked", "target"),
     [
         (None, ("Trash",), "Trash"),
