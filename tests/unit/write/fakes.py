@@ -170,6 +170,9 @@ def operations(w: SimpleNamespace) -> dict[str, Any]:
                 raise api.WriteError("state_changed")
 
         def apply(self, run: Any, plan: Any) -> Any:
+            name = plan.folders[0].name
+            if folders.folder_status(run.session, name, ["MESSAGES"])["MESSAGES"]:
+                return api.Outcome("not_done")
             for step in run.session.scope.steps:
                 run.send(step)
             return api.Outcome("done")

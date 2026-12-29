@@ -693,6 +693,8 @@ class Engine:
         connection.publish(session)
         connector.log_in(session)
         session.refresh_capabilities()
+        if opened.plan.view.lost_capability(session.capabilities):
+            raise WriteError("state_changed", "the mailbox changed since the proposal")
         try:
             opened.operation.recheck(session, opened.plan)
         except (WriteError, QueryError) as error:
