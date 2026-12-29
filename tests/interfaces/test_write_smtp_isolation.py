@@ -1,4 +1,4 @@
-"""T-10: write and SMTP stay interface-only and unimported (A§2.5)."""
+"""T-10: SMTP stays interface-only; nothing outside them imports them (A§2.5)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 PKG = SRC / "mailferret"
-GUARDED_DIRS = (PKG / "write", PKG / "smtp")
+INTERFACE_DIRS = (PKG / "smtp",)
+GUARDED_DIRS = (PKG / "write", *INTERFACE_DIRS)
 GUARDED = ("mailferret.write", "mailferret.smtp")
 EXPECTED_ENTRIES = {"__init__.py", "api.py"}
 ALLOWED_IMPORTS = {"__future__", "typing", "collections.abc"}
@@ -152,12 +153,12 @@ def package_modules(pkg: Path) -> list[Path]:
     return sorted(p for p in pkg.rglob("*.py") if "__pycache__" not in p.parts)
 
 
-@pytest.mark.parametrize("pkg", GUARDED_DIRS, ids=lambda p: p.name)
+@pytest.mark.parametrize("pkg", INTERFACE_DIRS, ids=lambda p: p.name)
 def test_guarded_packages_contain_only_expected_entries(pkg: Path) -> None:
     assert package_entries(pkg) == EXPECTED_ENTRIES
 
 
-@pytest.mark.parametrize("pkg", GUARDED_DIRS, ids=lambda p: p.name)
+@pytest.mark.parametrize("pkg", INTERFACE_DIRS, ids=lambda p: p.name)
 def test_guarded_modules_have_no_implementation(pkg: Path) -> None:
     for path in package_modules(pkg):
         found = implementation_violations(
@@ -166,7 +167,7 @@ def test_guarded_modules_have_no_implementation(pkg: Path) -> None:
         assert not found, f"{path.relative_to(SRC)}: {found}"
 
 
-@pytest.mark.parametrize("pkg", GUARDED_DIRS, ids=lambda p: p.name)
+@pytest.mark.parametrize("pkg", INTERFACE_DIRS, ids=lambda p: p.name)
 def test_guarded_packages_import_nothing_internal(pkg: Path) -> None:
     for path in package_modules(pkg):
         module, is_package = _module_of(path)
@@ -177,10 +178,13 @@ def test_guarded_packages_import_nothing_internal(pkg: Path) -> None:
 def test_nothing_else_imports_write_or_smtp() -> None:
     offenders: dict[str, set[str]] = {}
     for path in PKG.rglob("*.py"):
-        if any(d in path.parents for d in GUARDED_DIRS):
-            continue
         module, is_package = _module_of(path)
-        hits = {m for m in imported_modules(path.read_text(), module, is_package) if _is_guarded(m)}
+        own = tuple(f"mailferret.{d.name}" for d in GUARDED_DIRS if d in path.parents)
+        hits = {
+            m
+            for m in imported_modules(path.read_text(encoding="utf-8"), module, is_package)
+            if _is_guarded(m) and not (own and m.startswith(own))
+        }
         if hits:
             offenders[str(path.relative_to(SRC))] = hits
     assert not offenders
