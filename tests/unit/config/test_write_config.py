@@ -25,7 +25,6 @@ def test_the_defaults_switch_everything_off() -> None:
         assert cfg.max_messages == 25
 
 
-@pytest.mark.usefixtures("writes_enableable")
 def test_a_full_section_parses() -> None:
     cfg = write(
         'enabled = true\noperations = ["move", "trash", "create_folder", "delete_folder"]\n'
@@ -38,14 +37,11 @@ def test_a_full_section_parses() -> None:
     assert cfg.max_messages == 100
 
 
-def test_the_release_constant_rejects_enabled_without_the_fixture() -> None:
-    with pytest.raises(ConfigError, match="cannot be enabled in this version of mailferret"):
-        write('enabled = true\noperations = ["move"]\n')
+def test_smtp_cannot_be_enabled() -> None:
     with pytest.raises(ConfigError, match="cannot be enabled in this version"):
         parse("[smtp]\nenabled = true\n")
 
 
-@pytest.mark.usefixtures("writes_enableable")
 def test_enabled_needs_an_operation() -> None:
     with pytest.raises(ConfigError, match="at least one operation"):
         write("enabled = true\n")

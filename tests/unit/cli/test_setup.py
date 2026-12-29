@@ -203,13 +203,24 @@ def test_an_existing_account_is_not_overwritten(env: Env) -> None:
     assert env.backend._store == {}
 
 
-@pytest.mark.parametrize("table", ["[smtp]", "[accounts.work.write]"])
-def test_a_config_enabling_write_or_smtp_is_refused(
-    env: Env, server: FakeImapServer, table: str
+@pytest.mark.parametrize(
+    ("table", "reason"),
+    [
+        ("[smtp]", "this feature cannot be enabled in this version"),
+        ("[accounts.other.write]", "enabled = true needs at least one operation"),
+    ],
+)
+def test_a_config_enabling_smtp_or_a_write_with_no_operation_is_refused(
+    env: Env, server: FakeImapServer, table: str, reason: str
 ) -> None:
-    env.config.write_text(f"schema_version = 1\n{table}\nenabled = true\n", encoding="utf-8")
+    other = 'host = "imap.example.com"\ntls = "implicit"\nlogin = "user@example.com"\n'
+    env.config.write_text(
+        f"schema_version = 1\n[accounts.other]\n{other}{table}\nenabled = true\n",
+        encoding="utf-8",
+    )
     result = env.run(*_manual(server, "--stdin"), input=PASSWORD + "\n")
     assert result.exit_code != 0
+    assert reason in result.output
     assert server.connections == 0
     assert env.backend._store == {}
 

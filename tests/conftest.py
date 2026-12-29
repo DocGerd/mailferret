@@ -57,9 +57,3 @@ def pdf_extraction() -> None:
     """For tests that need PDF text; test_pdf.py asserts that a GIL build is never refused."""
     if pdf_refused_here():
         pytest.skip("the PDF worker refuses here: no room under its memory cap")
-
-
-@pytest.fixture
-def writes_enableable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lifts the release constant, so `[accounts.<id>.write] enabled = true` validates."""
-    monkeypatch.setattr("mailferret.config.schema.WRITES_ENABLEABLE", True)

@@ -101,7 +101,7 @@ Design: A§2.5, A§6 (the write session), ADR 0001. `Deps` says what can run in 
 
 Rules for the phase:
 
-- The config schema keeps rejecting `enabled = true` through one constant until W14, so a release cut in between ships no write, and none is enabled before its user docs exist. Tests lift it with one shared fixture from W2. W13 and W14 go into the same release.
+- W13 and W14 go into the same release, so no write is enabled before its user docs exist.
 - W7 and W8 create every file an operation needs as a stub marked `STUB = True`. An operation task edits only its own `write/<op>.py`, `server/write_tools/<op>.py` and their tests, never the engine, the gate, `limits.py`, the schema or the layering table; needing to is a finding about W7 or W8. The shared tests skip a stub; W14 asserts that none is left.
 - Operation tests: `tests/unit/write/test_<op>.py` (fake server), `tests/unit/server/write_tools/test_<op>.py` (tool, preview, result), `tests/integration/test_write_<op>.py` (its GreenMail cases of §3.4). Every operation task covers, for its commands, the drop, timeout, deadline and `NO` cases of T-32, the hostile names of T-26 and the recheck cases of T-27. The scripted mailbox they share (folders, attributes, NAMESPACE, MOVE, COPYUID) is W7's, in `tests/support/write_boxes.py`.
 - Every task keeps the read-only tests (SECURITY §3) green, and unchanged except where its row names the edit. The isolation of A§2.5.1 holds at every merge, not only after W8: a write module arrives together with its module check in `serve` and its import rule, and a rule is widened only for the importer that the same PR adds. W1 and W4 are refactors: no wire, tool-list or message change.

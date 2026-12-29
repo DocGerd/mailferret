@@ -190,7 +190,7 @@ def test_serve_reload_uses_the_limits_of_the_reloaded_file(
 
 
 _ENABLED = "this feature cannot be enabled in this version"
-_WRITE_REFUSED = "writes cannot be enabled in this version of mailferret"
+_WRITE_REFUSED = "enabled = true needs at least one operation"
 _SECRET_KEY_REFUSED = "secret-named keys are not allowed in the config"  # noqa: S105
 
 

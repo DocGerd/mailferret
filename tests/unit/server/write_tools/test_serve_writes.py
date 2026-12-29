@@ -151,7 +151,6 @@ def test_with_writes_disabled_the_server_is_the_read_only_one(
     tls_material: TlsMaterial,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    writes_enableable: None,
 ) -> None:
     seen: list[Any] = []
     _serve(
@@ -181,7 +180,6 @@ def test_serve_itself_imports_the_write_tools_when_an_account_enables_one(
     tls_material: TlsMaterial,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    writes_enableable: None,
     unloaded: None,
 ) -> None:
     assert "mailferret.server.write_tools" not in sys.modules
@@ -202,7 +200,6 @@ def test_with_writes_enabled_smtp_loaded_by_the_build_is_refused(
     tls_material: TlsMaterial,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    writes_enableable: None,
     unloaded: None,
 ) -> None:
     real = serve_module.build_server
@@ -231,7 +228,6 @@ def test_a_server_proposal_is_approved_by_the_command_and_committed(
     tls_material: TlsMaterial,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    writes_enableable: None,
 ) -> None:
     data = tmp_path / "data"
     built: list[Any] = []
@@ -298,7 +294,6 @@ def test_a_reload_that_enables_a_write_warns_and_loads_nothing(
     tls_material: TlsMaterial,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    writes_enableable: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.WARNING, "mailferret")

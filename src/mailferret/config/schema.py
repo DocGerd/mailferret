@@ -198,7 +198,6 @@ class Disabled(_Strict):
         return enabled
 
 
-WRITES_ENABLEABLE: Final = False
 WriteOperation = Literal["move", "trash", "create_folder", "delete_folder"]
 
 
@@ -247,11 +246,8 @@ class WriteConfig(_Strict):
     def _consistent(self) -> Self:
         if self.trash_folder is not None and self.trash_folder in self.protected_folders:
             raise ValueError("trash_folder must not also be protected")
-        if self.enabled:
-            if not WRITES_ENABLEABLE:
-                raise ValueError("writes cannot be enabled in this version of mailferret")
-            if not self.operations:
-                raise ValueError("enabled = true needs at least one operation")
+        if self.enabled and not self.operations:
+            raise ValueError("enabled = true needs at least one operation")
         return self
 
 

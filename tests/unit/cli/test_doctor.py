@@ -184,14 +184,21 @@ def test_an_untrusted_certificate_fails_with_the_ca_file_hint(
     assert not {"LOGIN", "AUTHENTICATE"} & verbs(server)
 
 
-@pytest.mark.parametrize("table", ["[smtp]", "[accounts.work.write]"])
-def test_a_config_enabling_write_or_smtp_is_a_failure_with_no_connection(
-    env: Env, server: FakeImapServer, table: str
+@pytest.mark.parametrize(
+    ("table", "reason"),
+    [
+        ("[smtp]", "this feature cannot be enabled in this version"),
+        ("[accounts.work.write]", "enabled = true needs at least one operation"),
+    ],
+)
+def test_a_config_enabling_smtp_or_a_write_with_no_operation_fails_with_no_connection(
+    env: Env, server: FakeImapServer, table: str, reason: str
 ) -> None:
     write_config(env, server, extra=f"{table}\nenabled = true\n")
     result = run(env)
     assert result.exit_code != 0
     assert "invalid config" in result.output
+    assert reason in result.output
     assert server.connections == 0
 
 
