@@ -279,6 +279,11 @@ class _Writer:
         self.length = 0
         self.inked = 0  # how many times text, or an image, was shown
         self.full = False
+        # Muted text is written to ``parts`` as any other, and left out of ``shown``.
+        self.muted = False
+        self.shown: list[str] = []
+        self.dropped = False
+        self._gap = ""  # a muted separator, so that the text on either side is not joined
         self._budget = budget
         self._newlines = 0
         self._space = False
@@ -310,6 +315,17 @@ class _Writer:
     def _push(self, text: str) -> None:
         self.parts.append(text)
         self.length += len(text)
+        if self.muted:
+            if not text.isspace():
+                self.dropped = True
+            elif "\n" not in self._gap:
+                self._gap = text
+            return
+        if self._gap:
+            if self.shown and not (text[0].isspace() or self.shown[-1][-1].isspace()):
+                self.shown.append(self._gap)
+            self._gap = ""
+        self.shown.append(text)
 
     def text(self, raw: str) -> None:
         if not raw or self.full:
@@ -606,7 +622,8 @@ class _Reopened:
 
     runs: list[tuple[Any, tuple[Any, ...]]] = field(default_factory=list)
     full: bool = False  # more runs than can be followed: all that follows is hidden
-    cache: dict[Any, tuple[tuple[Any, ...], bool]] = field(default_factory=dict)
+    muted: bool = False  # a refused element that styles nothing else is opened again
+    cache: dict[Any, tuple[tuple[Any, ...], bool, bool]] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return bool(self.runs) or self.full
@@ -621,7 +638,7 @@ class _Walk:
     pre_depth: int = 0
     lists: list[list[Any]] = field(default_factory=list)
     rows: list[list[int | None]] = field(default_factory=list)
-    links: list[tuple[str | None, int, int, bool, int]] = field(default_factory=list)
+    links: list[tuple[str | None, int, int, bool, int, bool]] = field(default_factory=list)
     carries: dict[Any, _Carry] = field(default_factory=dict)
     pending: dict[Any, _State] = field(default_factory=dict)  # may be hoisted at its end
     source: str = ""
@@ -640,7 +657,12 @@ class _Walk:
     dangling: dict[Any, tuple[Any, ...]] = field(default_factory=dict)
     entered: int = 0
     reopen_work: int = 0
-    clones: dict[tuple[Any, _State], tuple[bool, _State]] = field(default_factory=dict)
+    clones: dict[tuple[Any, _State], tuple[bool, bool, _State]] = field(default_factory=dict)
+    # A refused var() only mutes: all else is read and recorded as without it. So the refusal is
+    # collected beside the classifications, never held in a ``_State``, which is compared.
+    refused: bool = False
+    muted: set[Any] = field(default_factory=set)  # elements that show nothing, nor what they hold
+    muted_after: set[Any] = field(default_factory=set)  # parents whose later children show nothing
 
     def text(self, raw: str, soft: bool, garbled: bool = False) -> None:
         """Write character data; garbled whitespace still parts the words around it."""
@@ -840,6 +862,7 @@ def _classify_view(
     style = style.merge(sheet.style_for(tag, classes, ident))
     if declarations:
         style = style.merge(evaluate(declarations, scope))
+    walk.refused = walk.refused or style.refused
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     dark = inherited.dark or style.dark
     dark_only = inherited.dark_only or style.dark_only
@@ -1243,8 +1266,20 @@ def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
     _register(walk, tuple(e for e in walk.reopen_map.get(el, ()) if e in candidates))
 
 
+def _sheet_refuses(el: Any, walk: _Walk) -> bool:
+    classes = [c.lower() for c in el.attrib.get("class", "").split()]
+    ident = el.attrib.get("id")
+    return walk.sheet.style_for(el.tag, classes, ident.lower() if ident else None).refused
+
+
 def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
-    run = tuple(e for e in run if not _inert(e, walk))
+    kept = []
+    for element in run:
+        if not _inert(element, walk):
+            kept.append(element)
+        elif _sheet_refuses(element, walk):
+            walk.reopened.muted = True
+    run = tuple(kept)
     if not run:
         return
     key = tuple((e.tag, tuple(sorted(e.attrib.items()))) for e in run)
@@ -1258,13 +1293,15 @@ def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
     reopened.cache.clear()
 
 
-def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[bool, _State]:
-    """Where a run of reopened elements puts what follows: (hidden, the state inside the last)."""
+def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[bool, bool, _State]:
+    """Where a run of reopened elements puts what follows: (hidden, refused, the state inside the
+    last)."""
     cached = walk.clones.get((key, state))
     if cached is not None:
         return cached
     inside = state
     hidden = False
+    walk.refused = False
     walk.reopen_work += len(run)
     for node in run:
         structural, hidden, inner = _classify(node, walk, inside)
@@ -1273,32 +1310,34 @@ def _clone(walk: _Walk, run: tuple[Any, ...], key: Any, state: _State) -> tuple[
         inside = inside if structural else inner
     if len(walk.clones) >= _CLONE_CACHE:
         walk.clones.clear()
-    walk.clones[(key, state)] = hidden, inside
-    return hidden, inside
+    walk.clones[(key, state)] = result = hidden, walk.refused, inside
+    return result
 
 
 def _over_budget(walk: _Walk) -> bool:
     return walk.reopen_work > REOPEN_WORK * walk.entered + REOPEN_BASE
 
 
-def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool]:
+def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool, bool]:
     """The contexts the reopened elements put an element in, besides its parent's: inside each run
-    alone and inside all of them, as a later end tag may close any. True if one of them hides."""
+    alone and inside all of them, as a later end tag may close any. Then whether one of them
+    hides, and whether one is refused."""
     reopened = walk.reopened
     if _over_budget(walk):
         reopened.full = True
     if reopened.full:
-        return (), True
+        return (), True, False
     found = reopened.cache.get(inherited)
     if found is not None:
         return found
     primary = replace(inherited, alt=())
     contexts: list[_State] = []
     whole = primary
-    forced = False
+    forced = refused = False
     for key, run in reopened.runs:
-        hidden, inside = _clone(walk, run, key, primary)
-        more, whole = _clone(walk, run, key, whole)
+        hidden, alone, inside = _clone(walk, run, key, primary)
+        more, together, whole = _clone(walk, run, key, whole)
+        refused = refused or alone or together
         if hidden or more:
             forced = True
             break
@@ -1306,7 +1345,8 @@ def _inject(walk: _Walk, inherited: _State) -> tuple[tuple[_State, ...], bool]:
     if not forced:
         contexts.append(replace(whole, alt=()))
     unique = tuple(dict.fromkeys(c for c in contexts if c != primary))
-    reopened.cache[inherited] = result = ((), True) if forced else (unique, False)
+    result = ((), True, refused) if forced else (unique, False, refused)
+    reopened.cache[inherited] = result
     return result
 
 
@@ -1336,13 +1376,12 @@ def _schedule(el: Any, walk: _Walk, skipped: bool) -> None:
         walk.pending_reopen[el] = candidates
 
 
-def _skip_hidden(el: Any, walk: _Walk, state: _State) -> None:
-    """``el`` is not walked: it is hidden, and so is what a browser keeps inside it."""
-    walk.flags.hidden = True
-    if (chain := _chain(el, walk)) is not None:
-        walk.carries[el.getparent()] = _Carry(state, True)
-        _hold(el, walk, chain)
-    _schedule(el, walk, True)
+def _muted(el: Any, walk: _Walk) -> bool:
+    """Whether ``el``, and the text after it, sit where a refusal reaches."""
+    if not (walk.muted or walk.muted_after):
+        return False
+    parent = el.getparent()
+    return parent in walk.muted or parent in walk.muted_after
 
 
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
@@ -1361,15 +1400,20 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
     if not isinstance(el.tag, str):
         return
     tag: str = el.tag
+    muted = _muted(el, walk)
     if carry is not None and carry.hidden:
-        _skip_hidden(el, walk, inherited)
+        walk.flags.hidden = True
+        _schedule(el, walk, True)
         return
     extra: tuple[_State, ...] = ()
+    refused = False
     if walk.reopened and tag not in _NO_REOPEN:
-        extra, forced = _inject(walk, inherited)
+        extra, forced, refused = _inject(walk, inherited)
         if forced:  # a browser has it inside a reopened element that hides
-            _skip_hidden(el, walk, inherited)
+            walk.flags.hidden = True
+            _schedule(el, walk, True)
             return
+    walk.refused = False
     structural, hidden, state = _classify(el, walk, inherited)
     reopened_soft = reopened_garbled = False
     if not structural:
@@ -1379,25 +1423,35 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
             hidden = hidden or other_hidden
             reopened_soft = reopened_soft or other.soft_hidden
             reopened_garbled = reopened_garbled or other.garbled
-    if structural:  # void, raw text or <head>: libxml2 closes none of them early
-        walk.flags.structure = True
+    refused = refused or walk.refused or (walk.reopened.muted and tag not in _NO_REOPEN)
+    if not structural:
+        if hidden:
+            if (chain := _chain(el, walk)) is not None:
+                walk.carries[el.getparent()] = _Carry(state, True)
+                _hold(el, walk, chain)
+        elif el.getnext() is not None and not el.tail:
+            walk.pending[el] = state
+    if structural or hidden:
+        if structural:
+            walk.flags.structure = True
+        else:
+            walk.flags.hidden = True
         _schedule(el, walk, True)
         return
-    if hidden:
-        _skip_hidden(el, walk, state)
-        return
-    if el.getnext() is not None and not el.tail:
-        walk.pending[el] = state
+    if muted or refused:
+        walk.muted.add(el)
+        walk.flags.hidden = True
     _schedule(el, walk, False)
     if tag in MARKERS:
         walk.shelved[el] = walk.reopened
         walk.reopened = _Reopened()
     garbled = state.garbled or reopened_garbled
     inside: tuple[_State, ...] = ()
-    forced = False
+    forced = refused = False
     if walk.reopened:  # what the element holds sits inside the reopened elements too
-        inside, forced = _inject(walk, state)
+        inside, forced, refused = _inject(walk, state)
         garbled = garbled or any(c.garbled for c in inside)
+    quiet = el in walk.muted or refused or walk.reopened.muted  # its text, link and image
     # judged only where the element itself shows text, a link or an image
     soft = (bool(el.text) or tag in ("a", "img")) and (
         reopened_soft or forced or state.soft_hidden or any(c.soft_hidden for c in inside)
@@ -1409,6 +1463,7 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
     elif tag == "switch" and state.svg:
         _collapse_switch(el, walk.flags)
     writer = walk.writer
+    writer.muted = el in walk.muted
     if tag in _PARAGRAPH:
         writer.block(2)
     elif tag in _BLOCK:
@@ -1438,12 +1493,14 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         walk.rows[-1][0] = writer.length
     elif tag == "a":
         url = None if soft else _safe_url(el.get("href", ""))
-        walk.links.append((url, writer.length, len(writer.parts), garbled, writer.inked))
+        walk.links.append((url, writer.length, len(writer.parts), garbled, writer.inked, quiet))
     elif tag == "img":
         writer.inked += not soft
+        writer.muted = quiet
         alt = _WHITESPACE.sub(" ", el.get("alt", "")).strip()[:HTML_ALT_CHARS]
         if alt:
             walk.text(f" [image: {alt}] ", soft)
+    writer.muted = quiet
     walk.text(el.text or "", soft, garbled)
     stack.append((_EXIT, el, state))
     for child in reversed(el):
@@ -1463,12 +1520,15 @@ def _carry_on(el: Any, walk: _Walk, state: _State) -> None:
     if chain is None:
         return
     hidden = False
+    walk.refused = False
     for node in chain[1:]:
         structural, hidden, inner = _classify(node, walk, state)
         if hidden:
             break
         state = state if structural else inner
     walk.carries[el.getparent()] = _Carry(state, hidden)
+    if walk.refused or el in walk.muted:
+        walk.muted_after.add(el.getparent())
     _hold(el, walk, chain)
 
 
@@ -1504,7 +1564,7 @@ def _exit(el: Any, walk: _Walk) -> None:
     elif tag == "tr" and walk.rows:
         walk.rows.pop()
     elif tag == "a" and walk.links:
-        url, start, index, garbled, inked = walk.links.pop()
+        url, start, index, garbled, inked, writer.muted = walk.links.pop()
         if url is None or (garbled and writer.inked == inked):
             return  # a link whose text cannot be read keeps its address for what else it shows
         label = "".join(writer.parts[index:]) if writer.length - start <= HTML_URL_CHARS else ""
@@ -1578,12 +1638,16 @@ def _walk(
             _exit(el, walk)
         elif el is not root:
             soft, garbled = state.soft_hidden, state.garbled
+            quiet = _muted(el, walk)
             if walk.reopened:
-                extra, forced = _inject(walk, state)
+                extra, forced, refused = _inject(walk, state)
+                quiet = quiet or refused
                 soft = soft or forced or any(c.soft_hidden for c in extra)
                 garbled = garbled or any(c.garbled for c in extra)
+            walk.writer.muted = quiet or walk.reopened.muted
             walk.text(el.tail or "", soft, garbled)
-    return "".join(walk.writer.parts), walk.flags, walk.writer.full
+    walk.flags.hidden = walk.flags.hidden or walk.writer.dropped
+    return "".join(walk.writer.shown), walk.flags, walk.writer.full
 
 
 def _custom_names(root: Any) -> tuple[frozenset[str], frozenset[str]]:
