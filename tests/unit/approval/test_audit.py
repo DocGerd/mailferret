@@ -170,6 +170,8 @@ def test_the_escape_is_unambiguous() -> None:
         {"method": "x" * 65},
         {"outcome": "Done"},
         {"error_code": "a\nb"},
+        {"special_use": "Sent"},
+        {"special_use": "a b"},
         {"steps": ("ok", "has space")},
         {"steps": ("a",) * (2 * MAX_CREATE_FOLDER_LEVELS + 1)},
         {"folders": ("f",) * 13},
