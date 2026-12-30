@@ -1336,6 +1336,15 @@ def _schedule(el: Any, walk: _Walk, skipped: bool) -> None:
         walk.pending_reopen[el] = candidates
 
 
+def _skip_hidden(el: Any, walk: _Walk, state: _State) -> None:
+    """``el`` is not walked: it is hidden, and so is what a browser keeps inside it."""
+    walk.flags.hidden = True
+    if (chain := _chain(el, walk)) is not None:
+        walk.carries[el.getparent()] = _Carry(state, True)
+        _hold(el, walk, chain)
+    _schedule(el, walk, True)
+
+
 def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited: _State) -> None:
     walk.entered += 1
     carry = walk.carries.get(el.getparent()) if walk.carries else None
@@ -1353,15 +1362,13 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         return
     tag: str = el.tag
     if carry is not None and carry.hidden:
-        walk.flags.hidden = True
-        _schedule(el, walk, True)
+        _skip_hidden(el, walk, inherited)
         return
     extra: tuple[_State, ...] = ()
     if walk.reopened and tag not in _NO_REOPEN:
         extra, forced = _inject(walk, inherited)
         if forced:  # a browser has it inside a reopened element that hides
-            walk.flags.hidden = True
-            _schedule(el, walk, True)
+            _skip_hidden(el, walk, inherited)
             return
     structural, hidden, state = _classify(el, walk, inherited)
     reopened_soft = reopened_garbled = False
@@ -1372,20 +1379,15 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
             hidden = hidden or other_hidden
             reopened_soft = reopened_soft or other.soft_hidden
             reopened_garbled = reopened_garbled or other.garbled
-    if not structural:
-        if hidden:
-            if (chain := _chain(el, walk)) is not None:
-                walk.carries[el.getparent()] = _Carry(state, True)
-                _hold(el, walk, chain)
-        elif el.getnext() is not None and not el.tail:
-            walk.pending[el] = state
-    if structural or hidden:
-        if structural:
-            walk.flags.structure = True
-        else:
-            walk.flags.hidden = True
+    if structural:  # void, raw text or <head>: libxml2 closes none of them early
+        walk.flags.structure = True
         _schedule(el, walk, True)
         return
+    if hidden:
+        _skip_hidden(el, walk, state)
+        return
+    if el.getnext() is not None and not el.tail:
+        walk.pending[el] = state
     _schedule(el, walk, False)
     if tag in MARKERS:
         walk.shelved[el] = walk.reopened
