@@ -779,7 +779,7 @@ def _math_unspaced(raw: str) -> bool:
     """Whether a math function in a value holds a comment, a backslash or a space character that
     CSS does not count as whitespace. A browser sees no whitespace there, but ``strip_comments``
     and ``normalize`` leave a space, which would satisfy the check on a sign between operands."""
-    return any(_NOT_CSS_SPACE.search(raw, begin, end) for begin, end in _math_reach(raw))
+    return any(_NOT_CSS_SPACE.search(raw, begin, end) for begin, end in _math_spans(raw))
 
 
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ufffe\uffff]")
@@ -2913,7 +2913,7 @@ def _hides(name: str, value: str) -> bool:
     Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform`` and the like hide
     unless the value is on a short list of benign forms.
     """
-    if value == _FAILED and name == "display":
+    if value == _REFUSED or (value == _FAILED and name == "display"):
         return True
     if name == "display":
         return value == "none"
@@ -3426,17 +3426,22 @@ def _var_at(value: str, start: int) -> int:
     return -1
 
 
+# What a ``var()`` resolves to where it would be read but must not be. It hides the element: a
+# merely failed value can be overwritten by a later declaration (``background-color`` over a
+# ``background``), and the image it painted be lost with it.
+_REFUSED: Final = "refused()"
+
+
 def _expand(value: str, scope: Scope) -> str | None:
     """``value`` with every ``var()`` replaced by the property's value in ``scope`` or else its
     fallback. ``None`` when one cannot be: the name is blocked, written with an escape or a
     space, or holds a CSS-wide keyword; the value or fallback is long or reads var() or env()
-    itself (no chains); there is no fallback; the part has scanned too much; or a var() inside a
-    math function reads an unreadable value."""
+    itself (no chains); there is no fallback; or the part has scanned too much. Else
+    ``_REFUSED`` when a var() inside a math function reads an unreadable value, or may."""
     if scope.budget.exhausted or "env(" in value or not scope.budget.spend(len(value)):
         return None
     reach = _math_reach(value)
-    if MATH_VARS in scope.blocked and any("var(" in value[begin:end] for begin, end in reach):
-        return None
+    refused = MATH_VARS in scope.blocked and any("var(" in value[begin:end] for begin, end in reach)
     pieces: list[str] = []
     position = 0
     size = 0  # characters of the result so far, counted so that L-34 stops before the join
@@ -3451,8 +3456,7 @@ def _expand(value: str, scope: Scope) -> str | None:
         if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
             return None
         if declared is not None and declared.endswith(_UNREADABLE_MARK):
-            if _within(reach, found):
-                return None
+            refused = refused or _within(reach, found)
             declared = declared.removesuffix(_UNREADABLE_MARK)
         if declared is None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
@@ -3467,7 +3471,7 @@ def _expand(value: str, scope: Scope) -> str | None:
     if size + len(value) - position > MAX_VAR_VALUE_CHARS:
         return None
     pieces.append(value[position:])
-    return "".join(pieces)
+    return _REFUSED if refused else "".join(pieces)
 
 
 def custom_properties(declarations: Declarations) -> tuple[dict[str, str], dict[str, str]]:

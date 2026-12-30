@@ -12,6 +12,7 @@ from mailferret.content import html as html_module
 from mailferret.content.css import (
     _MATH_CALL,
     _MATH_FUNCTIONS,
+    _REFUSED,
     Scope,
     _expand,
     custom_properties,
@@ -519,17 +520,6 @@ def test_an_unknown_math_like_function_does_not_read_a_size(name: str) -> None:
     assert not _shown(f'<div style="font-size:0"><p style="{style}">{corpus.CANARY}</p></div>')
 
 
-# The fallback string holds the parentheses that would close the math; main shows both unreadable
-# sums.
-_CLOSED_IN_A_STRING = "--m:20px;--e:;font:calc(var(--m,'))var(--e,') + {sum}) serif"
-
-
-@pytest.mark.parametrize("unreadable", ("20px/**/+/**/2px", "20px&#xa0;+&#xa0;2px"))
-def test_a_string_does_not_end_the_math_that_is_checked(unreadable: str) -> None:
-    assert not _shown(_small(_CLOSED_IN_A_STRING.format(sum=unreadable)))
-    assert _shown(_small(_CLOSED_IN_A_STRING.format(sum="20px + 2px")))
-
-
 _GRADIENT = "linear-gradient(#000,#000)"
 _IMAGE_ONLY = "background-image:var(--v)"
 
@@ -594,8 +584,8 @@ def _scope(declarations: str) -> Scope:
     ),
 )
 def test_a_parenthesis_in_a_string_or_block_does_not_end_the_math(value: str) -> None:
-    assert _expand(value, _scope("--m:1px;--a:2px\u00a0")) is None
-    assert _expand(value, _scope("--m:1px;--a:2px")) is not None
+    assert _expand(value, _scope("--m:1px;--a:2px\u00a0")) == _REFUSED
+    assert _expand(value, _scope("--m:1px;--a:2px")) not in (None, _REFUSED)
 
 
 @pytest.mark.parametrize(
@@ -632,3 +622,27 @@ def test_expanding_an_unreadable_value_is_linear() -> None:
         1000,
         8000,
     )
+
+
+_BEHIND = '<p style="--m:0px;--a:{a};color:#000;{declaration};background-color:#fff">TEXT</p>'
+_CONTROL_ELSEWHERE = "<style>/*\x0b*/</style>"
+_SHORTHAND = "background:linear-gradient(#000,#000) calc(var(--a) + 0px) 0"
+_IMAGE = "background-image:linear-gradient(#000 calc(var(--a) + 10%),#000)"
+
+
+# main hides every one: a failed image or shorthand must not be lost to the later colour.
+@pytest.mark.parametrize(
+    "page",
+    (
+        _BEHIND.format(a="-0px /* c */", declaration=_SHORTHAND),
+        _BEHIND.format(a="-0px /* c */", declaration=_IMAGE),
+        _CONTROL_ELSEWHERE + _BEHIND.format(a="0px", declaration=_SHORTHAND),
+        _CONTROL_ELSEWHERE + _BEHIND.format(a="0px", declaration=_IMAGE),
+        _BEHIND.format(
+            a="0px",
+            declaration="background:linear-gradient(#000,#000) calc(var(--m,'x') + 0px) 0/**/",
+        ),
+    ),
+)
+def test_a_later_declaration_does_not_undo_an_image_behind_the_text(page: str) -> None:
+    assert "TEXT" not in html_to_text(page).text
