@@ -20,6 +20,7 @@ class Capabilities:
     idle: bool
     move: bool
     namespace: bool
+    create_special_use: bool
 
 
 def parse_capabilities(tokens: Iterable[bytes | str]) -> Capabilities:
@@ -39,4 +40,5 @@ def parse_capabilities(tokens: Iterable[bytes | str]) -> Capabilities:
         idle="IDLE" in raw,
         move="MOVE" in raw,
         namespace="NAMESPACE" in raw,
+        create_special_use="CREATE-SPECIAL-USE" in raw,
     )

@@ -75,6 +75,7 @@ AUDIT_FIELDS: Final = (
     "outcome",
     "steps",
     "error_code",
+    "special_use",
 )
 MAX_STEPS: Final = 2 * MAX_CREATE_FOLDER_LEVELS  # CREATE and SUBSCRIBE per level
 MAX_FOLDERS: Final = MAX_CREATE_FOLDER_LEVELS + 2
@@ -133,6 +134,7 @@ class AuditRecord:
     outcome: str | None = None
     steps: tuple[str, ...] = ()
     error_code: str | None = None
+    special_use: str | None = None
 
     def __post_init__(self) -> None:
         if self.event not in EVENT_KIND:
@@ -157,7 +159,7 @@ class AuditRecord:
             _count(uid, MAX_UID)
         if self.count is not None:
             _count(self.count, WRITE_MAX_MESSAGES_CEILING)
-        for optional in (self.method, self.outcome, self.error_code):
+        for optional in (self.method, self.outcome, self.error_code, self.special_use):
             if optional is not None:
                 _token(optional, _TOKEN)
         if len(self.steps) > MAX_STEPS:
@@ -194,6 +196,8 @@ class AuditRecord:
             document["steps"] = list(self.steps)
         if self.error_code is not None:
             document["error_code"] = self.error_code
+        if self.special_use is not None:
+            document["special_use"] = self.special_use
         text = json.dumps(document, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         return (text + "\n").encode("ascii")
 

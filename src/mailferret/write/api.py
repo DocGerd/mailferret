@@ -39,7 +39,8 @@ sets ``steps`` and corrects an ``outcome`` the steps do not support: an unanswer
 The proposal document ``mailferret approve`` renders, built by the engine alone:
 
 - ``targets = {"folders": [{"role": "source"|"target"|"create"|"delete", "name": server
-  spelling}, ...non-empty], "count": int >= 0}``
+  spelling}, ...non-empty], "count": int >= 0}``; a folder that gets a special use also has
+  ``"special_use": "archive"|"drafts"|"sent"``.
 - every other key of ``preview`` (``facts``, ``messages``, ``notes``, ``method``,
   ``uidvalidity``) matches ``[a-z][a-z0-9_]{0,31}``; values are JSON, nested at most
   ``MAX_DOCUMENT_DEPTH`` containers deep, ``preview`` itself counted.
@@ -103,6 +104,8 @@ Role = Literal["source", "target", "create", "delete"]
 class FolderRef:
     role: Role
     name: str
+    special_use: str | None = None
+    """A key of ``SPECIAL_USES``; only on the last ``create``."""
 
 
 @dataclass(frozen=True)

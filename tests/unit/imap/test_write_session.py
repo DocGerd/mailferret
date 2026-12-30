@@ -187,6 +187,58 @@ def test_create_and_delete_wire(w: SimpleNamespace, server: FakeImapServer, open
     ]
 
 
+@pytest.mark.parametrize(
+    ("use", "attribute"), [("archive", "Archive"), ("drafts", "Drafts"), ("sent", "Sent")]
+)
+def test_the_special_use_wire_form(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open, use: str, attribute: str
+) -> None:
+    name = 'p/a"b\\\u00e9'
+    session = _ready(opener(w.g.WriteScope.create(["p", name], use)))
+    assert all(session.send(step).ok for step in session.scope.steps)
+    wire = '"p/a\\"b\\\\&AOk-"'
+    assert _wire(server) == [
+        'CREATE "p"',
+        'SUBSCRIBE "p"',
+        f"CREATE {wire} (USE (\\{attribute}))",
+        f"SUBSCRIBE {wire}",
+    ]
+    assert not any(line.startswith("<literal") for line in server.wire)
+
+
+@pytest.mark.parametrize("answer", ["NO [USEATTR]", "BAD"])
+def test_a_refused_special_use_create_is_a_result(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open, answer: str
+) -> None:
+    server.on("CREATE", ["{tag} " + answer + " no\r\n"])
+    session = _ready(opener(w.g.WriteScope.create(["a"], "sent")))
+    result = session.send(session.scope.steps[0])
+    assert (result.ok, result.server_code) == (False, "USEATTR" if "USEATTR" in answer else None)
+    assert _wire(server) == ['CREATE "a" (USE (\\Sent))']
+
+
+@pytest.mark.parametrize(
+    ("scoped", "tried"),
+    [(None, "sent"), ("sent", None), ("sent", "drafts"), ("sent", "trash")],
+)
+def test_a_create_with_another_use_is_not_sent(
+    w: SimpleNamespace,
+    server: FakeImapServer,
+    opener: Open,
+    scoped: str | None,
+    tried: str | None,
+) -> None:
+    session = _ready(opener(w.g.WriteScope.create(["a"], scoped)))
+    step = w.g.Step(w.g.WriteVerb.CREATE, "a", use=tried)
+    if tried == "trash":
+        before = list(server.wire)
+        with pytest.raises(ServerError):
+            session.send(step)
+        assert server.wire == before
+    else:
+        _refused(server, session, lambda: session.send(step), "out_of_scope")
+
+
 # The wire forms are written out: an imaplib that requotes a name fails on its minor.
 @pytest.mark.parametrize(
     ("name", "wire"),

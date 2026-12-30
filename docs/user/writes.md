@@ -184,7 +184,7 @@ It moves like `move`, into the Trash folder.
 
 ## Create a folder
 
-`propose_create_folder` takes `path`, `create_parents` (default false) and optionally `account`.
+`propose_create_folder` takes `path`, `create_parents` (default false) and optionally `special_use` and `account`.
 `path` lists the folder names level by level, for example `["Projects", "Garden"]`.
 
 - Missing parents are created only with `create_parents`, and the preview lists every folder.
@@ -196,7 +196,18 @@ It moves like `move`, into the Trash folder.
 - A parent removed by someone else just before the commit may be recreated by the server.
 
 Folder states after the commit: `created`, `not_created`, `unknown`.
-Notes: `subscribe_failed` (created, but not subscribed), `read_back_failed` (the check afterwards failed), `not_listed` (the server does not show a created folder).
+Notes: `subscribe_failed` (created, but not subscribed), `read_back_failed` (the check afterwards failed), `not_listed` (the server does not show a created folder), `special_use_not_listed` (created, but the server does not show the special use; the outcome is `unknown`).
+
+### Special use
+
+`special_use` marks the new folder as `archive`, `drafts` or `sent`, so mail programs treat it as that folder.
+Only the last level of `path` gets it.
+
+- The server must support it (`CREATE-SPECIAL-USE` and `SPECIAL-USE`), else the proposal is refused.
+- It is refused if a folder already has that use, or if the new folder looks like your `trash_folder`.
+- If the server refuses the use, the folder is not created without it. Parents created before stay (`partial`).
+- The approval shows the use next to the folder name.
+- mailferret cannot delete the folder afterwards, because special-use folders cannot be [deleted](#delete-an-empty-folder). Use your mail program.
 
 ## Delete an empty folder
 

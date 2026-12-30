@@ -42,7 +42,8 @@ def test_capability_flags() -> None:
 def test_capability_flags_all_set_and_str_tokens() -> None:
     caps = parse_capabilities(["SORT", "UIDPLUS", "CONDSTORE", "SPECIAL-USE", "IDLE"])
     assert caps.sort and caps.uidplus and caps.condstore and caps.special_use and caps.idle
-    assert not caps.starttls
+    assert not (caps.starttls or caps.create_special_use)
+    assert parse_capabilities([b"create-special-use"]).create_special_use
 
 
 def test_capabilities_tolerate_non_ascii() -> None:

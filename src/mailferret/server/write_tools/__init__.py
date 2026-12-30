@@ -128,6 +128,7 @@ class FolderPreview(BaseModel):
 
     role: str
     name: Untrusted
+    special_use: str | None
 
 
 class MessagePreview(BaseModel):
@@ -243,7 +244,10 @@ def proposal_out(proposed: Proposed) -> ProposalOut:
         count=proposed.count,
         write_notes=[_code(note) for note in proposed.notes],
         messages=[_message_preview(m) for m in proposed.messages],
-        folders=[FolderPreview(role=f.role, name=folder_name(f.name)) for f in proposed.folders],
+        folders=[
+            FolderPreview(role=f.role, name=folder_name(f.name), special_use=f.special_use)
+            for f in proposed.folders
+        ],
         facts={key: _guarded(value) for key, value in proposed.facts.items()},
     )
 

@@ -15,6 +15,8 @@ UID MOVE/COPY/STORE/EXPUNGE, CREATE, DELETE, SUBSCRIBE, UNSUBSCRIBE.
 - ``box.script(command, reply)``: replace the answer, parts as in ``imap_fake``.
 - ``box.copyuid``: ``normal``, ``absent``, ``short``, ``malformed``, ``repeated``, ``huge``,
   or a function of ``(uidvalidity, sources, targets)`` giving the code's text.
+- ``CREATE ... (USE (\\Attr))`` is ``BAD`` unless ``CREATE-SPECIAL-USE`` is advertised; the
+  attribute shows only in ``RETURN (SPECIAL-USE)``, and ``box.ignore_use`` drops it.
 - ``box.move_only = n``: UID MOVE moves the first ``n`` UIDs and answers NO.
 
 ``Harness`` builds an engine with injected clocks and timers and the real ``connect_write``.
@@ -56,6 +58,7 @@ CAPABILITIES = ("IMAP4rev1", "UIDPLUS", "MOVE", "NAMESPACE", "SPECIAL-USE")
 FAULTS = ("no", "bad", "drop_before", "drop_during", "drop_after", "stall")
 
 _TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([^ "()]+|\([^)]*\))')
+_CREATE_USE = re.compile(r"(.*) \(USE \((\\\w+)\)\)")
 _OK = "{tag} OK done\r\n"
 _VERBS = "LOGIN LOGOUT LIST NAMESPACE STATUS SELECT EXAMINE UID CREATE DELETE SUBSCRIBE UNSUBSCRIBE"
 # What ``fail``, ``before`` and ``script`` can act on.
@@ -133,6 +136,7 @@ class Box:
         )
         self.copyuid: str | Callable[[int, list[int], list[int]], str] = "normal"
         self.move_only: int | None = None
+        self.ignore_use = False
         self.read_only: set[str] = set()
         self._faults: dict[str, list[tuple[str, str | None]]] = {}
         self._hooks: dict[str, list[Callable[[], None]]] = {}
@@ -237,6 +241,8 @@ class Box:
             return ["* BYE bye\r\n", _OK, Close()]
         text = command.line.split(" ", 3 if command.verb == "UID" else 2)[-1]
         args = _args(text) if command.line.count(" ") > (2 if command.verb == "UID" else 1) else []
+        if key == "CREATE" and (asked := _CREATE_USE.fullmatch(text)):
+            args = [*_args(asked[1]), asked[2]]
         untagged, tagged = self._answer(key, args, command.conn)
         if kind == "drop_during":
             return [*untagged, Close()]
@@ -261,7 +267,7 @@ class Box:
             case "SELECT" | "EXAMINE":
                 return self._select(_name(args[0]), conn, examine=key == "EXAMINE")
             case "CREATE":
-                return self._create(_name(args[0]))
+                return self._create(_name(args[0]), args[1:])
             case "DELETE":
                 return self._delete(_name(args[0]))
             case "SUBSCRIBE":
@@ -333,7 +339,9 @@ class Box:
             f"* OK [UIDNEXT {folder.uidnext}] ok\r\n",
         ], f"{{tag}} OK [{access}] done\r\n"
 
-    def _create(self, name: str) -> tuple[list[Part], str]:
+    def _create(self, name: str, use: list[str]) -> tuple[list[Part], str]:
+        if use and "CREATE-SPECIAL-USE" not in self.server.capabilities:
+            return [], "{tag} BAD unknown\r\n"
         if name in self.folders:
             return [], "{tag} NO [ALREADYEXISTS] exists\r\n"
         parts = name.split(self.delimiter)
@@ -341,6 +349,8 @@ class Box:
             prefix = self.delimiter.join(parts[:level])
             if prefix not in self.folders:
                 self.add(prefix)
+        if use and not self.ignore_use:
+            self.folders[name].special = tuple(use)
         return [], _OK
 
     def _delete(self, name: str) -> tuple[list[Part], str]:

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, MAX_FOLDER_NAME_BYTES, Limits
-from tests.support.write_boxes import Box, Harness
+from tests.support.write_boxes import CAPABILITIES, Box, Harness
 
 FAILURES = ["no", "bad", "drop_before", "drop_during", "drop_after", "stall"]
 
@@ -572,6 +572,161 @@ def test_a_folder_that_appears_after_the_recheck_listed(harness: Harness, box: B
     result = harness.engine.commit(proposal).outcome
     assert (result.outcome, _states(result)) == ("not_done", [("New", "not_created")])
     assert box.writes() == ['CREATE "New"']
+
+
+# -- special use (#214) ----------------------------------------------------------------------
+
+USE_CAPABILITIES = (*CAPABILITIES, "CREATE-SPECIAL-USE")
+
+
+@pytest.fixture
+def use_box(make_box: Any) -> Box:
+    made: Box = make_box(capabilities=USE_CAPABILITIES)
+    return made
+
+
+@pytest.fixture
+def using(make: Callable[..., Harness], use_box: Box) -> Harness:
+    return make(use_box)
+
+
+def _use_request(harness: Harness, *path: str, use: str = "archive") -> Any:
+    return harness.w.create_folder.CreateRequest(path, True, use)
+
+
+def _use_propose(harness: Harness, *path: str, use: str = "archive") -> Any:
+    return harness.propose("create_folder", _use_request(harness, *path, use=use))
+
+
+def _use_approved(harness: Harness, *path: str, use: str = "archive") -> str:
+    return harness.approved("create_folder", _use_request(harness, *path, use=use))
+
+
+@pytest.mark.parametrize(
+    ("use", "attribute"), [("archive", "Archive"), ("drafts", "Drafts"), ("sent", "Sent")]
+)
+def test_a_special_use_goes_on_the_last_level(
+    using: Harness, use_box: Box, use: str, attribute: str
+) -> None:
+    proposed = _use_propose(using, "a", "b", use=use)
+    assert [(f.name, f.special_use) for f in proposed.folders] == [("a", None), ("a/b", use)]
+    stored = using.store.read_proposal(proposed.proposal_id)
+    assert stored is not None
+    assert stored.proposal.targets["folders"] == [
+        {"role": "create", "name": "a"},
+        {"role": "create", "name": "a/b", "special_use": use},
+    ]
+    using.decide(proposed.proposal_id)
+
+    result = using.engine.commit(proposed.proposal_id).outcome
+
+    assert use_box.writes() == [
+        'CREATE "a"',
+        'SUBSCRIBE "a"',
+        f'CREATE "a/b" (USE (\\{attribute}))',
+        'SUBSCRIBE "a/b"',
+    ]
+    assert (result.outcome, result.notes) == ("done", ())
+    assert {line["special_use"] for line in using.audit_lines()} == {use}
+
+
+def test_without_a_special_use_nothing_names_one(using: Harness) -> None:
+    proposed = _propose(using, "a")
+    stored = using.store.read_proposal(proposed.proposal_id)
+    assert stored is not None
+    assert stored.proposal.targets["folders"] == [{"role": "create", "name": "a"}]
+    using.decide(proposed.proposal_id)
+    using.engine.commit(proposed.proposal_id)
+    assert not any("special_use" in line for line in using.audit_lines())
+
+
+@pytest.mark.parametrize("use", ["trash", "junk", "all", "flagged", "important", "Sent", ""])
+def test_another_special_use_is_rejected(using: Harness, use: str) -> None:
+    _error(using, lambda: _use_propose(using, "a", use=use), "invalid_input")
+
+
+@pytest.mark.parametrize("missing", ["CREATE-SPECIAL-USE", "SPECIAL-USE"])
+def test_a_missing_capability_refuses_the_proposal(
+    using: Harness, use_box: Box, missing: str
+) -> None:
+    use_box.server.capabilities.remove(missing)
+    message = _error(using, lambda: _use_propose(using, "a"), "refused")
+    assert message == "the server cannot set a special use"
+    assert not any(line.startswith("LIST") for line in use_box.commands())
+
+
+@pytest.mark.parametrize("missing", ["CREATE-SPECIAL-USE", "SPECIAL-USE"])
+def test_a_capability_gone_at_commit_is_state_changed(
+    using: Harness, use_box: Box, missing: str
+) -> None:
+    proposal = _use_approved(using, "a")
+    use_box.server.capabilities.remove(missing)
+    _error(using, lambda: using.engine.commit(proposal), "state_changed")
+
+
+@pytest.mark.parametrize("listed", ["plain", "special"])
+def test_an_existing_holder_refuses(using: Harness, use_box: Box, listed: str) -> None:
+    setattr(use_box.add("Kept"), listed, ("\\Archive",))
+    message = _error(using, lambda: _use_propose(using, "a"), "refused")
+    assert message == "a folder with this special use exists"
+    assert _use_propose(using, "a", use="sent")
+
+
+@pytest.mark.parametrize("listed", ["plain", "special"])
+def test_a_holder_that_appears_refuses_the_commit(
+    using: Harness, use_box: Box, listed: str
+) -> None:
+    proposal = _use_approved(using, "a")
+    setattr(use_box.add("Kept"), listed, ("\\Archive",))
+    _error(using, lambda: using.engine.commit(proposal), "refused")
+
+
+@pytest.mark.parametrize("leaf", ["Bin", "bin"])
+def test_the_configured_trash_gets_no_special_use(
+    make: Callable[..., Harness], use_box: Box, leaf: str
+) -> None:
+    harness = make(use_box, trash_folder="Bin")
+    message = _error(harness, lambda: _use_propose(harness, leaf), "refused")
+    assert message == "the configured Trash folder gets no special use"
+    assert _propose(harness, leaf)
+
+
+@pytest.mark.parametrize("parents", [(), ("p",)])
+def test_a_refused_use_is_never_retried_as_a_plain_create(
+    using: Harness, use_box: Box, parents: tuple[str, ...]
+) -> None:
+    proposal = _use_approved(using, *parents, "a")
+    use_box.fail("CREATE", "no", code="USEATTR", after=len(parents))
+
+    result = using.engine.commit(proposal).outcome
+
+    leaf = "/".join((*parents, "a"))
+    assert [line for line in use_box.writes() if f'"{leaf}"' in line] == [
+        f'CREATE "{leaf}" (USE (\\Archive))'
+    ]
+    assert result.outcome == ("partial" if parents else "not_done")
+    assert result.steps[-1].server_code == "USEATTR"
+    assert leaf not in use_box.folders
+    assert using.audit_lines()[-1]["steps"][-1] == "create.refused.useattr"
+
+
+def test_a_use_the_server_does_not_list_is_unknown(using: Harness, use_box: Box) -> None:
+    use_box.ignore_use = True
+    result = using.engine.commit(_use_approved(using, "a")).outcome
+    assert (result.outcome, result.notes) == ("unknown", ("special_use_not_listed",))
+    assert _states(result) == [("a", "created")]
+    assert using.audit_lines()[-1]["outcome"] == "unknown"
+
+
+@pytest.mark.parametrize("failure", ["drop_before", "drop_during"])
+def test_a_drop_during_the_special_use_create_is_unknown(
+    using: Harness, use_box: Box, failure: str
+) -> None:
+    proposal = _use_approved(using, "a")
+    use_box.fail("CREATE", failure)
+    result = using.engine.commit(proposal).outcome
+    assert (result.outcome, _states(result)) == ("unknown", [("a", "unknown")])
+    assert use_box.writes() == ['CREATE "a" (USE (\\Archive))']
 
 
 # -- T-32 ------------------------------------------------------------------------------------

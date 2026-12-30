@@ -46,6 +46,23 @@ def test_what_needs_no_server_is_answered_before_any_command(
     assert server.box.server.connections == 0
 
 
+@pytest.mark.parametrize("use", ["trash", "junk", "all", "flagged", "important", "Sent"])
+def test_another_special_use_is_rejected_before_any_command(make: Make, use: str) -> None:
+    server = _real(make)
+    assert _propose(server, "a", special_use=use).is_error
+    assert server.box.server.connections == 0
+
+
+def test_the_special_use_is_in_the_preview(make: Make, box: Box) -> None:
+    box.server.capabilities.append("CREATE-SPECIAL-USE")
+    server = _real(make)
+
+    result = _propose(server, "a", "b", create_parents=True, special_use="drafts")
+
+    assert [f["special_use"] for f in _data(result)["folders"]] == [None, "drafts"]
+    assert box.writes() == []
+
+
 def test_an_account_without_the_operation_is_refused_first(make: Make) -> None:
     server = make({"work": ALL, "other": ["move"]})
     result = server.call(TOOL, {"path": [".."], "account": "other"})

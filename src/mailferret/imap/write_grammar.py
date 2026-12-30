@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import Final, Literal
 
 from imapclient.imap_utf7 import decode as decode_utf7  # type: ignore[import-untyped]
@@ -43,6 +44,13 @@ class WriteRefused(ReadOnlyViolation):
         self.write_reason: WriteReason = write_reason
 
 
+SpecialUse = Literal["archive", "drafts", "sent"]
+# RFC 6154; the only attributes a CREATE may ask for.
+SPECIAL_USES: Final[Mapping[str, str]] = MappingProxyType(
+    {"archive": "\\Archive", "drafts": "\\Drafts", "sent": "\\Sent"}
+)
+
+
 class WriteVerb(Enum):
     MOVE = "UID MOVE"
     COPY = "UID COPY"
@@ -62,6 +70,8 @@ class Step:
     name: str | None = None
     uids: tuple[int, ...] = ()
     after: int | None = None
+    use: str | None = None
+    """A key of ``SPECIAL_USES``; only on the last ``CREATE``."""
 
 
 def wire_name(name: str) -> bytes:
@@ -100,11 +110,12 @@ def _copy_delete_steps(target: str, uids: tuple[int, ...]) -> tuple[Step, ...]:
     )
 
 
-def _create_steps(names: Sequence[str]) -> tuple[Step, ...]:
+def _create_steps(names: Sequence[str], use: str | None) -> tuple[Step, ...]:
     steps: list[Step] = []
     for level, name in enumerate(names):
         parent = 2 * (level - 1) if level else None
-        steps.append(Step(WriteVerb.CREATE, name, after=parent))
+        last = level == len(names) - 1
+        steps.append(Step(WriteVerb.CREATE, name, after=parent, use=use if last else None))
         steps.append(Step(WriteVerb.SUBSCRIBE, name, after=2 * level))
     return tuple(steps)
 
@@ -138,9 +149,9 @@ class WriteScope:
         return cls(_copy_delete_steps(target, tuple(sorted(uids))), source, target_uidvalidity)
 
     @classmethod
-    def create(cls, names: Sequence[str]) -> WriteScope:
-        """``names``: the full name of every missing level, top first."""
-        return cls(_create_steps(names))
+    def create(cls, names: Sequence[str], use: str | None = None) -> WriteScope:
+        """``names``: the full name of every missing level, top first; ``use``: of the last."""
+        return cls(_create_steps(names, use))
 
     @classmethod
     def delete(cls, name: str) -> WriteScope:
@@ -181,7 +192,8 @@ class WriteScope:
         return _copy_delete_steps(target, uids)
 
     def _checked_create(self) -> tuple[Step, ...]:
-        names = [step.name or "" for step in self.steps if step.verb is WriteVerb.CREATE]
+        creates = [step for step in self.steps if step.verb is WriteVerb.CREATE]
+        names = [step.name or "" for step in creates]
         if not 1 <= len(names) <= MAX_CREATE_FOLDER_LEVELS:
             raise ValueError("levels outside L-100")
         for name in names:
@@ -189,7 +201,10 @@ class WriteScope:
         for parent, child in itertools.pairwise(names):
             if len(child) <= len(parent) or not child.startswith(parent):
                 raise ValueError("each level must lie below the one before")
-        return _create_steps(names)
+        use = creates[-1].use
+        if use is not None and (type(use) is not str or use not in SPECIAL_USES):
+            raise ValueError("not a special use")
+        return _create_steps(names, use)
 
 
 _SELECT: Final = "SELECT"
@@ -211,6 +226,9 @@ _UIDS: Final = rb"([1-9][0-9]{0,9}(?:,[1-9][0-9]{0,9})*)"
 _NAMED_LINE: Final = re.compile(
     rb"(SELECT|CREATE|DELETE|SUBSCRIBE|UNSUBSCRIBE) " + _ASTRING,
 )
+_CREATE_USE_LINE: Final = re.compile(
+    rb"CREATE " + _ASTRING + rb" \(USE \((\\Archive|\\Drafts|\\Sent)\)\)"
+)
 _TRANSFER_LINE: Final = re.compile(rb"(UID MOVE|UID COPY) " + _UIDS + rb" " + _ASTRING)
 _STORE_LINE: Final = re.compile(rb"UID STORE " + _UIDS + rb" \+FLAGS\.SILENT \(\\Deleted\)")
 _EXPUNGE_UIDS_LINE: Final = re.compile(rb"UID EXPUNGE " + _UIDS)
@@ -223,6 +241,7 @@ class WriteLine:
     verb: WriteVerb | None
     name: bytes | None = None
     uids: tuple[int, ...] = ()
+    use: str | None = None
 
 
 def _unquote(token: bytes) -> bytes:
@@ -260,6 +279,10 @@ def parse_write(data: bytes, tag: bytes) -> WriteLine | None:
     if match := _NAMED_LINE.fullmatch(rest):
         word = match[1].decode("ascii")
         return WriteLine(None if word == _SELECT else WriteVerb(word), _unquote(match[2]))
+    if match := _CREATE_USE_LINE.fullmatch(rest):
+        attribute = match[2].decode("ascii")
+        use = next(key for key, value in SPECIAL_USES.items() if value == attribute)
+        return WriteLine(WriteVerb.CREATE, _unquote(match[1]), use=use)
     if match := _TRANSFER_LINE.fullmatch(rest):
         verb_value = WriteVerb(match[1].decode("ascii"))
         return WriteLine(verb_value, _unquote(match[3]), _uid_list(match[2]))
@@ -303,7 +326,7 @@ class WritePolicy(grammar.ReadPolicy):
 WRITE_POLICY: Final = WritePolicy()
 
 
-# RFC 3501 and RFC 5530; nothing else the server writes is passed on.
+# RFC 3501, RFC 5530 and RFC 6154; nothing else the server writes is passed on.
 SERVER_CODES: Final = frozenset(
     {
         "ALERT",
@@ -334,6 +357,7 @@ SERVER_CODES: Final = frozenset(
         "OVERQUOTA",
         "ALREADYEXISTS",
         "NONEXISTENT",
+        "USEATTR",
     }
 )
 

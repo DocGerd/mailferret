@@ -8,8 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from mailferret.imap import ReadOnlySession
-from mailferret.imap.write_grammar import WriteScope, WriteVerb
+from mailferret.imap import Capabilities, ReadOnlySession
+from mailferret.imap.write_grammar import SPECIAL_USES, WriteScope, WriteVerb
 from mailferret.imap.write_session import WriteSession
 from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, MAX_FOLDER_NAME_BYTES
 from mailferret.query.deadline import Deadline
@@ -38,6 +38,7 @@ _SELECTORS: Final = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 class CreateRequest:
     path: tuple[str, ...]
     create_parents: bool = False
+    special_use: str | None = None
 
 
 def _bad_level(level: str) -> bool:
@@ -138,8 +139,28 @@ def _below_trash(view: folders.FolderView, name: str) -> bool:
     )
 
 
+def _attribute(use: str) -> str:
+    """As ``FolderEntry.attributes`` spells it."""
+    return SPECIAL_USES[use].lower()
+
+
+def _can_set_use(capabilities: Capabilities) -> bool:
+    """``SPECIAL-USE`` too: without it a holder or the new attribute may not be listed."""
+    return capabilities.create_special_use and capabilities.special_use
+
+
+def _check_use(view: folders.FolderView, leaf: str, use: str) -> None:
+    # A server may move the use, which would strip the holder's delete protection.
+    attribute = _attribute(use)
+    if any(attribute in entry.attributes for entry in view.entries.values()):
+        raise WriteError("refused", "a folder with this special use exists")
+    trash = view.policy.trash_folder
+    if trash is not None and _fold(leaf) == _fold(trash):
+        raise WriteError("refused", "the configured Trash folder gets no special use")
+
+
 def _check_rules(
-    view: folders.FolderView, names: _Names, create_parents: bool
+    view: folders.FolderView, names: _Names, create_parents: bool, use: str | None
 ) -> tuple[tuple[str, ...], str | None]:
     """``(the levels to create, the parent)``."""
     missing = tuple(name for name in names.levels if name not in view.entries)
@@ -172,6 +193,8 @@ def _check_rules(
     parent = _parent(view, names.levels, len(missing), names.root)
     if parent is not None:
         view.check(parent, "create_below", "create_folder")
+    if use is not None:
+        _check_use(view, missing[-1], use)
     return missing, parent
 
 
@@ -185,6 +208,7 @@ class CreatePlan(Plan):
     levels: tuple[str, ...]
     parent: str | None
     root: str | None
+    special_use: str | None
 
 
 def _changed() -> WriteError:
@@ -202,13 +226,21 @@ class CreateFolder:
         deadline: Deadline,
     ) -> CreatePlan:
         check_path(request.path)
+        use = request.special_use
+        if use is not None:
+            if use not in SPECIAL_USES:
+                raise WriteError("invalid_input", "that special use cannot be set")
+            if not _can_set_use(session.capabilities):
+                raise WriteError("refused", "the server cannot set a special use")
         view = folders.load_view(session, policy)
         names = _names(view, request.path)
-        levels, parent = _check_rules(view, names, request.create_parents)
+        levels, parent = _check_rules(view, names, request.create_parents, use)
         return CreatePlan(
             policy=policy,
             view=view,
-            folders=tuple(FolderRef("create", name) for name in levels),
+            folders=tuple(
+                FolderRef("create", name, use if name == levels[-1] else None) for name in levels
+            ),
             count=len(levels),
             path=request.path,
             create_parents=request.create_parents,
@@ -216,9 +248,12 @@ class CreateFolder:
             levels=levels,
             parent=parent,
             root=names.root,
+            special_use=use,
         )
 
     def recheck(self, session: WriteSession, plan: CreatePlan) -> None:
+        if plan.special_use is not None and not _can_set_use(session.capabilities):
+            raise _changed()
         view = folders.load_view(session, plan.policy)
         missing = tuple(name for name in plan.names if name not in view.entries)
         if (
@@ -232,10 +267,10 @@ class CreateFolder:
             raise _changed() from None
         if names.levels != plan.names or names.root != plan.root:
             raise _changed()
-        _check_rules(view, names, plan.create_parents)
+        _check_rules(view, names, plan.create_parents, plan.special_use)
 
     def scope(self, plan: CreatePlan) -> WriteScope:
-        return WriteScope.create(plan.levels)
+        return WriteScope.create(plan.levels, plan.special_use)
 
     def apply(self, run: Run, plan: CreatePlan) -> Outcome:
         states = dict.fromkeys(plan.levels, "not_created")
@@ -259,7 +294,10 @@ class CreateFolder:
     def _read_back(
         self, run: Run, plan: CreatePlan, states: dict[str, str], notes: list[str]
     ) -> OutcomeKind:
-        """``done`` only if LIST shows every level. Never raises: the commands were sent."""
+        """``done`` only if LIST shows every level, and the last with the asked special use.
+
+        Never raises: the commands were sent.
+        """
         if run.lost:
             return "unknown"
         try:
@@ -269,7 +307,11 @@ class CreateFolder:
             return "unknown"
         absent = [name for name in plan.levels if name not in listed]
         if not absent:
-            return "done"
+            use = plan.special_use
+            if use is None or _attribute(use) in listed[plan.levels[-1]].attributes:
+                return "done"
+            notes.append("special_use_not_listed")
+            return "unknown"
         states.update(dict.fromkeys(absent, "unknown"))
         notes.append("not_listed")
         return "unknown"
