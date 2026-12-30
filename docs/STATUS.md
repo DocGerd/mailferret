@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; modules, CLI, plugin, evals, docs and the release workflow are merged. 0.3.0 is prepared on main (version, changelog); the tag follows once main CI is green.
+Phase: 0.3.0 is released on PyPI (tag `v0.3.0`) and pinned by the plugin; modules, CLI, plugin, evals, docs and the release workflow are merged.
 
 ## Done
 
@@ -10,7 +10,7 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
-- Releases 0.1.0 to 0.2.2 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
+- Releases 0.1.0 to 0.3.0 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
 - Changes are recorded as `changelog.d/` fragments (#319); ADR 0001 (write approval policy, `docs/adr/`) accepted (#322); alias trust model note (#321).
 - Hardening: aliases refuse Cs/Co/Cn in IDN labels (#313); one absolute end per call and a build slot per account (#315); escaped echoed names and a skipped lookup after a keyring error (#316); credentials test stabilisation, `read_only` allowlist and `SYSTEMROOT` handling (#318); unused `close_folder` removed (#320); layering allowlist for `content/` and `aliases/` (#323); envelope class table cap L-89 (#324).
@@ -23,18 +23,16 @@ Phase: 0.2.2 is released on PyPI (tag `v0.2.2`) and pinned by the plugin; module
 
 ## Next
 
-1. Tag and publish 0.3.0 (release flow in `CLAUDE.md`), then the plugin-pin PR.
-2. Issue #369: finish the parked PR #378 (custom properties inside math) with the redesign noted on the issue. Then issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source.
-3. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
-5. Manual checks only a user can run (see Open and ARCHITECTURE §10).
+1. Issue #369: finish the parked PR #378 (custom properties inside math) with the redesign noted on the issue. Then issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source.
+2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
+3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
+4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
 
 ## Open
 
 - Issue #50 (OpenSSF): the user submits the project at bestpractices.dev (ID 17229).
 - Issue #218 (usage skills): blocked on the eval secret above.
-- Writes (ADR 0001 as amended, A§2.5), not in the first release: drafts (#206), flags, permanent deletion, rename (#215), tidy (#209), calendar invitations (#210), elicitation; verifying clients for elicitation is open (ADR OQ7).
-- `CLAUDE.md` needs its lines on write interfaces and the config gate updated for writes being enabled (main session only).
+- Writes (ADR 0001 as amended, A§2.5), not in the first release: drafts (#206), flags, permanent deletion, rename (#215), tidy (#209), calendar invitations (#210), the approval form in clients that support elicitation (#217; left open by ADR 0001, as is verifying those clients, OQ7). Also left of the released issues: marking a new folder for a special use on creation (#214); the folder's size in the delete preview (#216; deleting a folder that holds mail is not offered).
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures).
 - Hidden-content follow-ups: issue #369 (PR #378 parked) and issue #374 (cleaning before the CSS parse; includes the Windows libxml2 attribute cut).
