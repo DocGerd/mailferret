@@ -474,8 +474,8 @@ def _small(own: str, parent: str = "") -> str:
         _small("--a:20px/**/+/**/2px !important;--a:20px;font-size:calc(var(--a))"),
         _small("--a:20px;--a:20px/**/+/**/2px;font-size:calc(var(--a))"),
         _small("font-size:calc(var(--a))", "--a:20px/**/+/**/2px !important"),
-        _small("--a:20px&#xa0;;--c:#000;font:var(--c) calc(var(--a)) serif"),
-        _small("--a:20px&#xa0;;font:var(--a) calc(var(--a))/2 serif"),
+        _small("--a:20px&#xa0;;--f:serif;font:calc(var(--a)) var(--f)"),
+        _small("--a:20px&#xa0;;font:var(--a)/calc(var(--a)) serif"),
         _small("--a:20px&#xa0;;font-size:calc(var(--a, 3px))"),
     ),
 )
@@ -490,7 +490,9 @@ def test_an_unreadable_value_substituted_into_math_hides(page: str) -> None:
         "--a:20px&#xa0;;font-size:var(--a)",
         "--a:14px/**/;--w:calc(100% - 20px) /* gutter */;font-size:var(--a);width:var(--w)",
         "--c:#333 /* primary-text */;color:var(--c)",
-        "--a:20px&#xa0;;--s:14px;font:var(--a) calc(var(--s))/2 serif",
+        "--w:bold&#xa0;;--s:14px;font:var(--w) calc(var(--s))/2 serif",
+        # no browser function, so no math: a 2px parent alone does not hide
+        "--a:20px&#xa0;;font-size:-calc(var(--a))",
         "--s:14px;--f:sans-serif /* stack */;font:calc(var(--s) + 2px) var(--f)",
         "--s:14px;--f:sans-serif /* stack */;font:var(--f) calc(var(--s))",
         "--s:14px;--f:sans-serif /* stack */;font:calc(var(--s) + 2px)/1.5 'Arial', var(--f)",
@@ -537,6 +539,13 @@ _AS_ON_MAIN = (
     (_painted(f",{_GRADIENT}/**/", "background-image:url(x.png) var(--v)"), False),
     (_painted(f",{_GRADIENT}", "background-image:url(x.png) var(--v)"), False),
     (_painted(",none", "background-image:url(x.png) var(--v)"), True),
+    (
+        _painted(
+            "linear-gradient(#000,rgb(calc(0/**/) 0 0))",
+            f"background-image:{_GRADIENT},var(--v);background-color:#fff",
+        ),
+        False,
+    ),
 )
 
 
