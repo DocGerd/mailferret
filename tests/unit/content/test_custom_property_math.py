@@ -656,3 +656,41 @@ _IMAGE = "background-image:linear-gradient(#000 calc(var(--a) + 10%),#000)"
 )
 def test_a_later_declaration_does_not_undo_an_image_behind_the_text(page: str) -> None:
     assert "TEXT" not in html_to_text(page).text
+
+
+@pytest.fixture(params=("installed", "unmodelled"))
+def either_reading(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the source replay as installed, and distrusted."""
+    if request.param == "unmodelled":
+        monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+
+
+_REFUSING = "--a:-1px/**/;width:calc(100% - var(--a))"
+# libxml2 closes the ``<b>`` for the stray ``<td>``; a browser ignores it and keeps TEXT inside.
+_HELD_OPEN = "<div><i style='{first}'>x</div><b style='{second}'><td>TEXT"
+
+
+@pytest.mark.usefixtures("either_reading")
+@pytest.mark.parametrize(
+    "page",
+    (
+        *(
+            _HELD_OPEN.format(first=_REFUSING, second=second)
+            for second in ("display:none", "font-size:0", "visibility:hidden", "color:#fff")
+        ),
+        "<p>&#11;</p>"
+        + _HELD_OPEN.format(first="--a:1px;width:calc(100% - var(--a))", second="display:none"),
+        _HELD_OPEN.format(first="display:none", second="display:none"),
+    ),
+)
+def test_what_a_browser_keeps_in_an_element_inside_a_hiding_reopened_one_is_hidden(
+    page: str,
+) -> None:
+    assert "TEXT" not in html_to_text(page).text
+
+
+@pytest.mark.usefixtures("either_reading")
+@pytest.mark.parametrize("first", (_REFUSING, "display:none"))
+def test_an_element_skipped_after_a_hidden_one_held_open_is_opened_again(first: str) -> None:
+    page = f"<div><span style='{first}'><td>y</td><i style='display:none'><p>y</p></div><p>TEXT"
+    assert "TEXT" not in html_to_text(page).text
