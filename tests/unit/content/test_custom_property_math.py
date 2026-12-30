@@ -491,8 +491,6 @@ def test_an_unreadable_value_substituted_into_math_hides(page: str) -> None:
         "--a:14px/**/;--w:calc(100% - 20px) /* gutter */;font-size:var(--a);width:var(--w)",
         "--c:#333 /* primary-text */;color:var(--c)",
         "--w:bold&#xa0;;--s:14px;font:var(--w) calc(var(--s))/2 serif",
-        # no browser function, so no math: a 2px parent alone does not hide
-        "--a:20px&#xa0;;font-size:-calc(var(--a))",
         "--s:14px;--f:sans-serif /* stack */;font:calc(var(--s) + 2px) var(--f)",
         "--s:14px;--f:sans-serif /* stack */;font:var(--f) calc(var(--s))",
         "--s:14px;--f:sans-serif /* stack */;font:calc(var(--s) + 2px)/1.5 'Arial', var(--f)",
@@ -512,6 +510,24 @@ def test_an_unreadable_value_outside_math_is_read_as_on_main(declarations: str) 
 )
 def test_an_unreadable_value_reached_indirectly_stays_hidden(declarations: str) -> None:
     assert not _shown(_small(declarations))
+
+
+# Hidden on main too: no browser knows the function, so the parent's size stays.
+@pytest.mark.parametrize("name", ("-calc", "-min"))
+def test_an_unknown_math_like_function_does_not_read_a_size(name: str) -> None:
+    style = f"--a:20px&#xa0;;font-size:{name}(var(--a))"
+    assert not _shown(f'<div style="font-size:0"><p style="{style}">{corpus.CANARY}</p></div>')
+
+
+# The fallback string holds the parentheses that would close the math; main shows both unreadable
+# sums.
+_CLOSED_IN_A_STRING = "--m:20px;--e:;font:calc(var(--m,'))var(--e,') + {sum}) serif"
+
+
+@pytest.mark.parametrize("unreadable", ("20px/**/+/**/2px", "20px&#xa0;+&#xa0;2px"))
+def test_a_string_does_not_end_the_math_that_is_checked(unreadable: str) -> None:
+    assert not _shown(_small(_CLOSED_IN_A_STRING.format(sum=unreadable)))
+    assert _shown(_small(_CLOSED_IN_A_STRING.format(sum="20px + 2px")))
 
 
 _GRADIENT = "linear-gradient(#000,#000)"

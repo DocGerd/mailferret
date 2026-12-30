@@ -779,7 +779,7 @@ def _math_unspaced(raw: str) -> bool:
     """Whether a math function in a value holds a comment, a backslash or a space character that
     CSS does not count as whitespace. A browser sees no whitespace there, but ``strip_comments``
     and ``normalize`` leave a space, which would satisfy the check on a sign between operands."""
-    return any(_NOT_CSS_SPACE.search(raw, begin, end) for begin, end in _math_spans(raw))
+    return any(_NOT_CSS_SPACE.search(raw, begin, end) for begin, end in _math_reach(raw))
 
 
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ufffe\uffff]")
