@@ -83,7 +83,7 @@ Policy: significant downloads (≥1M/month for core runtime deps), regular patch
 | opentelemetry-api (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; Apache-2.0 on PyPI; 1.46.2) | adopt as an mcp transitive |
 | pyjwt (mcp, runtime; extra `crypto` pulls cryptography) | PASS (no OSV advisories on the locked version; >1M downloads/month; MIT on PyPI; 2.15.1) | adopt as an mcp transitive |
 | python-multipart (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; Apache-2.0 on PyPI; 0.0.37) | adopt as an mcp transitive |
-| starlette, uvicorn, sse-starlette (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; BSD-3-Clause on PyPI; 1.11.2, 0.58.0, 4.0.0; uvicorn not on emscripten) | adopt as mcp transitives; imported at `mcp` import time (sse-starlette imports uvicorn), but nothing binds or connects until an HTTP transport runs |
+| starlette, uvicorn, sse-starlette (mcp, runtime) | PASS (no OSV advisories on the locked version; >1M downloads/month; BSD-3-Clause on PyPI; 1.11.2, 0.58.0, 4.0.3; uvicorn not on emscripten) | adopt as mcp transitives; imported at `mcp` import time (sse-starlette imports uvicorn), but nothing binds or connects until an HTTP transport runs |
 | pywin32 (mcp, runtime, Windows only) | PASS (no OSV advisories on the locked version; >1M downloads/month; PSF-2.0 on PyPI; 312) | accept as an mcp transitive on Windows only |
 | Windows job objects (T-06, T-17) | no package: own stdlib `ctypes` code | pywin32 not adopted as a direct dependency (mcp pulls it transitively on Windows only) |
 
