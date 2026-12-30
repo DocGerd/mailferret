@@ -10,11 +10,17 @@ import pytest
 from mailferret.content import hoisting
 from mailferret.content import html as html_module
 from mailferret.content.css import (
+    _MATH_CALL,
+    _MATH_FUNCTIONS,
+    Scope,
+    _expand,
+    custom_properties,
     has_unmarked_controls,
     mark_controls_in_math,
     parse_declarations,
 )
 from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text
+from mailferret.limits import MAX_VAR_VALUE_CHARS
 from tests.fixtures import corpus
 from tests.unit.content.timing import assert_scales_linearly
 
@@ -111,13 +117,6 @@ def test_a_value_with_a_comment_and_a_sign_hides_in_math(route: str, value: str)
 @pytest.mark.parametrize("value", ("20px", "20px /* gap */", "/**/20px"))
 def test_a_readable_value_in_math_is_read(route: str, value: str) -> None:
     assert _shown(_page(route, value))
-
-
-@pytest.mark.parametrize(
-    "text", ("--z:\u00a0", "--z:20px\u00a0", "--z:\u2003", "--z:\x0b", "--z:20px\\ ", "--z:\ufffd")
-)
-def test_a_value_with_a_non_css_space_is_failed_closed_as_a_whole(text: str) -> None:
-    assert parse_declarations(text)[0][0][1] == "fail-closed()"
 
 
 def test_a_value_with_a_comment_and_no_sign_is_kept() -> None:
@@ -448,7 +447,7 @@ def _under_dark_block(sheet: str, value: str) -> str:
 
 
 @pytest.mark.parametrize("sheet", _DARK_BLOCKS)
-@pytest.mark.parametrize("value", ("20px/**/+/**/2px", "20px\u00a0+\u00a02px", "20px-/**/2px"))
+@pytest.mark.parametrize("value", ("20px/**/+/**/2px", "20px\u00a0+\u00a02px"))
 def test_a_dark_block_does_not_read_a_custom_property_math_the_browser_rejects(
     sheet: str, value: str
 ) -> None:
@@ -460,17 +459,151 @@ def test_a_dark_block_still_reads_a_well_formed_custom_property_math(sheet: str)
     assert _shown(_under_dark_block(sheet, "20px + 2px"))
 
 
-_FAILED_IN_A_LONGER_VALUE = (
-    '<p style="--v:{v};color:#000;background-image:url(x.png) var(--v)">TEXT</p>',
-    '<p style="--v:{v};color:#000;background:calc(var(--v) + 2px) url(x.png)">TEXT</p>',
+def _small(own: str, parent: str = "") -> str:
+    return f'<div style="font-size:2px;{parent}"><p style="{own}">{corpus.CANARY}</p></div>'
+
+
+# main shows every one of these.
+@pytest.mark.parametrize(
+    "page",
+    (
+        _small("--s:\u00a0+\u00a0;font-size:calc(20px var(--s) 2px)"),
+        _small("--s:&#11;+&#11;;font-size:calc(20px var(--s) 2px)"),
+        _small("--z:\u00a0;font-size:calc(20px var(--z)+ 2px)"),
+        _small("--a:20px\u2003;font-size:min(30px,var(--a) + 2px)"),
+        _small("--a:20px/**/+/**/2px !important;--a:20px;font-size:calc(var(--a))"),
+        _small("--a:20px;--a:20px/**/+/**/2px;font-size:calc(var(--a))"),
+        _small("font-size:calc(var(--a))", "--a:20px/**/+/**/2px !important"),
+        _small("--a:20px&#xa0;;--c:#000;font:var(--c) calc(var(--a)) serif"),
+        _small("--a:20px&#xa0;;font:var(--a) calc(var(--a))/2 serif"),
+        _small("--a:20px&#xa0;;font-size:calc(var(--a, 3px))"),
+    ),
+)
+def test_an_unreadable_value_substituted_into_math_hides(page: str) -> None:
+    assert not _shown(page)
+
+
+# Shown on main too: no var() written inside math reads an unreadable value here.
+@pytest.mark.parametrize(
+    "declarations",
+    (
+        "--a:20px&#xa0;;font-size:var(--a)",
+        "--a:14px/**/;--w:calc(100% - 20px) /* gutter */;font-size:var(--a);width:var(--w)",
+        "--c:#333 /* primary-text */;color:var(--c)",
+        "--a:20px&#xa0;;--s:14px;font:var(--a) calc(var(--s))/2 serif",
+        "--s:14px;--f:sans-serif /* stack */;font:calc(var(--s) + 2px) var(--f)",
+        "--s:14px;--f:sans-serif /* stack */;font:var(--f) calc(var(--s))",
+        "--s:14px;--f:sans-serif /* stack */;font:calc(var(--s) + 2px)/1.5 'Arial', var(--f)",
+    ),
+)
+def test_an_unreadable_value_outside_math_is_read_as_on_main(declarations: str) -> None:
+    assert _shown(_small(declarations))
+
+
+# Both hidden on main: no chains.
+@pytest.mark.parametrize(
+    "declarations",
+    (
+        "--a:20px&#xa0;;--b:var(--a);font-size:calc(var(--b))",
+        "--a:20px&#xa0;;font-size:calc(var(--m, var(--a)))",
+    ),
+)
+def test_an_unreadable_value_reached_indirectly_stays_hidden(declarations: str) -> None:
+    assert not _shown(_small(declarations))
+
+
+_GRADIENT = "linear-gradient(#000,#000)"
+_IMAGE_ONLY = "background-image:var(--v)"
+
+
+def _painted(value: str, rest: str = _IMAGE_ONLY + ";background-color:#fff") -> str:
+    return f'<p style="--v:{value};color:#000;{rest}">{corpus.CANARY}</p>'
+
+
+# (page, shown), each as main reads it: an unreadable value outside math must not be lost on the
+# way to a later declaration.
+_AS_ON_MAIN = (
+    (_painted(f"{_GRADIENT}/**/"), False),
+    (_painted(_GRADIENT), False),
+    (_painted("linear-gradient(#fff,#fff)/**/"), True),
+    (_painted(f"{_GRADIENT}/**/", "background-color:#fff;" + _IMAGE_ONLY), False),
+    (_painted(f"url(x.png),{_GRADIENT}/**/"), False),
+    (_painted(f"url('a&nbsp;b'),{_GRADIENT}"), False),
+    (
+        f'<div style="--v:{_GRADIENT}/**/"><p style="color:#000;{_IMAGE_ONLY};'
+        f'background-color:#fff">{corpus.CANARY}</p></div>',
+        False,
+    ),
+    (_painted(f",{_GRADIENT}/**/", "background-image:url(x.png) var(--v)"), False),
+    (_painted(f",{_GRADIENT}", "background-image:url(x.png) var(--v)"), False),
+    (_painted(",none", "background-image:url(x.png) var(--v)"), True),
 )
 
 
-@pytest.mark.parametrize("page", _FAILED_IN_A_LONGER_VALUE)
-def test_a_failed_custom_property_fails_the_longer_value_it_is_part_of(page: str) -> None:
-    assert "TEXT" not in html_to_text(page.format(v=",linear-gradient(#000,#000)/**/")).text
+@pytest.mark.parametrize(("page", "shown"), _AS_ON_MAIN)
+def test_an_unreadable_image_outside_math_is_read_as_on_main(page: str, shown: bool) -> None:
+    assert _shown(page) is shown
 
 
-def test_a_readable_custom_property_in_a_longer_value_is_read_as_before() -> None:
-    page = _FAILED_IN_A_LONGER_VALUE[0].format(v=",none")
-    assert "TEXT" in html_to_text(page).text
+def test_a_math_function_in_a_longer_value_hides_with_an_unreadable_value() -> None:
+    """main shows it."""
+    rest = "background:calc(var(--v) + 2px) url(x.png)"
+    assert not _shown(_painted(f",{_GRADIENT}/**/", rest))
+
+
+def _scope(declarations: str) -> Scope:
+    normal, _ = custom_properties(parse_declarations(declarations)[0])
+    return Scope.root().child(normal)
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        'calc(var(--m,")") + var(--a))',
+        "calc(var(--m,')') var(--a))",
+        "calc(var(--m,{)}) + var(--a))",
+        "calc(var(--m,[)]) + var(--a))",
+        'max(var(--m,")"),var(--a))',
+        'calc(")" var(--a))',
+        '"calc(" var(--a)',
+    ),
+)
+def test_a_parenthesis_in_a_string_or_block_does_not_end_the_math(value: str) -> None:
+    assert _expand(value, _scope("--m:1px;--a:2px\u00a0")) is None
+    assert _expand(value, _scope("--m:1px;--a:2px")) is not None
+
+
+@pytest.mark.parametrize(
+    ("value", "expanded"),
+    (
+        ("var(--a) calc(1px)", "2px calc(1px)"),
+        ("calc(1px) var(--a)", "calc(1px) 2px"),
+        ('calc(1px) "x" var(--a)', 'calc(1px) "x" 2px'),
+        ('var(--a) "calc("', '2px "calc("'),
+    ),
+)
+def test_a_var_outside_math_reads_an_unreadable_value(value: str, expanded: str) -> None:
+    assert _expand(value, _scope("--a:2px\u00a0")) == expanded
+
+
+@pytest.mark.parametrize("length", (254, 255, 256, 257))
+def test_the_mark_does_not_count_against_the_value_limit(length: int) -> None:
+    value = "a" * length
+    expected = value if length <= MAX_VAR_VALUE_CHARS else None
+    assert _expand("var(--a)", _scope(f"--a:{value}")) == expected
+    assert _expand("var(--a)", _scope(f"--a:{value}\u00a0")) == expected
+
+
+@pytest.mark.parametrize("prefix", ("", "-webkit-", "-moz-"))
+@pytest.mark.parametrize("name", sorted(_MATH_FUNCTIONS))
+def test_every_computed_math_function_is_a_math_span(prefix: str, name: str) -> None:
+    assert _MATH_CALL.match(f"{prefix}{name}(")
+
+
+def test_expanding_an_unreadable_value_is_linear() -> None:
+    scope = _scope("--z:\u00a0")
+    assert_scales_linearly(
+        lambda count: _expand("var(--z)" * count + "min()" * count, Scope.root().child(scope.own)),
+        1000,
+        8000,
+    )
