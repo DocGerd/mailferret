@@ -765,6 +765,16 @@ _WIDTH = "width:calc(var(--a,100px))"
     ("page", "expected"),
     (
         (f"<p>a <b style='{_REFUSING}'>TEXT</b> c</p>", "a c"),
+        # Muted text must not use up the separator of its cell.
+        (
+            f"<table><tr><td>Total 10</td><td><b style='{_REFUSING}'>TEXT</b>20</td></tr></table>",
+            "Total 10 | 20",
+        ),
+        (
+            f"<table><tr><td>Total 10</td>\n"
+            f"<td> <b style='{_REFUSING}'>TEXT</b>20</td></tr></table>",
+            "Total 10 | 20",
+        ),
         (f"<p>a <span style='{_REFUSING}'><img alt='TEXT'></span> b</p>", "a b"),
         (f"<a href='https://example.com/' style='{_REFUSING}'>TEXT</a> b", "b"),
         (f"<p>a</p><div style='{_REFUSING}'>TEXT<p>TEXT</p></div><p>b</p>", "a\n\nb"),

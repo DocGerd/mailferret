@@ -298,7 +298,7 @@ class _Writer:
             self._push(" ")
         self._newlines = 0
         self._space = False
-        if self._deferred:
+        if self._deferred and not self.muted:  # muted text does not use up a cell separator
             self._push(self._deferred)
             self._deferred = ""
         room = self._budget - self.length
