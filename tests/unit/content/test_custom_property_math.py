@@ -12,7 +12,6 @@ from mailferret.content import html as html_module
 from mailferret.content.css import (
     _MATH_CALL,
     _MATH_FUNCTIONS,
-    _REFUSED,
     Scope,
     _expand,
     custom_properties,
@@ -20,7 +19,7 @@ from mailferret.content.css import (
     mark_controls_in_math,
     parse_declarations,
 )
-from mailferret.content.html import NOTE_PARSE_FAILED, html_to_text
+from mailferret.content.html import NOTE_HIDDEN, NOTE_PARSE_FAILED, html_to_text
 from mailferret.limits import MAX_VAR_VALUE_CHARS
 from tests.fixtures import corpus
 from tests.unit.content.timing import assert_scales_linearly
@@ -594,8 +593,10 @@ def _scope(declarations: str) -> Scope:
     ),
 )
 def test_a_parenthesis_in_a_string_or_block_does_not_end_the_math(value: str) -> None:
-    assert _expand(value, _scope("--m:1px;--a:2px\u00a0")) == _REFUSED
-    assert _expand(value, _scope("--m:1px;--a:2px")) not in (None, _REFUSED)
+    assert _expand(value, _scope("--m:1px;--a:2px\u00a0"))[1]
+    resolved, refused = _expand(value, _scope("--m:1px;--a:2px"))
+    assert resolved is not None
+    assert not refused
 
 
 @pytest.mark.parametrize(
@@ -608,15 +609,15 @@ def test_a_parenthesis_in_a_string_or_block_does_not_end_the_math(value: str) ->
     ),
 )
 def test_a_var_outside_math_reads_an_unreadable_value(value: str, expanded: str) -> None:
-    assert _expand(value, _scope("--a:2px\u00a0")) == expanded
+    assert _expand(value, _scope("--a:2px\u00a0")) == (expanded, False)
 
 
 @pytest.mark.parametrize("length", (254, 255, 256, 257))
 def test_the_mark_does_not_count_against_the_value_limit(length: int) -> None:
     value = "a" * length
     expected = value if length <= MAX_VAR_VALUE_CHARS else None
-    assert _expand("var(--a)", _scope(f"--a:{value}")) == expected
-    assert _expand("var(--a)", _scope(f"--a:{value}\u00a0")) == expected
+    assert _expand("var(--a)", _scope(f"--a:{value}")) == (expected, False)
+    assert _expand("var(--a)", _scope(f"--a:{value}\u00a0")) == (expected, False)
 
 
 @pytest.mark.parametrize("prefix", ("", "-webkit-", "-moz-"))
@@ -680,7 +681,6 @@ _HELD_OPEN = "<div><i style='{first}'>x</div><b style='{second}'><td>TEXT"
         ),
         "<p>&#11;</p>"
         + _HELD_OPEN.format(first="--a:1px;width:calc(100% - var(--a))", second="display:none"),
-        _HELD_OPEN.format(first="display:none", second="display:none"),
     ),
 )
 def test_what_a_browser_keeps_in_an_element_inside_a_hiding_reopened_one_is_hidden(
@@ -690,7 +690,92 @@ def test_what_a_browser_keeps_in_an_element_inside_a_hiding_reopened_one_is_hidd
 
 
 @pytest.mark.usefixtures("either_reading")
-@pytest.mark.parametrize("first", (_REFUSING, "display:none"))
-def test_an_element_skipped_after_a_hidden_one_held_open_is_opened_again(first: str) -> None:
-    page = f"<div><span style='{first}'><td>y</td><i style='display:none'><p>y</p></div><p>TEXT"
+def test_an_element_skipped_after_a_refused_one_held_open_is_opened_again() -> None:
+    page = f"<div><span style='{_REFUSING}'><td>y</td><i style='display:none'><p>y</p></div><p>TEXT"
     assert "TEXT" not in html_to_text(page).text
+
+
+# main's reading, which a refusal leaves as it is (#14): a browser hides TEXT in both.
+@pytest.mark.usefixtures("either_reading")
+@pytest.mark.parametrize(
+    "page",
+    (
+        _HELD_OPEN.format(first="display:none", second="display:none"),
+        "<div><span style='display:none'><td>y</td><i style='display:none'><p>y</p></div><p>TEXT",
+    ),
+)
+def test_a_plain_hidden_element_in_the_same_place_is_read_as_on_main(page: str) -> None:
+    assert "TEXT" in html_to_text(page).text
+
+
+_SIZE = "font-size:calc(var(--a,14px) + 1px)"
+_COMMENTED = "--a:-1px/**/"
+_UNSIGNED = "--a:1px;width:calc(100% - var(--a))"
+# Pages main hides by what it records while walking an element that a refusal must not skip.
+_RECORDED = (
+    f"<table style='{_REFUSING}'><a style='background:#000'><th>"
+    "<u style='background:#fff'></table>TEXT",
+    f"<em><select style='{_REFUSING}'><u style='display:none'></u></em>TEXT",
+    f"<li><select style='{_REFUSING}'><nobr style='background:#000'></nobr></li>TEXT",
+    f"<s style='{_REFUSING}'><select><em style='{_REFUSING}'></em></s><ul style='{_SIZE}'>TEXT",
+)
+_RECORDED_WITHOUT_THE_REPLAY = (
+    f"<s style='{_REFUSING}'><nobr style='background:#000'><nobr style='color:#fff'></s>TEXT",
+    f"<big><blockquote style='{_REFUSING}'><font style='{_SIZE}'>"
+    f"<a style='{_COMMENTED}'></big>TEXT",
+    f"<center style='{_REFUSING}'><strong style='{_UNSIGNED}'><code style='{_SIZE}'></center>"
+    f"<nobr style='{_COMMENTED}'>TEXT",
+    f"<p>&#11;</p><tr style='{_UNSIGNED}'><select><i style='display:none'></i></tr>TEXT",
+)
+_RECORDED_WITH_THE_REPLAY = (
+    f"<details style='{_REFUSING}'><select></details><span style='opacity:0'></span><th>TEXT",
+    f"<select style='{_REFUSING}'><object><option><big style='display:none'></select>TEXT",
+)
+
+
+@pytest.mark.usefixtures("either_reading")
+@pytest.mark.parametrize("page", _RECORDED)
+def test_a_refused_element_is_still_read_for_what_hides_later(page: str) -> None:
+    assert "TEXT" not in html_to_text(page).text
+
+
+@pytest.mark.parametrize("page", _RECORDED_WITHOUT_THE_REPLAY + _RECORDED_WITH_THE_REPLAY)
+def test_a_refused_element_is_still_read_without_the_replay(
+    page: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hoisting, "LIBXML2_MODELLED", (0, 0))
+    assert "TEXT" not in html_to_text(page).text
+
+
+@pytest.mark.parametrize("page", _RECORDED_WITH_THE_REPLAY)
+def test_a_refused_element_is_still_read_with_the_replay(page: str) -> None:
+    assert "TEXT" not in html_to_text(page).text
+
+
+_IN_A_SHEET = "<style>.k{background-clip:calc(var(--x,1px))}</style><p>&#11;</p>"
+
+
+@pytest.mark.usefixtures("either_reading")
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    (
+        (f"<p>a <b style='{_REFUSING}'>TEXT</b> c</p>", "a c"),
+        (f"<p>a <span style='{_REFUSING}'><img alt='TEXT'></span> b</p>", "a b"),
+        (f"<a href='https://example.com/' style='{_REFUSING}'>TEXT</a> b", "b"),
+        (f"<p>a</p><div style='{_REFUSING}'>TEXT<p>TEXT</p></div><p>b</p>", "a\n\nb"),
+        (f"<p>a <b style='{_REFUSING}'><p><td>TEXT", "a"),
+        (f"<p>a <b style='{_REFUSING}'>TEXT</p><p>TEXT</p>", "a"),
+        (f"<p>a <b style='{_REFUSING}'>TEXT</p><br>TEXT", "a"),
+        # A sheet rule that styles nothing else, on an element that is opened again.
+        (f"{_IN_A_SHEET}<p><b class='k'>TEXT</p>TEXT", ""),
+        (f"{_IN_A_SHEET}<p><b class='k'>TEXT</b> a</p>", "a"),
+        # Not opened again around a table, but its own text is inside.
+        (f"<p>a <b style='{_REFUSING}'>TEXT</p><table>TEXT</table>", "a"),
+        (f"<p>a <span style='{_REFUSING}'>TEXT</span>c</p>", "a c"),
+        (f"<ul><li style='{_REFUSING}'>TEXT</li></ul><hr style='{_REFUSING}'>b", "b"),
+    ),
+)
+def test_a_refusal_mutes_what_it_reaches(page: str, expected: str) -> None:
+    result = html_to_text(page)
+    assert result.text == expected
+    assert NOTE_HIDDEN in result.notes

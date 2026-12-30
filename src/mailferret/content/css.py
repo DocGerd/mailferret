@@ -507,6 +507,8 @@ class Style:
     fade: Fade = NO_FADE  # not inherited: the caller multiplies it down the tree
     narrow: bool = False  # a box of half an em or less
     zoom: Zoom = NO_ZOOM  # like ``fade``
+    # a var() was refused: the reader shows nothing of it, and reads it in all else as if not
+    refused: bool = field(default=False, compare=False)
 
     @property
     def hidden(self) -> bool:
@@ -523,6 +525,7 @@ class Style:
             self.fade.merge(later.fade),
             self.narrow or later.narrow,
             self.zoom.merge(later.zoom),
+            self.refused or later.refused,
         )
 
     @property
@@ -2913,7 +2916,7 @@ def _hides(name: str, value: str) -> bool:
     Offsets, ``clip``, ``clip-path``, ``mask``, ``contain``, ``transform`` and the like hide
     unless the value is on a short list of benign forms.
     """
-    if value == _REFUSED or (value == _FAILED and name == "display"):
+    if value == _FAILED and name == "display":
         return True
     if name == "display":
         return value == "none"
@@ -3426,20 +3429,18 @@ def _var_at(value: str, start: int) -> int:
     return -1
 
 
-# What a ``var()`` resolves to where it would be read but must not be. It hides the element: a
-# merely failed value can be overwritten by a later declaration (``background-color`` over a
-# ``background``), and the image it painted be lost with it.
-_REFUSED: Final = "refused()"
-
-
-def _expand(value: str, scope: Scope) -> str | None:
+def _expand(value: str, scope: Scope) -> tuple[str | None, bool]:
     """``value`` with every ``var()`` replaced by the property's value in ``scope`` or else its
     fallback. ``None`` when one cannot be: the name is blocked, written with an escape or a
     space, or holds a CSS-wide keyword; the value or fallback is long or reads var() or env()
-    itself (no chains); there is no fallback; or the part has scanned too much. Else
-    ``_REFUSED`` when a var() inside a math function reads an unreadable value, or may."""
+    itself (no chains); there is no fallback; or the part has scanned too much.
+
+    The flag refuses a value that resolved although a var() inside a math function reads an
+    unreadable value, or may. Failing it instead would not do: a later declaration can replace a
+    failed value (``background-color`` over a ``background``), and the image it painted be lost
+    with it."""
     if scope.budget.exhausted or "env(" in value or not scope.budget.spend(len(value)):
-        return None
+        return None, False
     reach = _math_reach(value)
     refused = MATH_VARS in scope.blocked and any("var(" in value[begin:end] for begin, end in reach)
     pieces: list[str] = []
@@ -3451,27 +3452,27 @@ def _expand(value: str, scope: Scope) -> str | None:
         arguments, position = _arguments(value, found + 4)
         name = arguments[0].strip()
         if not _PLAIN_NAME.fullmatch(name):
-            return None  # an escape, a space or a character outside ASCII may spell any name
+            return None, False  # an escape, a space or a character outside ASCII may spell any name
         declared = scope.get(name)
         if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
-            return None
+            return None, False
         if declared is not None and declared.endswith(_UNREADABLE_MARK):
             refused = refused or _within(reach, found)
             declared = declared.removesuffix(_UNREADABLE_MARK)
         if declared is None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
         elif declared.strip() in _RESET_KEYWORDS:
-            return None
+            return None, False
         if declared is None:
-            return None
+            return None, False
         size += len(declared)
         if size > MAX_VAR_VALUE_CHARS or "var(" in declared or "env(" in declared:
-            return None
+            return None, False
         pieces.append(declared)
     if size + len(value) - position > MAX_VAR_VALUE_CHARS:
-        return None
+        return None, False
     pieces.append(value[position:])
-    return _REFUSED if refused else "".join(pieces)
+    return "".join(pieces), refused
 
 
 def custom_properties(declarations: Declarations) -> tuple[dict[str, str], dict[str, str]]:
@@ -3487,20 +3488,23 @@ def _uses_variable(name: str, value: str) -> bool:
     return (name in _VARIABLE_PROPERTIES or _is_mask(name)) and ("var(" in value or "env(" in value)
 
 
-def _close_variables(declarations: Declarations, scope: Scope | None) -> Declarations:
+def _close_variables(declarations: Declarations, scope: Scope | None) -> tuple[Declarations, bool]:
     """Resolve ``var()`` in a hiding property from the custom properties in ``scope`` and their
     fallbacks; a value that cannot be resolved fails closed. Without a ``scope`` nothing resolves.
+    The flag: ``_expand`` refused one of them.
     """
     closed: Declarations = []
+    refused = False
     for name, value, important in declarations:
         if _uses_variable(name, value):
-            resolved = None if scope is None else _expand(value, scope)
+            resolved, refusal = (None, False) if scope is None else _expand(value, scope)
+            refused = refused or refusal
             if resolved is not None and resolved.strip() in _RESET_KEYWORDS:
                 resolved = None  # a keyword that came out of a fallback is not a CSS-wide keyword
             closed.append((name, _FAILED if resolved is None else resolved, important))
         else:
             closed.append((name, value, important))
-    return closed
+    return closed, refused
 
 
 _ALIASES: Final = {
@@ -3558,7 +3562,7 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
     ``var()`` in a hiding property is resolved from ``scope`` (see ``_close_variables``); ``all``
     is read as the properties it resets (``_expand_all``).
     """
-    declarations = _close_variables(
+    declarations, refused = _close_variables(
         _expand_all([(_ALIASES.get(name, name), value, imp) for name, value, imp in declarations]),
         scope,
     )
@@ -3588,6 +3592,7 @@ def evaluate(declarations: Declarations, scope: Scope | None = None) -> Style:
         fade,
         narrow,
         zoom,
+        refused,
     )
 
 
@@ -3721,6 +3726,8 @@ class Sheet:
         # A var() in a rule never reads a custom property: it takes its fallback, or hides.
         self.scope = Scope.root() if scope is None else scope
         self.count = 0  # rules seen: the position of the next one
+        # Selectors with a refused rule, kept apart: a rule that says nothing else is not added.
+        self.refused: set[_Key] = set()
         self.admits_dark = False  # a rule this sheet does not model may admit dark anywhere
         self.dark_only = False  # ... admit no light
         self.scheme = False  # ... or declare any colour scheme
@@ -3876,6 +3883,7 @@ class Sheet:
         for scheme, conditions in other._conditions.items():
             self._conditions.setdefault(scheme, set()).update(conditions)
         self.count += other.count
+        self.refused |= other.refused
         self._views = None
         self.admit(other.admits_dark, other.dark_only, other.scheme)
 
@@ -3913,7 +3921,9 @@ class Sheet:
                 important_props = important_props.merge(props)
             else:
                 normal = normal.merge(props)
-        return replace(flags, normal=normal, important=important_props)
+        rules = self._base or self
+        refused = any(key in rules.refused for key in self._keys(tag, classes, ident))
+        return replace(flags, normal=normal, important=important_props, refused=refused)
 
 
 def _media_grammar(prefix: str, blank: str) -> re.Pattern[str]:
@@ -4114,6 +4124,21 @@ def _add_rule(
     _add_style(sheet, prelude, body, None)
 
 
+def _selector_key(selector: str) -> _Key | None:
+    """The key of a selector that is modelled."""
+    if selector == _ROOT:
+        return ("r", _ROOT)
+    match = _SIMPLE_SELECTOR.fullmatch(selector)
+    if match is None or not match.group():
+        return None
+    tag, kind, name = match.groups()
+    if kind is None:
+        return ("t", str(tag))
+    if kind == "#":
+        return ("ti", f"{tag}#{name}") if tag else ("i", name)
+    return ("tc", f"{tag}.{name}") if tag else ("c", name)
+
+
 def _add_style(
     sheet: Sheet,
     prelude: str,
@@ -4127,30 +4152,20 @@ def _add_style(
     ``modelled``)."""
     declarations, _ = _declarations(body)
     style = evaluate(declarations, sheet.scope)
+    if style.refused:
+        found = (_selector_key(normalize(raw)) for raw in prelude.split(","))
+        sheet.refused.update(key for key in found if key is not None)
     if style == Style() and not modelled:
         return
     position = sheet.count
     sheet.count += 1
     keys: list[_Key] = []
     for raw in prelude.split(","):
-        selector = normalize(raw)
-        if selector == _ROOT:
-            keys.append(("r", _ROOT))
-            continue
-        match = _SIMPLE_SELECTOR.fullmatch(selector)
-        if match is None or not match.group():
-            if only is None and not hide:
-                sheet.admit(style.dark, style.dark_only, style.scheme_set)
-            continue
-        tag, kind, name = match.groups()
-        if kind is None:
-            keys.append(("t", str(tag)))
-        elif kind == "#":
-            keys.append(("ti", f"{tag}#{name}") if tag else ("i", name))
-        elif tag:
-            keys.append(("tc", f"{tag}.{name}"))
-        else:
-            keys.append(("c", name))
+        key = _selector_key(normalize(raw))
+        if key is not None:
+            keys.append(key)
+        elif only is None and not hide:
+            sheet.admit(style.dark, style.dark_only, style.scheme_set)
     if hide:
         sheet.add_all(keys, Style(direct=True), position, (_DARK,))
     else:
