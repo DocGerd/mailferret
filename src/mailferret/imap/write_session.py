@@ -26,9 +26,11 @@ from mailferret.imap.session import GuardedSession
 from mailferret.imap.tls import TlsMode
 from mailferret.imap.transport import GuardedPlain, GuardedTLS, _Client, _connect
 from mailferret.imap.write_grammar import (
+    SPECIAL_USES,
     WRITE_POLICY,
     CopyUid,
     Step,
+    WriteLine,
     WriteRefused,
     WriteScope,
     WriteVerb,
@@ -115,7 +117,7 @@ class WriteGuardMixin(GuardMixin):
                 progress.select_sent = True
                 progress.pending = _Pending(self._mf.tag, None)
             else:
-                index = self._admit(progress, command.verb, command.name, command.uids)
+                index = self._admit(progress, command)
                 progress.next_step = index + 1
                 progress.pending = _Pending(self._mf.tag, index)
         super()._vet_armed(data)
@@ -123,9 +125,8 @@ class WriteGuardMixin(GuardMixin):
             self._progress.sent = index
 
     @staticmethod
-    def _admit(
-        progress: _Progress, verb: WriteVerb, name: bytes | None, uids: tuple[int, ...]
-    ) -> int:
+    def _admit(progress: _Progress, command: WriteLine) -> int:
+        verb, uids = command.verb, command.uids
         if not progress.begun:
             raise WriteRefused("not_begun")
         steps = progress.scope.steps
@@ -134,7 +135,7 @@ class WriteGuardMixin(GuardMixin):
             raise WriteRefused("out_of_scope")
         step = steps[index]
         expected = None if step.name is None else wire_name(step.name)
-        if verb is not step.verb or name != expected or uids != step.uids:
+        if (verb, command.name, uids, command.use) != (step.verb, expected, step.uids, step.use):
             raise WriteRefused("out_of_scope")
         if verb in _UID_STEPS and not (progress.selected and not progress.read_only):
             raise WriteRefused("source_not_writable")
@@ -326,6 +327,8 @@ def _issue(client: Any, step: Step) -> None:
             client.add_flags(uids, [b"\\Deleted"], silent=True)
         case WriteVerb.EXPUNGE:
             client.uid_expunge(uids)
+        case WriteVerb.CREATE if step.use is not None:
+            _create_special(client, name, SPECIAL_USES[step.use])
         case WriteVerb.CREATE:
             client.create_folder(name)
         case WriteVerb.DELETE:
@@ -334,6 +337,14 @@ def _issue(client: Any, step: Step) -> None:
             client.subscribe_folder(name)
         case WriteVerb.UNSUBSCRIBE:
             client.unsubscribe_folder(name)
+
+
+def _create_special(client: Any, name: str, attribute: str) -> None:
+    """RFC 6154 ``CREATE``; imapclient has no call for it."""
+    quoted = wire_name(name).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
+    status, _ = client._imap.xatom("CREATE", b'"' + quoted + b'"', f"(USE ({attribute}))")
+    if status != "OK":
+        raise imaplib.IMAP4.error("CREATE")
 
 
 def connect_write(

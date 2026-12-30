@@ -16,7 +16,7 @@ from mailferret.server.result import build_result
 # Ids of the config or the server, fixed codes, fixed texts and refs the server encodes.
 PLAIN_STRINGS = {
     "ProposalOut": {"proposal_id", "operation", "account", "next_step", "method", "write_notes"},
-    "FolderPreview": {"role"},
+    "FolderPreview": {"role", "special_use"},
     "MessagePreview": set(),
     "CommitOut": {"proposal_id", "operation", "account", "outcome", "next_step", "write_notes"},
     "CommitMessage": {"state", "message_ref"},

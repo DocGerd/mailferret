@@ -64,7 +64,7 @@ def test_the_input_schemas(make: Make) -> None:
     expected = {
         "propose_move_messages": ({"account", "message_refs", "target_folder"}, 2),
         "propose_trash_messages": ({"account", "message_refs"}, 1),
-        "propose_create_folder": ({"account", "path", "create_parents"}, 1),
+        "propose_create_folder": ({"account", "path", "create_parents", "special_use"}, 1),
         "propose_delete_folder": ({"account", "folder"}, 1),
         "commit_write": ({"proposal_id"}, 1),
     }

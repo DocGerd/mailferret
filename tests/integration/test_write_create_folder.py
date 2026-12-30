@@ -163,6 +163,15 @@ def test_nested_create_and_subscribe(writer: Writer, greenmail: Greenmail, root:
     assert _outside(greenmail, root) == before
 
 
+def test_a_special_use_is_refused_without_the_capabilities(
+    writer: Writer, greenmail: Greenmail, root: str
+) -> None:
+    before = _snapshot(greenmail, ALICE)
+    refused = writer.call("propose_create_folder", {"path": [root], "special_use": "archive"})
+    assert refused.is_error and "cannot set a special use" in str(refused.content)
+    assert _snapshot(greenmail, ALICE) == before
+
+
 def test_a_commit_without_a_decision_creates_nothing(
     writer: Writer, greenmail: Greenmail, root: str
 ) -> None:

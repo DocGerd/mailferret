@@ -96,6 +96,7 @@ def test_a_line_has_only_allowlisted_fields(log: AuditLog, audit_dir: Path, cloc
         outcome="done",
         steps=("recheck", "apply"),
         error_code="ok",
+        special_use="archive",
     )
     log.append(full)
     (path,) = files(audit_dir, "commits")

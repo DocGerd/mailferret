@@ -8,6 +8,8 @@ What it needs from the engine that writes the proposal, else it refuses and writ
                             "name": <server spelling>}, ...],   # not empty
                "count": <int >= 0>}                             # messages; create_folder: folders
 
+A ``create`` folder may also have ``"special_use": "archive" | "drafts" | "sent"``.
+
 Every other key of ``targets`` and ``preview`` is shown, one labelled line per leaf. Keys match
 ``[a-z][a-z0-9_]{0,31}``, values are str, int, float, bool, null, list or object, containers
 nest at most ``MAX_NESTING`` deep. ``preview.messages`` is a list of
@@ -45,6 +47,7 @@ from mailferret.registration.runtime import plain
 
 APPROVALS_DIRECTORY: Final = "approvals"
 ROLES: Final = ("source", "target", "create", "delete")
+SPECIAL_USES: Final = ("archive", "drafts", "sent")
 MAX_NESTING: Final = 8
 CONTINUATION: Final = "  | "
 MIN_COLUMNS: Final = 20
@@ -173,10 +176,16 @@ def render(proposal: Proposal, encoding: str) -> tuple[list[str], str]:
         role, name = entry.get("role"), entry.get("name")
         if not isinstance(role, str) or role not in ROLES or not isinstance(name, str) or not name:
             raise Unrenderable
-        named.append((role, _folder(name, encoding)))
+        shown = _folder(name, encoding)
+        if "special_use" in entry:
+            use = entry["special_use"]
+            if role != "create" or not isinstance(use, str) or use not in SPECIAL_USES:
+                raise Unrenderable
+            shown += f", special use {use}"
+        named.append((role, shown))
         for key, item in entry.items():
             _check_key(key)
-            if key not in ("role", "name"):
+            if key not in ("role", "name", "special_use"):
                 # Depth 4: inside targets, the list and the entry.
                 details += _leaves(item, f"targets.folders[{index}].{key}", key, 4, encoding)
     for key, item in targets.items():

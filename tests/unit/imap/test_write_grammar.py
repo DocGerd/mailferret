@@ -49,7 +49,37 @@ def test_accepted_lines(
     assert line == w.g.WriteLine(None if verb is None else w.g.WriteVerb[verb], name, uids)
 
 
+@pytest.mark.parametrize(
+    ("attribute", "use"), [(b"Archive", "archive"), (b"Drafts", "drafts"), (b"Sent", "sent")]
+)
+def test_accepted_special_use_lines(w: SimpleNamespace, attribute: bytes, use: str) -> None:
+    rest = b'CREATE "a b" (USE (\\' + attribute + b"))"
+    line = w.g.parse_write(TAG + b" " + rest + b"\r\n", TAG)
+    assert line == w.g.WriteLine(w.g.WriteVerb.CREATE, b"a b", use=use)
+
+
 DENIED = [
+    b"CREATE x (USE (\\Trash))",
+    b"CREATE x (USE (\\Junk))",
+    b"CREATE x (USE (\\All))",
+    b"CREATE x (USE (\\Flagged))",
+    b"CREATE x (USE (\\Important))",
+    b"CREATE x (USE (\\Sent \\Drafts))",
+    b"CREATE x (USE (\\Sent) (\\Drafts))",
+    b"CREATE x (USE ())",
+    b"CREATE x (USE (\\sent))",
+    b"CREATE x (use (\\Sent))",
+    b"create x (USE (\\Sent))",
+    b"CREATE x  (USE (\\Sent))",
+    b"CREATE x (USE  (\\Sent))",
+    b"CREATE x (USE ( \\Sent))",
+    b"CREATE x (USE (\\Sent)) ",
+    b"CREATE x (USE (Sent))",
+    b"CREATE x(USE (\\Sent))",
+    b"CREATE (USE (\\Sent))",
+    b"DELETE x (USE (\\Sent))",
+    b"SELECT x (USE (\\Sent))",
+    b"SUBSCRIBE x (USE (\\Sent))",
     b"EXAMINE INBOX",
     b"examine INBOX",
     b"EXPUNGE",
@@ -191,6 +221,29 @@ def test_the_four_shapes(w: SimpleNamespace) -> None:
         lambda g: g.WriteScope.create(["a", "b"]),
         lambda g: g.WriteScope.create(["a", "a"]),
         lambda g: g.WriteScope.create(["a" * n for n in range(1, 12)]),
+        lambda g: g.WriteScope.create(["a"], "trash"),
+        lambda g: g.WriteScope.create(["a"], "\\Sent"),
+        lambda g: g.WriteScope.create(["a"], ["sent"]),
+        lambda g: g.WriteScope(
+            (
+                g.Step(g.WriteVerb.CREATE, "a", use="sent"),
+                g.Step(g.WriteVerb.SUBSCRIBE, "a", after=0),
+                g.Step(g.WriteVerb.CREATE, "a/b", after=0),
+                g.Step(g.WriteVerb.SUBSCRIBE, "a/b", after=2),
+            )
+        ),
+        lambda g: g.WriteScope(
+            (
+                g.Step(g.WriteVerb.CREATE, "a"),
+                g.Step(g.WriteVerb.SUBSCRIBE, "a", after=0, use="sent"),
+            )
+        ),
+        lambda g: g.WriteScope(
+            (
+                g.Step(g.WriteVerb.DELETE, "a", use="sent"),
+                g.Step(g.WriteVerb.UNSUBSCRIBE, "a", after=0),
+            )
+        ),
         lambda g: g.WriteScope.delete(""),
         lambda g: g.WriteScope.delete("\ud800"),
         lambda g: g.WriteScope(()),
@@ -212,6 +265,16 @@ def test_the_four_shapes(w: SimpleNamespace) -> None:
 def test_no_other_scope_can_be_built(w: SimpleNamespace, build: Any) -> None:
     with pytest.raises(ValueError):
         build(w.g)
+
+
+def test_the_special_use_is_on_the_last_create_only(w: SimpleNamespace) -> None:
+    steps = w.g.WriteScope.create(["a", "a/b"], "drafts").steps
+    assert [(s.verb.name, s.use) for s in steps] == [
+        ("CREATE", None),
+        ("SUBSCRIBE", None),
+        ("CREATE", "drafts"),
+        ("SUBSCRIBE", None),
+    ]
 
 
 def test_only_inbox_ignores_case(w: SimpleNamespace) -> None:
@@ -321,6 +384,7 @@ def test_the_property_guard_admits_the_lines_of_its_scope(line: bytes) -> None:
     ("line", "code"),
     [
         (b"A1 NO [TRYCREATE] no", "TRYCREATE"),
+        (b"A1 NO [UseAttr] no", "USEATTR"),
         (b"A1 BAD [ClientBug] no", "CLIENTBUG"),
         (b"A1 NO [XSECRET] no", None),
         (b"A1 NO [] no", None),

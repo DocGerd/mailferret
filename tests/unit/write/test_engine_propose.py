@@ -265,6 +265,43 @@ def test_a_folder_scope_that_is_not_the_plan_is_refused(
     _nothing_left(harness)
 
 
+@pytest.mark.parametrize(
+    ("documented", "sent"), [("sent", None), (None, "sent"), ("sent", "drafts")]
+)
+def test_a_plan_and_a_scope_that_disagree_on_the_special_use_are_refused(
+    harness: Harness, documented: str | None, sent: str | None
+) -> None:
+    made = harness.operations["create_folder"]
+    plan = made.plan
+
+    def planned(*args: Any) -> Any:
+        found = plan(*args)
+        marked = dataclasses.replace(found.folders[0], special_use=documented)
+        return dataclasses.replace(found, folders=(marked,))
+
+    made.plan = planned
+    scope = harness.w.grammar.WriteScope.create(["a"], sent)
+    made.scope = lambda plan: scope
+    _error(harness, lambda: harness.propose("create_folder", ["a"]), "refused")
+    _nothing_left(harness)
+
+
+@pytest.mark.parametrize("operation", ["move", "delete_folder"])
+def test_a_special_use_on_another_operation_is_refused(harness: Harness, operation: str) -> None:
+    made = harness.operations[operation]
+    plan = made.plan
+
+    def planned(*args: Any) -> Any:
+        found = plan(*args)
+        marked = dataclasses.replace(found.folders[-1], special_use="sent")
+        return dataclasses.replace(found, folders=(*found.folders[:-1], marked))
+
+    made.plan = planned
+    request = move_request() if operation == "move" else "Old"
+    _error(harness, lambda: harness.propose(operation, request), "refused")
+    _nothing_left(harness)
+
+
 def test_a_view_made_under_another_policy_is_refused(harness: Harness) -> None:
     other = dataclasses.replace(harness.policy, max_messages=1)
     operation = harness.operations["move"]

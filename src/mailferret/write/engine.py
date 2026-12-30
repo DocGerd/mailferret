@@ -187,6 +187,7 @@ class _Open:
             uids=plan.uids,
             count=plan.count,
             method=plan.method,
+            special_use=next((f.special_use for f in plan.folders if f.special_use), None),
             outcome=outcome,
             steps=steps,
             error_code=error_code,
@@ -254,6 +255,8 @@ def _check_plan(name: str, plan: Plan, scope: WriteScope) -> None:
         raise mismatch
     named: dict[str, list[str | None]] = {}
     for folder in plan.folders:
+        if folder.special_use is not None and name != "create_folder":
+            raise mismatch
         named.setdefault(folder.role, []).append(folder.name)
     if set(named) != _ROLES.get(name):
         raise mismatch
@@ -274,8 +277,9 @@ def _check_plan(name: str, plan: Plan, scope: WriteScope) -> None:
     if uids or plan.messages:
         raise mismatch
     if name == "create_folder":
-        levels = [s.name for s in scope.steps if s.verb is WriteVerb.CREATE]
-        if first.verb is not WriteVerb.CREATE or levels != named["create"]:
+        levels = [(s.name, s.use) for s in scope.steps if s.verb is WriteVerb.CREATE]
+        documented = [(f.name, f.special_use) for f in plan.folders]
+        if first.verb is not WriteVerb.CREATE or levels != documented:
             raise mismatch
         if plan.count != len(levels):
             raise mismatch
@@ -337,7 +341,12 @@ def _documents(
         raise _unshowable()
     if type(plan.facts) is not dict or _RESERVED & plan.facts.keys():
         raise _unshowable()
-    folders: list[JsonValue] = [{"role": f.role, "name": f.name} for f in plan.folders]
+    folders: list[JsonValue] = []
+    for f in plan.folders:
+        entry: JsonObject = {"role": f.role, "name": f.name}
+        if f.special_use is not None:
+            entry["special_use"] = f.special_use
+        folders.append(entry)
     if not folders:
         raise _unshowable()
     preview: JsonObject = dict(plan.facts)

@@ -370,6 +370,46 @@ def test_the_summary_is_directly_above_the_question(
     assert lines.index(f"Count: {count}") < lines.index("preview: {} (empty)") < question - 1
 
 
+def creating(role: str = "create", **entry: Any) -> JsonObject:
+    folders: Any = [{"role": "create", "name": "a"}, {"role": role, "name": "a/b", **entry}]
+    return {"folders": folders, "count": 2}
+
+
+@pytest.mark.parametrize("use", ["archive", "drafts", "sent"])
+def test_a_special_use_is_shown_with_its_folder_and_in_the_summary(data: Path, use: str) -> None:
+    propose(data, creating(special_use=use), operation="create_folder")
+    lines = run(data).output.splitlines()
+    question = next(i for i, line in enumerate(lines) if line.startswith("Approve proposal"))
+    assert f'Folder (create): "a/b", special use {use}' in lines
+    assert 'Folder (create): "a"' in lines
+    assert lines[question - 1] == (
+        f'Summary: create_folder in account work; create "a", create "a/b", special use {use}; '
+        "count 2"
+    )
+    assert not any("targets.folders" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("role", "use"),
+    [
+        ("create", "trash"),
+        ("create", "Archive"),
+        ("create", "\\Sent"),
+        ("create", ""),
+        ("create", None),
+        ("create", ["sent"]),
+        ("source", "sent"),
+        ("target", "archive"),
+        ("delete", "drafts"),
+    ],
+)
+def test_an_unknown_special_use_or_one_on_another_role_is_unrenderable(
+    data: Path, role: str, use: object
+) -> None:
+    propose(data, creating(role, special_use=use), operation="create_folder")
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
 @pytest.mark.parametrize(
     ("value", "shown"),
     [
