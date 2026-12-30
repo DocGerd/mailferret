@@ -784,6 +784,21 @@ _WIDTH = "width:calc(var(--a,100px))"
         # A sheet rule that styles nothing else, on an element that is opened again.
         (f"{_IN_A_SHEET}<p><b class='k'>TEXT</p>TEXT", ""),
         (f"{_IN_A_SHEET}<p><b class='k'>TEXT</b> a</p>", "a"),
+        # A refusal outlives a later style attribute, and a later var() that resolves.
+        (
+            "<style>.k{width:calc(var(--x,1px))}</style><p>&#11;</p>"
+            "<p class=k style='x:y'>TEXT</p>",
+            "",
+        ),
+        (
+            "<p style='--a:-1px/**/;--b:1px;width:calc(100% - var(--a));height:var(--b)'>TEXT</p>",
+            "",
+        ),
+        # Refused in what is carried to the later siblings.
+        (
+            f"<p>&#11;</p><td><small><i style='{_SIZE}'><b style='opacity:0'>x</b><p>TEXT",
+            "",
+        ),
         # Not opened again around a table, but its own text is inside.
         (f"<p>a <b style='{_REFUSING}'>TEXT</p><table>TEXT</table>", "a"),
         (f"<p>a <span style='{_REFUSING}'>TEXT</span>c</p>", "a c"),
