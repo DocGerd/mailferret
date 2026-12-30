@@ -319,8 +319,8 @@ jobs:
     env:
       # The platform package carries the binary and has no install scripts. Not covered by Dependabot.
       # Owner: bumped by hand (version and sha512) in the post-release PR.
-      CLAUDE_PKG: "@anthropic-ai/claude-code-linux-x64@2.1.333"
-      CLAUDE_SHA512: 0d7e4e84b7bfd8a485f1184d13ea877e092c1804f80a7f2bf5da6ad4f37135c40883fe973e83a2bea3939b7aa31cea740c324f034d52f717aa4aabc3e6b57b8a
+      CLAUDE_PKG: "@anthropic-ai/claude-code-linux-x64@2.1.358"
+      CLAUDE_SHA512: 849ceaecafa85b02d901ee95969080be4d961376502b26f34af7811376bef550f920240792873e279c2ed5a89a6c9b9369f308987112f62f4241823a2df17528
       DISABLE_AUTOUPDATER: "1"
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
     steps:
