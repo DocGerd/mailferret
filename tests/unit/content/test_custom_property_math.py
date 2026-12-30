@@ -12,12 +12,14 @@ from mailferret.content import html as html_module
 from mailferret.content.css import (
     _MATH_CALL,
     _MATH_FUNCTIONS,
+    MATH_VARS,
     Scope,
     _expand,
     custom_properties,
     has_unmarked_controls,
     mark_controls_in_math,
     parse_declarations,
+    parse_stylesheet,
 )
 from mailferret.content.html import NOTE_HIDDEN, NOTE_PARSE_FAILED, html_to_text
 from mailferret.limits import MAX_VAR_VALUE_CHARS
@@ -755,6 +757,9 @@ def test_a_refused_element_is_still_read_with_the_replay(page: str) -> None:
 _IN_A_SHEET = "<style>.k{background-clip:calc(var(--x,1px))}</style><p>&#11;</p>"
 
 
+_WIDTH = "width:calc(var(--a,100px))"
+
+
 @pytest.mark.usefixtures("either_reading")
 @pytest.mark.parametrize(
     ("page", "expected"),
@@ -773,9 +778,30 @@ _IN_A_SHEET = "<style>.k{background-clip:calc(var(--x,1px))}</style><p>&#11;</p>
         (f"<p>a <b style='{_REFUSING}'>TEXT</p><table>TEXT</table>", "a"),
         (f"<p>a <span style='{_REFUSING}'>TEXT</span>c</p>", "a c"),
         (f"<ul><li style='{_REFUSING}'>TEXT</li></ul><hr style='{_REFUSING}'>b", "b"),
+        # The reopened element reads the property the image declares.
+        (f"<p><b style='{_WIDTH}'>x</p><img style='{_COMMENTED}' alt='TEXT'>", "x"),
+        # Refused only inside both reopened elements, then only inside one alone.
+        (f"<p><b style='{_COMMENTED}'>x</p><p><i style='{_WIDTH}'>TEXT</p>TEXT", "x"),
+        (
+            f"<p><b style='--a:1px'>x</p><p><i style='{_WIDTH}'>y</p>"
+            f"<div style='{_COMMENTED}'>TEXT</div>",
+            "x\n\ny",
+        ),
+        (
+            "<style media='(prefers-color-scheme:dark)'>.k{background-clip:calc(var(--x,1px))}"
+            "</style><p>&#11;</p><p class='k'>TEXT</p>a",
+            "a",
+        ),
     ),
 )
 def test_a_refusal_mutes_what_it_reaches(page: str, expected: str) -> None:
     result = html_to_text(page)
     assert result.text == expected
     assert NOTE_HIDDEN in result.notes
+
+
+def test_an_appended_sheet_keeps_its_refused_selectors() -> None:
+    scope = Scope.root(frozenset({MATH_VARS}))
+    sheet = parse_stylesheet("i{color:#000}", scope)
+    sheet.update(parse_stylesheet("b{background-clip:calc(var(--x,1px))}", scope))
+    assert sheet.style_for("b", [], None).refused
