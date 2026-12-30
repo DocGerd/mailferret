@@ -755,6 +755,26 @@ def _math_spans(raw: str) -> Iterator[tuple[int, int]]:
         position = end
 
 
+# A ``)`` inside a string or a block closes no function, which counting parentheses does not see.
+_STRING_OR_BLOCK: Final = re.compile(r"""["'\[{]""")
+
+
+def _math_reach(value: str) -> list[tuple[int, int]]:
+    """``_math_spans``, where one that holds a quote or a bracket runs to the end of the value."""
+    spans: list[tuple[int, int]] = []
+    for begin, end in _math_spans(value):
+        if _STRING_OR_BLOCK.search(value, begin, end):
+            return [*spans, (begin, len(value))]
+        spans.append((begin, end))
+    return spans
+
+
+def _within(spans: list[tuple[int, int]], index: int) -> bool:
+    """Whether ``index`` lies in one of ``spans``, which are sorted and disjoint."""
+    after = bisect.bisect_right(spans, index, key=lambda span: span[0])
+    return after > 0 and index < spans[after - 1][1]
+
+
 def _math_unspaced(raw: str) -> bool:
     """Whether a math function in a value holds a comment, a backslash or a space character that
     CSS does not count as whitespace. A browser sees no whitespace there, but ``strip_comments``
@@ -793,6 +813,11 @@ def mark_controls_in_math(text: str) -> str:
         last = end
     parts.append(text[last:])
     return "".join(parts)
+
+
+# Ends the stored value of a custom property for which ``_unreadable_value`` is true. No cleaned
+# value holds a NUL. ``_expand`` reads it.
+_UNREADABLE_MARK: Final = "\x00u"
 
 
 def _unreadable_value(raw: str) -> bool:
@@ -870,8 +895,10 @@ def _declarations(marked: str, unclosed: bool = False) -> tuple[Declarations, bo
             elif "\\" in value and "var(" in cleaned:
                 cleaned = _FAILED  # the name in var() may be spelt with an escape
             raw = marked[begin:end].partition(":")[2]
-            if _math_unspaced(raw) or (cname.startswith("--") and _unreadable_value(raw)):
+            if _math_unspaced(raw):
                 cleaned = _FAILED
+            elif cname.startswith("--") and cleaned != _ESCAPED_NAME and _unreadable_value(raw):
+                cleaned += _UNREADABLE_MARK
             result.append((cname, cleaned, important))
     return result, unsafe
 
@@ -3403,12 +3430,12 @@ def _expand(value: str, scope: Scope) -> str | None:
     """``value`` with every ``var()`` replaced by the property's value in ``scope`` or else its
     fallback. ``None`` when one cannot be: the name is blocked, written with an escape or a
     space, or holds a CSS-wide keyword; the value or fallback is long or reads var() or env()
-    itself (no chains); there is no fallback; or the part has scanned too much."""
+    itself (no chains); there is no fallback; the part has scanned too much; or a var() inside a
+    math function reads an unreadable value."""
     if scope.budget.exhausted or "env(" in value or not scope.budget.spend(len(value)):
         return None
-    if MATH_VARS in scope.blocked and any(
-        "var(" in value[begin:end] for begin, end in _math_spans(value)
-    ):
+    reach = _math_reach(value)
+    if MATH_VARS in scope.blocked and any("var(" in value[begin:end] for begin, end in reach):
         return None
     pieces: list[str] = []
     position = 0
@@ -3421,12 +3448,12 @@ def _expand(value: str, scope: Scope) -> str | None:
         if not _PLAIN_NAME.fullmatch(name):
             return None  # an escape, a space or a character outside ASCII may spell any name
         declared = scope.get(name)
-        if (
-            name in scope.blocked
-            or ALL_NAMES in scope.blocked
-            or declared in (_ESCAPED_NAME, _FAILED)
-        ):
+        if name in scope.blocked or ALL_NAMES in scope.blocked or declared == _ESCAPED_NAME:
             return None
+        if declared is not None and declared.endswith(_UNREADABLE_MARK):
+            if _within(reach, found):
+                return None
+            declared = declared.removesuffix(_UNREADABLE_MARK)
         if declared is None:
             declared = ",".join(arguments[1:]).strip() if len(arguments) > 1 else None
         elif declared.strip() in _RESET_KEYWORDS:
