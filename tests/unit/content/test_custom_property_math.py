@@ -464,12 +464,22 @@ def _small(own: str, parent: str = "") -> str:
     return f'<div style="font-size:2px;{parent}"><p style="{own}">{corpus.CANARY}</p></div>'
 
 
+# An older libxml2 ends the attribute at such a reference, so the font-size never arrives; as on
+# main (#374).
+_CUT_AT_REFERENCE = pytest.mark.skipif(
+    hoisting.etree.LIBXML_VERSION[:2] < hoisting.LIBXML2_MODELLED,
+    reason="an older libxml2 ends the attribute at the reference (#374)",
+)
+
+
 # main shows every one of these.
 @pytest.mark.parametrize(
     "page",
     (
         _small("--s:\u00a0+\u00a0;font-size:calc(20px var(--s) 2px)"),
-        _small("--s:&#11;+&#11;;font-size:calc(20px var(--s) 2px)"),
+        pytest.param(
+            _small("--s:&#11;+&#11;;font-size:calc(20px var(--s) 2px)"), marks=_CUT_AT_REFERENCE
+        ),
         _small("--z:\u00a0;font-size:calc(20px var(--z)+ 2px)"),
         _small("--a:20px\u2003;font-size:min(30px,var(--a) + 2px)"),
         _small("--a:20px/**/+/**/2px !important;--a:20px;font-size:calc(var(--a))"),
