@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Added
+
+- `propose_create_folder` takes an optional `special_use` (`archive`, `drafts` or `sent`) where the server supports it (#214).
+
+### Changed
+
+- The packaged constraints pin moves to sse-starlette 4.0.3 (#424).
+
+### Fixed
+
+- An HTML element is now hidden, with all below it, where a CSS math function (`calc()`, `min()`, `max()`, `clamp()`) reads through `var()` a custom property that holds a backslash, a control or space character that CSS does not count as whitespace (or a reference to one), or a comment together with a `+` or `-`. This also hides some text a browser shows, and a single stray ASCII control character that is not CSS whitespace, or a reference to one, elsewhere in the HTML hides every element that has a `var()` inside a math function, which can take the whole mail. Still open: a literal U+0080 to U+009F or zero-width character in such a value, and, with the older libxml2 in the Windows packages, declarations after a reference that cuts the style attribute short (#369, #374).
+
 ## [0.3.0] - 2026-12-29
 
 At the time of this release the Claude Code plugin still pins mailferret 0.2.2, until its own update. 0.2.2 rejects the whole config if an account's `write` section holds anything but `enabled = false`, so its mail reading stops too.
@@ -180,7 +194,8 @@ At the time of this release the Claude Code plugin still pins mailferret 0.2.2, 
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/DocGerd/mailferret/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/DocGerd/mailferret/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/DocGerd/mailferret/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/DocGerd/mailferret/compare/v0.2.0...v0.2.1
