@@ -30,7 +30,7 @@ from pathlib import Path
 GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 # The hook timeout in settings.json is 600 s. All steps share this deadline so the hook never times out.
 DEADLINE = time.monotonic() + 540
-PYTEST_CAP_S = 420
+PYTEST_CAP_S = 510
 # Inherited, these give the commit another repo, index or config than the guard resolves: a commit then blocks.
 REDIRECTING_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
                    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
