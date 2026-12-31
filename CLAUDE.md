@@ -43,7 +43,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Each task works in its own worktree and touches only its module, tests and fixtures.
 - Dependencies: only the vetted table in `docs/research/library-survey.md`, including every transitive package that lands in `uv.lock` (runtime vs dev-only row). Runtime licenses permissive (MIT/BSD/Apache/PSF); dev-only tools may be MPL-2.0/LGPL (Hypothesis) if healthy. A new dependency needs vetting first.
 - Parallel tasks that each add dependencies conflict on `pyproject.toml`/`uv.lock`: merge one, then rebuild the other as a fresh PR (new branch from main, cherry-pick, `uv lock`) and have the same reviewers confirm it with `git range-diff`.
-- Dependabot uv PRs need rebuilding: `plugin/constraints.txt` stays the export of the pinned release.
+- Dependabot uv PRs need rebuilding: bump `uv.lock`, then run `scripts/plugin_versions.py generate`; it refreshes the wheel's copy `src/mailferret/registration/constraints.txt` (CI checks it), while `plugin/constraints.txt` stays the export of the pinned release.
 - A PR whose CI failed because of a bug since fixed on main needs a fresh merge ref: close+reopen or push a new commit; re-running CI reuses the old one.
 - A PR that conflicts with main (`mergeable_state: dirty`) gets no CI run ("no checks reported"); rebuild it as a fresh PR.
 - User-visible changes add a `changelog.d/<n>.<category>.md` fragment (`changelog.d/README.md`); never edit `CHANGELOG.md` directly.
@@ -83,6 +83,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Parser/filter fixes: fail closed on unrecognised input (allowlist of benign forms, no estimators), fix the class not the vector, re-verify only the final head; threads are only regressions or fail-open, new detection classes go to issue #14.
 - A carve-out in a filter fix parses its form exactly as main does; never add per-form state (it opened more bypasses).
 - Hidden-content changes need an over-removal diff (old vs new over `tests/fixtures` plus ordinary-mail snippets) listing newly hidden text before merge (`uv run python scripts/over_removal_diff.py <base-ref>`; add ordinary snippets for constructs the corpus lacks, e.g. `color-scheme`); newly hidden ordinary mail text goes to the user before the fix is narrowed, and a narrowed fix keeps every existing mitigation and still hides unrecognised or unevaluable forms (fail closed, T-04); scan findings are batched for one security-reviewer triage on the final head.
+- Before asking the user to accept newly hidden mail text, find the widest trigger (one stray character, the whole mail), not just the case that was reported.
 - Automated security-scan findings that arrive mid-task go to the task's current fixer, in the same round.
 - Mutation branches (`scratch/*`) are pushed only by implementers, and only when a test runs solely in CI (Windows). Drop a security-scan finding on one only if the flagged code is absent from the task branch head; otherwise relay it.
 - `over_removal_diff.py` uses the installed lxml on both sides, so it cannot judge a parser bump.
@@ -94,6 +95,8 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
 - The Claude commit hook runs from `${CLAUDE_PROJECT_DIR}` (the main checkout), so worktree commits are scanned by main's `scripts/pii_check.py`, not the branch's.
 - Commit hooks run the affected `tests/unit` paths on up to 4 processes: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
+- A commit that touches `pyproject.toml` or `uv.lock` runs the whole suite in the Claude hook and again in the git hook, which can outlast the Bash tool's maximum timeout: run it in the background, with no other test run on the machine.
+- A commit blocked by "the test suite timed out" is reported, not retried in a loop; first stop the pytest the hook left running in that worktree.
 - Hooks match command text: give `gh` comment/PR/review bodies via `--body-file`, since body text that mentions merge or commit trips the guards.
 - `mf-docs-writer` has no Bash, so its edits stay uncommitted; the shepherd commits them.
 - The repo-root `main` goes stale while agents merge: `git pull --ff-only` before a lookup agent reads the working tree, or brief it to use `origin/main`.
