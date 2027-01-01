@@ -58,6 +58,17 @@ def test_full_names_apply_the_prefix(
     assert _code(w, lambda: w.names.full_names(view, ("inbox",))) == ("refused", None)
 
 
+def test_a_level_with_a_delimiter(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.namespaces = ([("", "/")], None, [("Shared.", ".")])
+    view = view_of()
+    w.names.check_no_delimiter(view, ("a",))
+    for level in ("a/b", "a.b"):
+        refused = _code(w, lambda level=level: w.names.check_no_delimiter(view, (level,)))
+        assert refused == ("invalid_input", None)
+
+
 def test_the_prefix_folder_must_be_listed(w: SimpleNamespace, view_of: Callable[..., Any]) -> None:
     view = view_of()
     for listed in (None, "Old", "INBOX", "inbox"):

@@ -64,11 +64,16 @@ class Names:
     delimiter: str | None
 
 
-def full_names(view: folders.FolderView, path: tuple[str, ...]) -> Names:
+def check_no_delimiter(view: folders.FolderView, path: Sequence[str]) -> None:
     delimiter = view.delimiter
     separators = {delimiter, *(space.delimiter for space in view.namespaces or ())}
     if any(sep and sep in level for sep in separators for level in path):
         raise WriteError("invalid_input", "a folder name in the path holds a hierarchy delimiter")
+
+
+def full_names(view: folders.FolderView, path: tuple[str, ...]) -> Names:
+    check_no_delimiter(view, path)
+    delimiter = view.delimiter
     if delimiter is None and len(path) > 1:
         raise WriteError("refused", "the server has no folder hierarchy")
     prefix = view.personal_prefix()
