@@ -102,8 +102,16 @@ _LOWER: Final = {code: code + 32 for code in range(ord("A"), ord("Z") + 1)}
 _IDENT: Final = "[a-z_\\-\x80-\U0010ffff][a-z0-9_\\-\x80-\U0010ffff]*+"
 _RAW_SELECTOR: Final = re.compile(f"({_IDENT})?(?:([.#])({_IDENT}))?")
 _BYTE_ORDER_MARK: Final = chr(0xFEFF)
-_NESTING: Final = re.compile(_SKIPPED + r"|[\[\]()]", re.DOTALL)
-_OPENING: Final = {")": "(", "]": "["}
+_NESTING: Final = re.compile(_SKIPPED + r"|[\[\](){}]", re.DOTALL)
+_OPENING: Final = {")": "(", "]": "[", "}": "{"}
+# An identifier as a browser reads one, escapes included.
+_NAME_RUN: Final = re.compile(
+    "(?:[A-Za-z0-9_\\-\x80-\U0010ffff]++|\\\\(?:[0-9a-fA-F]{1,6}[ \t\n]?|[^\n]))++"
+)
+# A browser reads the newline into the escape, where ``css`` ends a string at it.
+_NEWLINE_ESCAPE: Final = re.compile(r"\\[0-9a-fA-F]{1,6}\n")
+_BEFORE_URL: Final = " \t\n:,;()[]{}"  # after one of these, ``url(`` starts a token of its own
+_AT_RULE: Final = re.compile(r"@-?[A-Za-z_]")
 
 
 class Rule(NamedTuple):
@@ -144,6 +152,9 @@ class _Findings:
         known = self._found.setdefault((target, reason), (set(), set()))
         known[0].update(keys)
         known[1].update(names)
+
+    def __bool__(self) -> bool:
+        return bool(self._found)
 
     def merge(self, other: _Findings) -> None:
         for (target, reason), (keys, names) in other._found.items():
@@ -195,7 +206,7 @@ def selector_keys(
     clock = _Clock(expired)
     keys: set[Key] = set()
     for css, raw in ((cleaned_css, False), (raw_css, True)):
-        pieces, delimiters, _ = _split(css, clock)
+        pieces, delimiters, _, _ = _split(css, clock)
         for piece, delimiter in zip(pieces, delimiters, strict=True):
             if delimiter == "{":
                 keys.update(_raw_keys(piece, clock)[0] if raw else _main_keys(piece, clock))
@@ -244,22 +255,54 @@ def judge_element(
 
 
 def _unsure(piece: str) -> bool:
-    """Whether a browser may end a piece elsewhere than ``css`` cuts it, which counts no ``[`` and
-    takes the end of a longer name, as in ``\u200burl(``, for ``url(``."""
+    """Whether a browser may end a piece, or a construct in it, elsewhere than ``css`` cuts it.
+    It is certainly cut alike only where every ``()``, ``[]`` and ``{}`` closes in order, no
+    ``{}`` stands outside the others, ``url(`` is the whole name before its ``(``, no function
+    name is escaped and no escape takes in a newline."""
     text = piece.replace(_COMMENT_MARK, " ")
+    if _NEWLINE_ESCAPE.search(text):
+        return True
+    if "\\" in text:
+        for run in _NAME_RUN.finditer(text):
+            if "\\" in run.group() and text.startswith("(", run.end()):
+                return True
     open_brackets: list[str] = []
     for match in _NESTING.finditer(text):
-        token = match.group()
-        if token in ("(", "["):
-            open_brackets.append(token)
-        elif token in _OPENING:
-            if not open_brackets or open_brackets.pop() != _OPENING[token]:
+        symbol = match.group()
+        if symbol in ("(", "[", "{"):
+            if symbol == "{" and not open_brackets:
+                return True  # a browser may end a rule at its ``}``
+            open_brackets.append(symbol)
+        elif symbol in _OPENING:
+            if not open_brackets or open_brackets.pop() != _OPENING[symbol]:
                 return True
-        else:  # what is left: an escape, a string or a ``url(``
-            url = len(token) > 2 and token[0] not in "\"'"
-            if url and match.start() and text[match.start() - 1] >= "\x80":
-                return True
+        elif (
+            len(symbol) > 2
+            and symbol[0] not in "\"'"  # a ``url(``
+            and match.start()
+            and text[match.start() - 1] not in _BEFORE_URL
+        ):
+            return True
     return bool(open_brackets)
+
+
+def _apart(
+    old: list[str],
+    new: list[str],
+    old_written: list[str],
+    new_written: list[str],
+    clock: _Clock,
+) -> set[int]:
+    """The pieces that differ as written, from the first one a browser may cut otherwise on: from
+    there it may read what ``css`` takes for a comment."""
+    apart: set[int] = set()
+    adrift = False
+    for index, (first, second) in enumerate(zip(old, new, strict=True)):
+        clock.tick()
+        adrift = adrift or _unsure(first) or (first != second and _unsure(second))
+        if adrift and old_written[index] != new_written[index]:
+            apart.add(index)
+    return apart
 
 
 # --- attributes -------------------------------------------------------------------------------
@@ -288,10 +331,13 @@ def _matches_differ(tag: str, name: str, cleaned: str, raw: str, keys: Set[Key])
     return matched(main) != matched(browser)
 
 
-def _attribute_pieces(style: str, clock: _Clock) -> list[str]:
-    """The declarations of a ``style`` attribute, cut as ``css`` cuts them; comments are marks."""
-    marked, _ = _strip_comments(style, _COMMENT_MARK)
+def _attribute_pieces(style: str, clock: _Clock) -> tuple[list[str], list[str]]:
+    """The declarations of a ``style`` attribute, cut as ``css`` cuts them, with comments as marks
+    and as written."""
+    text = preprocess(style)
+    marked, comments = _marked(text)
     pieces: list[str] = []
+    written: list[str] = []
     depth = start = 0
     for match in _STRUCTURE.finditer(marked.replace(_COMMENT_MARK, " ")):
         clock.tick()
@@ -302,25 +348,30 @@ def _attribute_pieces(style: str, clock: _Clock) -> list[str]:
             depth = max(depth - 1, 0)
         elif symbol == ";" and depth == 0:
             pieces.append(marked[start : match.start()])
+            written.append(text[comments(start) : comments(match.start())])
             start = match.end()
     pieces.append(marked[start:])
-    return pieces
+    written.append(text[comments(start) :])
+    return pieces, written
 
 
 def _judge_style_attribute(cleaned: str, raw: str, found: _Findings, clock: _Clock) -> None:
     if cleaned == raw:
         return
-    old, new = _attribute_pieces(cleaned, clock), _attribute_pieces(raw, clock)
+    old, old_written = _attribute_pieces(cleaned, clock)
+    new, new_written = _attribute_pieces(raw, clock)
+    apart: set[int] = set()
     if len(old) == len(new):
         pairs = list(zip(old, new, strict=True))
+        apart = _apart(old, new, old_written, new_written, clock)
     else:  # cut differently: every declaration of either side is in doubt
         found.add(Target.ELEMENT, Reason.DECLARATION)
         pairs = [(piece, "") for piece in old] + [("", piece) for piece in new]
+    if apart:
+        found.add(Target.ELEMENT, Reason.DECLARATION)
     for first, second in pairs:
         clock.tick()
-        if first == second:
-            continue
-        if _judge_declaration(first, second, found) or _unsure(first) or _unsure(second):
+        if first != second and _judge_declaration(first, second, found):
             found.add(Target.ELEMENT, Reason.DECLARATION)
 
 
@@ -436,19 +487,26 @@ def _comments(text: str, marked: str) -> Iterator[tuple[int, int]]:
         position = end
 
 
-def _split(css: str, clock: _Clock) -> tuple[list[str], list[str], list[int]]:
-    """The pieces of a sheet, the delimiter after each (``""`` after the last) and where in
-    ``css`` each ends with it, cut as ``parse_stylesheet`` cuts them; comments are marks."""
+def _marked(text: str) -> tuple[str, Callable[[int], int]]:
+    """``text`` with a mark for each comment, and where a position of that was."""
+    stripped, _ = _strip_comments(text, _COMMENT_MARK)
+    return _shrunk(text, _comments(text, stripped), _COMMENT_MARK)
+
+
+def _split(css: str, clock: _Clock) -> tuple[list[str], list[str], list[int], list[str]]:
+    """The pieces of a sheet, the delimiter after each (``""`` after the last), where in ``css``
+    each ends with it, and each as written. They are cut as ``parse_stylesheet`` cuts them;
+    comments are marks in the pieces."""
     text, lines = _shrunk(css, _occurrences(css, "\r\n"), "\n")
     text = preprocess(text.replace("\r", "\n"))  # a CR left over makes no new CRLF
-    stripped, _ = _strip_comments(text, _COMMENT_MARK)
-    marked, comments = _shrunk(text, _comments(text, stripped), _COMMENT_MARK)
+    marked, comments = _marked(text)
     marked, opened = _shrunk(marked, _occurrences(marked, "<!--"), " ")
     marked, closed = _shrunk(marked, _occurrences(marked, "-->"), " ")
     pieces: list[str] = []
     delimiters: list[str] = []
     ends: list[int] = []
-    parens = start = 0
+    written: list[str] = []
+    parens = start = after = 0  # ``after``: where in ``text`` the piece starts
     for match in _STRUCTURE.finditer(marked.replace(_COMMENT_MARK, " ")):
         clock.tick()
         symbol = match.group()
@@ -459,12 +517,16 @@ def _split(css: str, clock: _Clock) -> tuple[list[str], list[str], list[int]]:
         elif parens == 0 and symbol in ("{", "}", ";"):
             pieces.append(marked[start : match.start()])
             delimiters.append(symbol)
-            ends.append(lines(comments(opened(closed(match.start())))) + 1)
+            at = comments(opened(closed(match.start())))
+            ends.append(lines(at) + 1)
+            written.append(text[after:at])
+            after = at + 1
             start = match.end()
     pieces.append(marked[start:])
     delimiters.append("")
     ends.append(len(css))
-    return pieces, delimiters, ends
+    written.append(text[after:])
+    return pieces, delimiters, ends, written
 
 
 @dataclass(slots=True)
@@ -477,6 +539,9 @@ class _Block:
     schemed: bool = False  # names prefers-color-scheme inside
     colours: bool = False  # declares color-scheme inside
     inside: Reason | None = None  # why every selector inside is withheld
+    style_rule: bool = False  # not certainly an at-rule, so its prelude selects
+    withholds: set[Reason] = field(default_factory=set)
+    below: set[Reason] = field(default_factory=set)  # what the blocks inside it withhold
 
 
 @dataclass(slots=True)
@@ -534,9 +599,9 @@ def _leading_mark(old: list[str], new: list[str], statement: _Statement) -> bool
 
 def _runs_on(written: str, delimiter: str) -> bool:
     """Whether a browser may read a statement as the start of the rule that follows it: only an
-    at-rule ends at ``;``."""
+    at-rule ends at ``;``, and only ``@`` before a plain name is certainly one."""
     text = written.replace(_COMMENT_MARK, " ").strip(_CSS_BLANKS)
-    return not (delimiter == ";" and text.startswith("@"))
+    return not (delimiter == ";" and _AT_RULE.match(text))
 
 
 def _judge_statement(
@@ -544,16 +609,25 @@ def _judge_statement(
     old: list[str],
     new: list[str],
     delimiters: list[str],
+    apart: Set[int],
     found: _Findings,
     clock: _Clock,
 ) -> None:
     for index in range(statement.first, statement.last + 1):
         clock.tick()
-        if old[index] != new[index] and (_unsure(old[index]) or _unsure(new[index])):
+        if index in apart:
             found.add(Target.PART, Reason.SPLIT)  # it may swallow the rules that follow
     for block in statement.blocks:
         clock.tick()
         _judge_block(block, old, new, found, clock)
+    # inner before outer: what is nested in a style rule may apply to what that rule selects
+    for block in reversed(statement.blocks):
+        clock.tick()
+        assert block.parent is not None  # noqa: S101
+        if block.below and block.style_rule:
+            targets = [(Target.SELECTORS, reason) for reason in block.below]
+            _withhold_rule(old[block.prelude], new[block.prelude], targets, found, clock)
+        block.parent.below |= block.below | block.withholds
     index = statement.first
     # main drops a statement, whatever it says
     loose = not statement.blocks and old[index] != new[index]
@@ -574,8 +648,8 @@ def _statement_keys(
 def _judge_sheet(
     cleaned: str, raw: str, media_differs: bool, found: _Findings, clock: _Clock
 ) -> list[Rule]:
-    old, delimiters, _ = _split(cleaned, clock)
-    new, raw_delimiters, ends = _split(raw, clock)
+    old, delimiters, _, old_written = _split(cleaned, clock)
+    new, raw_delimiters, ends, new_written = _split(raw, clock)
     if delimiters != raw_delimiters:
         found.add(Target.PART, Reason.SPLIT)
         return []
@@ -596,13 +670,16 @@ def _judge_sheet(
         blocks[0].inside = Reason.STYLE_MEDIA
         if any(_COLOR_SCHEME.search(piece) for piece in read):  # main admits it from anywhere
             found.add(Target.PART, Reason.COLOUR_SCHEME)
+    apart = _apart(old, new, old_written, new_written, clock)
+    if apart:  # what follows the last delimiter is in no statement
+        found.add(Target.PART, Reason.SPLIT)
     rules: list[Rule] = []
     for statement in statements:
         own = _Findings()
-        _judge_statement(statement, old, new, delimiters, own, clock)
+        _judge_statement(statement, old, new, delimiters, apart, own, clock)
         found.merge(own)
         whole = slice(statement.first, statement.last + 1)
-        if old[whole] != new[whole]:
+        if old[whole] != new[whole] or own:
             rules.append(
                 Rule(
                     ends[statement.first - 1] if statement.first else 0,
@@ -645,26 +722,36 @@ def _judge_block(
         # in an at-rule, what ends before a rule may be a statement and not a declaration
         if (at_rule or raw_at_rule) and index < block.last_rule and _runs_on(new[index], ";"):
             found.add(Target.PART, Reason.STATEMENT)
-    if at_rule and raw_at_rule:
-        return
+    block.style_rule = not (at_rule and raw_at_rule)
     effect = (differs or block.inside is not None) and _has_effect(block, old)
-    selector = differs and effect
-    inside = block.inside if effect else None
-    if not (own or selector or inside):
-        return
+    targets: list[tuple[Target, Reason]] = []
+    if own:
+        targets.append((Target.SELECTORS, Reason.DECLARATION))
+    if differs and effect and block.style_rule:
+        targets.append((Target.SELECTORS, Reason.SELECTOR))
+    if block.inside is not None and effect:
+        targets.append((Target.BLOCK, block.inside))
+    block.withholds = {reason for _, reason in targets}
+    if differs:  # what a style rule around it applies may change with it
+        block.withholds.add(Reason.SELECTOR if block.style_rule else Reason.MEDIA)
+    if targets and block.style_rule:
+        _withhold_rule(prelude, written, targets, found, clock)
+
+
+def _withhold_rule(
+    prelude: str,
+    written: str,
+    targets: Iterable[tuple[Target, Reason]],
+    found: _Findings,
+    clock: _Clock,
+) -> None:
+    """Withhold what a style rule selects, in either reading of its prelude."""
     keys = _main_keys(prelude, clock)
     lost = False
-    if differs:
+    if prelude != written:
         written_keys, lost = _raw_keys(written, clock)
         keys |= written_keys
-    reasons = [
-        (Target.SELECTORS, Reason.DECLARATION if own else None),
-        (Target.SELECTORS, Reason.SELECTOR if selector else None),
-        (Target.BLOCK, inside),
-    ]
-    for target, reason in reasons:
-        if reason is None:
-            continue
+    for target, reason in targets:
         if lost:
             found.add(Target.PART, reason)
         elif keys:

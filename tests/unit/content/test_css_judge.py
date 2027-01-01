@@ -275,6 +275,109 @@ SHEETS: list[tuple[str, str, set[Withheld]]] = [
     ("stray brace after an at", f"@a{Z}}}.x{{visibility:visible}}", {part(Reason.STATEMENT)}),
     ("control before an at", "\x0b@import url(a);.x{x:y}", {part(Reason.STATEMENT)}),
     ("control after an at", f"a{{}}{Z}x;", {part(Reason.STATEMENT)}),
+    (
+        "escaped brace",
+        f".x{{visibility:hidden}}.a{{y:(\\{Z}{{)}}.x{{visibility:visible}}.b{{y:}})}}",
+        {part(Reason.SPLIT)},
+    ),
+    (
+        "brace out of a comment",
+        f".x{{visibility:hidden}}.a{{y:(/{Z}*{{*/)}}.x{{visibility:visible}}.b{{y:}})}}",
+        {part(Reason.SPLIT)},
+    ),
+    (
+        "quote past the last delimiter",
+        f'{Z}url(a")")a{{}}.x{{display:none}}',
+        {part(Reason.SPLIT)},
+    ),
+    ("url after a hyphen", f".x{{y:{Z}-url(a)}}", {part(Reason.SPLIT)}),
+    ("url in a hash", f".x{{y:{Z}#url(a)}}", {part(Reason.SPLIT)}),
+    ("url in an at-keyword", f".x{{y:{Z}@url(a)}}", {part(Reason.SPLIT)}),
+    ("url after an escaped blank", f".x{{y:{Z}\\30 url(a)}}", {part(Reason.SPLIT)}),
+    ("url after an escaped parenthesis", f".x{{y:({Z}\\)url(a))}}", {part(Reason.SPLIT)}),
+    ("url spelt with a letter escape", f".x{{y:{Z}\\url(a)}}", {part(Reason.SPLIT)}),
+    ("newline in an escape", f'.x{{y:{Z} "\\61\n}}', {part(Reason.SPLIT)}),
+    ("control after the at sign", "a{}@\x01import url(a);.x{x:y}", {part(Reason.STATEMENT)}),
+    ("zero width after an at", f'a{{}}@{Z}import "a";.x{{x:y}}', {part(Reason.STATEMENT)}),
+    ("no name after a hyphen", f'a{{}}@-{Z}1 "a";.x{{x:y}}', {part(Reason.STATEMENT)}),
+    (
+        "scheme in an at-rule in a style rule",
+        f".x{{@media /{Z}*,(prefers-color-scheme:dark),*/ print{{display:none}}}}",
+        {selectors(Reason.MEDIA, X)},
+    ),
+    (
+        "rule in an at-rule in a style rule",
+        f".x{{@media /{Z}*,(prefers-color-scheme:dark),*/ print{{&{{display:none}}}}}}",
+        {selectors(Reason.MEDIA, X)},
+    ),
+    (
+        "inner of two at-rules in a style rule",
+        f".x{{@supports (x:y){{@media /{Z}*,(prefers-color-scheme:dark),*/ print"
+        "{display:none}}}",
+        {selectors(Reason.MEDIA, X)},
+    ),
+    (
+        "outer of two at-rules in a style rule",
+        f".x{{@media /{Z}*,(prefers-color-scheme:dark),*/ print"
+        "{@supports (x:y){display:none}}}",
+        {selectors(Reason.MEDIA, X)},
+    ),
+    (
+        "at-rule under two style rules",
+        f".a{{.x{{@media /{Z}*,(prefers-color-scheme:dark),*/ print{{display:none}}}}}}",
+        {selectors(Reason.MEDIA, cls("a"), X)},
+    ),
+    (
+        "declaration in an at-rule in a style rule",
+        f".x{{@media screen{{display:no{Z}ne}}}}",
+        {DECLARED},
+    ),
+    (
+        "declaration after a block in a nested at-rule",
+        f".x{{@media screen{{a{{}}display:no{Z}ne}}}}",
+        {DECLARED},
+    ),
+    ("declaration in a nested rule", f".x{{&{{display:no{Z}ne}}}}", {DECLARED}),
+    (
+        "selector of a nested rule",
+        f".x{{&:not(.q{Z}){{display:none}}}}",
+        {selectors(Reason.SELECTOR, X)},
+    ),
+    (
+        "comment to main only",
+        '.x{x:"\\a\n/*\x0c;visibility:hidden;y:*/}',
+        {part(Reason.SPLIT)},
+    ),
+    (
+        "comment to main only, a piece later",
+        '.x{x:"\\a\n;y:/*\x0c;visibility:hidden;y:*/}',
+        {part(Reason.SPLIT)},
+    ),
+    (
+        "comment to main only, past the last delimiter",
+        "\\url(/*)a{}/*\x01*/",
+        {part(Reason.SPLIT)},
+    ),
+    (
+        "at-rule of no scheme in a style rule",
+        f".x{{display:none;@m{Z}edia screen{{display:block}}}}",
+        {selectors(Reason.MEDIA, X)},
+    ),
+    (
+        "condition of no scheme in a style rule",
+        f".x{{@media (max-width:{Z}6px){{display:none}}}}",
+        {selectors(Reason.MEDIA, X)},
+    ),
+    (
+        "nested selector that only unhides",
+        f".x{{display:none;&.q{Z}{{display:block}}}}",
+        {selectors(Reason.SELECTOR, X)},
+    ),
+    (
+        "nested under a name main cannot hold",
+        f".x{NBSP}{Z}{{&{{display:no{Z}ne}}}}",
+        {part(Reason.DECLARATION), part(Reason.SELECTOR)},
+    ),
 ]
 
 # Nothing main reads differs.
@@ -302,6 +405,11 @@ HARMLESS: list[tuple[str, str]] = [
     ("no effect, padding", f"{BOM}body{{padding:0}}"),
     ("media of no scheme", f"@media (max-width:{Z}600px){{.x{{display:none}}}}"),
     ("selector of no key", f"div p{Z}{{display:none}}"),
+    ("urls after tokens", f".x{{x:a url(a),url(b)url(c{Z}) [url(d)]}}"),
+    ("escape before no newline", f'.x{{x:"\\61 {Z}"}}'),
+    ("braces in parentheses", f".x{{x:({{{Z}}})}}"),
+    ("unmodelled in a nested at-rule", f".x{{@media screen{{x:y{Z}}}}}"),
+    ("comments where all is cut alike", f'.x{{x:"a";y:/*{Z}*/z}}/*{Z}*/'),
     ("no effect in a block", f"{DARK}{Z}{{.x{{x:y}}}}"),
 ]
 
@@ -533,7 +641,8 @@ LINE_BITS = ["\r", "\n", "\f", "\x00", "\\\r\n", "<!-->", "<!--->"]
 @given(st.lists(st.sampled_from(CSS_BITS + LINE_BITS), max_size=30).map("".join))
 @example("\r\r\n{")
 def test_a_sheet_cut_where_a_piece_ends_has_the_same_pieces(text: str) -> None:
-    pieces, delimiters, ends = css_judge._split(text, css_judge._Clock(None))
+    pieces, delimiters, ends, written = css_judge._split(text, css_judge._Clock(None))
+    assert len(written) == len(pieces)
     # the text ``parse_stylesheet`` cuts
     marked = css._strip_comments(text, "\x00")[0].replace("<!--", " ").replace("-->", " ")
     assert "".join(map("".join, zip(pieces, delimiters, strict=True))) == marked
@@ -648,6 +757,12 @@ STYLED = on_element(Reason.DECLARATION)
         # as many pieces either way, but not the same ones
         (f"x:y\\{Z};display:none;/**{Z}/;z:1*/", {STYLED}),
         (f"/*x*{Z}/display:none", {STYLED}),
+        (f"x:y\\{Z}{{;visibility:visible;z:}}", {STYLED}),
+        (f"x:y/{Z}*{{*/;visibility:visible;z:}}", {STYLED}),
+        (f"visibility:hidden;y:(/{Z}*{{*/);visibility:visible;z:}})", {STYLED}),
+        (f"--b:\\{Z}{{;visibility:visible;z:}}", {STYLED, readers("--b")}),
+        (f"q{{}}visibility:vis{Z}ible", {STYLED}),
+        ('x:"\\a\n;y:/*\x0c;visibility:visible*/', {STYLED}),
     ],
 )
 def test_style_attribute(raw: str, expected: set[Withheld]) -> None:
@@ -684,7 +799,8 @@ def test_every_rule_main_files_has_its_key(text: str) -> None:
 
 @given(css_texts)
 def test_declarations_are_cut_as_main_cuts_them(text: str) -> None:
-    pieces = css_judge._attribute_pieces(text, css_judge._Clock(None))
+    pieces, written = css_judge._attribute_pieces(text, css_judge._Clock(None))
+    assert ";".join(written) == css.preprocess(text)
     named = [piece for piece in pieces if ":" in piece.replace("\x00", " ")]
     assert len(named) == len(parse_declarations(text)[0])
 
@@ -854,6 +970,10 @@ SHAPES: list[Callable[[int], str]] = [
     lambda n: f"{BOM}a{{display:none}}" * n,
     lambda n: "@a{" + f"{Z}x;" * n + "a{}}",
     lambda n: "@a{" + f"{Z}x;a{{}}" * n + "}",
+    lambda n: ".a{" * n + f"display:n{Z}one" + "}" * n,
+    lambda n: ".x{x:" + "\\a " * n + Z,
+    lambda n: ".x{x:" + "a url(b) " * n + Z,
+    lambda n: ".x{x:" + "a" * n + "\\" + Z,
 ]
 
 
