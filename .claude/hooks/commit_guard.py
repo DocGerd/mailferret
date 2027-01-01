@@ -981,7 +981,7 @@ def run_tests(root: Path, commit: Commit) -> None:
     paths = targets(changed_paths(root, commit), root / "tests" / "unit")
     if paths is None:
         return
-    command = ["uv", "run", "pytest", "-q", "-x", "-n", "auto", "--maxprocesses=4", *paths]
+    command = ["uv", "run", "pytest", "-q", "-x", "-n", "auto", "--maxprocesses=8", *paths]
     try:
         res = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, errors="replace", env=env_without_git(),
