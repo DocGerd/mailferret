@@ -52,6 +52,12 @@ def fake_imap_tls(tls_material: TlsMaterial) -> Iterator[FakeImapServer]:
         yield server
 
 
+@pytest.fixture
+def rename_enableable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lifts the release constant, so `operations` may list `rename_folder`."""
+    monkeypatch.setattr("mailferret.config.schema.RENAME_ENABLEABLE", True)
+
+
 @pytest.fixture(scope="session")
 def pdf_extraction() -> None:
     """For tests that need PDF text; test_pdf.py asserts that a GIL build is never refused."""

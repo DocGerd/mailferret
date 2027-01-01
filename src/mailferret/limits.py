@@ -206,6 +206,10 @@ MAX_AUDIT_FILE_BYTES: Final = 1024 * 1024
 MAX_AUDIT_KIND_BYTES: Final = 16 * 1024 * 1024
 # L-103: quiet time of the terminal before the question of `approve`, in seconds.
 APPROVE_QUIET_SECONDS: Final = 0.5
+# L-104: folders one approved rename may affect. Config key
+# `accounts.<id>.write.max_rename_folders`, lowered or kept, never raised past the ceiling.
+WRITE_MAX_RENAME_FOLDERS_DEFAULT: Final = 25
+WRITE_MAX_RENAME_FOLDERS_CEILING: Final = 100
 
 # L-33 is the one row that is a floor: config may raise it, never lower it (lowering it would
 # weaken T-16). ``FLOOR_BOUND`` only keeps a stamp comparison sane.

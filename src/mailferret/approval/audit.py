@@ -26,6 +26,7 @@ from mailferret.limits import (
     MAX_CREATE_FOLDER_LEVELS,
     MAX_FOLDER_NAME_BYTES,
     WRITE_MAX_MESSAGES_CEILING,
+    WRITE_MAX_RENAME_FOLDERS_CEILING,
 )
 
 POSIX: Final = sys.platform != "win32"
@@ -76,9 +77,13 @@ AUDIT_FIELDS: Final = (
     "steps",
     "error_code",
     "special_use",
+    "target",
 )
-MAX_STEPS: Final = 2 * MAX_CREATE_FOLDER_LEVELS  # CREATE and SUBSCRIBE per level
-MAX_FOLDERS: Final = MAX_CREATE_FOLDER_LEVELS + 2
+# A create_folder sends CREATE and SUBSCRIBE per level; a rename one RENAME, then SUBSCRIBE and
+# UNSUBSCRIBE per folder.
+MAX_STEPS: Final = max(2 * MAX_CREATE_FOLDER_LEVELS, 1 + 2 * WRITE_MAX_RENAME_FOLDERS_CEILING)
+MAX_FOLDERS: Final = max(MAX_CREATE_FOLDER_LEVELS + 2, WRITE_MAX_RENAME_FOLDERS_CEILING)
+MAX_COUNT: Final = max(WRITE_MAX_MESSAGES_CEILING, WRITE_MAX_RENAME_FOLDERS_CEILING)
 MAX_UID: Final = 2**32 - 1
 
 _TOKEN: Final = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -112,6 +117,11 @@ def _token(value: str, pattern: re.Pattern[str]) -> str:
     return value
 
 
+def _folder(name: object) -> None:
+    if type(name) is not str or len(name.encode("utf-8", "surrogatepass")) > MAX_FOLDER_NAME_BYTES:
+        raise ApprovalError("invalid_record")
+
+
 def _count(value: object, upper: int) -> int:
     if type(value) is not int or not 0 <= value <= upper:
         raise ApprovalError("invalid_record")
@@ -135,6 +145,7 @@ class AuditRecord:
     steps: tuple[str, ...] = ()
     error_code: str | None = None
     special_use: str | None = None
+    target: str | None = None
 
     def __post_init__(self) -> None:
         if self.event not in EVENT_KIND:
@@ -146,11 +157,9 @@ class AuditRecord:
         if len(self.folders) > MAX_FOLDERS:
             raise ApprovalError("invalid_record")
         for folder in self.folders:
-            if (
-                type(folder) is not str
-                or len(folder.encode("utf-8", "surrogatepass")) > MAX_FOLDER_NAME_BYTES
-            ):
-                raise ApprovalError("invalid_record")
+            _folder(folder)
+        if self.target is not None:
+            _folder(self.target)
         if self.uidvalidity is not None:
             _count(self.uidvalidity, MAX_UID)
         if len(self.uids) > WRITE_MAX_MESSAGES_CEILING:
@@ -158,7 +167,7 @@ class AuditRecord:
         for uid in self.uids:
             _count(uid, MAX_UID)
         if self.count is not None:
-            _count(self.count, WRITE_MAX_MESSAGES_CEILING)
+            _count(self.count, MAX_COUNT)
         for optional in (self.method, self.outcome, self.error_code, self.special_use):
             if optional is not None:
                 _token(optional, _TOKEN)
@@ -198,6 +207,8 @@ class AuditRecord:
             document["error_code"] = self.error_code
         if self.special_use is not None:
             document["special_use"] = self.special_use
+        if self.target is not None:
+            document["target"] = escape_folder(self.target)
         text = json.dumps(document, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         return (text + "\n").encode("ascii")
 

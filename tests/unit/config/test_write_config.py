@@ -23,6 +23,7 @@ def test_the_defaults_switch_everything_off() -> None:
         assert cfg.trash_folder is None
         assert cfg.protected_folders == []
         assert cfg.max_messages == 25
+        assert cfg.max_rename_folders == 25
 
 
 def test_a_full_section_parses() -> None:
@@ -94,3 +95,35 @@ def test_folder_names_at_the_cap_and_inbox_as_protected_are_accepted() -> None:
     cfg = write(f'trash_folder = "{name}"\nprotected_folders = ["INBOX", "{"a" * 1024}"]\n')
     assert cfg.trash_folder == name
     assert "INBOX" in cfg.protected_folders
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'operations = ["rename_folder"]\n',
+        'enabled = false\noperations = ["rename_folder"]\n',
+        'enabled = true\noperations = ["rename_folder"]\n',
+        'enabled = true\noperations = ["move", "rename_folder"]\n',
+    ],
+)
+def test_rename_folder_is_rejected_by_this_version(body: str) -> None:
+    with pytest.raises(ConfigError, match="rename_folder cannot be enabled in this version"):
+        write(body)
+
+
+@pytest.mark.usefixtures("rename_enableable")
+def test_rename_folder_parses_once_the_constant_is_lifted() -> None:
+    cfg = write('enabled = true\noperations = ["rename_folder"]\nmax_rename_folders = 100\n')
+    assert cfg.operations == ["rename_folder"]
+    assert cfg.max_rename_folders == 100
+
+
+@pytest.mark.parametrize("value", [1, 100])
+def test_max_rename_folders_bounds_are_accepted(value: int) -> None:
+    assert write(f"max_rename_folders = {value}\n").max_rename_folders == value
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "101", "true", '"25"', "25.0"])
+def test_max_rename_folders_outside_the_bounds_or_not_an_int_is_rejected(value: str) -> None:
+    with pytest.raises(ConfigError):
+        write(f"max_rename_folders = {value}\n")
