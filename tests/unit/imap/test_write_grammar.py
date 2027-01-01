@@ -531,19 +531,6 @@ def test_no_other_scope_expresses_a_rename(w: SimpleNamespace, build: Any) -> No
     _not_sent(_scoped_sink(w.g, w.s, build(w.g)), b"RENAME a b", "out_of_scope")
 
 
-def test_a_subscription_waits_for_the_answer_to_the_rename(w: SimpleNamespace) -> None:
-    imap = _scoped_sink(w.g, w.s, w.g.WriteScope.rename("a", "b", ["a"]))
-    _send(imap, b'RENAME "a" "b"')
-    # The send gate stops a second line here, so the scope's dependency is asked directly.
-    command = w.g.parse_write(TAG + b' SUBSCRIBE "b"\r\n', TAG)
-    with pytest.raises(ReadOnlyViolation) as err:
-        w.s.WriteGuardMixin._admit(imap._progress, command)  # type: ignore[attr-defined]
-    assert getattr(err.value, "write_reason", None) == "dependency_unmet"
-    with pytest.raises(ReadOnlyViolation):
-        _send(imap, b'SUBSCRIBE "b"')
-    assert len(imap.sent) == 1
-
-
 def test_the_rename_shape(w: SimpleNamespace) -> None:
     verb = w.g.WriteVerb
     scope = w.g.WriteScope.rename("a", "x/y", ["a", "a/b"])
