@@ -220,7 +220,7 @@ class FolderView:
         attributes = entry.attributes
         if name == "INBOX" and use == "delete":
             raise _refused("INBOX cannot be deleted")
-        if name == "INBOX" and use == "rename":
+        if use == "rename" and fold(name) == fold("INBOX"):
             raise _refused("INBOX cannot be renamed")
         if self.is_trash(name) and not (
             (use == "source" and operation == "move") or (use == "target" and operation == "trash")
