@@ -16,12 +16,14 @@ WRITES = {
     "trash": ['UID MOVE 1,2 "Trash"'],
     "create_folder": ['CREATE "New"', 'SUBSCRIBE "New"'],
     "delete_folder": ['DELETE "Old"', 'UNSUBSCRIBE "Old"'],
+    "rename_folder": ['RENAME "Old" "New"'],
 }
 SHOWN_FOLDERS = {
     "move": [("source", "INBOX"), ("target", "Archive")],
     "trash": [("source", "INBOX"), ("target", "Trash")],
     "create_folder": [("create", "New")],
     "delete_folder": [("delete", "Old")],
+    "rename_folder": [("rename", "Old")],
 }
 
 
@@ -62,6 +64,27 @@ def test_an_approved_proposal_is_committed_with_the_planned_commands(
     again = server.commit(proposal_id)
     assert again.is_error and text_of(again).startswith("[proposal_invalid] ")
     assert server.box.writes() == WRITES[operation]
+
+
+def test_a_rename_shows_and_reports_the_new_names(make: Make) -> None:
+    server = make()
+    shown = _data(server.propose("rename_folder"))
+    assert shown["folders"][0]["new_name"]["text"] == "New"
+    assert shown["folders"][0]["new_name"]["kind"] == "folder_name"
+    assert shown["method"] == "in_place"
+    server.decide(shown["proposal_id"])
+    [folder] = _data(server.commit(shown["proposal_id"]))["folders"]
+    assert (folder["name"]["text"], folder["new_name"]["text"]) == ("Old", "New")
+
+
+def test_a_rename_that_l19_would_cut_fails_instead(make: Make, box: Box) -> None:
+    for number in range(20):
+        box.add(f"Old/{number:02d}" + "x" * 60)
+    server = make(max_response_bytes=4096)
+    result = server.propose("rename_folder")
+    assert result.is_error and text_of(result).startswith("[limit_exceeded] "), text_of(result)
+    assert "L-19" in text_of(result)
+    assert result.structured_content is None or not result.structured_content
 
 
 def test_a_move_shows_its_messages_and_returns_the_new_refs(make: Make, box: Box) -> None:

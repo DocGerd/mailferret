@@ -46,7 +46,13 @@ def test_an_operation_that_is_not_enabled_sends_nothing(
 
 
 def test_the_engine_registers_every_operation(w: Any) -> None:
-    assert set(w.engine.OPERATIONS) == {"move", "trash", "create_folder", "delete_folder"}
+    assert set(w.engine.OPERATIONS) == {
+        "move",
+        "trash",
+        "create_folder",
+        "delete_folder",
+        "rename_folder",
+    }
 
 
 def test_the_rate_limit(harness: Harness) -> None:

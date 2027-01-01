@@ -11,8 +11,9 @@ type. It returns a ``Plan`` (usually a subclass with the bound facts):
 - ``policy``: the one passed in. ``view``: ``folders.load_view(session, policy)``.
 - ``folders``: ``FolderRef(role, server name)``. ``move``/``trash``: one ``source``, one
   ``target``; ``create_folder``: one ``create`` per missing level, top first; ``delete_folder``:
-  one ``delete``. Folder names go here and nowhere else.
-- ``count``: messages (``create_folder``: folders; ``delete_folder``: 0). ``uids``: the messages.
+  one ``delete``; ``rename_folder``: see below. Folder names go here and nowhere else.
+- ``count``: messages (``create_folder``, ``rename_folder``: folders; ``delete_folder``: 0).
+  ``uids``: the messages.
 - ``messages``: exactly one ``PreviewMessage`` per UID for ``move``/``trash``; the engine cleans
   and cuts (`L-99`) the strings.
 - ``facts``: extra preview values; ``notes``: fixed codes. The engine adds the view's notes.
@@ -33,14 +34,28 @@ sets ``steps`` and corrects an ``outcome`` the steps do not support: an unanswer
 ``partial``, or ``not_done`` when none of them succeeded; ``not_done`` with one that succeeded is
 ``partial``.
 
-``Plan.method`` is ``"move"`` for a ``MOVE`` scope, ``"copy_delete"`` for a copy-delete scope and
-``None`` for every other.
+``Plan.method`` is ``"move"`` for a ``MOVE`` scope, ``"copy_delete"`` for a copy-delete scope,
+``"in_place"`` or ``"new_parent"`` for a ``RENAME`` scope and ``None`` for every other.
+
+A ``rename_folder`` plan, which the engine checks against its scope:
+
+- ``folders``: one ``FolderRef("rename", old, new_name=new)`` per affected folder, full server
+  names, the renamed folder first: it and every ``view.entries`` name that starts with it plus
+  its delimiter, each once. The delimiter is that of its entry. At most
+  ``policy.max_rename_folders`` (`L-104`). No ``special_use``.
+- ``target`` being the first ``new_name``: each ``new_name`` is ``target`` plus the rest of the old
+  name, differs from it and is unique; ``target`` is not below the folder.
+- ``method``: ``in_place`` if both have the same parent, else ``new_parent``.
+- ``count == len(folders)``; no ``uids`` or ``messages``; ``uidvalidity`` is None.
+- ``scope``: ``WriteScope.rename(first old, target, subscribed)``, ``subscribed`` among the old
+  names.
 
 The proposal document ``mailferret approve`` renders, built by the engine alone:
 
-- ``targets = {"folders": [{"role": "source"|"target"|"create"|"delete", "name": server
-  spelling}, ...non-empty], "count": int >= 0}``; a folder that gets a special use also has
-  ``"special_use": "archive"|"drafts"|"sent"``.
+- ``targets = {"folders": [{"role": "source"|"target"|"create"|"delete"|"rename", "name":
+  server spelling}, ...non-empty], "count": int >= 0}``; a folder that gets a special use also
+  has ``"special_use": "archive"|"drafts"|"sent"``; a ``rename`` entry is exactly ``role``,
+  ``name`` and ``new_name``.
 - every other key of ``preview`` (``facts``, ``messages``, ``notes``, ``method``,
   ``uidvalidity``) matches ``[a-z][a-z0-9_]{0,31}``; values are JSON, nested at most
   ``MAX_DOCUMENT_DEPTH`` containers deep, ``preview`` itself counted.
@@ -58,7 +73,11 @@ from mailferret.approval import JsonObject
 from mailferret.imap import ConnectHandle, ReadOnlySession
 from mailferret.imap.write_grammar import Step, WriteRefused, WriteScope, WriteVerb
 from mailferret.imap.write_session import WriteSession
-from mailferret.limits import WRITE_MAX_MESSAGES_DEFAULT, Limits
+from mailferret.limits import (
+    WRITE_MAX_MESSAGES_DEFAULT,
+    WRITE_MAX_RENAME_FOLDERS_DEFAULT,
+    Limits,
+)
 from mailferret.query.deadline import Deadline
 
 if TYPE_CHECKING:
@@ -95,9 +114,10 @@ class WritePolicy:
     protected_folders: tuple[str, ...] = ()
     max_messages: int = WRITE_MAX_MESSAGES_DEFAULT
     limits: Limits = field(default_factory=Limits)
+    max_rename_folders: int = WRITE_MAX_RENAME_FOLDERS_DEFAULT
 
 
-Role = Literal["source", "target", "create", "delete"]
+Role = Literal["source", "target", "create", "delete", "rename"]
 
 
 @dataclass(frozen=True)
@@ -106,6 +126,8 @@ class FolderRef:
     name: str
     special_use: str | None = None
     """A key of ``SPECIAL_USES``; only on the last ``create``."""
+    new_name: str | None = None
+    """The full new server name; on every ``rename`` and on no other role."""
 
 
 @dataclass(frozen=True)
@@ -167,6 +189,7 @@ class MessageState:
 class FolderState:
     name: str
     state: str
+    new_name: str | None = None
 
 
 @dataclass(frozen=True)
