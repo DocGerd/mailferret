@@ -29,6 +29,8 @@ from mailferret.limits import (
     MAX_FOLDER_NAME_BYTES,
     WRITE_MAX_MESSAGES_CEILING,
     WRITE_MAX_MESSAGES_DEFAULT,
+    WRITE_MAX_RENAME_FOLDERS_CEILING,
+    WRITE_MAX_RENAME_FOLDERS_DEFAULT,
     floor_violation,
     merge,
     violation,
@@ -198,7 +200,9 @@ class Disabled(_Strict):
         return enabled
 
 
-WriteOperation = Literal["move", "trash", "create_folder", "delete_folder"]
+# Until the rename is complete (PLAN W21).
+RENAME_ENABLEABLE: Final = False
+WriteOperation = Literal["move", "trash", "create_folder", "delete_folder", "rename_folder"]
 
 
 def _folder_name(name: str) -> str:
@@ -218,12 +222,17 @@ class WriteConfig(_Strict):
     max_messages: Annotated[int, Field(strict=True, ge=1, le=WRITE_MAX_MESSAGES_CEILING)] = (
         WRITE_MAX_MESSAGES_DEFAULT
     )
+    max_rename_folders: Annotated[
+        int, Field(strict=True, ge=1, le=WRITE_MAX_RENAME_FOLDERS_CEILING)
+    ] = WRITE_MAX_RENAME_FOLDERS_DEFAULT
 
     @field_validator("operations")
     @classmethod
     def _no_repeat(cls, operations: list[WriteOperation]) -> list[WriteOperation]:
         if len(set(operations)) != len(operations):
             raise ValueError("an operation is listed twice")
+        if "rename_folder" in operations and not RENAME_ENABLEABLE:
+            raise ValueError("rename_folder cannot be enabled in this version of mailferret")
         return operations
 
     @field_validator("trash_folder")

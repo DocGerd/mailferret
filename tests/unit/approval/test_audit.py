@@ -21,10 +21,12 @@ from mailferret.limits import (
     MAX_CREATE_FOLDER_LEVELS,
     MAX_FOLDER_NAME_BYTES,
     WRITE_MAX_MESSAGES_CEILING,
+    WRITE_MAX_RENAME_FOLDERS_CEILING,
 )
 from tests.unit.approval.helpers import ID_A, ID_B, Clock, link_directory, posix_only
 
 MIB = 1024 * 1024
+MAX_RENAME_STEPS = 1 + 2 * WRITE_MAX_RENAME_FOLDERS_CEILING
 
 
 def reason_of(call: object) -> str:
@@ -97,6 +99,7 @@ def test_a_line_has_only_allowlisted_fields(log: AuditLog, audit_dir: Path, cloc
         steps=("recheck", "apply"),
         error_code="ok",
         special_use="archive",
+        target="Archive/2027",
     )
     log.append(full)
     (path,) = files(audit_dir, "commits")
@@ -105,6 +108,7 @@ def test_a_line_has_only_allowlisted_fields(log: AuditLog, audit_dir: Path, cloc
     assert line["time"] == "2027-01-15T08:00:00Z"
     assert line["folders"] == ["INBOX", "Archive/2026"]
     assert line["uids"] == [1, 2, 3]
+    assert line["target"] == "Archive/2027"
 
 
 def test_the_record_type_has_no_field_outside_the_allowlist() -> None:
@@ -136,7 +140,7 @@ def test_only_set_fields_are_written(log: AuditLog, audit_dir: Path) -> None:
 def test_folder_names_are_ascii_escaped_on_one_line(
     log: AuditLog, audit_dir: Path, folder: str
 ) -> None:
-    log.append(record("proposed", folders=(folder,)))
+    log.append(record("proposed", folders=(folder,), target=folder))
     raw = files(audit_dir, "proposals")[0].read_bytes()
     assert raw.isascii()
     assert raw.count(b"\n") == 1
@@ -144,6 +148,7 @@ def test_folder_names_are_ascii_escaped_on_one_line(
     shown = line["folders"]
     assert isinstance(shown, list)
     assert shown == [escape_folder(folder)]
+    assert line["target"] == escape_folder(folder)
     assert all(0x20 <= ord(c) < 0x7F for c in shown[0])
 
 
@@ -173,8 +178,11 @@ def test_the_escape_is_unambiguous() -> None:
         {"special_use": "Sent"},
         {"special_use": "a b"},
         {"steps": ("ok", "has space")},
-        {"steps": ("a",) * (2 * MAX_CREATE_FOLDER_LEVELS + 1)},
-        {"folders": ("f",) * 13},
+        {"steps": ("a",) * (MAX_RENAME_STEPS + 1)},
+        {"folders": ("f",) * (WRITE_MAX_RENAME_FOLDERS_CEILING + 1)},
+        {"target": "x" * (MAX_FOLDER_NAME_BYTES + 1)},
+        {"target": "\u00e9" * (MAX_FOLDER_NAME_BYTES // 2 + 1)},
+        {"target": 1},
         {"folders": ("x" * (MAX_FOLDER_NAME_BYTES + 1),)},
         {"folders": (1,)},
         {"uidvalidity": -1},
@@ -184,7 +192,7 @@ def test_the_escape_is_unambiguous() -> None:
         {"uids": tuple(range(WRITE_MAX_MESSAGES_CEILING + 1))},
         {"uids": ("1",)},
         {"count": -1},
-        {"count": WRITE_MAX_MESSAGES_CEILING + 1},
+        {"count": max(WRITE_MAX_MESSAGES_CEILING, WRITE_MAX_RENAME_FOLDERS_CEILING) + 1},
         {"count": 1.5},
     ],
 )
@@ -199,7 +207,51 @@ def test_the_bounds_are_inclusive() -> None:
         count=WRITE_MAX_MESSAGES_CEILING,
         folders=("x" * MAX_FOLDER_NAME_BYTES,),
         uidvalidity=2**32 - 1,
+        target="x" * MAX_FOLDER_NAME_BYTES,
     )
+    record(
+        "result",
+        folders=("f",) * WRITE_MAX_RENAME_FOLDERS_CEILING,
+        count=WRITE_MAX_RENAME_FOLDERS_CEILING,
+        steps=("a",) * MAX_RENAME_STEPS,
+    )
+
+
+def test_l101_the_longest_result_line_of_a_rename_fits_one_file(
+    log: AuditLog, audit_dir: Path
+) -> None:
+    # One character per branch of `escape_folder` and of the JSON escaping of its output.
+    branches = ("a", '"', "\\", "\x01", "\x7f", "\xe9", "\u20ac", "\ud800", "\U0001f600")
+
+    def bytes_per_name_byte(char: str) -> float:
+        return len(json.dumps(escape_folder(char))[1:-1]) / len(
+            char.encode("utf-8", "surrogatepass")
+        )
+
+    worst = max(branches, key=bytes_per_name_byte)
+    name = worst * (MAX_FOLDER_NAME_BYTES // len(worst.encode("utf-8", "surrogatepass")))
+    token = "a" * 64
+    longest = record(
+        "result",
+        id=ID_A,
+        account="a" * 32,
+        operation=token,
+        folders=(name,) * WRITE_MAX_RENAME_FOLDERS_CEILING,
+        target=name,
+        uidvalidity=2**32 - 1,
+        count=WRITE_MAX_RENAME_FOLDERS_CEILING,
+        method=token,
+        outcome=token,
+        steps=(token,) * MAX_RENAME_STEPS,
+        error_code=token,
+        special_use=token,
+    )
+    assert len(longest.to_line(0.0)) <= MAX_AUDIT_FILE_BYTES
+    log.append(longest)
+    (line,) = lines(files(audit_dir, "commits")[0])
+    assert line["target"] == escape_folder(name)
+    assert len(line["folders"]) == WRITE_MAX_RENAME_FOLDERS_CEILING  # type: ignore[arg-type]
+    assert len(line["steps"]) == MAX_RENAME_STEPS  # type: ignore[arg-type]
 
 
 def test_the_result_of_a_full_depth_create_folder_is_written(
