@@ -135,7 +135,9 @@ class WriteGuardMixin(GuardMixin):
             raise WriteRefused("out_of_scope")
         step = steps[index]
         expected = None if step.name is None else wire_name(step.name)
-        if (verb, command.name, uids, command.use) != (step.verb, expected, step.uids, step.use):
+        new_name = None if step.new_name is None else wire_name(step.new_name)
+        given = (verb, command.name, uids, command.use, command.new_name)
+        if given != (step.verb, expected, step.uids, step.use, new_name):
             raise WriteRefused("out_of_scope")
         if verb in _UID_STEPS and not (progress.selected and not progress.read_only):
             raise WriteRefused("source_not_writable")
@@ -333,6 +335,8 @@ def _issue(client: Any, step: Step) -> None:
             client.create_folder(name)
         case WriteVerb.DELETE:
             client.delete_folder(name)
+        case WriteVerb.RENAME:
+            client.rename_folder(name, step.new_name or "")
         case WriteVerb.SUBSCRIBE:
             client.subscribe_folder(name)
         case WriteVerb.UNSUBSCRIBE:

@@ -18,7 +18,11 @@ from imapclient.imap_utf7 import encode as encode_utf7
 
 from mailferret.imap import grammar
 from mailferret.imap.errors import ReadOnlyViolation
-from mailferret.limits import MAX_CREATE_FOLDER_LEVELS, WRITE_MAX_MESSAGES_CEILING
+from mailferret.limits import (
+    MAX_CREATE_FOLDER_LEVELS,
+    WRITE_MAX_MESSAGES_CEILING,
+    WRITE_MAX_RENAME_FOLDERS_CEILING,
+)
 
 MAX_UID: Final = 2**32 - 1
 
@@ -58,6 +62,7 @@ class WriteVerb(Enum):
     EXPUNGE = "UID EXPUNGE"
     CREATE = "CREATE"
     DELETE = "DELETE"
+    RENAME = "RENAME"
     SUBSCRIBE = "SUBSCRIBE"
     UNSUBSCRIBE = "UNSUBSCRIBE"
 
@@ -72,6 +77,8 @@ class Step:
     after: int | None = None
     use: str | None = None
     """A key of ``SPECIAL_USES``; only on the last ``CREATE``."""
+    new_name: str | None = None
+    """The second name of a ``RENAME``."""
 
 
 def wire_name(name: str) -> bytes:
@@ -124,9 +131,18 @@ def _delete_steps(name: str) -> tuple[Step, ...]:
     return (Step(WriteVerb.DELETE, name), Step(WriteVerb.UNSUBSCRIBE, name, after=0))
 
 
+def _rename_steps(source: str, target: str, subscribed: Sequence[str]) -> tuple[Step, ...]:
+    """Each subscription step depends on the ``RENAME`` alone: a refused one blocks no other."""
+    return (
+        Step(WriteVerb.RENAME, source, new_name=target),
+        *(Step(WriteVerb.SUBSCRIBE, target + old[len(source) :], after=0) for old in subscribed),
+        *(Step(WriteVerb.UNSUBSCRIBE, old, after=0) for old in subscribed),
+    )
+
+
 @dataclass(frozen=True)
 class WriteScope:
-    """The write commands of one approved plan, in order; only the four plan shapes exist.
+    """The write commands of one approved plan, in order; only the shapes of the plans exist.
 
     ``source`` and ``target_uidvalidity`` belong to a move, and to nothing else.
     """
@@ -157,6 +173,11 @@ class WriteScope:
     def delete(cls, name: str) -> WriteScope:
         return cls(_delete_steps(name))
 
+    @classmethod
+    def rename(cls, source: str, target: str, subscribed: Sequence[str] = ()) -> WriteScope:
+        """``subscribed``: the old names, of the affected folders, that are subscribed."""
+        return cls(_rename_steps(source, target, subscribed))
+
     def __post_init__(self) -> None:
         if type(self.steps) is not tuple or not self.steps:
             raise ValueError("a scope needs steps")
@@ -170,6 +191,8 @@ class WriteScope:
         elif first.verb is WriteVerb.DELETE:
             wire_name(first.name or "")
             expected = _delete_steps(first.name or "")
+        elif first.verb is WriteVerb.RENAME:
+            expected = self._checked_rename(first)
         else:
             raise ValueError("not a plan shape")
         if self.steps != expected or any(
@@ -206,6 +229,25 @@ class WriteScope:
             raise ValueError("not a special use")
         return _create_steps(names, use)
 
+    def _checked_rename(self, first: Step) -> tuple[Step, ...]:
+        source, target = first.name or "", first.new_name or ""
+        subscribed = [s.name or "" for s in self.steps if s.verb is WriteVerb.UNSUBSCRIBE]
+        if len(subscribed) > WRITE_MAX_RENAME_FOLDERS_CEILING:
+            raise ValueError("more than L-104")
+        if len(set(subscribed)) != len(subscribed):
+            raise ValueError("a repeated folder")
+        keys = [_folder_key(source), _folder_key(target)]
+        if keys[0] == keys[1]:
+            raise ValueError("the target is the source")
+        for old in subscribed:
+            keys.append(_folder_key(old))
+            if not old.startswith(source):
+                raise ValueError("a folder that does not move along")
+            keys.append(_folder_key(target + old[len(source) :]))
+        if b"INBOX" in keys:
+            raise ValueError("INBOX is not renamed")
+        return _rename_steps(source, target, subscribed)
+
 
 _SELECT: Final = "SELECT"
 _NAMED_VERBS: Final = (
@@ -215,7 +257,9 @@ _NAMED_VERBS: Final = (
     WriteVerb.UNSUBSCRIBE,
 )
 _UID_WRITE: Final = frozenset({"MOVE", "COPY", "STORE", "EXPUNGE"})
-_PLAIN_WRITE: Final = frozenset({_SELECT, *(verb.value for verb in _NAMED_VERBS)})
+_PLAIN_WRITE: Final = frozenset(
+    {_SELECT, WriteVerb.RENAME.value, *(verb.value for verb in _NAMED_VERBS)}
+)
 # Dispatched to the strict write grammar; EXAMINE is only there to be refused.
 _STRICT: Final = _PLAIN_WRITE | _UID_WRITE | {"EXAMINE"}
 
@@ -229,6 +273,7 @@ _NAMED_LINE: Final = re.compile(
 _CREATE_USE_LINE: Final = re.compile(
     rb"CREATE " + _ASTRING + rb" \(USE \((\\Archive|\\Drafts|\\Sent)\)\)"
 )
+_RENAME_LINE: Final = re.compile(rb"RENAME " + _ASTRING + rb" " + _ASTRING)
 _TRANSFER_LINE: Final = re.compile(rb"(UID MOVE|UID COPY) " + _UIDS + rb" " + _ASTRING)
 _STORE_LINE: Final = re.compile(rb"UID STORE " + _UIDS + rb" \+FLAGS\.SILENT \(\\Deleted\)")
 _EXPUNGE_UIDS_LINE: Final = re.compile(rb"UID EXPUNGE " + _UIDS)
@@ -242,6 +287,7 @@ class WriteLine:
     name: bytes | None = None
     uids: tuple[int, ...] = ()
     use: str | None = None
+    new_name: bytes | None = None
 
 
 def _unquote(token: bytes) -> bytes:
@@ -283,6 +329,11 @@ def parse_write(data: bytes, tag: bytes) -> WriteLine | None:
         attribute = match[2].decode("ascii")
         use = next(key for key, value in SPECIAL_USES.items() if value == attribute)
         return WriteLine(WriteVerb.CREATE, _unquote(match[1]), use=use)
+    if match := _RENAME_LINE.fullmatch(rest):
+        old, new = _unquote(match[1]), _unquote(match[2])
+        if b"INBOX" in (old.upper(), new.upper()):
+            raise WriteRefused("malformed")
+        return WriteLine(WriteVerb.RENAME, old, new_name=new)
     if match := _TRANSFER_LINE.fullmatch(rest):
         verb_value = WriteVerb(match[1].decode("ascii"))
         return WriteLine(verb_value, _unquote(match[3]), _uid_list(match[2]))
