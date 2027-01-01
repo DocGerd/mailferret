@@ -39,7 +39,7 @@ from mailferret.limits import (
 from mailferret.query.deadline import Deadline
 from mailferret.query.errors import QueryError
 from mailferret.query.folders import display_name
-from mailferret.write import create_folder, delete_folder, move, trash
+from mailferret.write import create_folder, delete_folder, move, rename_folder, trash
 from mailferret.write.api import (
     MAX_DOCUMENT_DEPTH,
     SUBSCRIPTION_VERBS,
@@ -65,6 +65,7 @@ OPERATIONS: Final[Mapping[str, Operation[Any]]] = {
         trash.OPERATION,
         create_folder.OPERATION,
         delete_folder.OPERATION,
+        rename_folder.OPERATION,
     )
 }
 
@@ -81,6 +82,7 @@ _ROLES: Final = {
     "trash": {"source", "target"},
     "create_folder": {"create"},
     "delete_folder": {"delete"},
+    "rename_folder": {"rename"},
 }
 
 Decision = Literal["approved", "declined", "mismatch", "pending"]
@@ -188,6 +190,7 @@ class _Open:
             count=plan.count,
             method=plan.method,
             special_use=next((f.special_use for f in plan.folders if f.special_use), None),
+            target=plan.folders[0].new_name if self.operation.name == "rename_folder" else None,
             outcome=outcome,
             steps=steps,
             error_code=error_code,
@@ -234,8 +237,9 @@ class _Connection:
 
 def _check_names(folders: tuple[FolderRef, ...]) -> None:
     """Before any audit record, which raises on an over-long name."""
-    for folder in folders:
-        name = folder.name
+    names: list[str | None] = [folder.name for folder in folders]
+    names += [f.new_name for f in folders if f.role == "rename" or f.new_name is not None]
+    for name in names:
         if type(name) is not str or not name:
             raise WriteError("refused", "the plan names no folder")
         if len(name.encode("utf-8", "surrogatepass")) > MAX_FOLDER_NAME_BYTES:
@@ -257,10 +261,16 @@ def _check_plan(name: str, plan: Plan, scope: WriteScope) -> None:
     for folder in plan.folders:
         if folder.special_use is not None and name != "create_folder":
             raise mismatch
+        if folder.new_name is not None and folder.role != "rename":
+            raise mismatch
         named.setdefault(folder.role, []).append(folder.name)
     if set(named) != _ROLES.get(name):
         raise mismatch
     first = scope.steps[0]
+    if name == "rename_folder":
+        if not _rename_matches(plan, scope):
+            raise mismatch
+        return
     if plan.method != _METHODS.get(first.verb):
         raise mismatch
     uids = plan.uids
@@ -285,6 +295,36 @@ def _check_plan(name: str, plan: Plan, scope: WriteScope) -> None:
             raise mismatch
     elif first.verb is not WriteVerb.DELETE or named["delete"] != [first.name] or plan.count:
         raise mismatch
+
+
+def _rename_matches(plan: Plan, scope: WriteScope) -> bool:
+    """The whole subtree of the first folder, moved as one, and nothing else."""
+    first = scope.steps[0]
+    old = [folder.name for folder in plan.folders]
+    new = [folder.new_name or "" for folder in plan.folders]
+    source, target = old[0], new[0]
+    if first.verb is not WriteVerb.RENAME or (first.name, first.new_name) != (source, target):
+        return False
+    if plan.uids or plan.messages or plan.uidvalidity is not None or plan.count != len(old):
+        return False
+    entry = plan.view.entries.get(source)
+    if entry is None or not entry.delimiter:
+        return False
+    delimiter = entry.delimiter
+    start = source + delimiter
+    subtree = {source, *(name for name in plan.view.entries if name.startswith(start))}
+    if len(set(old)) != len(old) or set(old) != subtree:
+        return False
+    if target.startswith(start) or len(set(new)) != len(new):
+        return False
+    if any(b != target + a[len(source) :] or a == b for a, b in zip(old, new, strict=True)):
+        return False
+    same_parent = source.rpartition(delimiter)[0] == target.rpartition(delimiter)[0]
+    if plan.method != ("in_place" if same_parent else "new_parent"):
+        return False
+    # The guard compares prefixes only: ``Work2`` beside ``Work`` would pass it.
+    unsubscribed = (s.name for s in scope.steps if s.verb is WriteVerb.UNSUBSCRIBE)
+    return all(name in subtree for name in unsubscribed)
 
 
 def _unshowable() -> WriteError:
@@ -346,6 +386,8 @@ def _documents(
         entry: JsonObject = {"role": f.role, "name": f.name}
         if f.special_use is not None:
             entry["special_use"] = f.special_use
+        if f.new_name is not None:
+            entry["new_name"] = f.new_name
         folders.append(entry)
     if not folders:
         raise _unshowable()
@@ -504,6 +546,8 @@ class Engine:
             raise WriteError("limit_exceeded", "too many messages", "L-94")
         if sum(folder.role == "create" for folder in plan.folders) > MAX_CREATE_FOLDER_LEVELS:
             raise WriteError("limit_exceeded", "too many folder levels", "L-100")
+        if sum(folder.role == "rename" for folder in plan.folders) > policy.max_rename_folders:
+            raise WriteError("limit_exceeded", "too many folders would be renamed", "L-104")
         _check_names(plan.folders)
         try:
             scope = operation.scope(plan)

@@ -49,7 +49,13 @@ from mailferret.server.outputs import folder_name
 from mailferret.server.refs import InvalidRef, MessageRef, encode_ref
 from mailferret.server.result import build_result
 from mailferret.server.runtime import AccountRuntime, Runtime
-from mailferret.server.write_tools import create_folder, delete_folder, move, trash
+from mailferret.server.write_tools import (
+    create_folder,
+    delete_folder,
+    move,
+    rename_folder,
+    trash,
+)
 from mailferret.write.api import (
     FolderState,
     MessageState,
@@ -79,6 +85,11 @@ _TOOLS: Final[Mapping[str, tuple[str, str, ModuleType]]] = {
     "trash": ("propose_trash_messages", "Propose moving messages to Trash", trash),
     "create_folder": ("propose_create_folder", "Propose creating a folder", create_folder),
     "delete_folder": ("propose_delete_folder", "Propose deleting an empty folder", delete_folder),
+    "rename_folder": (
+        "propose_rename_folder",
+        "Propose renaming or moving a folder",
+        rename_folder,
+    ),
 }
 _COMMIT_DESCRIPTION: Final = (
     "Carry out a proposal the user has approved in a terminal with `mailferret approve`. It "
@@ -129,6 +140,7 @@ class FolderPreview(BaseModel):
     role: str
     name: Untrusted
     special_use: str | None
+    new_name: Untrusted | None
 
 
 class MessagePreview(BaseModel):
@@ -174,6 +186,7 @@ class CommitFolder(BaseModel):
 
     name: Untrusted
     state: str
+    new_name: Untrusted | None
 
 
 class CommitStep(BaseModel):
@@ -245,11 +258,23 @@ def proposal_out(proposed: Proposed) -> ProposalOut:
         write_notes=[_code(note) for note in proposed.notes],
         messages=[_message_preview(m) for m in proposed.messages],
         folders=[
-            FolderPreview(role=f.role, name=folder_name(f.name), special_use=f.special_use)
+            FolderPreview(
+                role=f.role,
+                name=folder_name(f.name),
+                special_use=f.special_use,
+                new_name=None if f.new_name is None else folder_name(f.new_name),
+            )
             for f in proposed.folders
         ],
         facts={key: _guarded(value) for key, value in proposed.facts.items()},
     )
+
+
+def _whole(result: CallToolResult) -> CallToolResult:
+    """A rename is approved as a whole list, so L-19 fails it instead of cutting it (A§2.5.6)."""
+    if result.structured_content is None or result.structured_content.get("truncated"):
+        raise WriteError("limit_exceeded", "the list of affected folders does not fit", "L-19")
+    return result
 
 
 def _new_ref(account: str, state: MessageState) -> str | None:
@@ -275,7 +300,11 @@ def _commit_message(account: str, state: MessageState) -> CommitMessage:
 
 
 def _commit_folder(state: FolderState) -> CommitFolder:
-    return CommitFolder(name=folder_name(state.name), state=_code(state.state))
+    return CommitFolder(
+        name=folder_name(state.name),
+        state=_code(state.state),
+        new_name=None if state.new_name is None else folder_name(state.new_name),
+    )
 
 
 def commit_out(done: CommitResult) -> CommitOut:
@@ -437,10 +466,11 @@ class WriteTools:
                 asked = request(target, policy)
                 proposed = await asyncio.to_thread(self._open, target, operation, asked, deadline)
                 self._remember(proposed)
-                return await parts.build(
+                built = await parts.build(
                     target.id,
                     lambda: parts.built(proposal_out(proposed), target.limits, deadline),
                 )
+                return _whole(built) if operation == "rename_folder" else built
         except Exception as exc:
             if scope is not None and scope.expired():
                 failure = ToolFailure("timeout", parts.deadline_text)
@@ -537,6 +567,7 @@ def build(
             tuple(write.protected_folders),
             write.max_messages,
             target.limits,
+            max_rename_folders=write.max_rename_folders,
         )
         accounts[account_id] = (policy, target.connector(connect))
     data_dir = runtime.data_dir or default_data_dir()

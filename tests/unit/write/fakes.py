@@ -145,6 +145,75 @@ def operations(w: SimpleNamespace) -> dict[str, Any]:
                 run.send(step)
             return api.Outcome("done")
 
+    @dataclass(frozen=True, kw_only=True)
+    class RenamePlan(api.Plan):  # type: ignore[name-defined,misc]
+        validities: tuple[int, ...]
+        subscribed: tuple[str, ...]
+
+    def bound(session: Any, names: Any) -> tuple[tuple[int, ...], tuple[str, ...]]:
+        """The UIDVALIDITY of each folder and which of them are subscribed."""
+        validities = tuple(
+            folders.folder_status(session, n, ["UIDVALIDITY"])["UIDVALIDITY"] for n in names
+        )
+        listed = {row[2] for row in session.list_subscribed()}
+        return validities, tuple(n for n in names if n in listed)
+
+    class Rename:
+        """``request``: the folder's display name and the full new server name."""
+
+        name = "rename_folder"
+
+        def plan(self, session: Any, request: Any, policy: Any, deadline: Any) -> Any:
+            view = folders.load_view(session, policy)
+            source, target = view.find(request[0]), request[1]
+            names = folders.affected_folders(view, source, policy.max_rename_folders)
+            delimiter = view.entries[source].delimiter
+            same = source.rpartition(delimiter)[0] == target.rpartition(delimiter)[0]
+            validities, subscribed = bound(session, names)
+            return RenamePlan(
+                policy=policy,
+                view=view,
+                folders=tuple(
+                    api.FolderRef("rename", n, new_name=target + n[len(source) :]) for n in names
+                ),
+                count=len(names),
+                method="in_place" if same else "new_parent",
+                validities=validities,
+                subscribed=subscribed,
+            )
+
+        def scope(self, plan: Any) -> Any:
+            first = plan.folders[0]
+            return grammar.WriteScope.rename(first.name, first.new_name, plan.subscribed)
+
+        def recheck(self, session: Any, plan: Any) -> None:
+            names = tuple(f.name for f in plan.folders)
+            now = bound(session, names)
+            view = folders.load_view(session, plan.policy)
+            affected = folders.affected_folders(view, names[0], plan.policy.max_rename_folders)
+            if now != (plan.validities, plan.subscribed) or affected != names:
+                raise api.WriteError("state_changed")
+
+        def apply(self, run: Any, plan: Any) -> Any:
+            rename, *subscriptions = run.session.scope.steps
+            run.send(rename)
+            if run.lost:
+                return api.Outcome("unknown")
+            listed = folders.load_view(run.session, plan.policy).entries
+            states = tuple(
+                api.FolderState(
+                    f.name,
+                    "renamed" if f.new_name in listed and f.name not in listed else "not_renamed",
+                    f.new_name,
+                )
+                for f in plan.folders
+            )
+            if any(state.state != "renamed" for state in states):
+                return api.Outcome("not_done", folders=states)
+            for step in subscriptions:
+                run.send(step)
+            return api.Outcome("done", folders=states)
+
     class Delete:
         """``request``: the folder's display name."""
 
@@ -177,4 +246,4 @@ def operations(w: SimpleNamespace) -> dict[str, Any]:
                 run.send(step)
             return api.Outcome("done")
 
-    return {op.name: op for op in (Move(), Create(), Delete())}
+    return {op.name: op for op in (Move(), Create(), Delete(), Rename())}

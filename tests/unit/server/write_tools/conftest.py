@@ -35,18 +35,20 @@ from tests.support.write_modules import write_package
 from tests.unit.server.conftest import HOST, LOGIN, account_config
 from tests.unit.write.fakes import move_request, operations
 
-ALL = ("move", "trash", "create_folder", "delete_folder")
+ALL = ("move", "trash", "create_folder", "delete_folder", "rename_folder")
 TOOL = {
     "move": "propose_move_messages",
     "trash": "propose_trash_messages",
     "create_folder": "propose_create_folder",
     "delete_folder": "propose_delete_folder",
+    "rename_folder": "propose_rename_folder",
 }
 REQUESTS: Mapping[str, Any] = {
     "move": move_request(),
     "trash": move_request(target="Trash"),
     "create_folder": ("New",),
     "delete_folder": "Old",
+    "rename_folder": ("Old", "New"),
 }
 
 
@@ -94,6 +96,7 @@ def arguments(box: Box, operation: str, account: str = "work") -> dict[str, Any]
         "trash": {"message_refs": refs},
         "create_folder": {"path": ["New"]},
         "delete_folder": {"folder": "Old"},
+        "rename_folder": {"folder": "Old", "new_name": "New"},
     }
     return found[operation]
 
@@ -241,7 +244,13 @@ Make = Callable[..., Server]
 
 
 @pytest.fixture
-def make(w: SimpleNamespace, box: Box, tls_material: TlsMaterial, tmp_path: Path) -> Iterator[Make]:
+def make(
+    w: SimpleNamespace,
+    box: Box,
+    tls_material: TlsMaterial,
+    tmp_path: Path,
+    rename_enableable: None,
+) -> Iterator[Make]:
     built: list[Server] = []
 
     def factory(
