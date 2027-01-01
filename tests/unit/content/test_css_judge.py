@@ -597,6 +597,13 @@ def test_a_rule_that_differs_in_more_than_a_leading_mark(raw: str) -> None:
     assert not mark
 
 
+def test_a_rule_that_differs_only_in_what_main_takes_for_a_comment() -> None:
+    raw = '.x{x:"\\a\n/*\x0c;visibility:hidden;y:*/}'
+    [(text, keys, mark, withheld)] = rules(raw)
+    assert (text, keys, mark) == (raw, {X}, False)
+    assert withheld == {part(Reason.SPLIT)}
+
+
 def test_a_statement_that_differs_is_not_a_split() -> None:
     raw = f'h1{{x:y}}{BOM}@charset "a";td{{display:none}}'
     report = judge_sheet(read_by_main(raw), raw)
@@ -642,7 +649,7 @@ LINE_BITS = ["\r", "\n", "\f", "\x00", "\\\r\n", "<!-->", "<!--->"]
 @example("\r\r\n{")
 def test_a_sheet_cut_where_a_piece_ends_has_the_same_pieces(text: str) -> None:
     pieces, delimiters, ends, written = css_judge._split(text, css_judge._Clock(None))
-    assert len(written) == len(pieces)
+    assert "".join(map("".join, zip(written, delimiters, strict=True))) == css.preprocess(text)
     # the text ``parse_stylesheet`` cuts
     marked = css._strip_comments(text, "\x00")[0].replace("<!--", " ").replace("-->", " ")
     assert "".join(map("".join, zip(pieces, delimiters, strict=True))) == marked
