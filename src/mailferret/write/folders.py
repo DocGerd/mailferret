@@ -315,16 +315,18 @@ def affected_folders(view: FolderView, source: str, bound: int) -> tuple[str, ..
         raise WriteError("not_found", "no folder answers to that name")
     if entry.delimiter is None:
         raise _refused("the server gives no hierarchy delimiter for the folder")
+    delimiters = view.known_delimiters()
+    # ``Work/`` would hide ``Work/a`` from both searches below.
+    if source.endswith(tuple(delimiters)):
+        raise _refused("the folder's name ends with a hierarchy delimiter")
     start = source + entry.delimiter
     affected = (source, *sorted(name for name in view.entries if name.startswith(start)))
     if len(affected) > bound:
         raise WriteError("limit_exceeded", "too many folders would be renamed", "L-104")
 
-    delimiters = view.known_delimiters()
-
     def looks_below(name: str, above: str) -> bool:
         shown, root = fold(name), fold(above)
-        return any(shown.startswith(root + sep) for sep in delimiters)
+        return any(shown.startswith(root + fold(sep)) for sep in delimiters)
 
     def in_subtree(name: str) -> bool:
         return fold(name) == fold(entry.display) or looks_below(name, entry.display)

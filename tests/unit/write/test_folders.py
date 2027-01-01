@@ -795,6 +795,7 @@ def test_has_children_needs_a_listed_child(
         ("Work\ufe0f/x", "/"),
         ("Work.x", "."),
         ("work.x", "."),
+        ("workXa", "X"),
     ],
 )
 def test_a_folder_below_the_source_only_by_likeness_is_refused(
@@ -854,3 +855,48 @@ def test_a_variant_of_inbox_is_not_renamed(
     assert "INBOX cannot be renamed" in _rename_refused(w, view, name)
     with pytest.raises(w.api.WriteError, match="INBOX cannot be renamed"):
         view.check(name, "rename", "rename_folder")
+
+
+@pytest.mark.parametrize(
+    ("child", "attributes", "policy"),
+    [
+        ("Work/a", (), {}),
+        ("Work/a", (), {"protected_folders": ("Work/a",)}),
+        ("Work/Bin", (), {"trash_folder": "Work/Bin"}),
+        ("Work/Sent", ("\\Sent",), {}),
+    ],
+    ids=["plain", "protected", "trash", "special-use"],
+)
+def test_a_source_ending_with_a_delimiter_is_refused(
+    w: SimpleNamespace,
+    box: Box,
+    view_of: Callable[..., Any],
+    child: str,
+    attributes: tuple[str, ...],
+    policy: dict[str, Any],
+) -> None:
+    box.add("Work/")
+    box.add(child, *attributes)
+    assert "ends with" in _rename_refused(w, view_of(**policy), "Work/")
+
+
+@pytest.mark.parametrize("named_by", ["folder", "namespace"])
+def test_a_source_ending_with_any_known_delimiter_is_refused(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], named_by: str
+) -> None:
+    box.add("Work.")
+    if named_by == "folder":
+        box.add("Other").delimiter = "."
+    else:
+        box.namespaces = ([("", "/")], None, [("Shared.", ".")])
+    assert "ends with" in _rename_refused(w, view_of(), "Work.")
+
+
+@pytest.mark.parametrize("configured", ["WorkXgone", "workxGone"])
+@pytest.mark.parametrize("key", ["protected_folders", "trash_folder"])
+def test_a_config_name_below_an_uppercase_delimiter_is_refused(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], key: str, configured: str
+) -> None:
+    box.add("Work").delimiter = "X"
+    value: Any = (configured,) if key == "protected_folders" else configured
+    assert key in _rename_refused(w, view_of(**{key: value}))

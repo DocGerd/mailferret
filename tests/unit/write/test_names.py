@@ -87,6 +87,13 @@ def test_taken_names_and_listed_below(
     assert not w.names.listed_below(view, "Old", "/")
 
 
+def test_listed_below_with_an_uppercase_delimiter(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.add("GoneXchild").delimiter = "X"
+    assert w.names.listed_below(view_of(), "GONE", "X")
+
+
 def test_below_trash(w: SimpleNamespace, view_of: Callable[..., Any]) -> None:
     view = view_of(trash_folder="Bin")
     assert w.names.below_trash(view, "Trash/a/b")
