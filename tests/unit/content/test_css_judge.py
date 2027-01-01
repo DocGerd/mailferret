@@ -28,6 +28,7 @@ from mailferret.content.css_judge import (
     Target,
     Verdicts,
     Withheld,
+    browser_sheet,
     judge_element,
     judge_names,
     judge_sheet,
@@ -1055,3 +1056,36 @@ def test_a_form_feed_is_a_blank_except_beside_a_string() -> None:
     assert element("p", {"style": "color:\x0c#333"})[0] == frozenset()
     assert sheet('p{color:red;x:"a\x0cb"}')
     assert element("p", {"style": 'color:"a\x0cb"'})[0]
+
+
+@pytest.mark.parametrize(
+    ("raw", "read"),
+    [
+        (f"{BOM}body{{color:#333}}", ""),
+        (f"{BOM}body,td{{x:y}}p{{x:z}}", "td{x:y}p{x:z}"),
+        (f"h1{{}}\r\n{BOM}.x{{}}p{{}}", "h1{}p{}"),
+        (f"{BOM}@media screen{{.a{{x:y}}}}td{{}}", "td{}"),
+        (f'{BOM}@charset "x";td{{}}p{{}}', "p{}"),
+        (f"{BOM}a b,td{{}}", "td{}"),
+        (f"p{{content:'{BOM}'}}", f"p{{content:'{BOM}'}}"),
+        (f"p{{}} x{BOM}{{}}", f"p{{}} x{BOM}{{}}"),
+    ],
+)
+def test_browser_sheet(raw: str, read: str) -> None:
+    assert browser_sheet(raw) == read
+
+
+@pytest.mark.parametrize("raw", [f"{BOM})", f"{BOM}({{)", f"{BOM}x:y"])
+def test_a_mark_on_a_statement_without_a_block_is_not_dropped(raw: str) -> None:
+    assert browser_sheet(raw) is None
+
+
+def test_a_mark_verdict_without_a_rule() -> None:
+    report = judge_sheet(")", f"{BOM})")
+    assert report == (frozenset({Withheld(Target.PART, Reason.BYTE_ORDER_MARK)}), ())
+
+
+def test_browser_sheet_past_l105_and_past_a_deadline() -> None:
+    assert browser_sheet(f"{BOM}a{{}}" * (MAX_JUDGED_PIECES + 1)) is None
+    with pytest.raises(Expired):
+        browser_sheet(f"{BOM}a{{}}", lambda: True)

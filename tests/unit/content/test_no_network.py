@@ -86,6 +86,14 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
         return original(**kwargs)
 
     monkeypatch.setattr(html_module.etree, "HTMLParser", spy)
+    trees: list[str] = []
+    parse = html_module._parse
+
+    def count(source: str) -> tuple[Any, bool]:
+        trees.append(source)
+        return parse(source)
+
+    monkeypatch.setattr(html_module, "_parse", count)
     seen = {"parts": 0, "html": 0, "plain": 0, "headers": 0, "parameters": 0, "pdf": 0}
 
     observed = 0  # parsers built inside the two calls that parse HTML
@@ -101,10 +109,13 @@ def test_the_corpus_opens_no_socket_and_every_html_parse_is_offline(
             body = decode_transfer(data, part.encoding)
             assert body is not None
             built = len(parsers)
+            parsed = len(trees)
             misses = hoisting.closes.cache_info().misses
             html_to_text(body, part.charset)
             html_built = len(parsers) - built
-            assert html_built == 1 + hoisting.closes.cache_info().misses - misses
+            # the tree, and a witness's and a second one where cleaning changed the source
+            assert 1 <= len(trees) - parsed <= 3
+            assert html_built == len(trees) - parsed + hoisting.closes.cache_info().misses - misses
             assert extracted >= 1
             observed += extracted + html_built
             seen["html"] += 1

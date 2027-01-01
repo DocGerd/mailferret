@@ -115,6 +115,25 @@ _NEWLINE_ESCAPE: Final = re.compile(r"\\[0-9a-fA-F]{1,6}\n")
 _BEFORE_URL: Final = " \t\n:,;()[]{}"  # after one of these, ``url(`` starts a token of its own
 _AT_RULE: Final = re.compile(r"@-?[A-Za-z_]")
 
+# ``browser_sheet`` reads only these; a mark stands for a comment.
+_PLAIN_WORD: Final = re.compile("[A-Za-z0-9_\\-\x80-\U0010ffff]++")
+_PLAIN_STRING: Final = re.compile(r"\"[^\"\\\n]*+\"|'[^'\\\n]*+'")
+_PLAIN_URL: Final = re.compile(
+    r"\([ \t\n]*+(?:\"[^\"\\\n]*+\"|'[^'\\\n]*+'|[^\s\"'()\\\x00]*+)[ \t\n]*+\)"
+)
+_PLAIN_BLANKS: Final = re.compile("[ \t\n\x00]++")
+_PLAIN_DELIMITERS: Final = frozenset("!#$%&*+,./:;=>?@^|~")
+_LEAD: Final = re.compile(r"(?:[ \t\n\x00]|<!--|-->)*+")
+# Only at the start, after ``}`` or after ``;`` can a top-level statement begin.
+_MAY_BEGIN: Final = re.compile("(?:\\A|[};])(?:[ \t\n\x00]|<!--|-->)*+\ufeff")
+# Type, class and id names, and descendants of them: a selector every browser accepts.
+_NAME: Final = "[A-Za-z_][A-Za-z0-9_\\-]*+"
+_COMPOUND: Final = f"[.#]?+{_NAME}(?:[.#]{_NAME})*+"
+_FIRST_SELECTOR: Final = re.compile(
+    f"\ufeff(?:[A-Za-z0-9_\\-]*+(?:[.#]{_NAME})*+|\x00*+[ \t\n][\x00 \t\n]*+{_COMPOUND})"
+    f"(?:[ \t\n]++{_COMPOUND})*+[ \t\n]*+"
+)
+
 
 class Rule(NamedTuple):
     """A top-level rule or statement of a sheet that differs."""
@@ -322,6 +341,100 @@ def _apart(
         if adrift and old_written[index] != new_written[index]:
             apart.add(index)
     return apart
+
+
+# --- a U+FEFF that begins a statement ---------------------------------------------------------
+
+
+def browser_sheet(raw: str, expired: Callable[[], bool] | None = None) -> str | None:
+    """A sheet as given without what a browser ignores in it for a U+FEFF, which it does not
+    clean and which joins the next name: where one begins a top-level statement, the statement
+    through its first block, or the first selector of its list.
+
+    ``raw`` itself where no U+FEFF can begin a statement. ``None`` where the sheet is not plain up
+    to the last U+FEFF, a statement of one has no block, or L-105 is passed.
+    """
+    if _BYTE_ORDER_MARK not in raw:
+        return raw
+    marked, unclosed = _strip_comments(raw, _COMMENT_MARK)
+    if _MAY_BEGIN.search(marked) is None:
+        return raw
+    if unclosed:
+        return None
+    clock = _Clock(expired)
+    last = marked.rfind(_BYTE_ORDER_MARK)
+    kept: list[str] = []
+    done = index = statements = 0  # ``done``: up to where ``marked`` is in ``kept`` or dropped
+    while index <= last:
+        statements += 1
+        if statements > MAX_JUDGED_PIECES:
+            return None
+        lead = _LEAD.match(marked, index)
+        assert lead is not None  # noqa: S101
+        start = lead.end()
+        found = _statement(marked, start, clock)
+        if found is None:
+            return None
+        brace, end = found
+        if marked.startswith(_BYTE_ORDER_MARK, start):
+            if brace is None:
+                return None
+            prelude = marked[start:brace]
+            kept.append(marked[done:index])
+            # an at-rule name after the mark: a ``,`` may be inside it, and all of it goes
+            if "," in prelude and not prelude[1:].lstrip(" \t\n\x00").startswith("@"):
+                first, _, others = prelude.partition(",")
+                if _FIRST_SELECTOR.fullmatch(first) is None:
+                    return None
+                kept += (others, marked[brace:end])
+            done = end
+        index = end
+    if not done:
+        return raw
+    kept.append(marked[done:])
+    return "".join(kept).replace(_COMMENT_MARK, "/**/")
+
+
+def _statement(text: str, index: int, clock: _Clock) -> tuple[int | None, int] | None:
+    """The top-level statement at ``index``: where its first ``{`` is, if it has one, and where it
+    ends, as CSS Syntax reads plain text; ``None`` for any other text. Only an at-rule ends at
+    ``;``."""
+    at_rule = text.startswith("@", index)
+    opened: list[str] = []
+    brace = None
+    while index < len(text):
+        clock.tick()
+        char = text[index]
+        if at_rule and char == ";" and not opened:
+            return None, index + 1
+        if word := _PLAIN_WORD.match(text, index):
+            name, begin, index = word.group().lower(), index, word.end()
+            if name.endswith("url") and text.startswith("(", index):
+                # any other such name opens a block, and so may a hash or an at-keyword
+                if name != "url" or (begin and text[begin - 1] in "#@"):
+                    return None
+                url = _PLAIN_URL.match(text, index)
+                if url is None:
+                    return None
+                index = url.end()
+        elif token := _PLAIN_STRING.match(text, index) or _PLAIN_BLANKS.match(text, index):
+            index = token.end()
+        elif char in "([" or (char == "{" and (not opened or opened[-1] == "{")):
+            if char == "{" and brace is None:
+                brace = index
+            opened.append(char)
+            index += 1
+        elif char in _OPENING:
+            if not opened or opened.pop() != _OPENING[char]:
+                return None
+            index += 1
+            if char == "}" and not opened:
+                return brace, index
+        elif char in _PLAIN_DELIMITERS:
+            index += 1
+        else:
+            return None
+    return None if opened else (None, index)
 
 
 # --- attributes -------------------------------------------------------------------------------

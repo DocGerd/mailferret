@@ -30,6 +30,16 @@ def twin(source: str) -> str:
     return clean_text(source)[0]
 
 
+def main_reading(source: str) -> str:
+    """Without a witness."""
+    original = html_module._needs_witness
+    html_module._needs_witness = lambda written, cleaned: False
+    try:
+        return text_of(source)
+    finally:
+        html_module._needs_witness = original
+
+
 HIDE = "{visibility:hidden}"
 SHOW = "{visibility:visible}"
 
@@ -265,3 +275,245 @@ def test_the_gated_witness_gives_what_an_ungated_one_does(source: str) -> None:
         assert html_to_text(source) == gated
     finally:
         html_module._needs_witness = original
+
+
+# --- what a browser ignores -------------------------------------------------------------------
+
+MAIL = (
+    '<body><h1>Hi</h1><p>Dear reader, <a href="https://example.com/a">link</a></p>'
+    "<table width=600><tr><td>TEXT<td>two</table>"
+)
+IGNORED_BY_A_BROWSER = {
+    "mark before body": f"<style>{BOM}body{{color:#333}}</style>{MAIL}",
+    "mark before a list": f"<style>{BOM}body,td{{color:#333;font-size:14px}}</style>{MAIL}",
+    "mark, comment, newline": f"<style>{BOM}/* x */\nbody, td{{color:#333}}</style>{MAIL}",
+    "mark before charset": f'<style>{BOM}@charset "UTF-8";\r\nbody{{color:#333}}</style>{MAIL}',
+    "mark before import": f"<style>{BOM}@import url('https://example.com/css?a=A+B:4,7');"
+    f"body{{color:#333}}</style>{MAIL}",
+    "mark before media": f"<style>{BOM}@media screen{{td{{width:100%!important}}}}"
+    f"body{{color:#333}}</style>{MAIL}",
+    "mark mid-sheet": f"<style>h1{{color:#222}}{BOM}body{{color:#333}}</style>{MAIL}",
+    "mark and a dark block": f"<style>{BOM}body{{color:#333;background:#fff}}"
+    f"{DARK}{{body{{background:#111;color:#eee}}}}</style>{MAIL}",
+    "mark before a root scheme": f"<style>{BOM}:root{{color-scheme:light dark}}"
+    f"body{{color:#333;background:#fff}}</style>{MAIL}",
+    "lone character in a tag": MAIL.replace("<table", f"<table {Z}"),
+    "glued attribute": MAIL.replace("width", f"{Z}width"),
+    "glued style": MAIL.replace("<h1", f'<h1 {Z}style="color:#333"'),
+    "character after a value": MAIL.replace('/a"', f'/a"{Z}'),
+    "end tag": MAIL.replace("</h1", f"</h1 {Z}"),
+    "control between attributes": MAIL.replace("<table", "<table \x0b"),
+    "brace names": MAIL.replace("<table", "<table {{x}}=1 {a}b=2 } {").replace("Hi", f"H{Z}i"),
+    "brace names, glued attribute": MAIL.replace("<table", f"<table {{{{x}}}}=1 {Z}{{y}}"),
+}
+
+
+@pytest.mark.parametrize("source", IGNORED_BY_A_BROWSER.values(), ids=IGNORED_BY_A_BROWSER)
+def test_ordinary_mail_with_what_a_browser_ignores_stays_visible(source: str) -> None:
+    result = html_to_text(source)
+    assert "html_parse_failed" not in result.notes
+    assert "Dear reader" in result.text and "TEXT" in result.text and "two" in result.text
+
+
+def test_a_list_keeps_its_other_selectors() -> None:
+    source = f"<style>td{HIDE}{BOM}i,td{SHOW}</style><table><tr><td>TEXT</table>"
+    assert text_of(source) == "TEXT"
+
+
+def test_a_glued_address_is_left_out() -> None:
+    source = f'<p><a {Z}href="https://example.com/a">TEXT</a>'
+    assert main_reading(source) == "TEXT (https://example.com/a)"
+    assert text_of(source) == "TEXT"
+
+
+# Each hides TEXT in a browser, which main's reading of the cleaned source shows.
+SHOWN_BY_MAIN_ONLY = {
+    "background of a dropped rule": f"<style>{BOM}p{{background:#000}}</style>"
+    '<p style="color:#fff">TEXT',
+    "rule after a charset": f'<style>{BOM}@charset "u";p{{background:#000}}</style>'
+    '<p style="color:#fff">TEXT',
+    "important in a dropped rule": f"<style>p{HIDE}{BOM}p{{visibility:visible!important}}</style>"
+    "<p>TEXT",
+    "dropped dark block": f"<style>{DARK}{{.x{HIDE}}}{BOM}{DARK}{{.x{SHOW}}}</style>"
+    "<p class=x>TEXT",
+    "dropped root scheme": f"<meta name=color-scheme content=dark><style>{BOM}:root"
+    '{color-scheme:light}</style><p style="color:#000">TEXT',
+    "visibility undone": f"<style>.x{HIDE}{BOM}.x{SHOW}</style><p class=x>TEXT",
+    "font size undone": f"<style>.x{{font-size:0}}{BOM}.x{{font-size:16px}}</style><p class=x>TEXT",
+    "glued style": f'<div style="visibility:hidden"><span {Z}style="visibility:visible">TEXT',
+    "glued open": f"<details {Z}open><summary>s</summary>TEXT</details>",
+    "duplicate style": f'<p {Z}style="visibility:visible" style="visibility:hidden">TEXT',
+    "glued bgcolor": f'<table {Z}bgcolor="#000000"><tr><td style="color:#fff">TEXT',
+    "glued label": f'<select><option {Z}label="TEXT">other</option></select>',
+    "glued alt": f'<img src=x {Z}alt="TEXT">',
+    "self-closing in svg": f'<svg><g style="visibility:hidden"/{Z}><text>TEXT</text></svg>',
+    "reopened": f'<style>b{HIDE}</style><p><b {Z}style="visibility:visible">a</p><p>TEXT</p>',
+}
+
+
+@pytest.mark.parametrize("source", SHOWN_BY_MAIN_ONLY.values(), ids=SHOWN_BY_MAIN_ONLY)
+def test_what_a_browser_ignores_does_not_show_what_it_hides(source: str) -> None:
+    assert "TEXT" in main_reading(source)
+    assert "TEXT" not in text_of(source)
+
+
+# Not read by the narrowing, so the whole part stays hidden.
+UNRECOGNISED = {
+    "backslash": f"<style>.a\\{{{{}}{BOM}p{{}}</style>",
+    "comment opener after the mark": f"<style>{BOM}<!-- body{{color:#333}} --></style>",
+    "unclosed string": f'<style>a{{x:"}}{BOM}body{{color:#333}}</style>',
+    "unclosed bracket": f"<style>{BOM}body{{x:(}}</style>",
+    "unclosed comment": f"<style>{BOM}body{{color:#333}}/*</style>",
+    "pseudo-class first": f"<style>{BOM}a:link,a:visited{{color:#00c}}</style>",
+    "attribute selector first": f"<style>{BOM}a[x],td{{color:#333}}</style>",
+    "comment glued to the mark": f"<style>{BOM}/* x */body, td{{color:#333}}</style>",
+    "statement without a block": f"<style>{BOM})</style>",
+    "brace inside brackets": f"<style>{BOM}({{)</style>",
+    "a name ending in url": f"<style>{BOM}x aurl(/*){{}}</style>",
+}
+
+
+@pytest.mark.parametrize("sheet", UNRECOGNISED.values(), ids=UNRECOGNISED)
+def test_an_unrecognised_form_stays_hidden(sheet: str) -> None:
+    assert text_of(f"{sheet}<p>TEXT") == ""
+
+
+@pytest.mark.parametrize(
+    "source",
+    [f"<td{Z}>TEXT", f"<p {Z}=x>TEXT", "<p a\x00b>TEXT"],
+    ids=["tag name", "equals after the character", "nul in a name"],
+)
+def test_a_cleaned_character_in_a_name_that_counts_stays_hidden(source: str) -> None:
+    assert text_of(source) == ""
+
+
+def _cut_names(parse: Callable[[str], tuple[Any, bool]], cut: list[str]) -> Any:
+    """As an older libxml2 may: a name is cut at a character it cannot hold, or lost."""
+
+    def stub(source: str) -> tuple[Any, bool]:
+        root, limited = parse(source)
+        for el in root.iter():
+            for name, value in el.attrib.items():
+                if Z not in name:
+                    continue
+                cut.append(name)
+                del el.attrib[name]
+                if head := name.partition(Z)[0]:
+                    el.set(head, value)
+        return root, limited
+
+    return stub
+
+
+@pytest.mark.parametrize(
+    "source",
+    [IGNORED_BY_A_BROWSER["glued attribute"], SHOWN_BY_MAIN_ONLY["glued style"]],
+    ids=["ordinary", "attack"],
+)
+def test_an_older_libxml2_hides_a_glued_name(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    cut: list[str] = []
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (0, 0))
+    monkeypatch.setattr(html_module, "_parse", _cut_names(html_module._parse, cut))
+    assert text_of(source) == ""
+    assert cut
+
+
+def test_an_older_libxml2_narrows_no_name_it_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (0, 0))
+    assert text_of(IGNORED_BY_A_BROWSER["glued attribute"]) == ""
+
+
+def test_a_deadline_in_the_first_walk_withholds_the_rest() -> None:
+    source = f"<p {Z}x=1>start</p>" + "<p>TEXT</p>" * (CHECK_INTERVAL * 3)
+    complete = html_to_text(source).text
+    calls = itertools.count()
+    html_to_text(source, expired=lambda: next(calls) < 0)
+    partial: list[str] = []
+    for limit in range(next(calls)):
+        count = itertools.count()
+
+        def expired(limit: int = limit, count: Any = count) -> bool:
+            # true once: only one step sees it, and what follows must still be withheld
+            return next(count) == limit
+
+        result = html_to_text(source, expired=expired)
+        assert complete.startswith(result.text)
+        if result.text != complete:
+            assert result.truncated and NOTE_LIMIT_DEADLINE in result.notes
+            partial.append(result.text)
+    assert any(partial)
+
+
+_NARROWED = st.sampled_from(
+    [
+        "<style>",
+        "</style>",
+        BOM,
+        Z,
+        "p",
+        "body,td",
+        ".x",
+        "{visibility:hidden}",
+        "{visibility:visible}",
+        "{color:#fff}",
+        "{background:#000}",
+        DARK + "{",
+        "}",
+        "@charset 'u';",
+        "<p",
+        "<div",
+        "<b",
+        " class=x",
+        " style='visibility:visible'",
+        " style='visibility:hidden'",
+        " alt=a",
+        " hidden",
+        ">",
+        "</p>",
+        "<a href='https://example.com/'>",
+        "<img",
+        "TEXT ",
+        "WORD ",
+    ]
+)
+
+
+@settings(max_examples=300)
+@given(st.lists(_NARROWED, max_size=24).map("".join))
+def test_nothing_is_shown_that_the_tree_alone_does_not_show(source: str) -> None:
+    alone = iter(main_reading(source).split())
+    assert all(word in alone for word in text_of(source).split())
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [f"{BOM}.a{{}}", f"{BOM}{'a' * 200}:,td{{}}", f"/**/ {BOM}", "a(){}" + BOM],
+    ids=["statements", "long first selectors", "blank runs", "marks after blocks"],
+)
+def test_the_narrowing_scales_linearly(unit: str) -> None:
+    def work(count: int) -> object:
+        return html_to_text(f"<style>{unit * count}</style><p>TEXT")
+
+    assert_scales_linearly(work, 500, 4000)
+
+
+def test_a_long_name_does_not_backtrack() -> None:
+    def work(count: int) -> object:
+        return html_to_text(f"<style>{BOM}{'a' * count}:,td{{}}</style><p>TEXT")
+
+    assert_scales_linearly(work, 2000, 64000)
+
+
+def test_what_is_judged_is_withheld_in_the_second_walk() -> None:
+    source = (
+        f"<p {Z}x=1>before</p><div style='visibility:hidden'>"
+        f"<span style='visibility:visible;visibility:visi{Z}ble'>TEXT</span></div>"
+    )
+    assert "TEXT" in main_reading(source)
+    assert text_of(source) == "before"
+
+
+def test_a_control_the_tree_library_cannot_set_withholds_the_part() -> None:
+    result = html_to_text(f'<head>{BOM}</head><body style="x:y\x01">TEXT')
+    assert result.text == ""
+    assert "html_parse_failed" not in result.notes
