@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import enum
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from typing import Final, NamedTuple
 
@@ -39,6 +40,7 @@ from mailferret.content.css import (
     evaluate,
     normalize,
     normalize_declaration,
+    preprocess,
 )
 from mailferret.limits import CHECK_INTERVAL
 
@@ -62,7 +64,8 @@ class Reason(enum.Enum):
     CLASS_OR_ID = enum.auto()
     ATTRIBUTE = enum.auto()
     COLOUR_SCHEME = enum.auto()
-    SHEET = enum.auto()  # cut into other rules, or differing outside them
+    SPLIT = enum.auto()  # the sheet is, or may be, cut into other rules
+    STATEMENT = enum.auto()  # a statement that differs may run into a rule
     BYTE_ORDER_MARK = enum.auto()  # the only difference is one at the start of a sheet
     MARKUP = enum.auto()  # another tag or attribute name
     UNPAIRED = enum.auto()
@@ -103,6 +106,21 @@ _NESTING: Final = re.compile(_SKIPPED + r"|[\[\]()]", re.DOTALL)
 _OPENING: Final = {")": "(", "]": "["}
 
 
+class Rule(NamedTuple):
+    """A top-level rule or statement of a sheet that differs."""
+
+    start: int  # its extent in the sheet as given
+    end: int
+    keys: frozenset[Key]  # every selector key it names
+    leading_mark: bool  # the only difference is one U+FEFF before anything else in it
+    withheld: Verdicts  # what it alone withholds, under the reasons that hold without the mark
+
+
+class SheetReport(NamedTuple):
+    withheld: Verdicts
+    rules: tuple[Rule, ...]  # empty when the two sheets are cut differently
+
+
 class _Clock:
     __slots__ = ("_expired", "_turns")
 
@@ -127,6 +145,10 @@ class _Findings:
         known[0].update(keys)
         known[1].update(names)
 
+    def merge(self, other: _Findings) -> None:
+        for (target, reason), (keys, names) in other._found.items():
+            self.add(target, reason, keys, names)
+
     def verdicts(self, reason: Reason | None = None) -> Verdicts:
         return frozenset(
             Withheld(target, reason or own, frozenset(keys), frozenset(names))
@@ -143,6 +165,29 @@ def judge_names(
     return frozenset({Withheld(Target.PART, Reason.MARKUP)})
 
 
+def unshared_names(
+    cleaned_names: Sequence[str], raw_names: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """The attribute names only ``raw`` has, and those only ``cleaned`` has, each in order."""
+    cleaned, raw = set(cleaned_names), set(raw_names)
+    return (
+        [name for name in raw_names if name not in cleaned],
+        [name for name in cleaned_names if name not in raw],
+    )
+
+
+def judge_sheet(cleaned: str, raw: str, expired: Callable[[], bool] | None = None) -> SheetReport:
+    """What the differences between a sheet as given (``raw``) and its cleaned copy withhold,
+    in all and rule by rule. The ``media`` it came with is for ``judge_element``."""
+    if cleaned == raw:
+        return SheetReport(frozenset(), ())
+    found = _Findings()
+    rules = _judge_sheet(cleaned, raw, False, found, _Clock(expired))
+    only_mark = raw == _BYTE_ORDER_MARK + cleaned
+    withheld = found.verdicts(Reason.BYTE_ORDER_MARK if only_mark else None)
+    return SheetReport(withheld, tuple(rules))
+
+
 def selector_keys(
     cleaned_css: str, raw_css: str, expired: Callable[[], bool] | None = None
 ) -> frozenset[Key]:
@@ -150,7 +195,8 @@ def selector_keys(
     clock = _Clock(expired)
     keys: set[Key] = set()
     for css, raw in ((cleaned_css, False), (raw_css, True)):
-        for piece, delimiter in zip(*_split(css, clock), strict=True):
+        pieces, delimiters, _ = _split(css, clock)
+        for piece, delimiter in zip(pieces, delimiters, strict=True):
             if delimiter == "{":
                 keys.update(_raw_keys(piece, clock)[0] if raw else _main_keys(piece, clock))
     return frozenset(keys)
@@ -358,13 +404,50 @@ def _raw_keys(prelude: str, clock: _Clock) -> tuple[set[Key], bool]:
 # --- style sheets ------------------------------------------------------------------------------
 
 
-def _split(css: str, clock: _Clock) -> tuple[list[str], list[str]]:
-    """The pieces of a sheet and the delimiter after each (``""`` after the last), cut as
-    ``parse_stylesheet`` cuts them; comments are marks."""
-    marked, _ = _strip_comments(css, _COMMENT_MARK)
-    marked = marked.replace("<!--", " ").replace("-->", " ")
+def _shrunk(
+    text: str, spans: Iterable[tuple[int, int]], filler: str
+) -> tuple[str, Callable[[int], int]]:
+    """``text`` with one ``filler`` for each of ``spans``, and where a position of that was."""
+    parts: list[str] = []
+    after, gone = [0], [0]
+    last = length = 0
+    for begin, end in spans:
+        parts += (text[last:begin], filler)
+        length += begin - last + len(filler)
+        after.append(length)
+        gone.append(gone[-1] + end - begin - len(filler))
+        last = end
+    parts.append(text[last:])
+    return "".join(parts), lambda at: at + gone[bisect_right(after, at) - 1]
+
+
+def _occurrences(text: str, needle: str) -> Iterator[tuple[int, int]]:
+    return (match.span() for match in re.finditer(re.escape(needle), text))
+
+
+def _comments(text: str, marked: str) -> Iterator[tuple[int, int]]:
+    """Where the comments were that are marks in ``marked``."""
+    position = 0
+    for part in marked.split(_COMMENT_MARK)[:-1]:
+        position += len(part)
+        closed = text.find("*/", position + 2)
+        end = len(text) if closed < 0 else closed + 2
+        yield position, end
+        position = end
+
+
+def _split(css: str, clock: _Clock) -> tuple[list[str], list[str], list[int]]:
+    """The pieces of a sheet, the delimiter after each (``""`` after the last) and where in
+    ``css`` each ends with it, cut as ``parse_stylesheet`` cuts them; comments are marks."""
+    text, lines = _shrunk(css, _occurrences(css, "\r\n"), "\n")
+    text = preprocess(text.replace("\r", "\n"))  # a CR left over makes no new CRLF
+    stripped, _ = _strip_comments(text, _COMMENT_MARK)
+    marked, comments = _shrunk(text, _comments(text, stripped), _COMMENT_MARK)
+    marked, opened = _shrunk(marked, _occurrences(marked, "<!--"), " ")
+    marked, closed = _shrunk(marked, _occurrences(marked, "-->"), " ")
     pieces: list[str] = []
     delimiters: list[str] = []
+    ends: list[int] = []
     parens = start = 0
     for match in _STRUCTURE.finditer(marked.replace(_COMMENT_MARK, " ")):
         clock.tick()
@@ -376,10 +459,12 @@ def _split(css: str, clock: _Clock) -> tuple[list[str], list[str]]:
         elif parens == 0 and symbol in ("{", "}", ";"):
             pieces.append(marked[start : match.start()])
             delimiters.append(symbol)
+            ends.append(lines(comments(opened(closed(match.start())))) + 1)
             start = match.end()
     pieces.append(marked[start:])
     delimiters.append("")
-    return pieces, delimiters
+    ends.append(len(css))
+    return pieces, delimiters, ends
 
 
 @dataclass(slots=True)
@@ -388,30 +473,44 @@ class _Block:
     prelude: int  # its piece
     pieces: list[int] = field(default_factory=list)  # its declarations
     nested: bool = False
+    last_rule: int = -1  # the prelude of the last block directly inside
     schemed: bool = False  # names prefers-color-scheme inside
     colours: bool = False  # declares color-scheme inside
     inside: Reason | None = None  # why every selector inside is withheld
 
 
-def _blocks(delimiters: list[str], clock: _Clock) -> tuple[list[_Block], list[int]]:
-    """The sheet as a block and those in it, in order of opening, and the pieces that end outside
-    any block."""
+@dataclass(slots=True)
+class _Statement:
+    first: int  # its pieces
+    last: int
+    blocks: list[_Block] = field(default_factory=list)  # none: it opens no block
+
+
+def _blocks(delimiters: list[str], clock: _Clock) -> tuple[list[_Block], list[_Statement]]:
+    """The sheet as a block and those in it, in order of opening, and its top-level statements."""
     root = _Block(None, -1)
-    blocks, stack, loose = [root], [root], []
+    blocks, stack = [root], [root]
+    statements: list[_Statement] = []
     for index, delimiter in enumerate(delimiters):
         clock.tick()
         if delimiter == "{":
             stack[-1].nested = True
+            stack[-1].last_rule = index
             block = _Block(stack[-1], index)
+            if len(stack) == 1:
+                statements.append(_Statement(index, len(delimiters) - 1))
+            statements[-1].blocks.append(block)
             blocks.append(block)
             stack.append(block)
         elif len(stack) > 1:
             stack[-1].pieces.append(index)
             if delimiter == "}":
                 stack.pop()
+                if len(stack) == 1:
+                    statements[-1].last = index
         elif delimiter:
-            loose.append(index)
-    return blocks, loose
+            statements.append(_Statement(index, index))
+    return blocks, statements
 
 
 def _has_effect(block: _Block, pieces: list[str]) -> bool:
@@ -422,19 +521,65 @@ def _has_effect(block: _Block, pieces: list[str]) -> bool:
     return evaluate(_declarations(body)[0]) != Style()
 
 
+def _leading_mark(old: list[str], new: list[str], statement: _Statement) -> bool:
+    head = new[statement.first]
+    at = len(head) - len(head.lstrip(_CSS_BLANKS + _COMMENT_MARK))
+    rest = slice(statement.first + 1, statement.last + 1)
+    return (
+        head[at : at + 1] == _BYTE_ORDER_MARK
+        and head[:at] + head[at + 1 :] == old[statement.first]
+        and old[rest] == new[rest]
+    )
+
+
+def _runs_on(written: str, delimiter: str) -> bool:
+    """Whether a browser may read a statement as the start of the rule that follows it: only an
+    at-rule ends at ``;``."""
+    text = written.replace(_COMMENT_MARK, " ").strip(_CSS_BLANKS)
+    return not (delimiter == ";" and text.startswith("@"))
+
+
+def _judge_statement(
+    statement: _Statement,
+    old: list[str],
+    new: list[str],
+    delimiters: list[str],
+    found: _Findings,
+    clock: _Clock,
+) -> None:
+    for index in range(statement.first, statement.last + 1):
+        clock.tick()
+        if old[index] != new[index] and (_unsure(old[index]) or _unsure(new[index])):
+            found.add(Target.PART, Reason.SPLIT)  # it may swallow the rules that follow
+    for block in statement.blocks:
+        clock.tick()
+        _judge_block(block, old, new, found, clock)
+    index = statement.first
+    # main drops a statement, whatever it says
+    loose = not statement.blocks and old[index] != new[index]
+    if loose and _runs_on(new[index], delimiters[index]):
+        found.add(Target.PART, Reason.STATEMENT)
+
+
+def _statement_keys(
+    statement: _Statement, old: list[str], new: list[str], clock: _Clock
+) -> frozenset[Key]:
+    keys: set[Key] = set()
+    for block in statement.blocks:
+        keys.update(_main_keys(old[block.prelude], clock))
+        keys.update(_raw_keys(new[block.prelude], clock)[0])
+    return frozenset(keys)
+
+
 def _judge_sheet(
     cleaned: str, raw: str, media_differs: bool, found: _Findings, clock: _Clock
-) -> None:
-    old, delimiters = _split(cleaned, clock)
-    new, raw_delimiters = _split(raw, clock)
+) -> list[Rule]:
+    old, delimiters, _ = _split(cleaned, clock)
+    new, raw_delimiters, ends = _split(raw, clock)
     if delimiters != raw_delimiters:
-        found.add(Target.PART, Reason.SHEET)
-        return
-    for first, second in zip(old, new, strict=True):
-        clock.tick()
-        if first != second and (_unsure(first) or _unsure(second)):
-            found.add(Target.PART, Reason.SHEET)  # it may swallow the rules that follow
-    blocks, loose = _blocks(delimiters, clock)
+        found.add(Target.PART, Reason.SPLIT)
+        return []
+    blocks, statements = _blocks(delimiters, clock)
     read: list[str] = []
     for piece in old:
         clock.tick()
@@ -447,23 +592,27 @@ def _judge_sheet(
             prelude = read[block.prelude]
             block.parent.schemed |= block.schemed or _SCHEME_FEATURE in prelude
             block.parent.colours |= block.colours or _COLOR_SCHEME.search(prelude) is not None
-    for index in loose:
-        clock.tick()
-        if old[index] == new[index]:
-            continue
-        # main drops a statement; a browser ends only an at-rule at ``;`` out here, and runs
-        # anything else into the rule that follows.
-        written = new[index].replace(_COMMENT_MARK, " ").strip(_CSS_BLANKS)
-        if not (delimiters[index] == ";" and written.startswith("@")):
-            found.add(Target.PART, Reason.SHEET)
-    root = blocks[0]
     if media_differs:
-        root.inside = Reason.STYLE_MEDIA
+        blocks[0].inside = Reason.STYLE_MEDIA
         if any(_COLOR_SCHEME.search(piece) for piece in read):  # main admits it from anywhere
             found.add(Target.PART, Reason.COLOUR_SCHEME)
-    for block in blocks[1:]:
-        clock.tick()
-        _judge_block(block, old, new, found, clock)
+    rules: list[Rule] = []
+    for statement in statements:
+        own = _Findings()
+        _judge_statement(statement, old, new, delimiters, own, clock)
+        found.merge(own)
+        whole = slice(statement.first, statement.last + 1)
+        if old[whole] != new[whole]:
+            rules.append(
+                Rule(
+                    ends[statement.first - 1] if statement.first else 0,
+                    ends[statement.last],
+                    _statement_keys(statement, old, new, clock),
+                    _leading_mark(old, new, statement),
+                    own.verdicts(),
+                )
+            )
+    return rules
 
 
 def _judge_block(
@@ -473,21 +622,30 @@ def _judge_block(
     assert block.parent is not None  # noqa: S101
     prelude, written = old[block.prelude], new[block.prelude]
     text = prelude.replace(_COMMENT_MARK, " ").strip()
-    at_rule = text.startswith("@")  # as main tells them apart
+    raw_text = written.replace(_COMMENT_MARK, " ").strip(_CSS_BLANKS)
+    # as main tells them apart, and as the raw side does: a comment can make them disagree
+    at_rule, raw_at_rule = text.startswith("@"), raw_text.startswith("@")
     differs = prelude != written
     block.inside = block.parent.inside
     if differs:
         if block.colours or _COLOR_SCHEME.search(normalize(text)):
             found.add(Target.PART, Reason.COLOUR_SCHEME)
-        body = _SCHEME_FEATURE if block.schemed else ""
-        if at_rule and _reading(text, body) is not None:  # main reads the block
-            block.inside = block.inside or Reason.MEDIA
+        if at_rule or raw_at_rule:
+            body = _SCHEME_FEATURE if block.schemed else ""
+            named = _SCHEME_FEATURE in _ESCAPE.sub(_unescape_match, raw_text).translate(_LOWER)
+            # main reads the block, or a browser names a scheme, or only a browser sees one
+            if named or not at_rule or _reading(text, body) is not None:
+                block.inside = block.inside or Reason.MEDIA
     own = False
     for index in block.pieces:
         clock.tick()
-        if old[index] != new[index]:
-            own = _judge_declaration(old[index], new[index], found) or own
-    if at_rule:
+        if old[index] == new[index]:
+            continue
+        own = _judge_declaration(old[index], new[index], found) or own
+        # in an at-rule, what ends before a rule may be a statement and not a declaration
+        if (at_rule or raw_at_rule) and index < block.last_rule and _runs_on(new[index], ";"):
+            found.add(Target.PART, Reason.STATEMENT)
+    if at_rule and raw_at_rule:
         return
     effect = (differs or block.inside is not None) and _has_effect(block, old)
     selector = differs and effect

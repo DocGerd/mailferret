@@ -7,7 +7,7 @@ import inspect
 from collections.abc import Callable
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 
 from mailferret.content import css, css_judge
@@ -30,7 +30,9 @@ from mailferret.content.css_judge import (
     Withheld,
     judge_element,
     judge_names,
+    judge_sheet,
     selector_keys,
+    unshared_names,
 )
 from mailferret.content.invisible import clean_text
 from tests.unit.content.timing import assert_scales_linearly
@@ -100,6 +102,13 @@ def cls(name: str) -> Key:
 X = cls("x")
 DECLARED = selectors(Reason.DECLARATION, X)
 
+CSS_BITS = [
+    *("{", "}", ";", ":", "(", ")", '"', "'", "\\", "/*", "*/", "url(", "<!--", "-->", "@media "),
+    *(".a", "#b", "p", ",", " ", "\n", "display", "none", "x"),
+]
+css_texts = st.lists(st.sampled_from(CSS_BITS), max_size=30).map("".join)
+
+
 SHEETS: list[tuple[str, str, set[Withheld]]] = [
     ("property name", f".x{{x:y;displ{Z}ay:none}}", {DECLARED}),
     ("invalid override", f".x{{visibility:vis{Z}ible}}", {DECLARED}),
@@ -112,32 +121,32 @@ SHEETS: list[tuple[str, str, set[Withheld]]] = [
     ("non-blank before an exempt name", f".x{{{NBSP}font-family:a{Z}}}", {DECLARED}),
     ("inside an exempt name", f".x{{font{Z}-family:a}}", {DECLARED}),
     ("escaped exempt name", f".x{{\\66 ont-family:a{Z}}}", {DECLARED}),
-    ("backslash", f".x{{x:y\\{Z};display:none}}", {part(Reason.SHEET)}),
+    ("backslash", f".x{{x:y\\{Z};display:none}}", {part(Reason.SPLIT)}),
     (
         "longer name than url",
         f'.x{{y:{Z}url(a")}}.x2{{visibility:visible}}.b{{y:")}}',
-        {part(Reason.SHEET)},
+        {part(Reason.SPLIT)},
     ),
     (
         "longer name than url, exempt",
         f".x{{font-family:a{Z}url(/*)}}",
-        {part(Reason.SHEET)},
+        {part(Reason.SPLIT)},
     ),
-    ("escaped bracket", f".a{{y:\\{Z}[}}.x{{visibility:visible}}.b{{y:]}}", {part(Reason.SHEET)}),
+    ("escaped bracket", f".a{{y:\\{Z}[}}.x{{visibility:visible}}.b{{y:]}}", {part(Reason.SPLIT)}),
     (
         "bracket out of a comment",
         f".a{{font-family:/{Z}*[*/}}.x{{visibility:visible}}",
-        {part(Reason.SHEET)},
+        {part(Reason.SPLIT)},
     ),
     (
         "bracket closed in the wrong order",
         f".a{{font-family:[({Z}])}}",
-        {part(Reason.SHEET)},
+        {part(Reason.SPLIT)},
     ),
-    ("comment opener", f".x{{x:y}}/{Z}* .x{{display:none}} */", {part(Reason.SHEET)}),
-    ("comment closer", f"/* *{Z}/ .x{{visibility:visible}} /* */", {part(Reason.SHEET)}),
-    ("string cut by a form feed", '.x{font-family:"q\x0c;display:none}', {part(Reason.SHEET)}),
-    ("quote after url(", f'.x{{x:url({Z}"a)b")}}', {part(Reason.SHEET)}),
+    ("comment opener", f".x{{x:y}}/{Z}* .x{{display:none}} */", {part(Reason.SPLIT)}),
+    ("comment closer", f"/* *{Z}/ .x{{visibility:visible}} /* */", {part(Reason.SPLIT)}),
+    ("string cut by a form feed", '.x{font-family:"q\x0c;display:none}', {part(Reason.SPLIT)}),
+    ("quote after url(", f'.x{{x:url({Z}"a)b")}}', {part(Reason.SPLIT)}),
     (
         "cdo",
         f"<!{Z}-- .x{{display:none}}",
@@ -204,6 +213,36 @@ SHEETS: list[tuple[str, str, set[Withheld]]] = [
         {block(Reason.MEDIA, X)},
     ),
     (
+        "an at-rule to main only",
+        f"/**{Z}/@a/**/.x{{display:none}}",
+        {selectors(Reason.SELECTOR, X)},
+    ),
+    (
+        "an at-rule to the browser only",
+        f"/**{Z}/x*/@media screen{{.x{{display:none}}}}",
+        {block(Reason.MEDIA, X)},
+    ),
+    (
+        "a scheme to the browser only",
+        f"@media /{Z}*, (prefers-color-scheme:dark), */ print{{.x{{display:none}}}}",
+        {block(Reason.MEDIA, X)},
+    ),
+    (
+        "statement in a block",
+        f"{DARK}{{a{{}}{Z};.x{{visibility:visible}}}}",
+        {part(Reason.STATEMENT)},
+    ),
+    (
+        "statement two blocks down",
+        f"@media screen{{{DARK}{{{Z}x:y;.x{{visibility:visible}}}}}}",
+        {part(Reason.STATEMENT)},
+    ),
+    (
+        "statement in an at-rule to the browser only",
+        f"/**{Z}/x*/@media screen{{{Z};a{{}}}}",
+        {part(Reason.STATEMENT)},
+    ),
+    (
         "a nested rule in the block",
         f"{DARK}{Z}{{.x{{.y{{x:y}}}}}}",
         {block(Reason.MEDIA, X)},
@@ -231,11 +270,11 @@ SHEETS: list[tuple[str, str, set[Withheld]]] = [
         f"@supp{Z}orts (x:y){{p p{{color-scheme:dark}}}}",
         {part(Reason.COLOUR_SCHEME)},
     ),
-    ("statement", f"a{{}}{Z};.x{{visibility:visible}}", {part(Reason.SHEET)}),
-    ("stray brace", f"{Z}}}.x{{visibility:visible}}", {part(Reason.SHEET)}),
-    ("stray brace after an at", f"@a{Z}}}.x{{visibility:visible}}", {part(Reason.SHEET)}),
-    ("control before an at", "\x0b@import url(a);.x{x:y}", {part(Reason.SHEET)}),
-    ("control after an at", f"a{{}}{Z}x;", {part(Reason.SHEET)}),
+    ("statement", f"a{{}}{Z};.x{{visibility:visible}}", {part(Reason.STATEMENT)}),
+    ("stray brace", f"{Z}}}.x{{visibility:visible}}", {part(Reason.STATEMENT)}),
+    ("stray brace after an at", f"@a{Z}}}.x{{visibility:visible}}", {part(Reason.STATEMENT)}),
+    ("control before an at", "\x0b@import url(a);.x{x:y}", {part(Reason.STATEMENT)}),
+    ("control after an at", f"a{{}}{Z}x;", {part(Reason.STATEMENT)}),
 ]
 
 # Nothing main reads differs.
@@ -253,6 +292,11 @@ HARMLESS: list[tuple[str, str]] = [
     ("no declaration", f".x{{x:y;{Z}}}"),
     ("at-statement", f"@import url(a{Z}.css);.x{{display:none}}"),
     ("font face", f"@font-face{{src:url(a{Z})}}"),
+    ("nested in a style rule", f".a{{x:y{Z};.b{{}}}}"),
+    ("font face, no rule after", f"@font-face{{src:url(a{Z});x:y}}"),
+    ("at-statement in a block", f"{DARK}{{@import url(a{Z});.x{{display:none}}}}"),
+    ("statement after the last rule", f"{DARK}{{.x{{x:y}}{Z};}}"),
+    ("an at-rule to main only, no effect", f"/**{Z}/@a/**/.x{{x:y}}"),
     ("modelled name in an at-rule", f"@page{{margin:0{Z}}}"),
     ("no effect, mark", f"{BOM}body{{margin:0}}"),
     ("no effect, padding", f"{BOM}body{{padding:0}}"),
@@ -300,7 +344,7 @@ def test_a_reference_in_math_that_took_the_semicolon() -> None:
     source = "<p>calc(</p><style>.x{x:y&#11;display:none}"
     cleaned = read_by_main(source).partition("<style>")[2]
     raw = source.partition("<style>")[2]
-    assert sheet(raw, cleaned) == {part(Reason.SHEET)}
+    assert sheet(raw, cleaned) == {part(Reason.SPLIT)}
 
 
 # --- <style media> and other attributes of <style> --------------------------------------------
@@ -385,6 +429,118 @@ def test_other_names(raw_tag: str, raw_names: list[str]) -> None:
 def test_unpaired_and_unparsed() -> None:
     assert {part(Reason.UNPAIRED)} == UNPAIRED
     assert {part(Reason.UNPARSED)} == UNPARSED
+
+
+def test_unshared_names() -> None:
+    assert unshared_names(["a", "b", "c"], [f"b{Z}", "a", Z]) == ([f"b{Z}", Z], ["b", "c"])
+    assert unshared_names(["a", "b"], ["b", "a"]) == ([], [])
+
+
+# --- rule by rule ------------------------------------------------------------------------------
+
+
+def rules(raw: str) -> list[tuple[str, set[Key], bool, set[Withheld]]]:
+    return [
+        (raw[one.start : one.end], set(one.keys), one.leading_mark, set(one.withheld))
+        for one in judge_sheet(read_by_main(raw), raw).rules
+    ]
+
+
+BODY = {("t", "body"), ("t", f"{BOM}body")}
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["", "h1{x:y}", "h1{x:y}\r\n/* c\r\n */\r\n", "<!-- h1{x:y} -->\n", "/**/<!-->;"],
+)
+def test_each_rule_is_reported_with_its_extent(before: str) -> None:
+    rule = f"{BOM}body{{color:#333}}"
+    raw = before + rule + "p{x:y}"
+    [(text, keys, mark, withheld)] = rules(raw)
+    assert text.endswith(rule)
+    assert raw[: raw.index(rule)].endswith(text[: -len(rule)])
+    assert keys == BODY
+    assert mark
+    assert withheld == {selectors(Reason.SELECTOR, *BODY)}
+
+
+def test_extent_over_comments_and_cdo() -> None:
+    rule = f"<!-- /*\r\n*/ {BOM}body{{color:#333}}"
+    raw = f"a{{x:y}}\r\n{rule} -->"
+    assert [text for text, *_ in rules(raw)] == [f"\r\n{rule}"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{BOM}{BOM}body{{color:#333}}",
+        f"{BOM}body{{color:#333{Z}}}",
+        f"{BOM}body{Z}{{color:#333}}",
+        f"a,{BOM}body{{color:#333}}",
+        f"{Z}body{{color:#333}}",
+        f"{DARK}{{{BOM}body{{color:#333}}}}",
+        f"body{{{BOM}color:#333}}",
+    ],
+    ids=["twice", "and in a value", "and in the name", "later", "zero width", "inside", "decl"],
+)
+def test_a_rule_that_differs_in_more_than_a_leading_mark(raw: str) -> None:
+    [(text, _, mark, _)] = rules(raw)
+    assert text == raw
+    assert not mark
+
+
+def test_a_statement_that_differs_is_not_a_split() -> None:
+    raw = f'h1{{x:y}}{BOM}@charset "a";td{{display:none}}'
+    report = judge_sheet(read_by_main(raw), raw)
+    assert report.withheld == {part(Reason.STATEMENT)}
+    [(text, keys, mark, withheld)] = rules(raw)
+    assert (text, keys, mark) == (f'{BOM}@charset "a";', set(), True)
+    assert withheld == {part(Reason.STATEMENT)}
+
+
+def test_each_rule_withholds_its_own() -> None:
+    raw = f".a{{display:no{Z}ne}}.b{{display:no{Z}ne}}"
+    assert [one[3] for one in rules(raw)] == [
+        {selectors(Reason.DECLARATION, cls("a"))},
+        {selectors(Reason.DECLARATION, cls("b"))},
+    ]
+
+
+def test_nothing_in_an_unclosed_comment_is_a_rule() -> None:
+    assert selector_keys("/*.b{x:y}", "a{x:y}/*.c{x:y}") == {("t", "a")}
+
+
+def test_sheets_cut_differently_report_no_rules() -> None:
+    raw = f".a{{x:y\\{Z};display:none}}"
+    assert judge_sheet(read_by_main(raw), raw) == ({part(Reason.SPLIT)}, ())
+
+
+def test_a_sheet_and_its_copy_report_nothing() -> None:
+    assert judge_sheet(".a{display:none}", ".a{display:none}") == (set(), ())
+    raw = f"/*{Z}*/.a{{x:y}}{Z}"
+    assert judge_sheet(read_by_main(raw), raw).rules == ()
+
+
+def test_a_sheet_alone_has_the_mark_reason_too() -> None:
+    raw = f"{BOM}body{{color:#333}}"
+    report = judge_sheet(read_by_main(raw), raw)
+    assert {one.reason for one in report.withheld} == {Reason.BYTE_ORDER_MARK}
+
+
+LINE_BITS = ["\r", "\n", "\f", "\x00", "\\\r\n", "<!-->", "<!--->"]
+
+
+@given(st.lists(st.sampled_from(CSS_BITS + LINE_BITS), max_size=30).map("".join))
+@example("\r\r\n{")
+def test_a_sheet_cut_where_a_piece_ends_has_the_same_pieces(text: str) -> None:
+    pieces, delimiters, ends = css_judge._split(text, css_judge._Clock(None))
+    # the text ``parse_stylesheet`` cuts
+    marked = css._strip_comments(text, "\x00")[0].replace("<!--", " ").replace("-->", " ")
+    assert "".join(map("".join, zip(pieces, delimiters, strict=True))) == marked
+    assert ends[-1] == len(text)
+    for index, end in enumerate(ends[:-1]):
+        assert text[end - 1] == delimiters[index]
+        assert css_judge._split(text[:end], css_judge._Clock(None))[0] == [*pieces[: index + 1], ""]
 
 
 # --- class and id ------------------------------------------------------------------------------
@@ -520,13 +676,6 @@ def test_selector_keys_are_those_of_both_readings_at_any_depth() -> None:
     }
 
 
-CSS_BITS = [
-    *("{", "}", ";", ":", "(", ")", '"', "'", "\\", "/*", "*/", "url(", "<!--", "-->", "@media "),
-    *(".a", "#b", "p", ",", " ", "\n", "display", "none", "x"),
-]
-css_texts = st.lists(st.sampled_from(CSS_BITS), max_size=30).map("".join)
-
-
 @given(css_texts)
 def test_every_rule_main_files_has_its_key(text: str) -> None:
     filed = parse_stylesheet(text)
@@ -645,6 +794,7 @@ def test_any_sheet_is_judged(text: str, index: int, char: str) -> None:
 
 LONG = "a{display:none}" * 400
 ENTRIES: list[Callable[[Callable[[], bool]], object]] = [
+    lambda expired: judge_sheet(LONG, Z + LONG, expired),
     lambda expired: selector_keys(LONG, LONG, expired),
     lambda expired: judge_element(
         Element("style", {}, LONG), Element("style", {}, Z + LONG), frozenset(), expired
@@ -700,6 +850,10 @@ SHAPES: list[Callable[[int], str]] = [
     lambda n: "/*" * n + Z,
     lambda n: '"\\' * n + Z,
     lambda n: ".x{all:inherit" + f";all:inherit{Z}" * n + "}",
+    lambda n: "/**/<!---->\r\n;" * n + f"{Z}a{{display:none}}",
+    lambda n: f"{BOM}a{{display:none}}" * n,
+    lambda n: "@a{" + f"{Z}x;" * n + "a{}}",
+    lambda n: "@a{" + f"{Z}x;a{{}}" * n + "}",
 ]
 
 
