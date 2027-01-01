@@ -310,6 +310,8 @@ Affected folders are the source and every LIST entry below it, at most `max_rena
 - a listed folder that is below the source only with another delimiter, in another case or without what §2.4 strips;
 - a `protected_folders` or `trash_folder` name in the subtree, whether or not LIST shows it. The text names the key; so no rename leaves a config name pointing nowhere.
 
+A rename that would move a namespace's prefix folder, listed or not and the personal one included, or give a folder its name, is `refused`, at proposal and recheck.
+
 The tool answer is not cut at `L-19` either: one that does not fit is `limit_exceeded`, and the proposal expires unused.
 
 New names: each is the target plus the unchanged rest of the old name. Each passes the namespace rule and `L-41` in both forms, and is refused if it is protected, is or looks like the configured `trash_folder`, or lies below a Trash folder (the rule of `create_folder`).
@@ -327,7 +329,7 @@ Read back with LIST directly after the answer to `RENAME`, also after a `NO`: an
 
 Subscriptions stay with the old names (RFC 9051 §6.3.6). If the read-back gives `done`, every affected folder that was subscribed gets `SUBSCRIBE <new name>`, then every one `UNSUBSCRIBE <old name>`; else none is sent, with the note `subscriptions_unchanged`. A refused one is a note (`subscribe_failed`, `unsubscribe_failed`) and does not stop the others: a server may refuse to unsubscribe a name that is gone, which then shows as subscribed if it is ever created again. An unanswered one makes the outcome `unknown`, as any step does; the folder states stay as read.
 
-Afterwards a `message_ref` from before answers `not_found`, since it names the old folder; if a folder takes that name again, RFC 3501 §2.3.1.1 requires the server to keep the ref from meeting another message. RFC 3501 and 9051 do not promise that `RENAME` keeps the UIDVALIDITY, so no new refs are given and the text says to search again. Every proposal carries the note `names_elsewhere_not_updated`: server-side filters and other mail programs may name the old folder, and mailferret cannot see them. Aliases (§2.6) name no folder.
+Afterwards a `message_ref` from before answers `not_found`, since it names the old folder; if a folder takes that name again, RFC 3501 §2.3.1.1 requires the server to keep the ref from meeting another message. RFC 3501 and 9051 do not promise that `RENAME` keeps the UIDVALIDITY, so no new refs are given and the text says to search again. Every proposal carries the note `names_elsewhere_not_updated`: server-side filters and other mail programs may name the old folder, and mailferret cannot see them. When `trash_folder` matches no listed folder, the preview carries the note `trash_folder_missing`, as a missing protected folder has its note. Aliases (§2.6) name no folder.
 
 #### 2.5.7 Audit log
 
