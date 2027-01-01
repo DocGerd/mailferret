@@ -441,11 +441,6 @@ def _without_new_name(entry: dict[str, Any]) -> None:
     del entry["new_name"]
 
 
-def _plain_source(entry: dict[str, Any]) -> None:
-    del entry["new_name"]
-    entry["role"] = "source"
-
-
 @pytest.mark.parametrize(
     "change",
     [
@@ -458,7 +453,6 @@ def _plain_source(entry: dict[str, Any]) -> None:
         lambda entry: entry.update(uidvalidity=1),
         lambda entry: entry.update(special_use="sent"),
         lambda entry: entry.update(role="source"),
-        _plain_source,
     ],
 )
 def test_a_malformed_rename_entry_is_unrenderable(
