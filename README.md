@@ -68,7 +68,7 @@ All of it: [docs/user/clients.md](https://github.com/DocGerd/mailferret/blob/mai
 ## Tools
 
 `list_accounts`, `list_folders`, `search`, `get_message`, `get_thread`, `list_attachments`, `get_attachment_text`, `list_aliases`.
-With writes enabled: `propose_move_messages`, `propose_trash_messages`, `propose_create_folder`, `propose_delete_folder`, `commit_write`.
+With writes enabled: `propose_move_messages`, `propose_trash_messages`, `propose_create_folder`, `propose_delete_folder`, `propose_rename_folder`, `commit_write`.
 Overview: [docs/user/tools.md](https://github.com/DocGerd/mailferret/blob/main/docs/user/tools.md).
 
 ## Docs

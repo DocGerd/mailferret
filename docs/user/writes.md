@@ -1,8 +1,8 @@
 # Writes
 
 mailferret is read-only by default.
-You can enable four changes per account: move messages, move messages to Trash, create a folder, delete an empty folder.
-Nothing else can be changed: no flags, no drafts, no sending, no permanent deletion of messages, no renaming.
+You can enable these changes per account: move messages, move messages to Trash, create a folder, delete an empty folder, rename or move a folder.
+Nothing else can be changed: no flags, no drafts, no sending, no permanent deletion of messages.
 Read [the risks](#risks) before you enable any of them.
 
 Every change takes three steps:
@@ -20,21 +20,24 @@ Do not enable writes while any assistant with a shell you do not supervise runs 
 
 Every mailferret that reads this config (plugin, registered client, command line) must be a release that supports writes.
 An older one rejects the whole config if the section holds anything but `enabled = false`, even with writes off, so its mail reading stops too.
+The same holds for a release without folder renaming if `operations` lists `rename_folder` or the section sets `max_rename_folders`.
 
 Edit the [config file](configuration.md):
 
 ```toml
 [accounts.work.write]
 enabled = true                  # default false
-operations = ["move", "trash"]  # default none; also "create_folder", "delete_folder"
+operations = ["move", "trash"]  # default none; also "create_folder", "delete_folder", "rename_folder"
 trash_folder = "Trash"          # optional
 protected_folders = ["Archive"] # default none
 max_messages = 25               # default 25, from 1 to 100
+max_rename_folders = 25         # default 25, from 1 to 100
 ```
 
 - `enabled = true` needs at least one operation. `enabled = false` switches all writes off.
 - `max_messages` is the most messages one move or trash may hold. A longer list is refused, not split. No tool argument can raise it.
-- `trash_folder` names the Trash folder. Without it, the server must mark exactly one folder as Trash. It cannot be `INBOX` or also protected.
+- `max_rename_folders` is the most folders one [rename](#rename-or-move-a-folder) may affect, the folder itself included.
+- `trash_folder` names the Trash folder. Without it, a trash proposal needs the server to mark exactly one folder as Trash. It cannot be `INBOX` or also protected.
 - `protected_folders` are folders that no write may touch, together with everything below them.
 - Write folder names as `list_folders` shows them. A name with control or format characters (such as zero-width or text-direction characters) makes the config fail to load.
 
@@ -48,8 +51,9 @@ Another letter case, another Unicode form (for example decomposed accents) or a 
 In `protected_folders`, only a leading `INBOX` matches in any case.
 Write `trash_folder` exactly as `list_folders` shows it, including the letter case of a leading `INBOX`.
 
-- A `protected_folders` entry that matches no folder does not protect the folder you meant; it only blocks creating that name and using folders below it. The only sign is the note `protected_folder_missing` on proposals.
-- A `trash_folder` that does not match gives no note. A trash proposal is then refused, and move and delete may not treat your real Trash folder as Trash unless the server marks it so.
+- A `protected_folders` entry that matches no folder does not protect the folder you meant; it only blocks creating or renaming to that name and using folders below it. The only sign is the note `protected_folder_missing` on proposals.
+- A `trash_folder` that does not match gives a note, `trash_folder_missing`, only on rename proposals. A trash proposal is then refused, and move, delete and rename may not treat your real Trash folder as Trash unless the server marks it so.
+- A [rename](#rename-or-move-a-folder) is stricter in places: a name in either key that differs only in letter case can still refuse it.
 
 ## Folder rules
 
@@ -57,9 +61,9 @@ These apply when you propose and again when you commit.
 
 | Folder | Allowed |
 |---|---|
-| `INBOX` | Everything except deleting it |
+| `INBOX` | Everything except deleting or renaming it |
 | The Trash folder itself | Only `move` out of it and `trash` into it |
-| Sent, Drafts, Junk, Archive (as marked by the server) | Everything except deleting it |
+| Sent, Drafts, Junk, Archive (as marked by the server) | Everything except deleting or renaming it |
 | Virtual views (all, flagged, important) | Nothing |
 | Protected, or below a protected folder | Nothing |
 | Shared or other users' folders | Nothing |
@@ -85,6 +89,7 @@ $ uvx mailferret approve <id>
 (`mailferret approve <id>` if installed as a tool.)
 
 It shows the operation, account, folders, count and details, then asks `[y/N]`.
+For a rename it shows the old and new name of every affected folder, and the method: `in_place` or `new_parent`.
 The default is no.
 Read the folders and the count before you answer.
 Running it again before the commit replaces your answer, so you can withdraw an approval.
@@ -96,6 +101,8 @@ A proposal may carry notes:
 - `protected_folder_missing`: see [check folder names](#check-folder-names-carefully).
 - `message_unreadable`: a message's details, such as subject and sender, could not be read. Look at it in your mail program before you approve.
 - `mail_delivered_during_delete_is_lost`: a reminder on every folder deletion, see [delete an empty folder](#delete-an-empty-folder).
+- `names_elsewhere_not_updated`: on every rename. Server-side filters and other mail programs may still name the old folder; mailferret cannot see or change them.
+- `trash_folder_missing`: on a rename, your `trash_folder` matches no listed folder, see [check folder names](#check-folder-names-carefully).
 
 `approve` refuses:
 
@@ -130,7 +137,7 @@ Never allow or auto-approve `commit_write`, and do not use a rule that allows ev
 In other clients, keep it set to ask every time.
 
 The tools are `mcp__mailferret__<tool>` with a manual registration and `mcp__plugin_mailferret_mailferret__<tool>` with the plugin.
-The write tools are `propose_move_messages`, `propose_trash_messages`, `propose_create_folder`, `propose_delete_folder` and `commit_write`.
+The write tools are `propose_move_messages`, `propose_trash_messages`, `propose_create_folder`, `propose_delete_folder`, `propose_rename_folder` and `commit_write`.
 
 Optional rules for Claude Code. Put them in your user settings (`~/.claude/settings.json`); in a project file they cover that project only.
 
@@ -161,6 +168,7 @@ Optional rules for Claude Code. Put them in your user settings (`~/.claude/setti
 The plugin's `mail-reader` agent has no write tools.
 The plugin has write tools only if the release it pins has them.
 An older pinned release rejects a config whose write section holds anything but `enabled = false`, and you lose the read tools too.
+So does a pinned release without folder renaming if `operations` lists `rename_folder` or the section sets `max_rename_folders`.
 
 ## Move messages
 
@@ -207,7 +215,7 @@ Only the last level of `path` gets it.
 - It is refused if a folder already has that use, or if the new folder looks like your `trash_folder`.
 - If the server refuses the use, the folder is not created without it. Parents created before stay (`partial`).
 - The approval shows the use next to the folder name.
-- mailferret cannot delete the folder afterwards, because special-use folders cannot be [deleted](#delete-an-empty-folder). Use your mail program.
+- mailferret cannot delete or rename the folder afterwards, because special-use folders cannot be [deleted](#delete-an-empty-folder) or renamed. Use your mail program.
 
 ## Delete an empty folder
 
@@ -234,6 +242,60 @@ Folder states after the commit:
 
 A server that confirms the deletion but still lists the folder, also only as nonexistent, gives `present` with outcome `unknown` and the note `folder_still_listed`.
 The note `unsubscribe_failed` means the folder was deleted but removing the subscription was refused or unanswered; `steps` shows which.
+
+## Rename or move a folder
+
+`propose_rename_folder` takes `folder`, optionally `new_name`, `new_parent` or `to_top_level`, and `account`.
+
+- Rename in place: give `new_name`, one level only.
+- Move: give `new_parent` (an existing folder) or `to_top_level`, not both; `new_name` is optional.
+- The approval shows `new_parent` as the method for any change of parent, also to the top level; naming the present parent is `in_place`.
+- All folders below go along, and the approval lists every one.
+- More than `max_rename_folders` folders, the folder itself included, answer `limit_exceeded`, as does a list too large to show.
+- A change before the commit answers `state_changed`, or `refused` if a folder rule or the server now forbids it. Nothing is written.
+- The new last level, also a kept one, follows the name rules of [create a folder](#create-a-folder).
+
+Refused, for the folder and every folder below it:
+
+- `INBOX`, the Trash folder, Sent, Drafts, Junk, Archive (as marked by the server), virtual views;
+- protected, shared or other users' folders, and folders that cannot be opened;
+- a name from `protected_folders` or `trash_folder` anywhere in the renamed tree, even if the server does not list it;
+- folders the server does not list completely, as far as mailferret can tell.
+
+Refused, for the new name and place:
+
+- a parent that does not exist: an unknown `new_parent` answers `not_found`; a parent is never created;
+- a parent, also the present one, that is Trash, protected, shared, unopenable or allows no folders below it;
+- an existing folder or a look-alike, including a change of upper/lower case only;
+- a protected name, the `trash_folder` name, or any place within or below Trash;
+- the folder of a server namespace.
+
+The same name, or a place below the folder itself, answers `invalid_input`.
+
+A change of parent, also out of Trash, needs `trash_folder` in the config or a folder the server lists as `\Trash`.
+A rename in place does not.
+
+After a rename, old message references no longer work: search again.
+
+### Subscriptions
+
+Subscribed folders are subscribed under the new names and unsubscribed under the old ones, only when every folder is confirmed renamed.
+Without that confirmation none is changed and the note `subscriptions_unchanged` appears: set them in your mail program if needed.
+A refused step gives `subscribe_failed` or `unsubscribe_failed` and the outcome stays `done`; an unanswered one makes it `unknown`.
+
+### Rename results
+
+| Folder state | Meaning |
+|---|---|
+| `renamed` | Only the new name is listed, and it can be opened |
+| `not_renamed` | Only the old name is listed, and it can be opened |
+| `unknown` | Neither is certain |
+
+- `partial`: some folders have the new name, others the old one. Nothing is rolled back.
+- `unknown`: a state is `unknown`, the server's answer contradicts the folder list, a command was unanswered, or the list could not be read.
+- For both, look with `list_folders` or your mail program, then propose again only for what is still wrong.
+
+Notes: `unexpected_folder_listed` (a folder nobody approved appeared at or below the old or new name; the outcome is `unknown` even if every state is `renamed`), `read_back_failed` (the check afterwards failed).
 
 ## Results
 
@@ -279,7 +341,7 @@ Other notes: `copy_not_confirmed` (the originals were left alone because the ser
 | `state_changed` | The mailbox changed since the proposal; read and propose again |
 | `refused` | Not enabled, forbidden by a folder rule, not possible on this server, or the `approvals` or `audit` directory cannot be used (run `mailferret doctor`) |
 | `timeout` | Too slow, or another commit of this account is running |
-| `limit_exceeded` | Too many messages, levels, proposals or too large a preview |
+| `limit_exceeded` | Too many messages, folders, levels or proposals, a folder name too long, or too large a preview |
 
 `invalid_input` and `not_found` mean a bad argument or an unknown folder or message.
 
@@ -293,7 +355,7 @@ Old files are removed when it grows too large.
 **Approving by habit.**
 Mail text can steer the assistant into proposing a change you did not ask for.
 The limits bound one approval, but if you approve without reading, the change is carried out.
-mailferret cannot undo a move or a deletion.
+mailferret cannot undo a move, a deletion or a rename.
 Subjects in a preview come from the sender and can mislead.
 
 **The terminal approval is a speed bump, not a wall.**
@@ -311,3 +373,18 @@ Repeating a move that works by copying can duplicate messages.
 
 **Deleting a folder.**
 Mail delivered during the deletion is lost, and a wrong count from the server is trusted.
+
+**Renaming a folder** (`T-35` in [SECURITY](../SECURITY.md)).
+
+- A folder created below it by another client just before the rename goes along; the check afterwards can report it, not prevent it.
+- A folder removed and recreated just before is renamed with its new content.
+- A parent removed in that moment may be created again by the server.
+- A folder the server does not show you can go along unlisted.
+- The new parent's access rights may apply to what moves below it and expose it to others; mailferret cannot see that.
+- `done` confirms names, not that the messages are there.
+- A Trash folder that neither the config nor the server names is not recognised, so it can be renamed in place, and folders within it too.
+- The check afterwards does not see a folder created after it, or one put outside both the old and the new name.
+- A `trash_folder` that names no folder still allows a change of parent.
+- The server may apply special-use or retention rules to the new name.
+- A filter that delivers to the old name may fail or create it again.
+- On a server that wrongly reuses folder identifiers (UIDVALIDITY), an old reference can point to another message once a folder takes the old name.
