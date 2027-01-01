@@ -158,7 +158,19 @@ ORDINARY = {
 }
 
 
-@pytest.mark.parametrize("source", ORDINARY.values(), ids=ORDINARY)
+DROPS_CONTROLS = only_modelled(
+    "an older libxml2 drops a form feed from a sheet as it does any control, so the parsed text "
+    "cannot tell them apart and the sheet is judged as different"
+)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(v, id=k, marks=[DROPS_CONTROLS] if k == "form feed in a sheet" else [])
+        for k, v in ORDINARY.items()
+    ],
+)
 def test_ordinary_mail_with_cleaned_characters_stays_visible(source: str) -> None:
     assert "TEXT" in text_of(source).replace(" ", "")
 
@@ -167,40 +179,29 @@ def test_a_head_whose_attributes_the_witness_lost_stays_hidden() -> None:
     assert text_of(f"{Z}<head class=x><p>TEXT") == ""
 
 
-def _as_an_older_libxml2(
-    parse: Callable[[str], tuple[Any, bool]], seen: list[str]
+def _with_a_paragraph(
+    parse: Callable[[str], tuple[Any, bool]], added: list[str]
 ) -> Callable[[str], tuple[Any, bool]]:
-    """As an older libxml2 does: a ``p`` of its own for a character outside one, and no form feed
-    in a sheet."""
+    """As an older libxml2 does: a ``p`` of its own for a character outside one."""
 
     def stub(source: str) -> tuple[Any, bool]:
         root, limited = parse(source)
         if Z in source:
-            seen.append("p")
+            added.append("p")
             root.find("body").insert(0, root.makeelement("p"))
-        for style in root.iter("style"):
-            if "\x0c" in (style.text or ""):
-                seen.append("form feed")
-                style.text = style.text.replace("\x0c", "")
         return root, limited
 
     return stub
 
 
-@pytest.mark.parametrize(
-    "source",
-    [f"<body>{Z}<div>TEXT", "<style>p{color:\x0c#333}</style><p>TEXT"],
-    ids=["implied paragraph", "form feed in a sheet"],
-)
-def test_what_an_older_libxml2_does_to_ordinary_mail_hides_nothing(
-    source: str, monkeypatch: pytest.MonkeyPatch
+def test_the_paragraph_an_older_libxml2_adds_hides_nothing(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[str] = []
+    added: list[str] = []
     monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (0, 0))
-    monkeypatch.setattr(html_module, "_parse", _as_an_older_libxml2(html_module._parse, seen))
-    assert "TEXT" in text_of(source)
-    # a form feed must not reach the witness's parse; the paragraph is the witness's alone
-    assert seen == ([] if "\x0c" in source else ["p"])
+    monkeypatch.setattr(html_module, "_parse", _with_a_paragraph(html_module._parse, added))
+    assert "TEXT" in text_of(f"<body>{Z}<div>TEXT")
+    assert added == ["p"]  # in the witness's parse alone
 
 
 def test_preheader_padding_and_a_large_ordinary_sheet_are_not_hit_by_l105() -> None:

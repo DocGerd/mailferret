@@ -2343,10 +2343,6 @@ def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> 
 
 def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) -> _Judged:
     """Parse the uncleaned source as the tree was, and judge it against the tree."""
-    if _unmodelled():
-        # an older libxml2 drops a form feed from text, which is a line break to CSS and a blank
-        # to HTML
-        source = source.replace("\x0c", "\n")
     witness, _ = _parse(source)
     if witness is None:
         return _Judged(part=True)
