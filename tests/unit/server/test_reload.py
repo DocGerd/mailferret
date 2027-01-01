@@ -287,7 +287,8 @@ class _SkippableLoop:
 def test_a_hung_zero_account_reload_times_out_and_later_calls_do_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
-    empty = _runtime(tmp_path, {})
+    # Below the default, so a call that ignores the configured L-13 outlives the clock skip.
+    empty = _runtime(tmp_path, {}, limits={"tool_deadline_seconds": 30})
     refreshing = threading.Event()
     entered = threading.Event()
     release = threading.Event()
@@ -339,10 +340,12 @@ def test_a_slow_reload_and_the_work_after_it_share_one_budget(
         assert release.wait(20)
 
     monkeypatch.setattr("mailferret.server.app.list_folders", stuck)
-    empty = _runtime(tmp_path, {})
-    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)})
-    # Large, so that the real time the test takes is small against both halves of the budget.
-    budget = empty.limits.tool_deadline_seconds
+    # Below the default, so a call that ignores the configured L-13 fails; still large against
+    # the real connect and login time on both sides of the reload.
+    limits = {"tool_deadline_seconds": 60}
+    empty = _runtime(tmp_path, {}, limits=limits)
+    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)}, limits=limits)
+    budget = gained.limits.tool_deadline_seconds
     spent = budget / 2
     loop = _SkippableLoop()
 
