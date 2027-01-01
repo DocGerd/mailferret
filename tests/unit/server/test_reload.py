@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import threading
 import time
@@ -16,8 +17,9 @@ from mcp import Client
 from mailferret.config import Account, Config, ConfigError
 from mailferret.credentials import EntryKey, Secret
 from mailferret.credentials.memory import MemoryBackend
-from mailferret.limits import Limits
+from mailferret.limits import DEADLINE_GRACE_SECONDS, Limits
 from mailferret.logging import _clear_secrets
+from mailferret.query import Deadline
 from mailferret.server.app import build_server
 from mailferret.server.errors import (
     BAD_CONFIG,
@@ -254,12 +256,39 @@ def test_the_build_pool_is_not_held_up_by_a_blocked_reload(tmp_path: Path) -> No
         refresher.join(timeout=10)
 
 
+class _SkippableLoop:
+    """An event loop in its own thread whose clock, and so every timeout on it, the test moves."""
+
+    def __init__(self) -> None:
+        self._skipped = 0.0
+        self._loop = asyncio.new_event_loop()
+        self._loop.time = lambda: time.monotonic() + self._skipped  # type: ignore[method-assign]
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._thread.start()
+
+    def skip(self, seconds: float) -> None:
+        self._skipped += seconds
+        self._loop.call_soon_threadsafe(lambda: None)  # wakes the loop to look at its timers
+
+    def call(self, mcp: Any, tool: str) -> concurrent.futures.Future[tuple[bool, str]]:
+        async def go() -> tuple[bool, str]:
+            async with Client(mcp) as client:
+                result = await client.call_tool(tool, {})
+                return bool(result.is_error), str(result.content[0].text)  # type: ignore[union-attr]
+
+        return asyncio.run_coroutine_threadsafe(go(), self._loop)
+
+    def close(self) -> None:
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(10)
+
+
 @pytest.mark.parametrize("tool", ["list_accounts", "list_folders"])
 def test_a_hung_zero_account_reload_times_out_and_later_calls_do_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
-    monkeypatch.setattr("mailferret.server.app.DEADLINE_GRACE_SECONDS", 0.2)
-    empty = _runtime(tmp_path, {}, limits={"tool_deadline_seconds": 1})
+    empty = _runtime(tmp_path, {})
+    refreshing = threading.Event()
     entered = threading.Event()
     release = threading.Event()
 
@@ -268,28 +297,29 @@ def test_a_hung_zero_account_reload_times_out_and_later_calls_do_too(
         assert release.wait(20)
         return None
 
-    mcp = build_server(RuntimeHolder(empty, hung))
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
+    holder = RuntimeHolder(empty, hung)
+    refresh = holder.refresh
 
-    def call() -> tuple[bool, str]:
-        async def go() -> tuple[bool, str]:
-            async with Client(mcp) as client:
-                result = await client.call_tool(tool, {})
-                return bool(result.is_error), str(result.content[0].text)  # type: ignore[union-attr]
+    def announced() -> Runtime:
+        refreshing.set()
+        return refresh()
 
-        return asyncio.run_coroutine_threadsafe(go(), loop).result(15)
-
+    monkeypatch.setattr(holder, "refresh", announced)
+    mcp = build_server(holder)
+    loop = _SkippableLoop()
+    results: list[tuple[bool, str]] = []
     try:
-        first = call()
-        assert entered.is_set()
-        second = call()
+        for _ in range(2):
+            refreshing.clear()
+            pending = loop.call(mcp, tool)
+            # The clock moves only once the call is inside its timeout, waiting on the reload.
+            assert refreshing.wait(10) and entered.wait(10)
+            loop.skip(empty.limits.tool_deadline_seconds + DEADLINE_GRACE_SECONDS)
+            results.append(pending.result(10))
     finally:
         release.set()
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(10)
-    for is_error, text in (first, second):
+        loop.close()
+    for is_error, text in results:
         assert is_error and text.startswith("[timeout]")
 
 
@@ -299,46 +329,41 @@ def test_a_slow_reload_and_the_work_after_it_share_one_budget(
     fake: FakeImapServer,
     tls_material: TlsMaterial,
 ) -> None:
-    grace, spent = 0.3, 0.7
-    monkeypatch.setattr("mailferret.server.app.DEADLINE_GRACE_SECONDS", grace)
     release = threading.Event()
     ran = threading.Event()
+    left: list[float] = []
 
-    def stuck(*_a: Any, **_k: Any) -> Any:
+    def stuck(*_a: Any, deadline: Deadline) -> Any:
+        left.append(deadline.remaining())
         ran.set()
         assert release.wait(20)
 
     monkeypatch.setattr("mailferret.server.app.list_folders", stuck)
-    limits = {"tool_deadline_seconds": 1}
-    empty = _runtime(tmp_path, {}, limits=limits)
-    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)}, limits=limits)
+    empty = _runtime(tmp_path, {})
+    gained = _runtime(tmp_path, {"one": account_config(fake, tls_material)})
+    # Large, so that the real time the test takes is small against both halves of the budget.
+    budget = empty.limits.tool_deadline_seconds
+    spent = budget / 2
+    loop = _SkippableLoop()
 
     def slow() -> Runtime | None:
-        time.sleep(spent)
+        loop.skip(spent)
         return gained
 
     mcp = build_server(RuntimeHolder(empty, slow))
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-
-    async def go() -> tuple[bool, str]:
-        async with Client(mcp) as client:
-            result = await client.call_tool("list_folders", {})
-            return bool(result.is_error), str(result.content[0].text)  # type: ignore[union-attr]
-
     try:
-        start = time.monotonic()
-        is_error, text = asyncio.run_coroutine_threadsafe(go(), loop).result(15)
-        elapsed = time.monotonic() - start
+        pending = loop.call(mcp, "list_folders")
+        assert ran.wait(10)
+        assert 0 < left[0] <= budget - spent + 1e-3, left
+        loop.skip(budget - spent + DEADLINE_GRACE_SECONDS)
+        done, _ = concurrent.futures.wait([pending], timeout=10)
+        assert done, "the call outlived the budget it began with"
+        is_error, text = pending.result()
     finally:
         release.set()
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(10)
+        loop.close()
         gained.close()
-    assert ran.is_set()
     assert is_error and text.startswith("[timeout]")
-    assert elapsed < 1 + grace + 0.25, elapsed
 
 
 @pytest.fixture
