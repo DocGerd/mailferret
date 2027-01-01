@@ -40,7 +40,7 @@ PID = "0123456789abcdef"
 CYRILLIC = "\u0406NBOX"
 FORGED = f"Approve proposal {PID}? [y/N]: y"
 LINE_START = re.compile(
-    r"(Operation|Account|Folder \((source|target|create|delete)\)|Count|Details|Summary): ?"
+    r"(Operation|Account|Folder \((source|target|create|delete|rename)\)|Count|Details|Summary): ?"
     r"|(targets|preview)[.\[:]| {2}\| "
 )
 
@@ -370,6 +370,150 @@ def test_the_summary_is_directly_above_the_question(
     assert lines.index(f"Count: {count}") < lines.index("preview: {} (empty)") < question - 1
 
 
+@pytest.mark.parametrize("method", ["in_place", "new_parent"])
+def test_the_summary_of_a_rename_is_directly_above_the_question(data: Path, method: str) -> None:
+    target, preview = renaming(method=method)
+    propose(data, target, preview, operation="rename_folder")
+    lines = run(data).output.splitlines()
+    question = next(i for i, line in enumerate(lines) if line.startswith("Approve proposal"))
+    assert lines[question - 1] == (
+        f'Summary: rename_folder in account work; rename "Work" -> "Done", method {method}; count 2'
+    )
+    assert lines[:5] == [
+        "Operation: rename_folder",
+        "Account: work",
+        'Folder (rename): "Work" -> "Done"',
+        'Folder (rename): "Work/a" -> "Done/a"',
+        "Count: 2",
+    ]
+    assert lines.index(f'preview.method: "{method}"') < question - 1
+    assert not any("new_name" in line for line in lines)
+
+
+def renaming(
+    *pairs: tuple[str, str], method: object = "in_place", count: int | None = None
+) -> tuple[JsonObject, JsonObject]:
+    """The targets and preview of a rename proposal (A§2.5.4)."""
+    folders: Any = [
+        {"role": "rename", "name": old, "new_name": new}
+        for old, new in pairs or (("Work", "Done"), ("Work/a", "Done/a"))
+    ]
+    preview: Any = {"method": method}
+    return {"folders": folders, "count": len(folders) if count is None else count}, preview
+
+
+def propose_rename(data: Path, target: JsonObject, preview: JsonObject) -> None:
+    propose(data, target, preview, operation="rename_folder")
+
+
+def test_a_rename_at_the_ceiling_shows_every_pair(data: Path) -> None:
+    ceiling = 100  # L-104
+    pairs = [(f"Work/Box{i}", f"Done/Box{i}") for i in range(ceiling)]
+    propose_rename(data, *renaming(*pairs))
+    result = run(data, input="y\n")
+    assert result.exit_code == 0, result.output
+    assert decision(data) == "approved"
+    lines = result.output.splitlines()
+    assert [line for line in lines if line.startswith("Folder ")] == [
+        f'Folder (rename): "{old}" -> "{new}"' for old, new in pairs
+    ]
+    assert [line for line in lines if line.startswith("Summary: ")] == [
+        'Summary: rename_folder in account work; rename "Work/Box0" -> "Done/Box0", '
+        "method in_place; count 100"
+    ]
+
+
+def test_a_name_cannot_forge_the_boundary_between_old_and_new(data: Path) -> None:
+    propose_rename(data, *renaming(('a" -> "b', "c")))
+    line = next(x for x in run(data).output.splitlines() if x.startswith("Folder (rename): "))
+    assert line == r'Folder (rename): "a\" -> \"b" -> "c"'
+    assert re.findall(r'"(?:[^"\\]|\\.)*"', line) == [r'"a\" -> \"b"', '"c"']
+
+
+def test_a_non_ascii_new_name_also_shows_its_wire_form(data: Path) -> None:
+    propose_rename(data, *renaming(("INBOX/a", CYRILLIC)))
+    lines = run(data).output.splitlines()
+    wire = imapclient_encode(CYRILLIC).decode("ascii")
+    assert f'Folder (rename): "INBOX/a" -> "{CYRILLIC}" (encoded "{wire}")' in lines
+
+
+def _without_new_name(entry: dict[str, Any]) -> None:
+    del entry["new_name"]
+
+
+def _plain_source(entry: dict[str, Any]) -> None:
+    del entry["new_name"]
+    entry["role"] = "source"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _without_new_name,
+        lambda entry: entry.update(new_name=""),
+        lambda entry: entry.update(new_name=7),
+        lambda entry: entry.update(new_name=None),
+        lambda entry: entry.update(name=""),
+        lambda entry: entry.update(name=7),
+        lambda entry: entry.update(uidvalidity=1),
+        lambda entry: entry.update(special_use="sent"),
+        lambda entry: entry.update(role="source"),
+        _plain_source,
+    ],
+)
+def test_a_malformed_rename_entry_is_unrenderable(
+    data: Path, change: Callable[[dict[str, Any]], object]
+) -> None:
+    target, preview = renaming()
+    folders: Any = target["folders"]
+    change(folders[1])
+    propose_rename(data, target, preview)
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
+@pytest.mark.parametrize("operation", ["move", "create_folder"])
+def test_the_rename_role_under_another_operation_is_unrenderable(
+    data: Path, operation: str
+) -> None:
+    propose(data, *renaming(), operation=operation)
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
+def test_a_rename_role_without_a_new_name_under_another_operation_is_unrenderable(
+    data: Path,
+) -> None:
+    target = targets()
+    folders: Any = target["folders"]
+    folders[1]["role"] = "rename"
+    propose(data, target)
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
+def test_a_new_name_on_another_role_is_unrenderable(data: Path) -> None:
+    target = targets()
+    folders: Any = target["folders"]
+    folders[1]["new_name"] = "Other"
+    propose(data, target)
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
+@pytest.mark.parametrize("method", ["move", "", "In_place", None, ["in_place"], {}])
+def test_an_unknown_rename_method_is_unrenderable(data: Path, method: object) -> None:
+    propose_rename(data, *renaming(method=method))
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
+def test_a_rename_without_a_method_is_unrenderable(data: Path) -> None:
+    propose_rename(data, renaming()[0], {})
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_a_rename_count_that_differs_from_the_list_is_unrenderable(data: Path, count: int) -> None:
+    propose_rename(data, *renaming(count=count))
+    assert_refused(data, run(data, input="y\n"), "cannot be shown in full")
+
+
 def creating(role: str = "create", **entry: Any) -> JsonObject:
     folders: Any = [{"role": "create", "name": "a"}, {"role": role, "name": "a/b", **entry}]
     return {"folders": folders, "count": 2}
@@ -480,11 +624,16 @@ HOSTILE = [
 
 @pytest.mark.parametrize("value", HOSTILE)
 @pytest.mark.parametrize("columns", [20, 41, 200])
+@pytest.mark.parametrize("operation", ["move", "rename_folder"])
 def test_hostile_values_stay_inside_their_own_lines(
-    data: Path, monkeypatch: pytest.MonkeyPatch, value: str, columns: int
+    data: Path, monkeypatch: pytest.MonkeyPatch, value: str, columns: int, operation: str
 ) -> None:
     monkeypatch.setattr(approve_cli, "terminal_columns", lambda: columns)
-    propose(data, targets(value, value), {"messages": [{"subject": value, "sender": value}]})
+    target, preview = targets(value, value), {}
+    if operation == "rename_folder":
+        target, preview = renaming((value, value))
+    preview["messages"] = [{"subject": value, "sender": value}]
+    propose(data, target, preview, operation=operation)
     result = run(data)
     assert result.exit_code == 0, result.output
     shown, question = result.output.rsplit("\nApprove proposal ", 1)
@@ -509,15 +658,19 @@ json_values = st.recursive(
 @given(
     preview=st.dictionaries(json_keys, json_values, max_size=3),
     name=st.text(min_size=1),
+    new_name=st.none() | st.text(min_size=1),
     columns=st.integers(min_value=20, max_value=120),
 )
 def test_no_piece_exceeds_the_width_or_starts_with_a_value(
-    preview: JsonObject, name: str, columns: int
+    preview: JsonObject, name: str, new_name: str | None, columns: int
 ) -> None:
     created = datetime(2030, 1, 1, tzinfo=UTC)
-    proposal = Proposal(
-        PID, "move", "work", created, created + timedelta(1), targets(name), preview
-    )
+    operation, target = "move", targets(name)
+    if new_name is not None:
+        operation = "rename_folder"
+        target, method = renaming((name, new_name))
+        preview = preview | method
+    proposal = Proposal(PID, operation, "work", created, created + timedelta(1), target, preview)
     try:
         lines, summary = approve_cli.render(proposal, "utf-8")
     except approve_cli.Unrenderable:
