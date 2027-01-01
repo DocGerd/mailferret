@@ -1,8 +1,8 @@
 # ADR 0001: Approval policy for non-read-only actions
 
-Status: Accepted, amended 2026-12-18 (see Amendment)
+Status: Accepted, amended 2026-12-18 and 2027-01-01 (see the Amendments)
 Date: 2026-12-03
-Refs: #217, #207, #208, #214, #216
+Refs: #217, #207, #208, #214, #215, #216
 Research: docs/research/approval-policy.md
 
 ## Context
@@ -57,9 +57,9 @@ Threats (docs/SECURITY.md §4):
 - Approval fatigue or bulk: T-29.
 - Client auto-accept, capability downgrade: T-30.
 - Model drives the CLI approval or its state files, and their permissions: T-31.
-- Found by the design: writes outside the approved scope or while disabled (T-28), partial and unknown outcomes (T-32), folder names, namespaces and the Trash target (T-33), deleting a folder that is not empty (T-34).
+- Found by the design: writes outside the approved scope or while disabled (T-28), partial and unknown outcomes (T-32), folder names, namespaces and the Trash target (T-33), deleting a folder that is not empty (T-34). Renames: T-35 (Amendment 2027-01-01).
 
-Limits (docs/SECURITY.md §5): messages per approval L-94, proposal lifetime L-95, proposals per minute L-96, open proposals L-97, record size L-98, preview text L-99, folder levels L-100, audit log L-101 and L-102, quiet time before the question L-103.
+Limits (docs/SECURITY.md §5): messages per approval L-94, proposal lifetime L-95, proposals per minute L-96, open proposals L-97, record size L-98, preview text L-99, folder levels L-100, audit log L-101 and L-102, quiet time before the question L-103, folders per rename L-104.
 
 ## Decisions on the open questions
 Maintainer decision, issue #217.
@@ -67,7 +67,7 @@ Maintainer decision, issue #217.
 - OQ1: the client approval form (elicitation) for a verified client, otherwise `mailferret approve <id>` in a terminal.
 - OQ2: no human step possible: writes are refused (fail closed).
 - OQ3: a single Accept click, no typed code.
-- OQ4 (amended): the first write release is move messages, move messages to Trash, create folder and delete an empty folder. Flags (including mark read), drafts, permanent message deletion, deleting a folder with content, and rename come later; send stays deferred.
+- OQ4 (amended): the first write release is move messages, move messages to Trash, create folder and delete an empty folder. Flags (including mark read), drafts, permanent message deletion, deleting a folder with content, and rename come later (rename: Amendment 2027-01-01); send stays deferred.
 - OQ5: proposal TTL 5 minutes (L-95), proposals per minute at most 10 (L-96).
 - OQ6 (amended): a plugin cannot ship permission rules; the commit tool's prompt flag and documented user rules replace the rule (Amendment).
 - OQ7: only clients verified by hand are on the elicitation allowlist; Claude Desktop and claude.ai are not until verified, so they use the CLI path or refuse per OQ2; verifying them stays an open task.
@@ -87,3 +87,15 @@ Design changes, with reasons:
 - Decision 6, `destructive_hint`: on the commit tool only. One commit tool serves every operation and takes only the id; the operations are separated by their propose tools, their config switches and their own approvals (Decision 3).
 - Decision 1, elicitation: until a client is verified by hand, its declared capability is not even read (T-30).
 - OQ7 stays open: Claude Desktop and claude.ai are unverified.
+
+## Amendment (2027-01-01)
+Design: A§2.5, A§6, T-35, L-104. Everything not listed here stands.
+
+Maintainer decision (issue #215): renaming a folder is the write feature of the next release, in place and under another parent. Deleting a folder with content and permanent message deletion stay out.
+
+Design, with reasons:
+- One operation, `rename_folder`, off by default like the others. A folder stays under its parent unless the call asks for another one, and the approval shows which of the two it is.
+- `RENAME` takes every folder below along, so the approval lists them all with old and new name, at most L-104; a list that cannot be complete is refused.
+- `INBOX` (its `RENAME` moves the messages instead), special-use, Trash, protected and non-personal folders are never renamed, neither as the folder itself nor below it. Nothing is renamed to below Trash: that would be deleting a folder with content.
+- A tagged OK does not prove a rename: `done` needs the new names in the folder list and the old ones gone.
+- The config rejects the operation until the task that ships its user docs (PLAN W21).

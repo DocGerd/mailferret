@@ -30,15 +30,16 @@ The source of truth for the design. `docs/ARCHITECTURE.md`, `docs/SECURITY.md` a
 | `trash` | Move messages to the account's Trash folder: the configured one, else the one the server advertises, else refuse |
 | `create_folder` | Create one folder; missing parents only on an explicit option, and the preview lists every folder |
 | `delete_folder` | Delete one **empty** folder |
+| `rename_folder` | Rename one folder in place, or move it under another parent only when that is asked for; the folders below it go along, and the preview lists every one |
 
 - Enabled per account and per operation in the config. With none enabled, the server behaves exactly as a read-only one.
 - Every write needs a human approval per ADR 0001 (`docs/adr/0001-write-approval-policy.md`): the server shows a preview, the user approves it with `mailferret approve <id>` in a terminal, and only then can that one proposal be carried out, once. A model-settable argument is not an approval.
-- At most 25 messages per approval by default, configurable per account up to a fixed bound.
-- `INBOX`, special-use and configured protected folders are never deleted.
+- At most 25 messages per approval by default, and at most 25 folders per rename, each configurable per account up to a fixed bound.
+- `INBOX`, special-use and configured protected folders are never deleted or renamed.
 - A write is never retried, and a partial or unknown result is reported as such.
 
 ## 4. Prepared for later (architecture only, disabled now)
-- **Further writes**: flags (including mark read), drafts, permanent deletion, deleting a folder with content, renaming a folder. Each needs its own decision under ADR 0001.
+- **Further writes**: flags (including mark read), drafts, permanent deletion, deleting a folder with content. Each needs its own decision under ADR 0001.
 - **Send via SMTP**: a separate module, off by default, draft-first design; each draft and send needs its own human approval per ADR 0001.
 - **IMAP IDLE / new-mail notifications**: the connection layer must allow this later without a rewrite.
 - **OAuth2 / XOAUTH2**: a pluggable auth interface (for Gmail/M365 later). Password auth only for now.
