@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from mailferret.limits import MAX_FOLDER_NAME_BYTES
+from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
 from tests.support.write_boxes import Box, Harness, Message
 
 OP = "rename_folder"
@@ -645,6 +645,18 @@ def test_an_lsub_that_cannot_be_read_refuses_the_proposal(
     _not_proposed(harness, "subscribed", "Work", "Job")
 
 
+@pytest.mark.parametrize(
+    "line",
+    ['* LSUB () "//" "Work"\r\n', '* LSUB () "/" "Work" x y z\r\n'],
+    ids=["two-character-delimiter", "shifted"],
+)
+def test_a_malformed_lsub_line_that_parses_is_refused(
+    harness: Harness, mailbox: Box, line: str
+) -> None:
+    mailbox.script("LSUB", [line, "{tag} OK done\r\n"])
+    _not_proposed(harness, "subscribed", "Work", "Job")
+
+
 def test_only_names_that_list_shows_count_as_subscribed(harness: Harness, mailbox: Box) -> None:
     mailbox.subscribed.add("Work/gone")
     proposal = _approved(harness, "Work", "Job")
@@ -786,6 +798,55 @@ def test_a_failed_read_back_is_unknown(harness: Harness, mailbox: Box) -> None:
     assert mailbox.writes() == ['RENAME "Work" "Job"']
 
 
+def test_a_failed_read_back_after_a_no_is_unknown(harness: Harness, mailbox: Box) -> None:
+    proposal = _approved(harness, "Work", "Job")
+    mailbox.rename_says_no = True
+    mailbox.fail("LIST", "no", after=2)
+    result = _commit(harness, proposal)
+    assert result.outcome == "unknown"
+    assert "read_back_failed" in result.notes
+    assert mailbox.writes() == ['RENAME "Work" "Job"']
+
+
+def test_a_server_that_moves_the_subscriptions_itself(harness: Harness, mailbox: Box) -> None:
+    mailbox.subscriptions = "moved"
+    result = _commit(harness, _approved(harness, "Work", "Job"))
+    assert (result.outcome, result.notes) == ("done", ())
+    assert mailbox.subscribed == {"Job", "Job/a", "Work2"}
+    assert len(mailbox.writes()) == 5
+
+
+def test_a_nested_folder_moves_to_another_parent(harness: Harness, mailbox: Box) -> None:
+    result = _commit(harness, _approved(harness, "Work/a", new_parent="P"))
+    assert mailbox.writes() == [
+        'RENAME "Work/a" "P/a"',
+        'SUBSCRIBE "P/a"',
+        'UNSUBSCRIBE "Work/a"',
+    ]
+    assert (result.outcome, _states(result)) == ("done", ["renamed"] * 2)
+    assert {"P/a", "P/a/b"} <= set(mailbox.folders)
+
+
+def test_a_stalled_rename_times_out_with_a_result(make: Make, mailbox: Box) -> None:
+    harness = make(limits=Limits(imap_read_seconds=1))
+    proposal = _approved(harness, "Work", "Job")
+    mailbox.fail("RENAME", "stall")
+    assert _commit(harness, proposal).outcome == "unknown"
+    assert mailbox.writes() == ['RENAME "Work" "Job"']
+
+
+@pytest.mark.parametrize("command", ["STATUS", "LSUB", "LIST", "NAMESPACE"])
+def test_a_read_timeout_at_recheck_writes_nothing(make: Make, mailbox: Box, command: str) -> None:
+    harness = make(limits=Limits(imap_read_seconds=1))
+    proposal = _approved(harness, "Work", "Job")
+    mailbox.fail(command, "stall")
+    with pytest.raises(Exception):  # noqa: B017 - the connection's own error
+        harness.engine.commit(proposal)
+    assert mailbox.pending(command) == 0
+    assert mailbox.writes() == []
+    assert harness.audit_lines()[-1]["outcome"] == "not_done"
+
+
 def test_apply_does_not_raise_once_renamed(
     w: SimpleNamespace, harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -853,6 +914,10 @@ _STEPS = [
 _KINDS = ["no", "bad", "drop_before", "drop_during", "drop_after", "stall", "deadline"]
 
 
+# The last command of the recheck: a connection that drops behind it shows at the RENAME.
+_LAST_RECHECKED = ("NAMESPACE", 0)
+
+
 @pytest.mark.parametrize("kind", _KINDS)
 @pytest.mark.parametrize(("command", "after"), _STEPS)
 def test_an_error_code_means_nothing_was_written(
@@ -866,7 +931,6 @@ def test_an_error_code_means_nothing_was_written(
         harness.expire_deadline()
 
     if kind in ("stall", "deadline"):
-        # The hook fires on the first such command, so the earlier ones are scripted away.
         mailbox.before(command, lambda: _on_nth(mailbox, command, after, expire))
     if kind != "deadline":
         mailbox.fail(command, kind, after=after)
@@ -876,14 +940,18 @@ def test_an_error_code_means_nothing_was_written(
     except Exception:
         assert mailbox.writes() == []
         assert harness.audit_lines()[-1]["outcome"] == "not_done"
+        assert command != "RENAME" or kind in ("stall", "deadline")
     else:
-        # A connection lost before the RENAME still answers with a result (A§2.5.5).
         if not mailbox.writes():
+            assert ((command, after), kind) == (_LAST_RECHECKED, "drop_after")
             assert result.outcome == "unknown"
         else:
             assert mailbox.writes()[0] == 'RENAME "Work" "Job"'
         if command == "RENAME" and kind != "deadline":
             assert result.outcome != "done"
+        # A refusal of a recheck command is an error, never a result.
+        if kind in ("no", "bad") and command in ("STATUS", "LSUB"):
+            raise AssertionError(result)
     assert mailbox.server.connections == connections + 1
     assert len(mailbox.writes()) == len(set(mailbox.writes()))
     if kind != "deadline":
