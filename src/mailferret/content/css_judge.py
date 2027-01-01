@@ -350,6 +350,15 @@ def _matches_differ(tag: str, name: str, cleaned: str, raw: str, keys: Set[Key])
     return matched(main) != matched(browser)
 
 
+def _blanked(pieces: list[str]) -> list[str]:
+    """``pieces`` with every newline a space, where no string or escape can tell the two apart:
+    a form feed is a newline to a browser and a space once cleaned."""
+    return [
+        piece if '"' in piece or "'" in piece or "\\" in piece else piece.replace("\n", " ")
+        for piece in pieces
+    ]
+
+
 def _attribute_pieces(style: str, clock: _Clock) -> tuple[list[str], list[str]]:
     """The declarations of a ``style`` attribute, cut as ``css`` cuts them, with comments as marks
     and as written."""
@@ -381,6 +390,7 @@ def _judge_style_attribute(cleaned: str, raw: str, found: _Findings, clock: _Clo
         return
     old, old_written = _attribute_pieces(cleaned, clock)
     new, new_written = _attribute_pieces(raw, clock)
+    old, new = _blanked(old), _blanked(new)
     apart: set[int] = set()
     if len(old) == len(new):
         pairs = list(zip(old, new, strict=True))
@@ -679,6 +689,7 @@ def _judge_sheet(
     if delimiters != raw_delimiters:
         found.add(Target.PART, Reason.SPLIT)
         return []
+    old, new = _blanked(old), _blanked(new)
     blocks, statements = _blocks(delimiters, clock)
     read: list[str] = []
     for piece in old:

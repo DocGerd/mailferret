@@ -18,6 +18,11 @@ element closed without its end tag (``<p><b>x</p>``) is opened again at the next
 the attributes of an ``<html>`` or ``<body>`` tag that follows content go onto the element that is
 there (``_adopt_attributes``).
 
+Cleaning runs on the raw source, so a style sheet or attribute that holds a format character or
+control can read otherwise than in a browser. Where cleaning changed the source, the uncleaned one
+is parsed too, as a witness: its elements are paired with the tree's, and what the two readings may
+hide differently is withheld (``css_judge``). The witness never shows anything.
+
 Text is judged on the light canvas and, where a ``color-scheme`` admits dark, on the dark one
 too: hidden on either is hidden. A scheme not understood admits dark.
 
@@ -40,7 +45,7 @@ declared; one sized in ``%`` is not judged.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Set
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from html import unescape
@@ -110,6 +115,14 @@ from mailferret.content.css import (
     spacing_px,
     svg_transform,
     too_small,
+)
+from mailferret.content.css_judge import (
+    Element,
+    Key,
+    Target,
+    Verdicts,
+    judge_element,
+    selector_keys,
 )
 from mailferret.content.hoisting import BENIGN_CLOSE as _BENIGN_CLOSE
 from mailferret.content.hoisting import (
@@ -663,6 +676,7 @@ class _Walk:
     refused: bool = False
     muted: set[Any] = field(default_factory=set)  # elements that show nothing, nor what they hold
     muted_after: set[Any] = field(default_factory=set)  # parents whose later children show nothing
+    withheld: Set[Any] = frozenset()  # elements the witness withholds, read as refused
 
     def text(self, raw: str, soft: bool, garbled: bool = False) -> None:
         """Write character data; garbled whitespace still parts the words around it."""
@@ -862,7 +876,7 @@ def _classify_view(
     style = style.merge(sheet.style_for(tag, classes, ident))
     if declarations:
         style = style.merge(evaluate(declarations, scope))
-    walk.refused = walk.refused or style.refused
+    walk.refused = walk.refused or style.refused or el in walk.withheld
     hidden = hidden or style.hidden or (tag in ("svg", "foreignobject") and style.empty)
     dark = inherited.dark or style.dark
     dark_only = inherited.dark_only or style.dark_only
@@ -1269,7 +1283,8 @@ def _activate(el: Any, walk: _Walk, candidates: tuple[Any, ...]) -> None:
 def _sheet_refuses(el: Any, walk: _Walk) -> bool:
     classes = [c.lower() for c in el.attrib.get("class", "").split()]
     ident = el.attrib.get("id")
-    return walk.sheet.style_for(el.tag, classes, ident.lower() if ident else None).refused
+    style = walk.sheet.style_for(el.tag, classes, ident.lower() if ident else None)
+    return style.refused or el in walk.withheld
 
 
 def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
@@ -1282,7 +1297,7 @@ def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
     run = tuple(kept)
     if not run:
         return
-    key = tuple((e.tag, tuple(sorted(e.attrib.items()))) for e in run)
+    key = tuple((e.tag, tuple(sorted(e.attrib.items())), e in walk.withheld) for e in run)
     reopened = walk.reopened
     if any(key == other for other, _ in reopened.runs):
         return
@@ -1589,6 +1604,7 @@ def _walk(
     expired: Callable[[], bool] | None = None,
     source: str = "",
     original: str | None = None,
+    withheld: Set[Any] = frozenset(),
 ) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
@@ -1609,6 +1625,7 @@ def _walk(
         original=original,
         root=root,
         expired=expired,
+        withheld=withheld,
     )
     schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
@@ -2067,6 +2084,179 @@ def _drop_after_body(root: Any) -> bool:
     return found
 
 
+# --- witness ---------------------------------------------------------------------------------
+
+# libxml2 opens these where the first text stands, so they are paired by name and not by nesting.
+_ROOTS: Final = ("html", "head", "body")
+# Their text is not shown; that of a style sheet is judged.
+_UNCOMPARED: Final = ("script", "style")
+
+
+def _needs_witness(written: str, cleaned: str) -> bool:
+    """Equal sources give equal trees, which withhold nothing."""
+    return written != cleaned
+
+
+def _bare(text: str) -> str:
+    """``text`` without what cleaning may change in it: blanks, cleaned characters and the U+FFFD
+    that stands for a NUL or a marked control."""
+    kept = "".join(clean_text(text)[0].split())
+    return kept.replace("\ufe0f", "").replace("\ufffd", "")
+
+
+def _outline(
+    root: Any, expired: Callable[[], bool] | None
+) -> tuple[list[tuple[str, str]], list[Any], list[list[Any]]]:
+    """The nesting and text of a tree, its elements and comments in document order, and its root
+    elements by name."""
+    shape: list[tuple[str, str]] = []
+    nodes: list[Any] = []
+    roots: list[list[Any]] = [[] for _ in _ROOTS]
+    pending: list[str] = []
+
+    def note(kind: str, name: str = "") -> None:
+        if text := "".join(pending):
+            shape.append(("text", text))
+        pending.clear()
+        shape.append((kind, name))
+
+    events = etree.iterwalk(root, events=("start", "end", "comment", "pi"))
+    for turn, (event, el) in enumerate(events):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        if event == "start":
+            if el.tag in _ROOTS:
+                roots[_ROOTS.index(el.tag)].append(el)
+            else:
+                note("start", el.tag)
+                nodes.append(el)
+            if el.tag not in _UNCOMPARED:
+                pending.append(_bare(el.text or ""))
+            continue
+        if event == "end":
+            if el.tag not in _ROOTS:
+                note("end")
+        else:
+            note(event)
+            nodes.append(el)
+        if el is not root:
+            pending.append(_bare(el.tail or ""))
+    note("end")
+    return shape, nodes, roots
+
+
+def _pair(
+    root: Any, witness: Any, expired: Callable[[], bool] | None
+) -> list[tuple[Any, Any]] | None:
+    """Each element of the tree with the witness's, or ``None`` where nesting or text differ."""
+    shape, nodes, roots = _outline(root, expired)
+    other_shape, other_nodes, other_roots = _outline(witness, expired)
+    if shape != other_shape or list(map(len, roots)) != list(map(len, other_roots)):
+        return None
+    pairs = list(zip(nodes, other_nodes, strict=True))
+    for mine, theirs in zip(roots, other_roots, strict=True):
+        pairs += zip(mine, theirs, strict=True)
+    return [(el, twin) for el, twin in pairs if isinstance(el.tag, str)]
+
+
+@dataclass(slots=True)
+class _Judged:
+    """What the witness withholds."""
+
+    part: bool = False
+    readers: bool = False  # a custom property differs: whatever reads var() is withheld
+    elements: set[Any] = field(default_factory=set)
+    keys: set[Key] = field(default_factory=set)  # selectors, matched against the tree walked
+
+    def add(self, el: Any, verdicts: Verdicts) -> None:
+        for verdict in verdicts:
+            if verdict.target is Target.PART:
+                self.part = True
+            elif verdict.target is Target.ELEMENT:
+                self.elements.add(el)
+            elif verdict.target is Target.READERS:
+                self.readers = True
+            else:
+                self.keys |= verdict.keys
+
+    def reached(self, root: Any, expired: Callable[[], bool] | None) -> set[Any]:
+        """The elements of the tree that are withheld. A ``var()`` in a style sheet may be read by
+        anything, which sets ``part``."""
+        if self.readers and any(
+            "var(" in normalize(style.text or "") for style in root.iter("style")
+        ):
+            self.part = True
+        found = set(self.elements)
+        if self.part or not (self.keys or self.readers):
+            return found
+        for turn, el in enumerate(root.iter()):
+            if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+                raise Expired
+            if isinstance(el.tag, str) and (
+                (self.keys and not self.keys.isdisjoint(_keys_of(el)))
+                or (self.readers and any("var(" in normalize(v) for v in el.attrib.values()))
+            ):
+                found.add(el)
+        return found
+
+
+def _keys_of(el: Any) -> list[Key]:
+    """The selector keys ``el`` is matched by."""
+    tag: str = el.tag
+    keys: list[Key] = [("t", tag)]
+    for name in el.get("class", "").split():
+        keys += [("c", name.lower()), ("tc", f"{tag}.{name.lower()}")]
+    if ident := el.get("id", "").lower():
+        keys += [("i", ident), ("ti", f"{tag}#{ident}")]
+    if el.getparent() is None:
+        keys.append(("r", ":root"))
+    return keys
+
+
+def _all_keys(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> set[Key] | None:
+    keys: set[Key] = set()
+    for el, twin in pairs:
+        if el.tag == "style":
+            found = selector_keys(el.text or "", twin.text or "", expired)
+            if found is None:
+                return None
+            keys |= found
+    return keys
+
+
+def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> _Judged:
+    judged = _Judged()
+    keys: set[Key] | None = None
+    for turn, (el, twin) in enumerate(pairs):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        tag: str = el.tag
+        attrs, other = dict(el.attrib), dict(twin.attrib)
+        text, other_text = (el.text or "", twin.text or "") if tag == "style" else ("", "")
+        if attrs == other and text == other_text:
+            continue
+        if keys is None and any(attrs.get(name) != other.get(name) for name in ("class", "id")):
+            keys = _all_keys(pairs, expired)
+            if keys is None:
+                return _Judged(part=True)
+        cleaned, raw = Element(tag, attrs, text), Element(tag, other, other_text)
+        judged.add(el, judge_element(cleaned, raw, keys or frozenset(), expired))
+        if judged.part:
+            break
+    return judged
+
+
+def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) -> _Judged:
+    """Parse the uncleaned source as the tree was, and judge it against the tree."""
+    witness, _ = _parse(source)
+    if witness is None:
+        return _Judged(part=True)
+    _adopt_attributes(witness, source, expired)
+    _drop_after_body(witness)
+    pairs = _pair(root, witness, expired)
+    return _Judged(part=True) if pairs is None else _judge(pairs, expired)
+
+
 def _tidy(text: str) -> str:
     """Trailing blanks off every line, runs of blank lines to one, the ends stripped."""
     lines = "\n".join(line.rstrip(" \t") for line in text.split("\n"))
@@ -2103,15 +2293,21 @@ def html_to_text(
         if cut:
             notes.append(NOTE_LIMIT_PART)
         nul = "\x00" in source  # cleaning turns it into a space; a browser reads U+FFFD
+        written = source
         source = mark_controls_in_math(source)
         unmarked = has_unmarked_controls(source)
-        original = source
+        original = marked = source
         source, removed = clean_text(source)
+        witness = source if _needs_witness(written, source) else None
         unended = _unend(source, expired)
         same = original == source
         original = unended if same else _unend(original, expired)
         source = _html5_tags(unended, expired)
         original = source if same else _html5_tags(original, expired)
+        if witness is not None:
+            witness = (
+                original if written == marked else _html5_tags(_unend(written, expired), expired)
+            )
         if removed:
             notes.append(NOTE_FORMAT)
         if "<!--" in source:
@@ -2123,6 +2319,7 @@ def html_to_text(
             expired,
             original,
             unmarked,
+            witness,
         )
     except Expired:
         return HtmlText("", True, (*notes, NOTE_LIMIT_DEADLINE))
@@ -2153,9 +2350,11 @@ def _extract(
     expired: Callable[[], bool] | None = None,
     original: str | None = None,
     unmarked: bool = False,
+    witness: str | None = None,
 ) -> tuple[str, _Flags, bool]:
     """``original``: the text before cleaning, whose tags a browser reads. ``unmarked``: the
-    source holds a control outside every math function (``has_unmarked_controls``)."""
+    source holds a control outside every math function (``has_unmarked_controls``). ``witness``:
+    the uncleaned source, where it differs."""
     root, limited = _parse(source)
     if root is None:
         return "", _Flags(nesting=limited), False
@@ -2163,13 +2362,19 @@ def _extract(
     if expired is not None and expired():
         raise Expired
     stray = _drop_after_body(root)
+    withheld: set[Any] = set()
+    if witness is not None:
+        judged = _read_witness(root, witness, expired)
+        withheld = judged.reached(root, expired)
+        if judged.part:
+            return "", _Flags(hidden=True, nesting=limited), False
     in_sheets, declared = _custom_names(root)
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
     if unmarked:  # cleaning turned it into a space, which a custom property may hold
         in_sheets, declared = in_sheets | {MATH_VARS}, declared | {MATH_VARS}
     sheet = _collect_sheet(root, declared, expired)
-    text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source, original)
+    text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source, original, withheld)
     flags.nesting = limited
     flags.hidden = flags.hidden or stray
     return text, flags, full

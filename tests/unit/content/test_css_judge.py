@@ -1048,3 +1048,10 @@ def test_a_large_ordinary_sheet_is_under_l105() -> None:
     report = judge_sheet(clean_text(raw)[0], raw)
     assert report.rules
     assert Reason.OVERSIZED not in {verdict.reason for verdict in report.withheld}
+
+
+def test_a_form_feed_is_a_blank_except_beside_a_string() -> None:
+    assert sheet("p{color:\x0c#333;\x0c}\x0c") == frozenset()
+    assert element("p", {"style": "color:\x0c#333"})[0] == frozenset()
+    assert sheet('p{color:red;x:"a\x0cb"}')
+    assert element("p", {"style": 'color:"a\x0cb"'})[0]
