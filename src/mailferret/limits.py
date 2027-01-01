@@ -181,6 +181,9 @@ MAX_SIZED_CONDITIONS: Final = 4
 # L-93: selectors one colour-scheme reading keeps resolved at once; the cache is emptied when it
 # reaches this, so a selector is resolved again, never read wrongly.
 MAX_RESOLVED_SELECTORS: Final = 1024
+# L-105: blocks and pieces one style sheet or style attribute may have for the judge of cleaned
+# characters; past it the whole part is withheld.
+MAX_JUDGED_PIECES: Final = 65_536
 
 # L-94 to L-103: the write tools. Not [limits] keys; L-94's config key is
 # `accounts.<id>.write.max_messages`, lowered or kept, never raised past the ceiling.

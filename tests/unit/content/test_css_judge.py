@@ -35,6 +35,7 @@ from mailferret.content.css_judge import (
     unshared_names,
 )
 from mailferret.content.invisible import clean_text
+from mailferret.limits import MAX_JUDGED_PIECES
 from tests.unit.content.timing import assert_scales_linearly
 
 Z = "\u200b"
@@ -1015,3 +1016,35 @@ def test_attributes_and_names_are_judged_in_linear_time() -> None:
         judge_names("p", ["a"] * n, "p", ["a"] * n)
 
     assert_scales_linearly(work, 500, 4000)
+
+
+OVERSIZED: Verdicts = frozenset({Withheld(Target.PART, Reason.OVERSIZED)})
+
+
+@pytest.mark.parametrize("unit", ["{", "a{}", "}", ";", "b{{{}}}", "@media x{"])
+def test_a_sheet_past_l105_withholds_the_part(unit: str) -> None:
+    text = unit * (MAX_JUDGED_PIECES + 1)
+    report = judge_sheet(text, Z + text)
+    assert report == (OVERSIZED, ())
+    assert sheet(Z + text) == OVERSIZED
+    assert selector_keys(text, Z + text) is None
+
+
+def test_a_style_attribute_past_l105_withholds_the_part() -> None:
+    assert element("p", {"style": "a:;" * MAX_JUDGED_PIECES + Z})[0] == OVERSIZED
+    assert element("p", {"style": "a:;" * (MAX_JUDGED_PIECES - 2) + Z})[0] != OVERSIZED
+
+
+def test_l105_counts_pieces_and_blocks() -> None:
+    # a rule is a block and two pieces, and one piece follows the last
+    rules = "a{}" * ((MAX_JUDGED_PIECES - 1) // 3)
+    assert judge_sheet(rules, Z + rules).withheld != OVERSIZED
+    assert judge_sheet(rules + "a{}", Z + rules + "a{}").withheld == OVERSIZED
+
+
+def test_a_large_ordinary_sheet_is_under_l105() -> None:
+    rules = "".join(f".c{i}{{color:#333;margin:0;padding:0}}\n" for i in range(4000))
+    raw = f"@media (prefers-color-scheme:dark){{{rules}}}{BOM}p{{x:y}}"
+    report = judge_sheet(clean_text(raw)[0], raw)
+    assert report.rules
+    assert Reason.OVERSIZED not in {verdict.reason for verdict in report.withheld}
