@@ -25,6 +25,7 @@ Write tools, one `propose_*` tool per enabled operation:
 | `propose_trash_messages` | Propose [moving messages to Trash](writes.md#move-to-trash) |
 | `propose_create_folder` | Propose [creating a folder](writes.md#create-a-folder) |
 | `propose_delete_folder` | Propose [deleting an empty folder](writes.md#delete-an-empty-folder) |
+| `propose_rename_folder` | Propose [renaming or moving a folder](writes.md#rename-or-move-a-folder) |
 | `commit_write` | Carry out an approved proposal; its only argument is `proposal_id` |
 
 ## search
