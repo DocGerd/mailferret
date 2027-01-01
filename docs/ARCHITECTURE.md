@@ -198,7 +198,7 @@ Which code a failed plan or recheck gives, for every operation:
 | Over `L-94`, `L-96`, `L-97`, `L-98`, `L-100`, `L-104`, or a new name over `L-41` | `limit_exceeded` | — |
 | No listed folder answers to a name (§2.4), or a message is missing | `not_found` | `state_changed` |
 | A fact the plan is bound to differs (§2.5.6) | — | `state_changed` |
-| A rule forbids it: operation not enabled, folder matrix, namespace, folder not empty or with a child, the new folder or a look-alike exists, a special use that cannot be given (§2.5.6), a missing parent without `create_parents`, no single Trash folder, a rename whose affected folders cannot all be listed | `refused` | `refused` |
+| A rule forbids it: operation not enabled, folder matrix, namespace, folder not empty or with a child, the new folder or a look-alike exists, a special use that cannot be given (§2.5.6), a missing parent without `create_parents`, no single Trash folder, a rename whose affected folders cannot all be listed, or one that changes the parent with no Trash folder named | `refused` | `refused` |
 | The server cannot do it: no method for a move, a `READ-ONLY` source, a failed or unreadable LIST, LSUB, STATUS or NAMESPACE | `refused` | `refused` |
 
 What needs no server is checked before the first IMAP command. The recheck compares the bound facts first, so `state_changed` wins where a rule fails too. Connection, login and timeout failures keep their codes of §2.3.
@@ -217,6 +217,7 @@ Two files per proposal in `<data dir>/approvals/`, named by the id (64 random bi
 | `<id>.decision.json` | `mailferret approve` | `format`, `id`, `decision` (`approved` or `declined`), `proposal_sha256`, `decided_at` |
 
 - Files: created `O_CREAT | O_EXCL` with mode 0600 under a temporary name in the same directory, then `os.replace`, so a reader never sees half a file. The directory is created with mode 0700; on Windows Python applies that mode as an access list for the current user and administrators, and the files inherit it. Before use both sides check, on POSIX, that the directory is a real directory owned by the user with no group or other access. A read refuses anything but a regular file (opened without following a symlink, without blocking), anything over `L-98`, an unknown `format`, an unknown or missing field, or an id that differs from the file name. A failed check is `refused` on the server and an error in the CLI. A preview that does not fit `L-98` fails the proposal; it is never cut.
+- A rename's `targets.folders` has one `{"role": "rename", "name": <old>, "new_name": <new>}` per affected folder, full server names, the folder itself first; `targets.count` is their number and `preview.method` is `in_place` or `new_parent`.
 - `mailferret approve <id>`: refuses unless stdin and stdout are a terminal and neither `CLAUDECODE=1` nor `CLAUDE_CODE_CHILD_SESSION` is set (the gate of `auth retry`, T-20), then reads the proposal file once, hashes those bytes, renders the display from the same bytes, and asks with default No. Only an answer typed after the display counts: directly before the question it discards the pending terminal input (`termios.tcflush`, on Windows `msvcrt`) and waits `L-103`; input that arrives in that time, or a discard that fails, refuses and writes nothing. Yes writes `approved`, No writes `declined`, an interrupt writes nothing. It opens no connection and loads no config or credential. Display: operation, account, folders and count first; a folder name whose server spelling has a non-ASCII character also in its encoded form; for a rename one line per affected folder with its old and new name, while the summary has only the first pair, the method and the count, since the list stands in full above it; every mail-derived value on its own labelled line, quoted, quotes in it escaped, non-printable characters replaced again by the CLI; then the one-line summary directly above the question.
 - Stale: a decision counts only for a proposal this process holds and that has not ended; the CLI refuses a proposal by the same wall-clock rule. Swapped: an edited or replaced proposal file gives another hash, and the commit fails with `proposal_invalid`. Replayed: the id is single use and random. Running `approve` again before the commit replaces the decision, so a user can withdraw one.
 - Cleanup: the server deletes both files when the proposal is used, declined or found expired (looked for at every propose and commit, and at shutdown). Every proposal also removes files in the directory that match the name pattern and are older than `L-95` plus a margin (temporary ones included), never younger ones: another server process may hold them.
@@ -297,12 +298,12 @@ RFC 3501 lets a server create missing parents by itself, so the check is ours: e
 
 Target:
 
-- The folder stays under its parent unless `new_parent` or `to_top_level` says otherwise; the tool text says to set them only when the user asked for a move. Asking for the parent it has is a rename in place. Without `new_name` the last level stays. The top level is where `create_folder` would put a path of one level.
+- The folder stays under its parent unless `new_parent` or `to_top_level` says otherwise; the tool text says to set them only when the user asked for a move. Asking for the parent it has is a rename in place. A change of parent is refused when there is no `trash_folder` and no listed `\Trash`, since the Trash rule below then has nothing to check; the text names the config key. Without `new_name` the last level stays. The top level is where `create_folder` would put a path of one level.
 - The last level of the target passes the refusal list of `create_folder`, a kept one too.
 - The parent of the target, the present one too, must be listed and pass the matrix; at the top level the prefix folder, if there is one, follows the rules of `create_folder`. A parent is never created, although RFC 3501 has the server do that unasked: `create_folder` comes first.
 - Refused if LIST shows the target, a folder below it, or a look-alike of either by the rule of `create_folder`. The source is a listed folder, so a target that differs from it only in case is refused too. With nothing listed below the target, no folder below the source can collide.
 
-Affected folders are the source and every LIST entry below it, at most `max_rename_folders` (`L-104`). Each passes the matrix, and the preview has them all or there is no proposal. Refused:
+Affected folders are the source and every LIST entry below it, at most `max_rename_folders` (`L-104`). At proposal they are counted from LIST, and more are refused before any per-folder rule or STATUS. Each passes the matrix, and the preview has them all or there is no proposal. Refused:
 
 - a source for which LIST gives no delimiter;
 - an affected folder with `\HasChildren` and no listed child;
@@ -313,16 +314,16 @@ The tool answer is not cut at `L-19` either: one that does not fit is `limit_exc
 
 New names: each is the target plus the unchanged rest of the old name. Each passes the namespace rule and `L-41` in both forms, and is refused if it is protected, is or looks like the configured `trash_folder`, or lies below a Trash folder (the rule of `create_folder`).
 
-Bound to: the target and its parent, the exact set of affected names, the UIDVALIDITY of each (STATUS) and which of them are subscribed (`LSUB "" "*"`; only names that LIST shows count). Mail that arrives is no difference: it goes along. Recheck: the STATUS answers and LSUB first, then LIST and every rule, with nothing selected, so the folder list is as fresh as it can be at the `RENAME`.
+Bound to: the target and its parent, the exact set of affected names, the UIDVALIDITY of each (STATUS) and which of them are subscribed (`LSUB "" "*"`; only names that LIST shows count). Mail that arrives is no difference: it goes along. Recheck: the STATUS answers and LSUB first, then LIST and every rule, with nothing selected, so the folder list is as fresh as it can be at the `RENAME`. A failed STATUS is held until LIST is read: `state_changed` if that folder is no longer listed, else `refused`.
 
-Read back with LIST directly after the answer to `RENAME`, also after a `NO`: an OK alone proves nothing (GreenMail answers OK to some renames and puts the folder under a third name). A folder is `renamed` if only its new name is listed, `not_renamed` if only the old one is, else `unknown`.
+Read back with LIST directly after the answer to `RENAME`, also after a `NO`: an OK alone proves nothing (GreenMail answers OK to some renames and puts the folder under a third name). A folder is `renamed` if only its new name is listed, `not_renamed` if only its old one is, in both cases as a selectable folder (the matrix row), else `unknown`. The whole of both subtrees is compared: a listed name at or below the source or the target (look-alikes count, as for the proposal) that is no approved old or new name is unexpected.
 
 | Folders | After OK | After `NO` |
 |---|---|---|
 | All `renamed` | `done` | `unknown` |
 | Some `renamed`, the others `not_renamed` | `partial` | `partial` |
 | All `not_renamed` | `unknown` | `not_done` |
-| One `unknown`, or the LIST fails | `unknown` | `unknown` |
+| One `unknown`, an unexpected name (note `unexpected_folder_listed`), or the LIST fails; this row beats the others | `unknown` | `unknown` |
 
 Subscriptions stay with the old names (RFC 9051 §6.3.6). If the read-back gives `done`, every affected folder that was subscribed gets `SUBSCRIBE <new name>`, then every one `UNSUBSCRIBE <old name>`; else none is sent, with the note `subscriptions_unchanged`. A refused one is a note (`subscribe_failed`, `unsubscribe_failed`) and does not stop the others: a server may refuse to unsubscribe a name that is gone, which then shows as subscribed if it is ever created again. An unanswered one makes the outcome `unknown`, as any step does; the folder states stay as read.
 

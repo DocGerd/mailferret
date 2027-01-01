@@ -96,6 +96,6 @@ Maintainer decision (issue #215): renaming a folder is the write feature of the 
 Design, with reasons:
 - One operation, `rename_folder`, off by default like the others. A folder stays under its parent unless the call asks for another one, and the approval shows which of the two it is.
 - `RENAME` takes every folder below along, so the approval lists them all with old and new name, at most L-104; a list that cannot be complete is refused.
-- `INBOX` (its `RENAME` moves the messages instead), special-use, Trash, protected and non-personal folders are never renamed, neither as the folder itself nor below it. Nothing is renamed to below Trash: that would be deleting a folder with content.
-- A tagged OK does not prove a rename: `done` needs the new names in the folder list and the old ones gone.
+- `INBOX` (its `RENAME` moves the messages instead), special-use, Trash, protected and non-personal folders are never renamed, neither as the folder itself nor below it. Nothing is renamed to below Trash: that would be deleting a folder with content. So the parent changes only while the config or the server names a Trash folder.
+- A tagged OK does not prove a rename: `done` needs the new names listed and selectable, the old ones gone and no unexpected name at or below the source or the target.
 - The config rejects the operation until the task that ships its user docs (PLAN W21).
