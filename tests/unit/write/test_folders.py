@@ -10,8 +10,9 @@ import pytest
 
 from mailferret.limits import MAX_FOLDER_NAME_BYTES
 from mailferret.query.errors import QueryError
-from mailferret.query.folders import display_name, resolve_folder
+from mailferret.query.folders import FolderEntry, display_name, resolve_folder
 from tests.support.write_boxes import ACCOUNT, Box, Harness, Message
+from tests.unit.content.timing import assert_scales_linearly
 from tests.unit.write.fakes import move_request
 
 USES = ("source", "target", "delete", "create_below", "rename")
@@ -900,3 +901,87 @@ def test_a_config_name_below_an_uppercase_delimiter_is_refused(
     box.add("Work").delimiter = "X"
     value: Any = (configured,) if key == "protected_folders" else configured
     assert key in _rename_refused(w, view_of(**{key: value}))
+
+
+# Each with names that resolve to it, or compete with it, once cleaned.
+_HOSTILE = (
+    "Star\u2605",
+    "Star\u2605\ufe0f",
+    "\u845b",
+    "\u845b\U000e0100",
+    "INBOX",
+    "inbox",
+    "Inbox",
+    "INB\ufe0fOX",
+    "in\u200bbox",
+    "INBOX/a",
+    "inbox/a",
+    "a",
+    "A",
+    "a\u200b",
+    "a\ufe0f",
+    "a\u202eb",
+    "ab",
+    "x\U000e0100",
+    "x",
+    "\u200b",
+    "",
+    "a\r\nb",
+    "a\x00",
+    "\u3164a",
+    "Wo\u200brk",
+    "Work",
+    "shut",
+    "shut\u200b",
+    "\u00e9" * MAX_FOLDER_NAME_BYTES,
+    "z" * MAX_FOLDER_NAME_BYTES,
+)
+
+
+@pytest.mark.parametrize("unselectable", [(), ("a", "shut", "INBOX")], ids=["all", "some"])
+def test_find_answers_as_resolve_folder_over_the_whole_list(
+    w: SimpleNamespace, unselectable: tuple[str, ...]
+) -> None:
+    entries = [
+        FolderEntry(
+            name,
+            display_name(name)[0],
+            "/",
+            frozenset({"\\noselect"} if name in unselectable else ()),
+        )
+        for name in _HOSTILE
+    ]
+    view = w.folders.FolderView(entries, None, w.api.WritePolicy("work", frozenset()))
+
+    class Whole:
+        def list_folders(self) -> list[Any]:
+            return [
+                (tuple(a.encode() for a in sorted(e.attributes)), e.delimiter, e.name)
+                for e in entries
+            ]
+
+    asked = {*_HOSTILE, *(e.display for e in entries), "iNbOx", "missing", "a\ufe0f\ufe0f"}
+    for name in asked:
+        try:
+            expected: str | None = resolve_folder(Whole(), name)  # type: ignore[arg-type]
+        except QueryError:
+            expected = None
+        try:
+            found: str | None = view.find(name)
+        except w.api.WriteError as error:
+            assert error.code == "not_found"
+            found = None
+        assert found == expected, ascii(name)
+
+
+def test_looking_up_every_folder_scales_linearly(w: SimpleNamespace) -> None:
+    policy = w.api.WritePolicy("work", frozenset(), protected_folders=("none",))
+
+    def work(count: int) -> None:
+        entries = [FolderEntry(f"f{n}", f"f{n}", "/", frozenset()) for n in range(count)]
+        view = w.folders.FolderView(entries, None, policy)
+        for entry in entries:
+            view.check(entry.name, "rename", "rename_folder")
+            view.check_new(entry.name + "x")
+
+    assert_scales_linearly(work, 250, 2000)

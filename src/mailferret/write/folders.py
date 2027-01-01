@@ -78,6 +78,12 @@ def _namespaces(session: GuardedSession) -> tuple[Namespace, ...]:
     return tuple(found)
 
 
+def _bucket(name: str) -> str:
+    """The same for every listed name ``resolve_folder`` could weigh for ``name``; wider is safe."""
+    shown = _SELECTORS.sub("", name)
+    return "INBOX" if shown.isascii() and shown.upper() == "INBOX" else shown
+
+
 class _Listing:
     """What ``resolve_folder`` reads of a session, answered from the view."""
 
@@ -110,7 +116,11 @@ class FolderView:
         self.entries = {entry.name: entry for entry in entries}
         self.namespaces = namespaces
         self.policy = policy
-        self._listing = cast(ReadOnlySession, _Listing(tuple(self.entries.values())))
+        # Only the rows in here are judged, by ``resolve_folder`` itself.
+        self._buckets: dict[str, list[FolderEntry]] = {}
+        for entry in self.entries.values():
+            self._buckets.setdefault(_bucket(entry.display), []).append(entry)
+        self._delimiters = frozenset(e.delimiter for e in self.entries.values() if e.delimiter)
         missing = any(
             not any(self._same(e.display, wanted, e.delimiter) for e in entries)
             for wanted in policy.protected_folders
@@ -125,8 +135,9 @@ class FolderView:
 
     def find(self, name: str) -> str:
         """The server's spelling of the folder shown as ``name``, else ``not_found``."""
+        listing = cast(ReadOnlySession, _Listing(self._buckets.get(_bucket(name), ())))
         try:
-            return resolve_folder(self._listing, name, self.policy.limits)
+            return resolve_folder(listing, name, self.policy.limits)
         except QueryError:
             raise WriteError("not_found", "no folder answers to that name") from None
 
@@ -181,8 +192,8 @@ class FolderView:
 
     def known_delimiters(self) -> set[str]:
         """Every delimiter LIST or NAMESPACE names."""
-        found = {e.delimiter for e in self.entries.values() if e.delimiter}
-        return found | {s.delimiter for s in self.namespaces or () if s.delimiter}
+        named = {s.delimiter for s in self.namespaces or () if s.delimiter}
+        return named | self._delimiters
 
     @staticmethod
     def _comparable(name: str, delimiter: str | None) -> str:
