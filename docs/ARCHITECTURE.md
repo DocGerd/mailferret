@@ -316,7 +316,7 @@ New names: each is the target plus the unchanged rest of the old name. Each pass
 
 Bound to: the target and its parent, the exact set of affected names, the UIDVALIDITY of each (STATUS) and which of them are subscribed (`LSUB "" "*"`; only names that LIST shows count). Mail that arrives is no difference: it goes along. Recheck: the STATUS answers and LSUB first, then LIST and every rule, with nothing selected, so the folder list is as fresh as it can be at the `RENAME`. A failed STATUS is held until LIST is read: `state_changed` if that folder is no longer listed, else `refused`.
 
-Read back with LIST directly after the answer to `RENAME`, also after a `NO`: an OK alone proves nothing (GreenMail answers OK to some renames and puts the folder under a third name). A folder is `renamed` if only its new name is listed, `not_renamed` if only its old one is, in both cases as a selectable folder (the matrix row), else `unknown`. The whole of both subtrees is compared: a listed name at or below the source or the target (look-alikes count, as for the proposal) that is no approved old or new name is unexpected.
+Read back with LIST directly after the answer to `RENAME`, also after a `NO`: an OK alone proves nothing (GreenMail answers OK to some renames and puts the folder under a third name). A folder is `renamed` if only its new name is listed, `not_renamed` if only its old one is, in both cases as a selectable folder (the matrix row), else `unknown`. The whole of both subtrees is compared: a listed name at or below the source or the target (look-alikes count, as for the proposal) is unexpected if it is no approved old or new name and the LIST of the recheck did not show it.
 
 | Folders | After OK | After `NO` |
 |---|---|---|
