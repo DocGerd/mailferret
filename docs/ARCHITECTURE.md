@@ -124,7 +124,7 @@ A folder name is the round-trip key, so it has a display form: the name without 
 
 This section, the write session in §6 and the write parts of §1 to §4 and §9 describe the writes of PLAN phase 2h.
 
-Policy: ADR 0001. Four operations, each off by default: `move`, `trash`, `create_folder`, `delete_folder` (an empty folder only). A write needs three steps: a `propose_*` tool builds a preview and changes nothing; the user approves it in a terminal with `mailferret approve <id>`; `commit_write` carries out exactly that proposal, once. Flags, drafts, permanent message deletion, non-empty folder deletion and rename have no code. `smtp/` stays interface-only (§2.5.8).
+Policy: ADR 0001. Five operations, each off by default: `move`, `trash`, `create_folder`, `delete_folder` (an empty folder only), `rename_folder` (rejected by the config until PLAN W21). A write needs three steps: a `propose_*` tool builds a preview and changes nothing; the user approves it in a terminal with `mailferret approve <id>`; `commit_write` carries out exactly that proposal, once. Flags, drafts, permanent message deletion and non-empty folder deletion have no code. `smtp/` stays interface-only (§2.5.8).
 
 #### 2.5.1 Modules and layer rules
 
@@ -133,7 +133,7 @@ Policy: ADR 0001. Four operations, each off by default: `move`, `trash`, `create
 | `approval/` | `records.py` (the proposal and decision documents, encode, decode, digest), `store.py` (their files), `audit.py` (the audit log). No IMAP, no config: the data dir is passed in | nothing |
 | `cli/approve.py`, `cli/terminal.py` | The `approve` command; the terminal gate, split from `cli/auth.py` into "refuse unless a user's terminal" and "confirm" | adds `approval` to `cli` |
 | `imap/write_grammar.py`, `imap/write_session.py` | The write command grammar and scope; `WriteSession` and `connect_write` (§6). Not exported by `imap/__init__` | as `imap` (nothing) |
-| `write/` | `api.py` (the `Operation` protocol, `Plan`, `WritePolicy`, `Outcome`), `engine.py` (open proposals, rate limit, commit sequence), `folders.py` (folder matrix, namespaces), and one file per operation: `move.py`, `trash.py`, `create_folder.py`, `delete_folder.py` | `approval`, `imap`, `query` |
+| `write/` | `api.py` (the `Operation` protocol, `Plan`, `WritePolicy`, `Outcome`), `engine.py` (open proposals, rate limit, commit sequence), `folders.py` (folder matrix, namespaces), `names.py` (the rules for new names), and one file per operation: `move.py`, `trash.py`, `create_folder.py`, `delete_folder.py`, `rename_folder.py` | `approval`, `imap`, `query` |
 | `server/write_tools/` | `__init__.py` (wiring, `commit_write`, result models) and one file per operation with its `propose_*` tool | adds `approval`, `write` to `server` |
 
 `tests/unit/test_layering.py`: new nodes and edges are exactly `approval` (no edges), `cli → approval`, `server → approval`, `server → write`, `write → approval, imap, query`; `write` leaves `LEAVES`. `EXTERNAL_OWNERS` is unchanged. An unused edge fails the test, so the task that first imports one adds it.
@@ -155,13 +155,14 @@ Import-graph tests (they replace the write half of `tests/interfaces/test_write_
 ```toml
 [accounts.work.write]
 enabled = true                       # default false
-operations = ["move", "trash"]       # default []; any of move, trash, create_folder, delete_folder
+operations = ["move", "trash"]       # default []; any of move, trash, create_folder, delete_folder, rename_folder
 trash_folder = "Trash"               # optional; otherwise the server's one \Trash folder
 protected_folders = ["Archive"]      # default []; these folders and everything below them
 max_messages = 25                    # default 25, 1 to 100 (L-94)
+max_rename_folders = 25              # default 25, 1 to 100 (L-104)
 ```
 
-Validation: unknown keys, an unknown or repeated operation, `enabled = true` with no operation, `max_messages` out of range, and a folder name that is empty, has a control character, is over `L-41` or (`trash_folder`) is `INBOX` or also protected are config errors. `enabled = false` switches everything off whatever else is set. Folder names are written as `list_folders` shows them (§2.4); a protected name that matches no folder still blocks creating it, and every proposal for the account carries a note that one is missing, so a typing error does not stay silent. `[smtp] enabled = true` stays an error.
+Validation: unknown keys, an unknown or repeated operation, `enabled = true` with no operation, `max_messages` or `max_rename_folders` out of range, and a folder name that is empty, has a control character, is over `L-41` or (`trash_folder`) is `INBOX` or also protected are config errors. `enabled = false` switches everything off whatever else is set. Folder names are written as `list_folders` shows them (§2.4); a protected name that matches no folder still blocks creating it, and every proposal for the account carries a note that one is missing, so a typing error does not stay silent. `[smtp] enabled = true` stays an error.
 
 The section is read once, at server start, with the rest of the config: a change takes effect at the next start.
 
@@ -173,12 +174,13 @@ The section is read once, at server start, with the rest of the config: a change
 | `propose_trash_messages` | `account`, `message_refs` | The same, with the Trash folder and how it was found (`config` or `server`) |
 | `propose_create_folder` | `account`, `path` (list of levels, top first), `create_parents = false`, `special_use = null` | Every folder that would be created, as full server names, and the special use of the last |
 | `propose_delete_folder` | `account`, `folder` | The folder, its message count (0) |
+| `propose_rename_folder` | `account`, `folder`, `new_name = null` (one level), `new_parent = null` (an existing folder), `to_top_level = false` | Every affected folder with its old and new full server name, the folder itself first; their count; the method, `in_place` or `new_parent` |
 | `commit_write` | `proposal_id` only | — |
 
 - One propose tool per operation, so an operation no account enables is not listed and a client rule can name one. One commit tool: every commit has the same argument, gate and risk. No tool argument can raise a limit, skip a check, or name a wildcard, a range or a query.
 - Annotations: all `read_only_hint=False`, `idempotent_hint=False`, `open_world_hint=True`; `destructive_hint` is true for `commit_write` only (a proposal changes nothing in the mailbox). `commit_write` also carries `_meta["anthropic/requiresUserInteraction"] = true` (§9.7): defence in depth, never the control.
 - A proposal returns `proposal_id`, `operation`, `account`, `expires_in_seconds`, the preview (mail- and server-derived strings as `Untrusted`, subject and sender cut at `L-99`), and the two forms of the terminal command (`uvx mailferret approve <id>`, `mailferret approve <id>`). Its text says that nothing has changed, that the user runs the command, and that an agent must not.
-- A commit returns `outcome` (`done`, `partial`, `not_done`, `unknown`), `steps` (each command with `ok`, `refused` or `unknown`, and a `server_code` from a fixed RFC 5530 and RFC 3501 set, else none), `messages` (UID, state, and the new `message_ref` when the server reported it) or `folders`, and `write_notes`. `is_error` is true unless the outcome is `done`.
+- A commit returns `outcome` (`done`, `partial`, `not_done`, `unknown`), `steps` (each command with `ok`, `refused` or `unknown`, and a `server_code` from a fixed RFC 5530 and RFC 3501 set, else none), `messages` (UID, state, and the new `message_ref` when the server reported it) or `folders` (for a rename each with its `new_name`), and `write_notes`. `is_error` is true unless the outcome is `done`.
 - **An error code means that no write command (§6) was sent. Once one was sent, the answer is always a commit result.** Codes added to §2.3:
 
 | Code | Meaning | Next step its text gives |
@@ -192,12 +194,12 @@ Which code a failed plan or recheck gives, for every operation:
 
 | Condition | Proposal | Recheck |
 |---|---|---|
-| No, duplicate or malformed refs, or refs of more than one account, folder or UIDVALIDITY; a ref whose UIDVALIDITY is no longer the folder's; target equal to source; a path level on the refusal list (§2.5.6) | `invalid_input` | — |
-| Over `L-94`, `L-96`, `L-97`, `L-98`, `L-100`, or a new name over `L-41` | `limit_exceeded` | — |
+| No, duplicate or malformed refs, or refs of more than one account, folder or UIDVALIDITY; a ref whose UIDVALIDITY is no longer the folder's; target equal to source, or for a rename below it; a rename that asks for no change, or for both `new_parent` and `to_top_level`; a path level or new name on the refusal list (§2.5.6) | `invalid_input` | — |
+| Over `L-94`, `L-96`, `L-97`, `L-98`, `L-100`, `L-104`, or a new name over `L-41` | `limit_exceeded` | — |
 | No listed folder answers to a name (§2.4), or a message is missing | `not_found` | `state_changed` |
 | A fact the plan is bound to differs (§2.5.6) | — | `state_changed` |
-| A rule forbids it: operation not enabled, folder matrix, namespace, folder not empty or with a child, the new folder or a look-alike exists, a special use that cannot be given (§2.5.6), a missing parent without `create_parents`, no single Trash folder | `refused` | `refused` |
-| The server cannot do it: no method for a move, a `READ-ONLY` source, a failed or unreadable LIST, STATUS or NAMESPACE | `refused` | `refused` |
+| A rule forbids it: operation not enabled, folder matrix, namespace, folder not empty or with a child, the new folder or a look-alike exists, a special use that cannot be given (§2.5.6), a missing parent without `create_parents`, no single Trash folder, a rename whose affected folders cannot all be listed | `refused` | `refused` |
+| The server cannot do it: no method for a move, a `READ-ONLY` source, a failed or unreadable LIST, LSUB, STATUS or NAMESPACE | `refused` | `refused` |
 
 What needs no server is checked before the first IMAP command. The recheck compares the bound facts first, so `state_changed` wins where a rule fails too. Connection, login and timeout failures keep their codes of §2.3.
 
@@ -215,7 +217,7 @@ Two files per proposal in `<data dir>/approvals/`, named by the id (64 random bi
 | `<id>.decision.json` | `mailferret approve` | `format`, `id`, `decision` (`approved` or `declined`), `proposal_sha256`, `decided_at` |
 
 - Files: created `O_CREAT | O_EXCL` with mode 0600 under a temporary name in the same directory, then `os.replace`, so a reader never sees half a file. The directory is created with mode 0700; on Windows Python applies that mode as an access list for the current user and administrators, and the files inherit it. Before use both sides check, on POSIX, that the directory is a real directory owned by the user with no group or other access. A read refuses anything but a regular file (opened without following a symlink, without blocking), anything over `L-98`, an unknown `format`, an unknown or missing field, or an id that differs from the file name. A failed check is `refused` on the server and an error in the CLI. A preview that does not fit `L-98` fails the proposal; it is never cut.
-- `mailferret approve <id>`: refuses unless stdin and stdout are a terminal and neither `CLAUDECODE=1` nor `CLAUDE_CODE_CHILD_SESSION` is set (the gate of `auth retry`, T-20), then reads the proposal file once, hashes those bytes, renders the display from the same bytes, and asks with default No. Only an answer typed after the display counts: directly before the question it discards the pending terminal input (`termios.tcflush`, on Windows `msvcrt`) and waits `L-103`; input that arrives in that time, or a discard that fails, refuses and writes nothing. Yes writes `approved`, No writes `declined`, an interrupt writes nothing. It opens no connection and loads no config or credential. Display: operation, account, folders and count first; a folder name whose server spelling has a non-ASCII character also in its encoded form; every mail-derived value on its own labelled line, quoted, quotes in it escaped, non-printable characters replaced again by the CLI; then the one-line summary directly above the question.
+- `mailferret approve <id>`: refuses unless stdin and stdout are a terminal and neither `CLAUDECODE=1` nor `CLAUDE_CODE_CHILD_SESSION` is set (the gate of `auth retry`, T-20), then reads the proposal file once, hashes those bytes, renders the display from the same bytes, and asks with default No. Only an answer typed after the display counts: directly before the question it discards the pending terminal input (`termios.tcflush`, on Windows `msvcrt`) and waits `L-103`; input that arrives in that time, or a discard that fails, refuses and writes nothing. Yes writes `approved`, No writes `declined`, an interrupt writes nothing. It opens no connection and loads no config or credential. Display: operation, account, folders and count first; a folder name whose server spelling has a non-ASCII character also in its encoded form; for a rename one line per affected folder with its old and new name, while the summary has only the first pair, the method and the count, since the list stands in full above it; every mail-derived value on its own labelled line, quoted, quotes in it escaped, non-printable characters replaced again by the CLI; then the one-line summary directly above the question.
 - Stale: a decision counts only for a proposal this process holds and that has not ended; the CLI refuses a proposal by the same wall-clock rule. Swapped: an edited or replaced proposal file gives another hash, and the commit fails with `proposal_invalid`. Replayed: the id is single use and random. Running `approve` again before the commit replaces the decision, so a user can withdraw one.
 - Cleanup: the server deletes both files when the proposal is used, declined or found expired (looked for at every propose and commit, and at shutdown). Every proposal also removes files in the directory that match the name pattern and are older than `L-95` plus a margin (temporary ones included), never younger ones: another server process may hold them.
 - The CLI and the server must see the same data dir. A server running in WSL needs the command in that distribution; "no such proposal" names the directory searched.
@@ -239,17 +241,17 @@ Deadline: the whole commit has `L-13`. `begin_write()` sets a "sent" mark before
 
 Folder matrix (`write/folders.py`), applied at proposal and again at commit, on the attributes the server lists and the configured names. It sees every LIST entry, not the `L-21` cut, and an entry that cannot be parsed refuses, as do a LIST delimiter that is not ASCII or two different ones for one folder. With `SPECIAL-USE` advertised, the attributes are those of the plain LIST plus those of `LIST "" "*" RETURN (SPECIAL-USE)`: RFC 6154 makes them optional in the plain one. imapclient has no call for it, so the session sends it with imaplib's public `xatom` and parses it like the plain one. A refusal names the rule. Where several rows match, the strictest answer counts.
 
-| Folder | Message source | Message target | Delete | Create below it |
-|---|---|---|---|---|
-| `INBOX` | yes | yes | no | yes |
-| The Trash folder (configured, or `\Trash`) | `move` only | `trash` only | no | no |
-| `\Sent`, `\Drafts`, `\Junk`, `\Archive` | yes | yes | no | yes |
-| `\All`, `\Flagged`, `\Important` (views) | no | no | no | no |
-| Protected, or below a protected folder | no | no | no | no |
-| Outside the personal namespace | no | no | no | no |
-| Not selectable (§2.4), `\Noselect`, `\NonExistent` | no | no | no | no |
-| `\Noinferiors` | yes | yes | if empty | no |
-| Any other | yes | yes | if empty | yes |
+| Folder | Message source | Message target | Delete | Rename, by itself or with a folder above it | Create or rename to below it |
+|---|---|---|---|---|---|
+| `INBOX` | yes | yes | no | no | yes |
+| The Trash folder (configured, or `\Trash`) | `move` only | `trash` only | no | no | no |
+| `\Sent`, `\Drafts`, `\Junk`, `\Archive` | yes | yes | no | no | yes |
+| `\All`, `\Flagged`, `\Important` (views) | no | no | no | no | no |
+| Protected, or below a protected folder | no | no | no | no | no |
+| Outside the personal namespace | no | no | no | no | no |
+| Not selectable (§2.4), `\Noselect`, `\NonExistent` | no | no | no | no | no |
+| `\Noinferiors` | yes | yes | if empty | yes | no |
+| Any other | yes | yes | if empty | yes | yes |
 
 Existing folders are found by display form with the rules of `resolve_folder` (§2.4); the server's own spelling goes into the plan.
 
@@ -291,9 +293,44 @@ RFC 3501 lets a server create missing parents by itself, so the check is ours: e
 
 **`delete_folder`.** Refused unless the matrix allows it, it has no child (no LIST name below it, no `\HasChildren`), and STATUS gives `MESSAGES 0`; messages flagged `\Deleted` count, since they are still in the folder. Every STATUS answer must name the folder and all must agree, else `refused`. Bound to: name, UIDVALIDITY, UIDNEXT, 0 messages, no children. Recheck: LIST, then STATUS as the last command before `DELETE`, with nothing selected; a different UIDNEXT means mail arrived and is `state_changed`, even if the folder is empty again. After a tagged OK, `UNSUBSCRIBE` (a failure is a note) and a LIST. Residual: IMAP has no conditional delete, so a message delivered between that STATUS and `DELETE` is lost with the folder; the preview says so (T-34).
 
+**`rename_folder`** (T-35). One `RENAME <source> <target>`; the server renames the folders below the source with it (RFC 3501 §6.3.5).
+
+Target:
+
+- The folder stays under its parent unless `new_parent` or `to_top_level` says otherwise; the tool text says to set them only when the user asked for a move. Asking for the parent it has is a rename in place. Without `new_name` the last level stays. The top level is where `create_folder` would put a path of one level.
+- The last level of the target passes the refusal list of `create_folder`, a kept one too.
+- The parent of the target, the present one too, must be listed and pass the matrix; at the top level the prefix folder, if there is one, follows the rules of `create_folder`. A parent is never created, although RFC 3501 has the server do that unasked: `create_folder` comes first.
+- Refused if LIST shows the target, a folder below it, or a look-alike of either by the rule of `create_folder`. The source is a listed folder, so a target that differs from it only in case is refused too. With nothing listed below the target, no folder below the source can collide.
+
+Affected folders are the source and every LIST entry below it, at most `max_rename_folders` (`L-104`). Each passes the matrix, and the preview has them all or there is no proposal. Refused:
+
+- a source for which LIST gives no delimiter;
+- an affected folder with `\HasChildren` and no listed child;
+- a listed folder that is below the source only with another delimiter, in another case or without what §2.4 strips;
+- a `protected_folders` or `trash_folder` name in the subtree, whether or not LIST shows it. The text names the key; so no rename leaves a config name pointing nowhere.
+
+The tool answer is not cut at `L-19` either: one that does not fit is `limit_exceeded`, and the proposal expires unused.
+
+New names: each is the target plus the unchanged rest of the old name. Each passes the namespace rule and `L-41` in both forms, and is refused if it is protected, is or looks like the configured `trash_folder`, or lies below a Trash folder (the rule of `create_folder`).
+
+Bound to: the target and its parent, the exact set of affected names, the UIDVALIDITY of each (STATUS) and which of them are subscribed (`LSUB "" "*"`; only names that LIST shows count). Mail that arrives is no difference: it goes along. Recheck: the STATUS answers and LSUB first, then LIST and every rule, with nothing selected, so the folder list is as fresh as it can be at the `RENAME`.
+
+Read back with LIST directly after the answer to `RENAME`, also after a `NO`: an OK alone proves nothing (GreenMail answers OK to some renames and puts the folder under a third name). A folder is `renamed` if only its new name is listed, `not_renamed` if only the old one is, else `unknown`.
+
+| Folders | After OK | After `NO` |
+|---|---|---|
+| All `renamed` | `done` | `unknown` |
+| Some `renamed`, the others `not_renamed` | `partial` | `partial` |
+| All `not_renamed` | `unknown` | `not_done` |
+| One `unknown`, or the LIST fails | `unknown` | `unknown` |
+
+Subscriptions stay with the old names (RFC 9051 §6.3.6). If the read-back gives `done`, every affected folder that was subscribed gets `SUBSCRIBE <new name>`, then every one `UNSUBSCRIBE <old name>`; else none is sent, with the note `subscriptions_unchanged`. A refused one is a note (`subscribe_failed`, `unsubscribe_failed`) and does not stop the others: a server may refuse to unsubscribe a name that is gone, which then shows as subscribed if it is ever created again. An unanswered one makes the outcome `unknown`, as any step does; the folder states stay as read.
+
+Afterwards a `message_ref` from before answers `not_found`, since it names the old folder; if a folder takes that name again, RFC 3501 §2.3.1.1 requires the server to keep the ref from meeting another message. RFC 3501 and 9051 do not promise that `RENAME` keeps the UIDVALIDITY, so no new refs are given and the text says to search again. Every proposal carries the note `names_elsewhere_not_updated`: server-side filters and other mail programs may name the old folder, and mailferret cannot see them. Aliases (§2.6) name no folder.
+
 #### 2.5.7 Audit log
 
-`<data dir>/audit/`, directory and files protected as in §2.5.4. JSON lines in two kinds of file, so that proposals, which need no approval, cannot push out the record of a write: `proposals` (`proposed`, `expired`) and `commits` (`approved`, `declined`, `started`, `result`). Each server process has its own file of each kind (a new one per `L-101` bytes), created with its first line and appended only by that process, which keeps it open and locked (`flock`; Windows refuses to remove an open file). When the files of one kind pass `L-102`, the oldest of that kind go, never one that is still in use. The server writes them all: it records a decision when it reads it, at commit or when the proposal is found expired; `approve` writes nothing here. Fields: UTC time, proposal id, account id, operation, server folder names (ASCII-escaped), UIDVALIDITY, UIDs, count, method, outcome, steps, error code, the special use of a new folder when one was asked. Never a subject, address, header, body, attachment name, login, host or credential, and nothing a model wrote except folder names. `proposed` must be written before the proposal is returned, and `started` (flushed to disk) before the first connection; a failed `result` line adds an `audit_incomplete` note. The stderr log is unchanged (T-21): codes, account ids and counts, no folder name.
+`<data dir>/audit/`, directory and files protected as in §2.5.4. JSON lines in two kinds of file, so that proposals, which need no approval, cannot push out the record of a write: `proposals` (`proposed`, `expired`) and `commits` (`approved`, `declined`, `started`, `result`). Each server process has its own file of each kind (a new one per `L-101` bytes), created with its first line and appended only by that process, which keeps it open and locked (`flock`; Windows refuses to remove an open file). When the files of one kind pass `L-102`, the oldest of that kind go, never one that is still in use. The server writes them all: it records a decision when it reads it, at commit or when the proposal is found expired; `approve` writes nothing here. Fields: UTC time, proposal id, account id, operation, server folder names (ASCII-escaped), UIDVALIDITY, UIDs, count, method, outcome, steps, error code, the special use of a new folder when one was asked, the target of a rename (the other new names follow from it). Never a subject, address, header, body, attachment name, login, host or credential, and nothing a model wrote except folder names. `proposed` must be written before the proposal is returned, and `started` (flushed to disk) before the first connection; a failed `result` line adds an `audit_incomplete` note. The stderr log is unchanged (T-21): codes, account ids and counts, no folder name.
 
 #### 2.5.8 SMTP: prepared, disabled
 
@@ -377,9 +414,9 @@ Client hints and plugin hooks are advisory. The guarantee lives in `imap/`. Ever
 **The write session.** A commit (§2.5.5) uses a second class, `WriteSession`, with its own guard policy:
 
 - **Policy per class.** The guard mixin takes its command policy from a class attribute. The classes behind `ReadOnlySession` carry the allowlist above; the classes behind `WriteSession` are defined in `imap/write_session.py` with the policy of `imap/write_grammar.py`. No instance, argument or config value selects a policy. The per-connection self-check (§2.2) refuses a read connection whose policy is not the read-only object or is set on the instance. `ReadOnlySession` and `WriteSession` share a base, `GuardedSession` (login, lifecycle, read methods, error mapping), and neither is a subtype of the other, so neither can be passed for the other.
-- **Scope.** A `WriteSession` is built with the `WriteScope` of one approved plan: an ordered list of steps, each one exact write command (verb, folder name, UID set, flags) and the earlier step it depends on, and for a move the source folder. Its guard admits the read-only grammar without `EXAMINE`, one `SELECT` of that source, and the steps: each at most once, in order, and only after a tagged OK to the step it depends on.
-- **What a line does not say.** The UID commands act on the selected folder, so the guard admits them only after a tagged OK to that `SELECT`, without `READ-ONLY`; nothing else in the grammar opens or closes a folder. `STORE` depends on the `COPY` and on its `COPYUID`, which the guard reads itself and which must name every approved UID (§2.5.6); `EXPUNGE` depends on the `STORE`, each further `CREATE` on the one above it, `SUBSCRIBE` on its `CREATE`, `UNSUBSCRIBE` on the `DELETE`. The facts of the recheck are the operation's, not the guard's.
-- **Grammar.** A write line is parsed strictly (a quoted string or an atom decodes to the same name; a UID set is a comma list of numbers, no range, no `*`; no literal) and compared as values. `SELECT` is not a write command: it changes nothing but `\Recent` (accepted). The write commands a scope can hold: `UID MOVE`, `UID COPY`, `UID STORE <set> +FLAGS.SILENT (\Deleted)`, `UID EXPUNGE <set>`, `CREATE`, `DELETE`, `SUBSCRIBE`, `UNSUBSCRIBE`, and `CREATE <name> (USE (\Attr))` with exactly one of `\Archive`, `\Drafts`, `\Sent` (exact case and spacing), admitted only where the plan has that use. Not expressible: `EXPUNGE` and `CLOSE`, plain `STORE`, `COPY` and `MOVE`, any other flag or `STORE` item, `APPEND`, `RENAME`, `UNSELECT`, `SETACL`, `ENABLE`.
+- **Scope.** A `WriteSession` is built with the `WriteScope` of one approved plan: an ordered list of steps, each one exact write command (verb, folder name, for a `RENAME` both names, UID set, flags) and the earlier step it depends on, and for a move the source folder. Its guard admits the read-only grammar without `EXAMINE`, one `SELECT` of that source, and the steps: each at most once, in order, and only after a tagged OK to the step it depends on.
+- **What a line does not say.** The UID commands act on the selected folder, so the guard admits them only after a tagged OK to that `SELECT`, without `READ-ONLY`; nothing else in the grammar opens or closes a folder. `STORE` depends on the `COPY` and on its `COPYUID`, which the guard reads itself and which must name every approved UID (§2.5.6); `EXPUNGE` depends on the `STORE`, each further `CREATE` on the one above it, `SUBSCRIBE` on its `CREATE`, `UNSUBSCRIBE` on the `DELETE`, in a rename both on the `RENAME`. The facts of the recheck are the operation's, not the guard's.
+- **Grammar.** A write line is parsed strictly (a quoted string or an atom decodes to the same name; a UID set is a comma list of numbers, no range, no `*`; no literal) and compared as values. `SELECT` is not a write command: it changes nothing but `\Recent` (accepted). The write commands a scope can hold: `UID MOVE`, `UID COPY`, `UID STORE <set> +FLAGS.SILENT (\Deleted)`, `UID EXPUNGE <set>`, `CREATE`, `DELETE`, `RENAME <old> <new>` with neither name `INBOX` in any case, `SUBSCRIBE`, `UNSUBSCRIBE`, and `CREATE <name> (USE (\Attr))` with exactly one of `\Archive`, `\Drafts`, `\Sent` (exact case and spacing), admitted only where the plan has that use. Not expressible: `EXPUNGE` and `CLOSE`, plain `STORE`, `COPY` and `MOVE`, any other flag or `STORE` item, `APPEND`, `UNSELECT`, `SETACL`, `ENABLE`.
 - The send gate, read caps, hook self-check, liveness checks and deadline are the same code. A violation raises before any byte is sent and ends the session.
 - **Proof.** Fake-server tests compare the wire of every operation, success and failure, with the approved plan; a property test feeds generated lines to the write grammar; denied verbs are listed in the test.
 
