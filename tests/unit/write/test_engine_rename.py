@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from mailferret.cli.approve import render
 from mailferret.limits import MAX_FOLDER_NAME_BYTES
 from tests.support.write_boxes import Box, Harness
 from tests.unit.write.fakes import operations
@@ -42,6 +43,7 @@ def _refused(harness: Harness, code: str = "refused", limit: str | None = None) 
     assert (err.value.code, err.value.limit) == (code, limit)
     assert harness.files() == []
     assert "proposed" not in harness.events()
+    assert harness.box.writes() == []
 
 
 def _with_folders(plan: Any, folders: Any, **changes: Any) -> Any:
@@ -73,6 +75,17 @@ def _target(target: str, **changes: Any) -> Any:
     return change
 
 
+def _without_entry(plan: Any) -> Any:
+    del plan.view.entries["Work"]
+    return plan
+
+
+def _without_delimiter(plan: Any) -> Any:
+    entry = plan.view.entries["Work"]
+    plan.view.entries["Work"] = dataclasses.replace(entry, delimiter=None)
+    return plan
+
+
 CHANGES = {
     "sibling_with_the_prefix": _extra("Work2"),
     "other_delimiter": _extra("Work.a"),
@@ -90,6 +103,9 @@ CHANGES = {
     "count": lambda p: dataclasses.replace(p, count=1),
     "uidvalidity": lambda p: dataclasses.replace(p, uidvalidity=7),
     "uids": lambda p: dataclasses.replace(p, uids=(1,)),
+    "messages": lambda p: dataclasses.replace(p, messages=(object(),)),
+    "source_not_listed": lambda p: _without_entry(p),
+    "no_delimiter": lambda p: _without_delimiter(p),
     "sibling_subscribed": lambda p: dataclasses.replace(p, subscribed=("Work2",)),
     "special_use": lambda p: _with_folders(
         p, (dataclasses.replace(p.folders[0], special_use="sent"), *p.folders[1:])
@@ -103,6 +119,29 @@ def test_a_plan_that_does_not_match_its_commands_is_refused(
 ) -> None:
     harness = _harness(w, box, tmp_path)
     ran = _altered(harness, CHANGES[case])
+    _refused(harness)
+    assert ran
+
+
+SCOPES = {
+    "another_source": lambda s: s.rename("Work/a", "Job"),
+    "another_target": lambda s: s.rename("Work", "Other"),
+    "not_a_rename": lambda s: s.delete("Work"),
+}
+
+
+@pytest.mark.parametrize("case", SCOPES)
+def test_commands_that_differ_from_the_folders_are_refused(
+    w: SimpleNamespace, box: Box, tmp_path: Path, case: str
+) -> None:
+    harness = _harness(w, box, tmp_path)
+    ran: list[bool] = []
+
+    def scope(plan: Any) -> Any:
+        ran.append(True)
+        return SCOPES[case](w.grammar.WriteScope)
+
+    harness.operations["rename_folder"].scope = scope
     _refused(harness)
     assert ran
 
@@ -168,6 +207,10 @@ def test_a_rename_at_the_cap_is_proposed_and_committed(
     }
     assert stored.proposal.preview["method"] == "in_place"
     assert "uidvalidity" not in stored.proposal.preview
+    lines, summary = render(stored.proposal, "utf-8")
+    shown = "\n".join(lines)
+    assert all(name in shown for name in ('"Job"', '"Job/a"', '"Job/a/b"'))
+    assert '"Job"' in summary and "in_place" in summary
 
     done = harness.engine.commit(proposal_id)
 
@@ -179,4 +222,11 @@ def test_a_rename_at_the_cap_is_proposed_and_committed(
         'UNSUBSCRIBE "Work"',
         'UNSUBSCRIBE "Work/a"',
     ]
-    assert {line["target"] for line in harness.audit_lines()} == {"Job"}
+    lines_written = harness.audit_lines()
+    assert {line["event"] for line in lines_written} == {
+        "proposed",
+        "approved",
+        "started",
+        "result",
+    }
+    assert {line["target"] for line in lines_written} == {"Job"}
