@@ -24,8 +24,9 @@ from mailferret.limits import MAX_FOLDER_NAME_BYTES
 from mailferret.query.errors import QueryError
 from mailferret.query.folders import FolderEntry, display_name, folder_entries, resolve_folder
 from mailferret.write.api import WriteError, WritePolicy
+from mailferret.write.names import fold
 
-Use = Literal["source", "target", "delete", "create_below"]
+Use = Literal["source", "target", "delete", "create_below", "rename"]
 
 _TRASH: Final = "\\trash"
 _KEPT: Final = frozenset({"\\sent", "\\drafts", "\\junk", "\\archive"})
@@ -178,6 +179,11 @@ class FolderView:
             raise _refused("the server uses several hierarchy delimiters")
         return found.pop() if found else None
 
+    def known_delimiters(self) -> set[str]:
+        """Every delimiter LIST or NAMESPACE names."""
+        found = {e.delimiter for e in self.entries.values() if e.delimiter}
+        return found | {s.delimiter for s in self.namespaces or () if s.delimiter}
+
     @staticmethod
     def _comparable(name: str, delimiter: str | None) -> str:
         shown = _SELECTORS.sub("", display_name(name)[0])
@@ -191,11 +197,7 @@ class FolderView:
 
     def protected(self, name: str, delimiter: str | None = None) -> bool:
         """Is ``name`` a protected folder or below one? Without ``delimiter``, any known one."""
-        if delimiter is not None:
-            delimiters: set[str] = {delimiter}
-        else:
-            delimiters = {e.delimiter for e in self.entries.values() if e.delimiter}
-            delimiters |= {s.delimiter for s in self.namespaces or () if s.delimiter}
+        delimiters = {delimiter} if delimiter is not None else self.known_delimiters()
         for wanted in self.policy.protected_folders:
             for sep in delimiters or {""}:
                 shown, root = self._comparable(name, sep), self._comparable(wanted, sep)
@@ -218,12 +220,16 @@ class FolderView:
         attributes = entry.attributes
         if name == "INBOX" and use == "delete":
             raise _refused("INBOX cannot be deleted")
+        if name == "INBOX" and use == "rename":
+            raise _refused("INBOX cannot be renamed")
         if self.is_trash(name) and not (
             (use == "source" and operation == "move") or (use == "target" and operation == "trash")
         ):
             raise _refused("the Trash folder allows only move out of it and trash into it")
         if attributes & _KEPT and use == "delete":
             raise _refused("a special-use folder cannot be deleted")
+        if attributes & _KEPT and use == "rename":
+            raise _refused("a special-use folder cannot be renamed")
         if attributes & _VIEWS:
             raise _refused("a virtual view folder cannot be used")
         if self.protected(entry.display, entry.delimiter):
@@ -297,6 +303,53 @@ def resolve_trash(view: FolderView) -> tuple[str, Literal["config", "server"]]:
     # The config compares trash_folder with protected_folders as text only.
     view.check(name, "target", "trash")
     return name, source
+
+
+def affected_folders(view: FolderView, source: str, bound: int) -> tuple[str, ...]:
+    """What renaming ``source`` takes along, itself first, or the refusal (A§2.5.6).
+
+    ``bound`` is `L-104`.
+    """
+    entry = view.entries.get(source)
+    if entry is None:
+        raise WriteError("not_found", "no folder answers to that name")
+    if entry.delimiter is None:
+        raise _refused("the server gives no hierarchy delimiter for the folder")
+    start = source + entry.delimiter
+    affected = (source, *sorted(name for name in view.entries if name.startswith(start)))
+    if len(affected) > bound:
+        raise WriteError("limit_exceeded", "too many folders would be renamed", "L-104")
+
+    delimiters = view.known_delimiters()
+
+    def looks_below(name: str, above: str) -> bool:
+        shown, root = fold(name), fold(above)
+        return any(shown.startswith(root + sep) for sep in delimiters)
+
+    def in_subtree(name: str) -> bool:
+        return fold(name) == fold(entry.display) or looks_below(name, entry.display)
+
+    trash = view.policy.trash_folder
+    for key, names in (
+        ("protected_folders", view.policy.protected_folders),
+        ("trash_folder", () if trash is None else (trash,)),
+    ):
+        if any(map(in_subtree, names)):
+            raise _refused(f"a folder named in {key} would be renamed")
+    if any(
+        looks_below(other.display, entry.display)
+        for name, other in view.entries.items()
+        if name not in affected
+    ):
+        raise _refused("the server lists a folder that only looks like it is below this one")
+    for name in affected:
+        if "\\haschildren" in view.entries[name].attributes and not any(
+            other.startswith(name + entry.delimiter) for other in affected
+        ):
+            raise _refused("the folders below cannot all be listed")
+    for name in affected:
+        view.check(name, "rename", "rename_folder")
+    return affected
 
 
 def _names(mailbox: bytes, name: str, wire: bytes) -> bool:

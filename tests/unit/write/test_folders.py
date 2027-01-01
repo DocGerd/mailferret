@@ -14,9 +14,10 @@ from mailferret.query.folders import display_name, resolve_folder
 from tests.support.write_boxes import ACCOUNT, Box, Harness, Message
 from tests.unit.write.fakes import move_request
 
-USES = ("source", "target", "delete", "create_below")
-ALL = (True, True, True, True)
-NONE = (False, False, False, False)
+USES = ("source", "target", "delete", "create_below", "rename")
+ALL = (True,) * 5
+NONE = (False,) * 5
+KEPT = (True, True, False, True, False)
 
 
 @pytest.fixture
@@ -41,15 +42,15 @@ def _allowed(w: SimpleNamespace, view: Any, name: str, operation: str) -> tuple[
     return tuple(found)
 
 
-# name, attributes, then source, target, delete, create below for a move.
+# name, attributes, then source, target, delete, create below (for a move), rename.
 MATRIX = [
-    ("INBOX", (), (True, True, False, True)),
+    ("INBOX", (), KEPT),
     ("Plain", (), ALL),
-    ("Trash", ("\\Trash",), (True, False, False, False)),
-    ("Sent", ("\\Sent",), (True, True, False, True)),
-    ("Drafts", ("\\Drafts",), (True, True, False, True)),
-    ("Junk", ("\\Junk",), (True, True, False, True)),
-    ("Arch", ("\\Archive",), (True, True, False, True)),
+    ("Trash", ("\\Trash",), (True, False, False, False, False)),
+    ("Sent", ("\\Sent",), KEPT),
+    ("Drafts", ("\\Drafts",), KEPT),
+    ("Junk", ("\\Junk",), KEPT),
+    ("Arch", ("\\Archive",), KEPT),
     ("All", ("\\All",), NONE),
     ("Starred", ("\\Flagged",), NONE),
     ("Important", ("\\Important",), NONE),
@@ -58,8 +59,8 @@ MATRIX = [
     ("Shared/x", (), NONE),
     ("Closed", ("\\Noselect",), NONE),
     ("Gone", ("\\NonExistent",), NONE),
-    ("Leaf", ("\\Noinferiors",), (True, True, True, False)),
-    ("Trash and more", ("\\Trash", "\\Sent"), (True, False, False, False)),
+    ("Leaf", ("\\Noinferiors",), (True, True, True, False, True)),
+    ("Trash and more", ("\\Trash", "\\Sent"), (True, False, False, False, False)),
     ("Sent view", ("\\Sent", "\\All"), NONE),
 ]
 
@@ -85,17 +86,18 @@ def test_the_matrix(
     assert _allowed(w, view, name, "move") == expected
     if "\\Trash" in attributes:
         # trash may put into it and nothing else.
-        assert _allowed(w, view, name, "trash") == (False, name != "\\Sent", False, False)
+        assert _allowed(w, view, name, "trash") == (False, name != "\\Sent", False, False, False)
     else:
         assert _allowed(w, view, name, "trash") == expected
+        assert _allowed(w, view, name, "rename_folder") == expected
 
 
 def test_the_configured_trash_is_treated_as_trash(
     w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
 ) -> None:
     view = view_of(trash_folder="Old")
-    assert _allowed(w, view, "Old", "move") == (True, False, False, False)
-    assert _allowed(w, view, "Old", "trash") == (False, True, False, False)
+    assert _allowed(w, view, "Old", "move") == (True, False, False, False, False)
+    assert _allowed(w, view, "Old", "trash") == (False, True, False, False, False)
 
 
 @pytest.mark.parametrize("after", ["\\All", "\\Noselect", "\\Trash"])
@@ -661,3 +663,182 @@ def test_a_namespace_delimiter_that_cannot_be_read_refuses(
 def test_a_namespace_delimiter_of_nil_is_read(box: Box, view_of: Callable[..., Any]) -> None:
     box.script("NAMESPACE", [b'* NAMESPACE (("" NIL)) NIL NIL\r\n', "{tag} OK done\r\n"])
     assert view_of().namespaces[0].delimiter is None
+
+
+# -- the affected folders of a rename ---------------------------------------------------------
+
+
+def _tree(box: Box, *names: str) -> None:
+    for name in names:
+        box.add(name)
+
+
+def _affected(w: SimpleNamespace, view: Any, source: str = "Work", bound: int = 25) -> Any:
+    return w.folders.affected_folders(view, source, bound)
+
+
+def _rename_refused(
+    w: SimpleNamespace, view: Any, source: str = "Work", bound: int = 25, code: str = "refused"
+) -> str:
+    with pytest.raises(w.api.WriteError) as err:
+        _affected(w, view, source, bound)
+    assert err.value.code == code
+    return str(err.value)
+
+
+def test_the_source_and_all_below_it(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    _tree(box, "Work/b/c", "Work", "Work/b", "Work/a", "Workshop", "work", "Other/Work")
+    view = view_of()
+    assert _affected(w, view) == ("Work", "Work/a", "Work/b", "Work/b/c")
+    assert _affected(w, view, "Work/b") == ("Work/b", "Work/b/c")
+
+
+def test_a_source_that_is_not_listed(w: SimpleNamespace, view_of: Callable[..., Any]) -> None:
+    _rename_refused(w, view_of(), "Nope", code="not_found")
+
+
+def test_a_source_without_a_delimiter(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.add("Work").delimiter = None
+    assert "delimiter" in _rename_refused(w, view_of())
+
+
+def test_the_bound_counts_the_source(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    _tree(box, "Work", "Work/a", "Work/b")
+    view = view_of()
+    assert len(_affected(w, view, bound=3)) == 3
+    with pytest.raises(w.api.WriteError) as err:
+        _affected(w, view, bound=2)
+    assert (err.value.code, err.value.limit) == ("limit_exceeded", "L-104")
+
+
+def test_the_bound_is_checked_before_any_folder_rule(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box.add("Work", "\\HasChildren", "\\All")
+    _tree(box, "Work/a", "work/x")
+    view = view_of(protected_folders=("Work",))
+
+    def check(*args: Any) -> None:
+        raise AssertionError("judged")
+
+    monkeypatch.setattr(w.folders.FolderView, "check", check)
+    _rename_refused(w, view, bound=1, code="limit_exceeded")
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "\\Sent",
+        "\\Drafts",
+        "\\Junk",
+        "\\Archive",
+        "\\Trash",
+        "\\All",
+        "\\Flagged",
+        "\\Important",
+        "\\Noselect",
+        "\\NonExistent",
+    ],
+)
+@pytest.mark.parametrize("holder", ["Work", "Work/a/b"])
+def test_every_affected_folder_passes_the_matrix(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], attribute: str, holder: str
+) -> None:
+    _tree(box, "Work", "Work/a", "Work/a/b")
+    box.folders[holder].attributes = (attribute,)
+    _rename_refused(w, view_of())
+
+
+def test_noinferiors_does_not_stop_a_rename(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.add("Work", "\\Noinferiors")
+    assert _affected(w, view_of()) == ("Work",)
+
+
+def test_inbox_is_not_renamed(w: SimpleNamespace, view_of: Callable[..., Any]) -> None:
+    assert "INBOX" in _rename_refused(w, view_of(), "INBOX")
+
+
+def test_a_shared_folder_below_is_refused(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    _tree(box, "Work", "Work/shared")
+    box.namespaces = ([("", "/")], None, [("Work/shared", "/")])
+    assert "namespace" in _rename_refused(w, view_of())
+
+
+def test_has_children_needs_a_listed_child(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.add("Work", "\\HasChildren")
+    assert "cannot all be listed" in _rename_refused(w, view_of())
+    box.add("Work/a")
+    assert _affected(w, view_of()) == ("Work", "Work/a")
+    box.folders["Work/a"].attributes = ("\\HasChildren",)
+    assert "cannot all be listed" in _rename_refused(w, view_of())
+
+
+@pytest.mark.parametrize(
+    ("other", "delimiter"),
+    [
+        ("work/x", "/"),
+        ("WORK/x", "/"),
+        ("Wo\u200brk/x", "/"),
+        ("Work\ufe0f/x", "/"),
+        ("Work.x", "."),
+        ("work.x", "."),
+    ],
+)
+def test_a_folder_below_the_source_only_by_likeness_is_refused(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], other: str, delimiter: str
+) -> None:
+    box.add("Work")
+    box.add(other).delimiter = delimiter
+    assert "looks like" in _rename_refused(w, view_of())
+
+
+def test_another_delimiter_named_by_a_namespace_counts(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    _tree(box, "Work", "Work.x")
+    assert _affected(w, view_of()) == ("Work",)
+    box.namespaces = ([("", "/")], None, [("Shared.", ".")])
+    assert "looks like" in _rename_refused(w, view_of())
+
+
+def test_a_child_with_another_delimiter_hides_its_children(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any]
+) -> None:
+    box.add("Work")
+    box.add("Work/a", "\\HasChildren").delimiter = "."
+    box.add("Work/a.b").delimiter = "."
+    _rename_refused(w, view_of())
+
+
+@pytest.mark.parametrize(
+    "configured",
+    ["Work", "work", "Work/gone", "WORK/Gone", "Work/a/gone", "Wo\u200brk/gone"],
+)
+@pytest.mark.parametrize("key", ["protected_folders", "trash_folder"])
+def test_a_config_name_in_the_subtree_is_refused_listed_or_not(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], key: str, configured: str
+) -> None:
+    _tree(box, "Work", "Work/a")
+    value: Any = (configured,) if key == "protected_folders" else configured
+    assert key in _rename_refused(w, view_of(**{key: value}))
+
+
+@pytest.mark.parametrize("key", ["protected_folders", "trash_folder"])
+def test_a_config_name_beside_the_source_does_not_refuse(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], key: str
+) -> None:
+    _tree(box, "Work", "Work/a")
+    value: Any = ("Workshop",) if key == "protected_folders" else "Workshop"
+    assert _affected(w, view_of(**{key: value})) == ("Work", "Work/a")

@@ -2,7 +2,7 @@
 
 ``Box`` is a stateful IMAP server on ``tests.support.imap_fake``: LIST (plain and
 ``RETURN (SPECIAL-USE)``), NAMESPACE, STATUS, SELECT, EXAMINE, UID SEARCH, UID FETCH,
-UID MOVE/COPY/STORE/EXPUNGE, CREATE, DELETE, SUBSCRIBE, UNSUBSCRIBE.
+UID MOVE/COPY/STORE/EXPUNGE, CREATE, DELETE, RENAME, SUBSCRIBE, UNSUBSCRIBE, LSUB.
 
 - State: ``box.add(name, ...)``, ``box.folders``, ``box.namespaces``, ``box.raw_list``,
   ``box.server.capabilities``.
@@ -18,6 +18,16 @@ UID MOVE/COPY/STORE/EXPUNGE, CREATE, DELETE, SUBSCRIBE, UNSUBSCRIBE.
 - ``CREATE ... (USE (\\Attr))`` is ``BAD`` unless ``CREATE-SPECIAL-USE`` is advertised; the
   attribute shows only in ``RETURN (SPECIAL-USE)``, and ``box.ignore_use`` drops it.
 - ``box.move_only = n``: UID MOVE moves the first ``n`` UIDs and answers NO.
+- ``RENAME`` is RFC 3501's: the folders below go along, missing parents are created, ``INBOX``
+  gives its mail away, subscriptions stay. ``box.subscribed`` is what ``LSUB`` shows, listed
+  or not.
+- ``box.rename_leaves``: old names that stay (all of them: an OK that renames nothing).
+- ``box.rename_says_no``: the answer is NO after the rename was done.
+- ``box.rename_third_name``: takes the place of the asked target.
+- ``box.rename_unselectable``: the new names are listed ``\\Noselect``.
+- ``box.rename_creates_parents = False``: no missing parent is created.
+- ``box.subscriptions``: ``kept``; ``moved`` (``RENAME`` takes them along); ``refused``
+  (``SUBSCRIBE`` and ``UNSUBSCRIBE`` answer NO).
 
 ``Harness`` builds an engine with injected clocks and timers and the real ``connect_write``.
 No write module is imported here: the caller passes ``write_package()``'s namespace.
@@ -33,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from imapclient.imap_utf7 import decode as decode_utf7
 from imapclient.imap_utf7 import encode as encode_utf7
@@ -60,7 +70,10 @@ FAULTS = ("no", "bad", "drop_before", "drop_during", "drop_after", "stall")
 _TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([^ "()]+|\([^)]*\))')
 _CREATE_USE = re.compile(r"(.*) \(USE \((\\\w+)\)\)")
 _OK = "{tag} OK done\r\n"
-_VERBS = "LOGIN LOGOUT LIST NAMESPACE STATUS SELECT EXAMINE UID CREATE DELETE SUBSCRIBE UNSUBSCRIBE"
+_VERBS = (
+    "LOGIN LOGOUT LIST LSUB NAMESPACE STATUS SELECT EXAMINE UID "
+    "CREATE DELETE RENAME SUBSCRIBE UNSUBSCRIBE"
+)
 # What ``fail``, ``before`` and ``script`` can act on.
 COMMANDS = frozenset(_VERBS.split()) - {"UID"} | {
     f"UID {sub}" for sub in ("SEARCH", "FETCH", "MOVE", "COPY", "STORE", "EXPUNGE")
@@ -138,6 +151,12 @@ class Box:
         self.move_only: int | None = None
         self.ignore_use = False
         self.read_only: set[str] = set()
+        self.rename_leaves: set[str] = set()
+        self.rename_says_no = False
+        self.rename_third_name: str | None = None
+        self.rename_unselectable = False
+        self.rename_creates_parents = True
+        self.subscriptions: Literal["kept", "moved", "refused"] = "kept"
         self._faults: dict[str, list[tuple[str, str | None]]] = {}
         self._hooks: dict[str, list[Callable[[], None]]] = {}
         self._scripts: dict[str, Sequence[Part]] = {}
@@ -211,7 +230,7 @@ class Box:
         ]
 
     def writes(self) -> list[str]:
-        verbs = ("UID MOVE", "UID COPY", "UID STORE", "UID EXPUNGE", "CREATE", "DELETE")
+        verbs = ("UID MOVE", "UID COPY", "UID STORE", "UID EXPUNGE", "CREATE", "DELETE", "RENAME")
         return [
             line
             for line in self.commands()
@@ -270,6 +289,12 @@ class Box:
                 return self._create(_name(args[0]), args[1:])
             case "DELETE":
                 return self._delete(_name(args[0]))
+            case "LSUB":
+                return self._lsub(), _OK
+            case "RENAME":
+                return self._rename(_name(args[0]), _name(args[1]))
+            case "SUBSCRIBE" | "UNSUBSCRIBE" if self.subscriptions == "refused":
+                return [], "{tag} NO refused\r\n"
             case "SUBSCRIBE":
                 self.subscribed.add(_name(args[0]))
                 return [], _OK
@@ -357,6 +382,49 @@ class Box:
         if self.folders.pop(name, None) is None:
             return [], "{tag} NO [NONEXISTENT] no such folder\r\n"
         return [], _OK
+
+    def _lsub(self) -> list[Part]:
+        lines: list[Part] = []
+        for name in sorted(self.subscribed):
+            folder = self.folders.get(name)
+            delimiter = folder.delimiter if folder else self.delimiter
+            sep = "NIL" if delimiter is None else f'"{delimiter}"'
+            lines.append(f"* LSUB () {sep} {quoted(name)}\r\n")
+        return lines
+
+    def _rename(self, old: str, new: str) -> tuple[list[Part], str]:
+        inbox = old.upper() == "INBOX"
+        old = "INBOX" if inbox else old
+        if old not in self.folders:
+            return [], "{tag} NO [NONEXISTENT] no such folder\r\n"
+        if new in self.folders or new.upper() == "INBOX":
+            return [], "{tag} NO [ALREADYEXISTS] exists\r\n"
+        goal = self.rename_third_name or new
+        if self.rename_creates_parents:
+            parts = goal.split(self.delimiter)
+            for level in range(1, len(parts)):
+                parent = self.delimiter.join(parts[:level])
+                if parent not in self.folders:
+                    self.add(parent)
+        below = () if inbox else (n for n in self.folders if n.startswith(old + self.delimiter))
+        for name in [old, *sorted(below)]:
+            if name in self.rename_leaves:
+                continue
+            renamed = goal + name[len(old) :]
+            if inbox:
+                source = self.folders[name]
+                target = self.add(renamed)
+                target.messages, source.messages = source.messages, {}
+                target.uidnext = source.uidnext
+            else:
+                target = self.folders[renamed] = self.folders.pop(name)
+                target.name = renamed
+            if self.rename_unselectable:
+                target.attributes = (*target.attributes, "\\Noselect")
+            if self.subscriptions == "moved" and name in self.subscribed:
+                self.subscribed.remove(name)
+                self.subscribed.add(renamed)
+        return [], "{tag} NO refused\r\n" if self.rename_says_no else _OK
 
     def _fetch(self, folder: Folder, uids: list[int]) -> list[Part]:
         lines: list[Part] = []
