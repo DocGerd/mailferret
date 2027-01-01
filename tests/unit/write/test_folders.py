@@ -843,3 +843,14 @@ def test_a_config_name_beside_the_source_does_not_refuse(
     _tree(box, "Work", "Work/a")
     value: Any = ("Workshop",) if key == "protected_folders" else "Workshop"
     assert _affected(w, view_of(**{key: value})) == ("Work", "Work/a")
+
+
+@pytest.mark.parametrize("name", ["Inbox", "inbox", "In\u200bbox", "INBOX\ufe0f"])
+def test_a_variant_of_inbox_is_not_renamed(
+    w: SimpleNamespace, box: Box, view_of: Callable[..., Any], name: str
+) -> None:
+    box.add(name)
+    view = view_of()
+    assert "INBOX cannot be renamed" in _rename_refused(w, view, name)
+    with pytest.raises(w.api.WriteError, match="INBOX cannot be renamed"):
+        view.check(name, "rename", "rename_folder")
