@@ -219,6 +219,7 @@ The ceiling is a hard bound: user config (`[limits]`, key below) may lower it bu
 | L-91 | Backups of one client config `register` keeps; the oldest beyond it are removed (T-12) | — | 3 | — |
 | L-92 | Distinct size conditions of one colour scheme read in `@media` blocks, each scheme read once per viewport region they tell apart (T-04); a block past it is not read as a cascade and hides what its selector matches | — | 4 | — |
 | L-93 | Selectors one colour-scheme reading keeps resolved at once (T-04, T-05); the cache is emptied at the limit, so a selector is resolved again and never read wrongly | — | 1024 | — |
+| L-105 | Blocks and pieces one style sheet or `style` attribute may have for the judge of cleaned characters (T-04, T-05); past it the whole part is withheld | — | 65536 | — |
 | L-94 | Messages per approved move or trash (T-29). More refs are refused, not split; no tool argument changes it | 25 | 100 | `accounts.<id>.write.max_messages` |
 | L-95 | Lifetime of a proposal, on the monotonic and the wall clock, whichever ends first; a wall clock over 60 s before its creation ends it too (T-27) | — | 300 s | — |
 | L-96 | Proposals per minute, per server process (T-29) | — | 10 | — |

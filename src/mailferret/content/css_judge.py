@@ -42,7 +42,7 @@ from mailferret.content.css import (
     normalize_declaration,
     preprocess,
 )
-from mailferret.limits import CHECK_INTERVAL
+from mailferret.limits import CHECK_INTERVAL, MAX_JUDGED_PIECES
 
 Key = tuple[str, str]  # a selector, as ``Sheet`` keys it
 
@@ -70,6 +70,7 @@ class Reason(enum.Enum):
     MARKUP = enum.auto()  # another tag or attribute name
     UNPAIRED = enum.auto()
     UNPARSED = enum.auto()
+    OVERSIZED = enum.auto()  # more blocks and pieces than L-105
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,7 @@ Verdicts = frozenset[Withheld]
 # For a caller that cannot pair the elements of the two readings, or has no second one.
 UNPAIRED: Final[Verdicts] = frozenset({Withheld(Target.PART, Reason.UNPAIRED)})
 UNPARSED: Final[Verdicts] = frozenset({Withheld(Target.PART, Reason.UNPARSED)})
+_OVERSIZED: Final[Verdicts] = frozenset({Withheld(Target.PART, Reason.OVERSIZED)})
 
 
 class Element(NamedTuple):
@@ -127,6 +129,10 @@ class Rule(NamedTuple):
 class SheetReport(NamedTuple):
     withheld: Verdicts
     rules: tuple[Rule, ...]  # empty when the two sheets are cut differently
+
+
+class _Oversized(Exception):
+    pass
 
 
 class _Clock:
@@ -193,7 +199,10 @@ def judge_sheet(cleaned: str, raw: str, expired: Callable[[], bool] | None = Non
     if cleaned == raw:
         return SheetReport(frozenset(), ())
     found = _Findings()
-    rules = _judge_sheet(cleaned, raw, False, found, _Clock(expired))
+    try:
+        rules = _judge_sheet(cleaned, raw, False, found, _Clock(expired))
+    except _Oversized:
+        return SheetReport(_OVERSIZED, ())
     only_mark = raw == _BYTE_ORDER_MARK + cleaned
     withheld = found.verdicts(Reason.BYTE_ORDER_MARK if only_mark else None)
     return SheetReport(withheld, tuple(rules))
@@ -201,12 +210,16 @@ def judge_sheet(cleaned: str, raw: str, expired: Callable[[], bool] | None = Non
 
 def selector_keys(
     cleaned_css: str, raw_css: str, expired: Callable[[], bool] | None = None
-) -> frozenset[Key]:
-    """Every selector key either reading of a sheet names, for ``judge_element``."""
+) -> frozenset[Key] | None:
+    """Every selector key either reading of a sheet names, for ``judge_element``; ``None`` past
+    L-105, where the part is to be withheld."""
     clock = _Clock(expired)
     keys: set[Key] = set()
     for css, raw in ((cleaned_css, False), (raw_css, True)):
-        pieces, delimiters, _, _ = _split(css, clock)
+        try:
+            pieces, delimiters, _, _ = _split(css, clock)
+        except _Oversized:
+            return None
         for piece, delimiter in zip(pieces, delimiters, strict=True):
             if delimiter == "{":
                 keys.update(_raw_keys(piece, clock)[0] if raw else _main_keys(piece, clock))
@@ -227,7 +240,13 @@ def judge_element(
     mismatch = judge_names(cleaned.tag, list(cleaned.attributes), raw.tag, list(raw.attributes))
     if mismatch:
         return mismatch
-    clock = _Clock(expired)
+    try:
+        return _judge_pair(cleaned, raw, keys, _Clock(expired))
+    except _Oversized:
+        return _OVERSIZED
+
+
+def _judge_pair(cleaned: Element, raw: Element, keys: Set[Key], clock: _Clock) -> Verdicts:
     clock.tick()
     if cleaned.tag == "style":
         return _judge_style(cleaned, raw, clock)
@@ -347,6 +366,8 @@ def _attribute_pieces(style: str, clock: _Clock) -> tuple[list[str], list[str]]:
         elif symbol == ")":
             depth = max(depth - 1, 0)
         elif symbol == ";" and depth == 0:
+            if len(pieces) + 1 >= MAX_JUDGED_PIECES:  # one more follows the last ``;``
+                raise _Oversized
             pieces.append(marked[start : match.start()])
             written.append(text[comments(start) : comments(match.start())])
             start = match.end()
@@ -507,6 +528,7 @@ def _split(css: str, clock: _Clock) -> tuple[list[str], list[str], list[int], li
     ends: list[int] = []
     written: list[str] = []
     parens = start = after = 0  # ``after``: where in ``text`` the piece starts
+    size = 1  # blocks and pieces; one piece follows the last delimiter
     for match in _STRUCTURE.finditer(marked.replace(_COMMENT_MARK, " ")):
         clock.tick()
         symbol = match.group()
@@ -515,6 +537,9 @@ def _split(css: str, clock: _Clock) -> tuple[list[str], list[str], list[int], li
         elif symbol == ")":
             parens = max(parens - 1, 0)
         elif parens == 0 and symbol in ("{", "}", ";"):
+            size += 2 if symbol == "{" else 1
+            if size > MAX_JUDGED_PIECES:
+                raise _Oversized
             pieces.append(marked[start : match.start()])
             delimiters.append(symbol)
             at = comments(opened(closed(match.start())))
@@ -540,8 +565,8 @@ class _Block:
     colours: bool = False  # declares color-scheme inside
     inside: Reason | None = None  # why every selector inside is withheld
     style_rule: bool = False  # not certainly an at-rule, so its prelude selects
-    withholds: set[Reason] = field(default_factory=set)
-    below: set[Reason] = field(default_factory=set)  # what the blocks inside it withhold
+    withholds: frozenset[Reason] = frozenset()  # the empty set is shared: one per block costs
+    below: frozenset[Reason] = frozenset()  # what the blocks inside it withhold
 
 
 @dataclass(slots=True)
@@ -627,7 +652,8 @@ def _judge_statement(
         if block.below and block.style_rule:
             targets = [(Target.SELECTORS, reason) for reason in block.below]
             _withhold_rule(old[block.prelude], new[block.prelude], targets, found, clock)
-        block.parent.below |= block.below | block.withholds
+        if block.below or block.withholds:
+            block.parent.below |= block.below | block.withholds
     index = statement.first
     # main drops a statement, whatever it says
     loose = not statement.blocks and old[index] != new[index]
@@ -731,9 +757,10 @@ def _judge_block(
         targets.append((Target.SELECTORS, Reason.SELECTOR))
     if block.inside is not None and effect:
         targets.append((Target.BLOCK, block.inside))
-    block.withholds = {reason for _, reason in targets}
+    if targets:
+        block.withholds = frozenset(reason for _, reason in targets)
     if differs:  # what a style rule around it applies may change with it
-        block.withholds.add(Reason.SELECTOR if block.style_rule else Reason.MEDIA)
+        block.withholds |= {Reason.SELECTOR if block.style_rule else Reason.MEDIA}
     if targets and block.style_rule:
         _withhold_rule(prelude, written, targets, found, clock)
 
