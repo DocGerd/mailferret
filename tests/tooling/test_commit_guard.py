@@ -179,7 +179,7 @@ class Guard(RepoCase):
 class Selection(Guard):
     """Which tests the guard runs; the same policy as .githooks/hooks.py, judged on what the command will commit."""
 
-    CMD = "run pytest -q -x -n auto --maxprocesses=4 "
+    CMD = "run pytest -q -x -n auto --maxprocesses=8 "
 
     def setUp(self) -> None:
         super().setUp()
