@@ -23,6 +23,10 @@ control can read otherwise than in a browser. Where cleaning changed the source,
 is parsed too, as a witness: its elements are paired with the tree's, and what the two readings may
 hide differently is withheld (``css_judge``). The witness never shows anything.
 
+A browser ignores an attribute whose name holds a cleaned character, and a style statement a U+FEFF
+begins. Where that is the only difference, the tree is walked a second time as a browser reads it,
+and text, an image's ``alt`` and a link's address are shown only where both walks show them.
+
 Text is judged on the light canvas and, where a ``color-scheme`` admits dark, on the dark one
 too: hidden on either is hidden. A scheme not understood admits dark.
 
@@ -45,7 +49,7 @@ declared; one sized in ``%`` is not judged.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from html import unescape
@@ -121,12 +125,14 @@ from mailferret.content.css_judge import (
     Key,
     Target,
     Verdicts,
+    browser_sheet,
     judge_element,
     selector_keys,
 )
 from mailferret.content.hoisting import BENIGN_CLOSE as _BENIGN_CLOSE
 from mailferret.content.hoisting import (
     FORMATTING,
+    LIBXML2_MODELLED,
     MARKERS,
     VOID,
     closed_elements,
@@ -677,19 +683,37 @@ class _Walk:
     muted: set[Any] = field(default_factory=set)  # elements that show nothing, nor what they hold
     muted_after: set[Any] = field(default_factory=set)  # parents whose later children show nothing
     withheld: Set[Any] = frozenset()  # elements the witness withholds, read as refused
+    # where the tree is walked twice: each element's place in it, what the walk of the browser's
+    # reading records as shown, and what the other walk may show
+    index: Mapping[Any, int] = field(default_factory=dict)
+    record: dict[tuple[int, str], str] | None = None
+    browser: Mapping[tuple[int, str], str] | None = None
 
-    def text(self, raw: str, soft: bool, garbled: bool = False) -> None:
-        """Write character data; garbled whitespace still parts the words around it."""
+    def unshown(self, el: Any, slot: str, value: str) -> bool:
+        """Record that ``value`` is shown, or say that a browser's reading did not show it."""
+        if self.record is not None and not self.writer.muted:
+            self.record[(self.index[el], slot)] = value
+        return self.browser is not None and self.browser.get((self.index[el], slot)) != value
+
+    def text(
+        self, raw: str, soft: bool, garbled: bool = False, at: tuple[Any, str] | None = None
+    ) -> None:
+        """Write character data; garbled whitespace still parts the words around it. ``at`` is
+        the element and slot it comes from."""
         if not raw:
             return
         if soft or (garbled and raw.strip()):
             if raw.strip():
                 self.flags.hidden = True
             return
+        muted = self.writer.muted
+        if at is not None and raw.strip() and self.unshown(*at, raw):
+            self.writer.muted = True
         if self.pre_depth:
             self.writer.pre(raw)
         else:
             self.writer.text(raw)
+        self.writer.muted = muted
 
 
 # What the user agent's own sheet shrinks text by, below any presentation attribute.
@@ -1514,9 +1538,9 @@ def _enter(el: Any, walk: _Walk, stack: list[tuple[int, Any, _State]], inherited
         writer.muted = quiet
         alt = _WHITESPACE.sub(" ", el.get("alt", "")).strip()[:HTML_ALT_CHARS]
         if alt:
-            walk.text(f" [image: {alt}] ", soft)
+            walk.text(f" [image: {alt}] ", soft, at=(el, "alt"))
     writer.muted = quiet
-    walk.text(el.text or "", soft, garbled)
+    walk.text(el.text or "", soft, garbled, (el, "text"))
     stack.append((_EXIT, el, state))
     for child in reversed(el):
         stack.append((_ENTER, child, state))
@@ -1585,6 +1609,9 @@ def _exit(el: Any, walk: _Walk) -> None:
         label = "".join(writer.parts[index:]) if writer.length - start <= HTML_URL_CHARS else ""
         if label.strip() in (url, url.split(":", 1)[1].lstrip("/")):
             return
+        if walk.unshown(el, "url", url):
+            walk.flags.hidden = True
+            return
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
 
@@ -1605,6 +1632,9 @@ def _walk(
     source: str = "",
     original: str | None = None,
     withheld: Set[Any] = frozenset(),
+    index: Mapping[Any, int] | None = None,
+    record: dict[tuple[int, str], str] | None = None,
+    browser: Mapping[tuple[int, str], str] | None = None,
 ) -> tuple[str, _Flags, bool]:
     body = next(root.iter("body"), None)
     links = (
@@ -1626,6 +1656,9 @@ def _walk(
         root=root,
         expired=expired,
         withheld=withheld,
+        index=index or {},
+        record=record,
+        browser=browser,
     )
     schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
@@ -1662,7 +1695,7 @@ def _walk(
                 soft = soft or forced or any(c.soft_hidden for c in extra)
                 garbled = garbled or any(c.garbled for c in extra)
             walk.writer.muted = quiet or walk.reopened.muted
-            walk.text(el.tail or "", soft, garbled)
+            walk.text(el.tail or "", soft, garbled, (el, "tail"))
     walk.flags.hidden = walk.flags.hidden or walk.writer.dropped
     return "".join(walk.writer.shown), walk.flags, walk.writer.full
 
@@ -2092,6 +2125,11 @@ _ROOTS: Final = ("html", "head", "body")
 _UNCOMPARED: Final = ("script", "style")
 
 
+def _read_as_main(value: str) -> str:
+    """What the reading of the tree makes of ``value``."""
+    return clean_text(mark_controls_in_math(value))[0]
+
+
 def _needs_witness(written: str, cleaned: str) -> bool:
     """Equal sources give equal trees, which withhold nothing."""
     return written != cleaned
@@ -2167,6 +2205,8 @@ class _Judged:
     readers: bool = False  # a custom property differs: whatever reads var() is withheld
     elements: set[Any] = field(default_factory=set)
     keys: set[Key] = field(default_factory=set)  # selectors, matched against the tree walked
+    # elements a browser reads otherwise than the tree: their attributes, and a sheet's text
+    changes: list[tuple[Any, dict[str, str], str | None]] = field(default_factory=list)
 
     def add(self, el: Any, verdicts: Verdicts) -> None:
         for verdict in verdicts:
@@ -2224,6 +2264,26 @@ def _all_keys(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) 
     return keys
 
 
+def _browsers_attributes(
+    attrs: dict[str, str], written: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]] | None:
+    """The attributes a browser reads, as the tree's reading takes them and as written, without
+    those whose names hold a cleaned character; ``None`` where that does not explain the names."""
+    dirty = [name for name in written if clean_text(name)[1]]
+    if not dirty:
+        return attrs, written
+    if etree.LIBXML_VERSION[:2] != LIBXML2_MODELLED:  # it may cut such a name, or lose it
+        return None
+    kept = {name: value for name, value in written.items() if name not in dirty}
+    cleaned = {part for name in dirty for part in clean_text(name)[0].split(" ") if part}
+    if cleaned | kept.keys() != attrs.keys():
+        return None
+    return {
+        name: attrs[name] if attrs[name] == value else _read_as_main(value)
+        for name, value in kept.items()
+    }, kept
+
+
 def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> _Judged:
     judged = _Judged()
     keys: set[Key] | None = None
@@ -2231,10 +2291,27 @@ def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> 
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
             raise Expired
         tag: str = el.tag
-        attrs, other = dict(el.attrib), dict(twin.attrib)
+        # ``dict(el.attrib)`` looks each name up again, which fails on one with a brace
+        attrs, other = dict(el.attrib.items()), dict(twin.attrib.items())
         text, other_text = (el.text or "", twin.text or "") if tag == "style" else ("", "")
         if attrs == other and text == other_text:
             continue
+        browsers = _browsers_attributes(attrs, other)
+        if browsers is None:
+            return _Judged(part=True)
+        world, other = browsers
+        changed = world != attrs
+        if text != other_text:
+            sheet = browser_sheet(other_text, expired)
+            if sheet is None:
+                return _Judged(part=True)
+            if sheet != other_text:
+                other_text = sheet
+                read = _read_as_main(sheet)
+                changed, text = changed or read != text, read
+        if changed:
+            judged.changes.append((el, world, text if tag == "style" else None))
+        attrs = world
         if keys is None and any(attrs.get(name) != other.get(name) for name in ("class", "id")):
             keys = _all_keys(pairs, expired)
             if keys is None:
@@ -2251,10 +2328,38 @@ def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) ->
     witness, _ = _parse(source)
     if witness is None:
         return _Judged(part=True)
-    _adopt_attributes(witness, source, expired)
+    try:
+        _adopt_attributes(witness, source, expired)
+    except ValueError:  # lxml sets no control character
+        return _Judged(part=True)
     _drop_after_body(witness)
     pairs = _pair(root, witness, expired)
     return _Judged(part=True) if pairs is None else _judge(pairs, expired)
+
+
+def _browser_tree(
+    root: Any, source: str, judged: _Judged, expired: Callable[[], bool] | None
+) -> Any:
+    """The tree as a browser reads it: parsed again from ``source``, and changed."""
+    world, _ = _parse(source)
+    _adopt_attributes(world, source, expired)
+    _drop_after_body(world)
+    twins = dict(zip(root.iter(), world.iter(), strict=True))
+    for el, attrs, text in judged.changes:
+        node = twins[el]
+        current = dict(node.attrib.items())
+        # lxml takes a leading brace for a namespace; no name the walk reads has one
+        for name in current.keys() | attrs.keys():
+            if name.startswith("{") or current.get(name) == attrs.get(name):
+                continue
+            if name in attrs:
+                node.set(name, attrs[name])
+            else:
+                del node.attrib[name]
+        if text is not None:
+            node.text = text
+    judged.elements = {twins[el] for el in judged.elements}
+    return world
 
 
 def _tidy(text: str) -> str:
@@ -2362,19 +2467,44 @@ def _extract(
     if expired is not None and expired():
         raise Expired
     stray = _drop_after_body(root)
-    withheld: set[Any] = set()
-    if witness is not None:
-        judged = _read_witness(root, witness, expired)
-        withheld = judged.reached(root, expired)
-        if judged.part:
-            return "", _Flags(hidden=True, nesting=limited), False
+    judged = _Judged() if witness is None else _read_witness(root, witness, expired)
+    if judged.part:
+        return "", _Flags(hidden=True, nesting=limited), False
+    browsers = _browser_tree(root, source, judged, expired) if judged.changes else None
+    withheld = judged.reached(root if browsers is None else browsers, expired)
+    if judged.part:
+        return "", _Flags(hidden=True, nesting=limited), False
+    trees = [root] if browsers is None else [browsers, root]
+    # Both sheets are read before either walk, which the deadline may end.
+    sheets = [_sheet_of(tree, nul, unmarked, expired) for tree in trees]
+    if browsers is None:
+        ((sheet, blocked),) = sheets
+        text, flags, full = _walk(root, sheet, blocked, budget, expired, source, original, withheld)
+    else:
+        index, other = ({el: n for n, el in enumerate(tree.iter())} for tree in (root, browsers))
+        record: dict[tuple[int, str], str] = {}
+        (sheet, blocked), (mine, mine_blocked) = sheets
+        _, seen, cut = _walk(
+            browsers, sheet, blocked, budget, expired, source, original, withheld, other, record
+        )
+        text, flags, full = _walk(
+            root, mine, mine_blocked, budget, expired, source, original, index=index, browser=record
+        )
+        flags.hidden = flags.hidden or seen.hidden
+        flags.expired = flags.expired or seen.expired
+        full = full or cut
+    flags.nesting = limited
+    flags.hidden = flags.hidden or stray
+    return text, flags, full
+
+
+def _sheet_of(
+    root: Any, nul: bool, unmarked: bool, expired: Callable[[], bool] | None
+) -> tuple[Sheet, frozenset[str]]:
+    """The style sheet of a tree, and the custom properties its walk must not resolve."""
     in_sheets, declared = _custom_names(root)
     if nul:  # a NUL may sit in any custom property name
         in_sheets, declared = in_sheets | {ALL_NAMES}, declared | {ALL_NAMES}
     if unmarked:  # cleaning turned it into a space, which a custom property may hold
         in_sheets, declared = in_sheets | {MATH_VARS}, declared | {MATH_VARS}
-    sheet = _collect_sheet(root, declared, expired)
-    text, flags, full = _walk(root, sheet, in_sheets, budget, expired, source, original, withheld)
-    flags.nesting = limited
-    flags.hidden = flags.hidden or stray
-    return text, flags, full
+    return _collect_sheet(root, declared, expired), in_sheets
