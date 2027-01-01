@@ -10,6 +10,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from mailferret.content import hoisting
 from mailferret.content import html as html_module
 from mailferret.content.html import NOTE_LIMIT_DEADLINE, HtmlText, html_to_text
 from mailferret.content.invisible import clean_text
@@ -39,6 +40,20 @@ def main_reading(source: str) -> str:
     finally:
         html_module._needs_witness = original
 
+
+# The build of the running libxml2, whatever a test patches ``LIBXML2_MODELLED`` to.
+MODELLED = hoisting.etree.LIBXML_VERSION[:2] == hoisting.LIBXML2_MODELLED
+
+
+def only_modelled(reason: str) -> pytest.MarkDecorator:
+    return pytest.mark.skipif(not MODELLED, reason=f"{reason} (#374)")
+
+
+CUTS_TAG_NAMES = only_modelled(
+    "an older libxml2 cuts a tag name at the character, so the witness reads it as main does, "
+    "which shows the text"
+)
+GLUED_NAME = only_modelled("an older libxml2 cannot keep a glued name, so the part is hidden")
 
 HIDE = "{visibility:hidden}"
 SHOW = "{visibility:visible}"
@@ -70,7 +85,16 @@ HIDDEN_IN_A_BROWSER = {
 }
 
 
-@pytest.mark.parametrize("source", HIDDEN_IN_A_BROWSER.values(), ids=HIDDEN_IN_A_BROWSER)
+IN_A_TAG_NAME = {"style tag name", "end tag name", "start tag name"}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(v, id=k, marks=[CUTS_TAG_NAMES] if k in IN_A_TAG_NAME else [])
+        for k, v in HIDDEN_IN_A_BROWSER.items()
+    ],
+)
 def test_what_only_the_cleaned_source_shows_is_withheld(
     source: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,12 +150,57 @@ ORDINARY = {
     "form feed in a sheet": "<style>p{color:\x0c#333;\x0c}\x0c</style><p>TEXT",
     "crlf": "<style>\r\np{color:#333}\r\n</style>\r\n<p>TEXT" + Z,
     "references": "<p>&#x200b;&#8204;&zwnj;&shy&#x200bTEXT</p>",
+    "zero width before a leading style": Z + "<style>p{color:#333}</style><p>TEXT",
+    "bom between html and head": "<html>" + BOM + "<head></head><body><p>TEXT",
+    "bom before an html tag with attributes": "<!DOCTYPE html>"
+    + BOM
+    + "<html lang=en xmlns=urn:x><head></head><body lang=en><p>TEXT",
 }
 
 
 @pytest.mark.parametrize("source", ORDINARY.values(), ids=ORDINARY)
 def test_ordinary_mail_with_cleaned_characters_stays_visible(source: str) -> None:
     assert "TEXT" in text_of(source).replace(" ", "")
+
+
+def test_a_head_whose_attributes_the_witness_lost_stays_hidden() -> None:
+    assert text_of(f"{Z}<head class=x><p>TEXT") == ""
+
+
+def _as_an_older_libxml2(
+    parse: Callable[[str], tuple[Any, bool]], seen: list[str]
+) -> Callable[[str], tuple[Any, bool]]:
+    """As an older libxml2 does: a ``p`` of its own for a character outside one, and no form feed
+    in a sheet."""
+
+    def stub(source: str) -> tuple[Any, bool]:
+        root, limited = parse(source)
+        if Z in source:
+            seen.append("p")
+            root.find("body").insert(0, root.makeelement("p"))
+        for style in root.iter("style"):
+            if "\x0c" in (style.text or ""):
+                seen.append("form feed")
+                style.text = style.text.replace("\x0c", "")
+        return root, limited
+
+    return stub
+
+
+@pytest.mark.parametrize(
+    "source",
+    [f"<body>{Z}<div>TEXT", "<style>p{color:\x0c#333}</style><p>TEXT"],
+    ids=["implied paragraph", "form feed in a sheet"],
+)
+def test_what_an_older_libxml2_does_to_ordinary_mail_hides_nothing(
+    source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (0, 0))
+    monkeypatch.setattr(html_module, "_parse", _as_an_older_libxml2(html_module._parse, seen))
+    assert "TEXT" in text_of(source)
+    # a form feed must not reach the witness's parse; the paragraph is the witness's alone
+    assert seen == ([] if "\x0c" in source else ["p"])
 
 
 def test_preheader_padding_and_a_large_ordinary_sheet_are_not_hit_by_l105() -> None:
@@ -308,7 +377,13 @@ IGNORED_BY_A_BROWSER = {
 }
 
 
-@pytest.mark.parametrize("source", IGNORED_BY_A_BROWSER.values(), ids=IGNORED_BY_A_BROWSER)
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(v, id=k, marks=[GLUED_NAME] if k.startswith("glued ") else [])
+        for k, v in IGNORED_BY_A_BROWSER.items()
+    ],
+)
 def test_ordinary_mail_with_what_a_browser_ignores_stays_visible(source: str) -> None:
     result = html_to_text(source)
     assert "html_parse_failed" not in result.notes
@@ -320,6 +395,7 @@ def test_a_list_keeps_its_other_selectors() -> None:
     assert text_of(source) == "TEXT"
 
 
+@GLUED_NAME
 def test_a_glued_address_is_left_out() -> None:
     source = f'<p><a {Z}href="https://example.com/a">TEXT</a>'
     assert main_reading(source) == "TEXT (https://example.com/a)"
@@ -378,10 +454,18 @@ def test_an_unrecognised_form_stays_hidden(sheet: str) -> None:
     assert text_of(f"{sheet}<p>TEXT") == ""
 
 
+CUTS_NAMES = only_modelled(
+    "an older libxml2 cuts or drops the name, so nothing is over-hidden there"
+)
+
+
 @pytest.mark.parametrize(
     "source",
-    [f"<td{Z}>TEXT", f"<p {Z}=x>TEXT", "<p a\x00b>TEXT"],
-    ids=["tag name", "equals after the character", "nul in a name"],
+    [
+        pytest.param(f"<td{Z}>TEXT", marks=CUTS_NAMES, id="tag name"),
+        pytest.param(f"<p {Z}=x>TEXT", marks=CUTS_NAMES, id="equals after the character"),
+        pytest.param("<p a\x00b>TEXT", id="nul in a name"),
+    ],
 )
 def test_a_cleaned_character_in_a_name_that_counts_stays_hidden(source: str) -> None:
     assert text_of(source) == ""
@@ -415,7 +499,7 @@ def test_an_older_libxml2_hides_a_glued_name(source: str, monkeypatch: pytest.Mo
     monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (0, 0))
     monkeypatch.setattr(html_module, "_parse", _cut_names(html_module._parse, cut))
     assert text_of(source) == ""
-    assert cut
+    assert cut or not MODELLED  # an older build has cut the name already
 
 
 def test_an_older_libxml2_narrows_no_name_it_kept(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -424,7 +508,7 @@ def test_an_older_libxml2_narrows_no_name_it_kept(monkeypatch: pytest.MonkeyPatc
 
 
 def test_a_deadline_in_the_first_walk_withholds_the_rest() -> None:
-    source = f"<p {Z}x=1>start</p>" + "<p>TEXT</p>" * (CHECK_INTERVAL * 3)
+    source = f"<style>{BOM}i{{}}</style><p>start</p>" + "<p>TEXT</p>" * (CHECK_INTERVAL * 3)
     complete = html_to_text(source).text
     calls = itertools.count()
     html_to_text(source, expired=lambda: next(calls) < 0)
@@ -506,7 +590,7 @@ def test_a_long_name_does_not_backtrack() -> None:
 
 def test_what_is_judged_is_withheld_in_the_second_walk() -> None:
     source = (
-        f"<p {Z}x=1>before</p><div style='visibility:hidden'>"
+        f"<style>{BOM}i{{}}</style><p>before</p><div style='visibility:hidden'>"
         f"<span style='visibility:visible;visibility:visi{Z}ble'>TEXT</span></div>"
     )
     assert "TEXT" in main_reading(source)

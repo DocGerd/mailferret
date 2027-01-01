@@ -2142,11 +2142,19 @@ def _bare(text: str) -> str:
     return kept.replace("\ufe0f", "").replace("\ufffd", "")
 
 
+def _unmodelled() -> bool:
+    return bool(etree.LIBXML_VERSION[:2] != LIBXML2_MODELLED)
+
+
 def _outline(
     root: Any, expired: Callable[[], bool] | None
 ) -> tuple[list[tuple[str, str]], list[Any], list[list[Any]]]:
     """The nesting and text of a tree, its elements and comments in document order, and its root
-    elements by name."""
+    elements by name.
+
+    An older libxml2 puts a ``p`` of its own round text outside one, a cleaned character alone
+    included, so there a ``p`` without attributes is left out."""
+    bare_p = _unmodelled()
     shape: list[tuple[str, str]] = []
     nodes: list[Any] = []
     roots: list[list[Any]] = [[] for _ in _ROOTS]
@@ -2162,17 +2170,18 @@ def _outline(
     for turn, (event, el) in enumerate(events):
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
             raise Expired
+        dropped = bare_p and el.tag == "p" and not el.attrib
         if event == "start":
             if el.tag in _ROOTS:
                 roots[_ROOTS.index(el.tag)].append(el)
-            else:
+            elif not dropped:
                 note("start", el.tag)
                 nodes.append(el)
             if el.tag not in _UNCOMPARED:
                 pending.append(_bare(el.text or ""))
             continue
         if event == "end":
-            if el.tag not in _ROOTS:
+            if el.tag not in _ROOTS and not dropped:
                 note("end")
         else:
             note(event)
@@ -2189,10 +2198,15 @@ def _pair(
     """Each element of the tree with the witness's, or ``None`` where nesting or text differ."""
     shape, nodes, roots = _outline(root, expired)
     other_shape, other_nodes, other_roots = _outline(witness, expired)
-    if shape != other_shape or list(map(len, roots)) != list(map(len, other_roots)):
+    if shape != other_shape:
         return None
     pairs = list(zip(nodes, other_nodes, strict=True))
-    for mine, theirs in zip(roots, other_roots, strict=True):
+    for name, mine, theirs in zip(_ROOTS, roots, other_roots, strict=True):
+        # a browser opens a head of its own; the parse leaves it out where the body starts first
+        if name == "head" and not theirs and not any(el.attrib for el in mine):
+            continue
+        if len(mine) != len(theirs):
+            return None
         pairs += zip(mine, theirs, strict=True)
     return [(el, twin) for el, twin in pairs if isinstance(el.tag, str)]
 
@@ -2272,7 +2286,7 @@ def _browsers_attributes(
     dirty = [name for name in written if clean_text(name)[1]]
     if not dirty:
         return attrs, written
-    if etree.LIBXML_VERSION[:2] != LIBXML2_MODELLED:  # it may cut such a name, or lose it
+    if _unmodelled():  # it may cut such a name, or lose it
         return None
     kept = {name: value for name, value in written.items() if name not in dirty}
     cleaned = {part for name in dirty for part in clean_text(name)[0].split(" ") if part}
@@ -2316,6 +2330,10 @@ def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> 
             keys = _all_keys(pairs, expired)
             if keys is None:
                 return _Judged(part=True)
+        if tag in _ROOTS:
+            # a browser keeps what a later ``<html>`` or ``<body>`` tag adds; the parse drops it,
+            # and ``_adopt_attributes`` restores only what the walk reads
+            attrs = {k: v for k, v in attrs.items() if k in other or k in _ADOPTED}
         cleaned, raw = Element(tag, attrs, text), Element(tag, other, other_text)
         judged.add(el, judge_element(cleaned, raw, keys or frozenset(), expired))
         if judged.part:
@@ -2325,6 +2343,10 @@ def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> 
 
 def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) -> _Judged:
     """Parse the uncleaned source as the tree was, and judge it against the tree."""
+    if _unmodelled():
+        # an older libxml2 drops a form feed from text, which is a line break to CSS and a blank
+        # to HTML
+        source = source.replace("\x0c", "\n")
     witness, _ = _parse(source)
     if witness is None:
         return _Judged(part=True)
