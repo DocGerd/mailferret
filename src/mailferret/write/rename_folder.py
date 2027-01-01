@@ -230,7 +230,7 @@ def _trash_missing(view: FolderView) -> bool:
     """Matched as ``FolderView.is_trash`` matches it."""
     configured = view.policy.trash_folder
     return configured is not None and not any(
-        view._same(entry.display, configured, entry.delimiter) for entry in view.entries.values()
+        view.same(entry.display, configured, entry.delimiter) for entry in view.entries.values()
     )
 
 

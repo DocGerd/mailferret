@@ -122,7 +122,7 @@ class FolderView:
             self._buckets.setdefault(_bucket(entry.display), []).append(entry)
         self._delimiters = frozenset(e.delimiter for e in self.entries.values() if e.delimiter)
         missing = any(
-            not any(self._same(e.display, wanted, e.delimiter) for e in entries)
+            not any(self.same(e.display, wanted, e.delimiter) for e in entries)
             for wanted in policy.protected_folders
         )
         self.notes: tuple[str, ...] = ("protected_folder_missing",) if missing else ()
@@ -203,7 +203,7 @@ class FolderView:
             head = "INBOX"
         return head + sep + tail
 
-    def _same(self, name: str, other: str, delimiter: str | None) -> bool:
+    def same(self, name: str, other: str, delimiter: str | None) -> bool:
         return self._comparable(name, delimiter) == self._comparable(other, delimiter)
 
     def protected(self, name: str, delimiter: str | None = None) -> bool:
@@ -220,7 +220,7 @@ class FolderView:
         entry = self.entries[name]
         configured = self.policy.trash_folder
         return _TRASH in entry.attributes or (
-            configured is not None and self._same(entry.display, configured, entry.delimiter)
+            configured is not None and self.same(entry.display, configured, entry.delimiter)
         )
 
     def check(self, name: str, use: Use, operation: str) -> None:
