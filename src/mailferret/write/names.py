@@ -110,7 +110,7 @@ def check_prefix_listed(view: folders.FolderView, root: str | None) -> None:
 
 def listed_below(view: folders.FolderView, name: str, delimiter: str) -> bool:
     """Does LIST show a folder below ``name`` or below one that looks like it?"""
-    start = fold(name) + delimiter
+    start = fold(name) + fold(delimiter)
     return any(fold(entry.display).startswith(start) for entry in view.entries.values())
 
 
