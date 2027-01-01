@@ -805,6 +805,29 @@ def test_a_subscription_is_not_the_first_step(
     assert "SUBSCRIBE" not in _verbs(server)
 
 
+def test_a_subscription_waits_for_the_answer_to_the_rename(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open
+) -> None:
+    session: Any
+    reasons: list[str] = []
+
+    def unanswered(_: Any) -> list[Any]:
+        # The send gate stops a second line here, so the scope's dependency is asked directly.
+        command = w.g.parse_write(b'A1 SUBSCRIBE "b"\r\n', b"A1")
+        try:
+            w.s.WriteGuardMixin._admit(session._imap._progress, command)
+        except w.g.WriteRefused as refused:
+            reasons.append(refused.write_reason)
+        return [OK]
+
+    server.on("RENAME", unanswered)
+    session = _ready(opener(_rename(w)))
+    assert session.send(session.scope.steps[0]).ok
+    assert reasons == ["dependency_unmet"]
+    assert _wire(server) == ['RENAME "a" "b"']
+    assert session.send(session.scope.steps[1]).ok
+
+
 @pytest.mark.parametrize("answer", ["NO", "BAD"])
 def test_no_subscription_after_a_refused_rename(
     w: SimpleNamespace, server: FakeImapServer, opener: Open, answer: str
