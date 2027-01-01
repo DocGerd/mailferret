@@ -17,7 +17,7 @@ from types import ModuleType, SimpleNamespace
 _IMAP_PREFIX = "mailferret.imap.write"
 _PACKAGE = "mailferret.write"
 _TOOLS = "mailferret.server.write_tools"
-_MODULES = ("api", "folders", "engine", "move", "trash", "create_folder", "delete_folder")
+_MODULES = ("api", "names", "folders", "engine", "move", "trash", "create_folder", "delete_folder")
 
 
 def _unload() -> None:
