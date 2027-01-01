@@ -4,11 +4,17 @@ It reads only the data dir: no config, credential or connection, and no audit li
 
 What it needs from the engine that writes the proposal, else it refuses and writes nothing:
 
-    targets = {"folders": [{"role": "source" | "target" | "create" | "delete",
+    targets = {"folders": [{"role": "source" | "target" | "create" | "delete" | "rename",
                             "name": <server spelling>}, ...],   # not empty
                "count": <int >= 0>}                             # messages; create_folder: folders
 
 A ``create`` folder may also have ``"special_use": "archive" | "drafts" | "sent"``.
+
+The operation ``rename_folder`` has ``rename`` folders only, and no other operation has one. A
+``rename`` entry has exactly ``role``, ``name`` (the old name) and ``new_name``, both non-empty
+strings; no other role has a ``new_name``. ``count`` is the number of entries, and
+``preview.method`` is ``"in_place"`` or ``"new_parent"``. Each entry gets one line with both
+names, while the summary holds the first pair, the method and the count only.
 
 Every other key of ``targets`` and ``preview`` is shown, one labelled line per leaf. Keys match
 ``[a-z][a-z0-9_]{0,31}``, values are str, int, float, bool, null, list or object, containers
@@ -46,7 +52,8 @@ from mailferret.limits import MAX_PREVIEW_FIELD_CHARS, PROPOSAL_SET_BACK_SECONDS
 from mailferret.registration.runtime import plain
 
 APPROVALS_DIRECTORY: Final = "approvals"
-ROLES: Final = ("source", "target", "create", "delete")
+ROLES: Final = ("source", "target", "create", "delete", "rename")
+RENAME_METHODS: Final = ("in_place", "new_parent")
 SPECIAL_USES: Final = ("archive", "drafts", "sent")
 MAX_NESTING: Final = 8
 CONTINUATION: Final = "  | "
@@ -168,6 +175,7 @@ def render(proposal: Proposal, encoding: str) -> tuple[list[str], str]:
     count = targets.get("count")
     if not isinstance(folders, list) or not folders or type(count) is not int or count < 0:
         raise Unrenderable
+    renaming = proposal.operation == "rename_folder"
     named: list[tuple[str, str]] = []
     details: list[str] = []
     for index, entry in enumerate(folders):
@@ -176,7 +184,18 @@ def render(proposal: Proposal, encoding: str) -> tuple[list[str], str]:
         role, name = entry.get("role"), entry.get("name")
         if not isinstance(role, str) or role not in ROLES or not isinstance(name, str) or not name:
             raise Unrenderable
+        if (role == "rename") != renaming:
+            raise Unrenderable
         shown = _folder(name, encoding)
+        if renaming:
+            new_name = entry.get("new_name")
+            if entry.keys() != {"role", "name", "new_name"}:
+                raise Unrenderable
+            if not isinstance(new_name, str) or not new_name:
+                raise Unrenderable
+            shown += f" -> {_folder(new_name, encoding)}"
+        elif "new_name" in entry:
+            raise Unrenderable
         if "special_use" in entry:
             use = entry["special_use"]
             if role != "create" or not isinstance(use, str) or use not in SPECIAL_USES:
@@ -185,9 +204,12 @@ def render(proposal: Proposal, encoding: str) -> tuple[list[str], str]:
         named.append((role, shown))
         for key, item in entry.items():
             _check_key(key)
-            if key not in ("role", "name", "special_use"):
+            if key not in ("role", "name", "new_name", "special_use"):
                 # Depth 4: inside targets, the list and the entry.
                 details += _leaves(item, f"targets.folders[{index}].{key}", key, 4, encoding)
+    method = proposal.preview.get("method")
+    if renaming and (method not in RENAME_METHODS or count != len(folders)):
+        raise Unrenderable
     for key, item in targets.items():
         _check_key(key)
         if key not in ("folders", "count"):
@@ -198,6 +220,9 @@ def render(proposal: Proposal, encoding: str) -> tuple[list[str], str]:
     lines += [f"Folder ({role}): {shown}" for role, shown in named]
     lines += [f"Count: {count}", "Details:", *details]
     where = ", ".join(f"{role} {shown}" for role, shown in named)
+    if renaming:
+        role, shown = named[0]
+        where = f"{role} {shown}, method {method}"
     summary = f"Summary: {proposal.operation} in account {proposal.account}; {where}; count {count}"
     return lines, summary
 
