@@ -517,3 +517,11 @@ def test_a_control_the_tree_library_cannot_set_withholds_the_part() -> None:
     result = html_to_text(f'<head>{BOM}</head><body style="x:y\x01">TEXT')
     assert result.text == ""
     assert "html_parse_failed" not in result.notes
+
+
+@pytest.mark.parametrize("char", [Z, "\x85", "\x9f"])
+def test_a_cleaned_character_in_a_value_a_math_function_reads_withholds_it(char: str) -> None:
+    source = (
+        f'<div style="line-height:0"><div style="--s:20p{char}x;line-height:calc(var(--s))">TEXT'
+    )
+    assert "TEXT" not in text_of(source)
