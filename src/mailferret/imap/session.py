@@ -171,6 +171,10 @@ class GuardedSession:
     def list_folders(self, directory: str = "", pattern: str = "*") -> Any:
         return self._run(None, lambda c: c.list_folders(directory, pattern))
 
+    def list_subscribed(self) -> Any:
+        """``LSUB "" "*"``, parsed like ``list_folders``."""
+        return self._run(None, lambda c: c.list_sub_folders("", "*"))
+
     def list_special_use(self) -> Any:
         """``LIST "" "*" RETURN (SPECIAL-USE)``, parsed like ``list_folders`` (RFC 6154).
 

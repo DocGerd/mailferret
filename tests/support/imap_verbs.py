@@ -8,10 +8,10 @@ from typing import Final
 from tests.support.imap_fake import Command
 
 READ_VERBS: Final = frozenset(
-    {"CAPABILITY", "LOGIN", "LIST", "STATUS", "EXAMINE", "UID", "LOGOUT", "NOOP"}
+    {"CAPABILITY", "LOGIN", "LIST", "LSUB", "STATUS", "EXAMINE", "UID", "LOGOUT", "NOOP"}
 )
 UID_READ: Final = frozenset({"SEARCH", "SORT", "FETCH", "THREAD"})
-WRITE_VERBS: Final = frozenset({"CREATE", "DELETE", "SUBSCRIBE", "UNSUBSCRIBE"})
+WRITE_VERBS: Final = frozenset({"CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE"})
 UID_WRITE: Final = frozenset({"MOVE", "COPY", "STORE", "EXPUNGE"})
 
 

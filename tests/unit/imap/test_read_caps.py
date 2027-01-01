@@ -604,3 +604,35 @@ def test_a_sized_batch_keeps_its_line_allowance_under_l32(
     n = max_messages(limits, item)
     assert n >= 1
     assert n * FETCH_LINE_ALLOWANCE_BYTES + limits.max_line_bytes <= limits.max_response_line_bytes
+
+
+def test_lsub_reads_the_names_as_list_does(server: FakeImapServer, opener: Opener) -> None:
+    entries = [
+        b'(\\HasNoChildren) "/" "a b"\r\n',
+        b'(\\Noselect) "/" "Entw&APw-rfe"\r\n',
+        b'() NIL "2024"\r\n',
+    ]
+    server.on("LIST", [*(b"* LIST " + entry for entry in entries), OK])
+    server.on("LSUB", [*(b"* LSUB " + entry for entry in entries), OK])
+    session = _logged_in(server, opener)
+    listed = session.list_folders()
+    assert session.list_subscribed() == listed
+    assert [name for _, _, name in listed] == ["a b", "Entw\u00fcrfe", "2024"]
+    assert server.commands[-1].line.split(" ", 1)[1] == 'LSUB "" "*"'
+
+
+def test_no_subscriptions_are_an_empty_list(server: FakeImapServer, opener: Opener) -> None:
+    server.on("LSUB", [OK])
+    assert _logged_in(server, opener).list_subscribed() == []
+
+
+def test_an_lsub_over_the_line_total_breaches_as_a_list_does(
+    server: FakeImapServer, opener: Opener
+) -> None:
+    flood = [line.replace(b"* LIST ", b"* LSUB ") for line in _list_flood(60 * KIB, 8 * MIB)]
+    server.on("LSUB", [*flood, OK])
+    session = _logged_in(server, opener, REDUCED)
+    peak, failure = _peak(lambda: session.list_subscribed())
+    assert isinstance(failure, LimitBreach)
+    assert (failure.kind, failure.limit) == ("response_over_line_total", "L-32")
+    assert peak <= BUDGET_PER_LINE_BYTE * REDUCED.max_response_line_bytes

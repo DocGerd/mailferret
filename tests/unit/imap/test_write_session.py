@@ -734,3 +734,105 @@ def test_starttls_uses_the_write_guard_too(w: SimpleNamespace, tls_material: Tls
             assert type(session._imap) is w.s.GuardedWritePlain
         finally:
             session.close()
+
+
+def _rename(w: SimpleNamespace) -> Any:
+    return w.g.WriteScope.rename("a", "b", ["a", "a/c", "a/d"])
+
+
+def test_the_rename_wire_equals_the_scope(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open
+) -> None:
+    session = _ready(opener(_rename(w)))
+    assert all(session.send(step).ok for step in session.scope.steps)
+    session.logout()
+    assert _wire(server) == [
+        'RENAME "a" "b"',
+        'SUBSCRIBE "b"',
+        'SUBSCRIBE "b/c"',
+        'SUBSCRIBE "b/d"',
+        'UNSUBSCRIBE "a"',
+        'UNSUBSCRIBE "a/c"',
+        'UNSUBSCRIBE "a/d"',
+    ]
+    assert "SELECT" not in _verbs(server)
+
+
+# Written out, as for test_the_name_wire_form.
+@pytest.mark.parametrize(
+    ("old", "new", "old_wire", "new_wire"),
+    [
+        ('a"b', "a\\b", '"a\\"b"', '"a\\\\b"'),
+        ("a&b", "Entw\u00fcrfe", '"a&-b"', '"Entw&APw-rfe"'),
+        ("a\r\nEXPUNGE", "{5}", '"a&AA0ACg-EXPUNGE"', '"{5}"'),
+        ("#a %*", "plain", '"#a %*"', '"plain"'),
+    ],
+)
+def test_the_rename_wire_form(
+    w: SimpleNamespace,
+    server: FakeImapServer,
+    opener: Open,
+    old: str,
+    new: str,
+    old_wire: str,
+    new_wire: str,
+) -> None:
+    session = _ready(opener(w.g.WriteScope.rename(old, new)))
+    assert session.send(session.scope.steps[0]).ok
+    assert _wire(server) == [f"RENAME {old_wire} {new_wire}"]
+    assert not any(line.startswith("<literal") for line in server.wire)
+
+
+@pytest.mark.parametrize(
+    ("name", "new_name"),
+    [("x", "b"), ("a", "x"), ("b", "a")],
+    ids=["wrong old", "wrong new", "swapped"],
+)
+def test_a_rename_step_that_differs_is_not_sent(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open, name: str, new_name: str
+) -> None:
+    session = _ready(opener(_rename(w)))
+    step = w.g.Step(w.g.WriteVerb.RENAME, name, new_name=new_name)
+    _refused(server, session, lambda: session.send(step), "out_of_scope")
+
+
+def test_a_subscription_is_not_the_first_step(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open
+) -> None:
+    session = _ready(opener(_rename(w)))
+    step = session.scope.steps[1]
+    _refused(server, session, lambda: session.send(step), "out_of_scope")
+    assert "SUBSCRIBE" not in _verbs(server)
+
+
+@pytest.mark.parametrize("answer", ["NO", "BAD"])
+def test_no_subscription_after_a_refused_rename(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open, answer: str
+) -> None:
+    server.on("RENAME", ["{tag} " + answer + " no\r\n"])
+    session = _ready(opener(_rename(w)))
+    assert not session.send(session.scope.steps[0]).ok
+    step = session.scope.steps[1]
+    _refused(server, session, lambda: session.send(step), "dependency_unmet")
+    assert "SUBSCRIBE" not in _verbs(server)
+
+
+def test_a_refused_subscription_step_does_not_block_the_rest(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open
+) -> None:
+    for verb in ("SUBSCRIBE", "UNSUBSCRIBE"):
+        server.on(verb, [OK], once=True)
+        server.on(verb, ["{tag} NO no\r\n"], once=True)
+    session = _ready(opener(_rename(w)))
+    results = [session.send(step).ok for step in session.scope.steps]
+    assert results == [True, True, False, True, True, False, True]
+    assert len(_wire(server)) == len(session.scope.steps)
+
+
+def test_a_write_session_reads_the_subscriptions_without_using_a_step(
+    w: SimpleNamespace, server: FakeImapServer, opener: Open
+) -> None:
+    server.on("LSUB", [b'* LSUB () "/" "a"\r\n', OK])
+    session = opener(_rename(w))
+    assert [name for _, _, name in session.list_subscribed()] == ["a"]
+    assert _ready(session).send(session.scope.steps[0]).ok
