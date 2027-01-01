@@ -180,6 +180,15 @@ def test_the_message_cap_of_the_config_is_applied(make: Make, box: Box) -> None:
     assert box.writes() == []
 
 
+def test_the_rename_folder_cap_of_the_config_is_applied(make: Make, box: Box) -> None:
+    box.add("Old/a")
+    server = make(write={"work": {"max_rename_folders": 1}})
+    result = server.propose("rename_folder")
+    assert result.is_error and text_of(result).startswith("[limit_exceeded] ")
+    assert "L-104" in text_of(result)
+    assert box.writes() == []
+
+
 def test_the_instructions_with_writes(make: Make) -> None:
     server = make(stubs=True)
     shown = server.writes.instructions
