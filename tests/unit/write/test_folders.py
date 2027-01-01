@@ -87,6 +87,7 @@ def test_the_matrix(
     if "\\Trash" in attributes:
         # trash may put into it and nothing else.
         assert _allowed(w, view, name, "trash") == (False, name != "\\Sent", False, False, False)
+        assert _allowed(w, view, name, "rename_folder") == NONE
     else:
         assert _allowed(w, view, name, "trash") == expected
         assert _allowed(w, view, name, "rename_folder") == expected
@@ -724,7 +725,7 @@ def test_the_bound_is_checked_before_any_folder_rule(
     _tree(box, "Work/a", "work/x")
     view = view_of(protected_folders=("Work",))
 
-    def check(*args: Any) -> None:
+    def check(self: Any, name: str, use: str, operation: str) -> None:
         raise AssertionError("judged")
 
     monkeypatch.setattr(w.folders.FolderView, "check", check)
