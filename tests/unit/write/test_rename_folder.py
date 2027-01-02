@@ -278,7 +278,7 @@ def test_the_prefix_folder_must_be_listed(make: Make, mailbox: Box) -> None:
 def test_no_top_level_name_looks_like_the_prefix_folder(
     make: Make, make_box: Any, folder: str, kw: dict[str, Any], new_name: str
 ) -> None:
-    _not_proposed(make(_prefixed(make_box)), "namespace prefix", folder, new_name, **kw)
+    _not_proposed(make(_prefixed(make_box)), "looks like", folder, new_name, **kw)
 
 
 def test_a_hash_is_refused_below_the_personal_prefix(make: Make, make_box: Any) -> None:
@@ -848,6 +848,10 @@ def test_a_rename_the_guard_refuses_is_not_read_back(
     assert (result.outcome, _states(result)) == ("not_done", ["not_renamed"] * 3)
     assert result.notes == ("subscriptions_unchanged", "command_not_sent")
     assert mailbox.writes() == []
+    # The recheck ends with NAMESPACE: a read-back would add a LIST behind it.
+    verbs = [line.split(" ", 1)[0] for line in _last_connection(mailbox)]
+    assert "LIST" in verbs
+    assert "LIST" not in verbs[verbs.index("NAMESPACE") :]
 
 
 def test_a_dropped_rename_is_not_read_back(harness: Harness, mailbox: Box) -> None:
