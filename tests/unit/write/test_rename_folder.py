@@ -407,6 +407,7 @@ def test_without_namespace_any_listed_trash_counts(make: Make, make_box: Any) ->
     box: Box = make_box(tuple(c for c in CAPABILITIES if c != "NAMESPACE"))
     for name in ("Shared/Trash", "Work", "P"):
         box.add(name, special=["\\Trash"] if name == "Shared/Trash" else [])
+    box.namespaces = ([("", "/")], None, [("Shared/", "/")])
     assert _propose(make(box), new_parent="P").method == "new_parent"
 
 
