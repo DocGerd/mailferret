@@ -83,6 +83,9 @@ TOLD_APART = {
 
 HIDDEN_IN_A_BROWSER = {
     **TOLD_APART,
+    "dropped declaration, some written alike": "<!DOCTYPE html>"
+    + "".join(f'<p><b style="opacity:.5;color:#000{Z * i}">a</p>' for i in (1, 1, 1, 2, 3))
+    + "<p>TEXT",
     "a later body tag's style": f"<style>p{{visibility:inherit}}body{HIDE}</style><p>x</p>"
     f'<body {Z}style="visibility:visible"><p>TEXT',
     "a universal selector after the mark": f"<style>p{HIDE}{BOM}*,p{SHOW}</style><p>TEXT",
