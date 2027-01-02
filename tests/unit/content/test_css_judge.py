@@ -1178,6 +1178,57 @@ def test_reads_otherwise(tag: str, name: str, cleaned: str, raw: str, sheet: str
     assert not reads_alike(tag, name, cleaned, raw, attribute_selectors([sheet]))
 
 
+@pytest.mark.parametrize(
+    ("raw", "read"),
+    [
+        (f"{BOM}*,td{{x:y}}p{{x:y}}", "p{x:y}"),
+        (f"{BOM}*|b, td{{x:y}}", ""),
+        (f"{BOM}a:link,a:visited{{x:y}}", "a:visited{x:y}"),
+        (f"{BOM}:root, .a:HOVER > b + i ~ .c *{{x:y}}", " .a:HOVER > b + i ~ .c *{x:y}"),
+        (f'{BOM}@charset "utf-8";', ""),
+        (f"p{{x:y}}{BOM}@charset 'u'\n", "p{x:y}"),
+    ],
+)
+def test_browser_sheet_of_a_list_or_a_charset(raw: str, read: str) -> None:
+    assert browser_sheet(raw) == read
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{BOM} *,td{{}}",
+        f"{BOM}a:x,td{{}}",
+        f"{BOM}a:linkx,td{{}}",
+        f"{BOM}a::before,td{{}}",
+        f"{BOM}a:not(b),td{{}}",
+        f"{BOM}a:link,x:y{{}}",
+        f"{BOM}a:link,td[x]{{}}",
+        f"{BOM}a:link,,td{{}}",
+        f"{BOM}a:link,td/**/b{{}}",
+        f'{BOM}@charset "u";x',
+        f"{BOM}@charset u;",
+        f"{BOM}@import 'a';",
+    ],
+)
+def test_browser_sheet_unsure_of_a_list_or_a_charset(raw: str) -> None:
+    assert browser_sheet(raw) is None
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda n: f"{BOM}a:link{' b' * n}!,td{{}}",
+        lambda n: f"{BOM}a{':link' * n}!,td{{}}",
+        lambda n: f"{BOM}a:link,{'a > ' * n}!{{}}",
+        lambda n: f"{BOM}a:link,{'td, ' * n}!{{}}",
+        lambda n: f"{BOM}a:link,b{' ' * n}!{{}}",
+    ],
+    ids=["first descendants", "first pseudos", "combinators", "list", "blanks"],
+)
+def test_a_list_with_a_pseudo_class_is_read_in_linear_time(shape: Callable[[int], str]) -> None:
+    assert_scales_linearly(lambda n: browser_sheet(shape(n)), 2000, 64000)
+
+
 @pytest.mark.parametrize("raw", [f"{BOM})", f"{BOM}({{)", f"{BOM}x:y"])
 def test_a_mark_on_a_statement_without_a_block_is_not_dropped(raw: str) -> None:
     assert browser_sheet(raw) is None
