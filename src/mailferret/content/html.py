@@ -2373,12 +2373,15 @@ def _judge(
         if browsers is None:
             return _Judged(part=True)
         world, other = dict(browsers[0]), dict(browsers[1])
+        # a browser counts formatting elements of equal attributes, ``a`` and ``nobr`` aside, and
+        # the walk reads equal ones once: one written otherwise is withheld, not read as cleaned
+        counted = tag in FORMATTING and tag not in ("a", "nobr")
         style = other.get("style", "")
-        if style != world.get("style", "") and (kept := browser_style(style, expired)) != style:
+        unread = not counted and style != world.get("style", "")
+        if unread and (kept := browser_style(style, expired)) != style:
             other["style"], world["style"] = kept, _read_as_main(kept)
         changed = world != attrs
-        # Noah's Ark counts formatting elements of equal attributes, ``a`` and ``nobr`` aside
-        if tag not in FORMATTING or tag in ("a", "nobr"):
+        if not counted:
             for name, value in other.items():
                 if expired is not None and looked % CHECK_INTERVAL == 0 and expired():
                     raise Expired
