@@ -249,7 +249,6 @@ def make(
     box: Box,
     tls_material: TlsMaterial,
     tmp_path: Path,
-    rename_enableable: None,
 ) -> Iterator[Make]:
     built: list[Server] = []
 

@@ -97,22 +97,11 @@ def test_folder_names_at_the_cap_and_inbox_as_protected_are_accepted() -> None:
     assert "INBOX" in cfg.protected_folders
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        'operations = ["rename_folder"]\n',
-        'enabled = false\noperations = ["rename_folder"]\n',
-        'enabled = true\noperations = ["rename_folder"]\n',
-        'enabled = true\noperations = ["move", "rename_folder"]\n',
-    ],
-)
-def test_rename_folder_is_rejected_by_this_version(body: str) -> None:
-    with pytest.raises(ConfigError, match="rename_folder cannot be enabled in this version"):
-        write(body)
+def test_rename_folder_is_off_by_default() -> None:
+    assert "rename_folder" not in write("").operations
 
 
-@pytest.mark.usefixtures("rename_enableable")
-def test_rename_folder_parses_once_the_constant_is_lifted() -> None:
+def test_rename_folder_parses() -> None:
     cfg = write('enabled = true\noperations = ["rename_folder"]\nmax_rename_folders = 100\n')
     assert cfg.operations == ["rename_folder"]
     assert cfg.max_rename_folders == 100

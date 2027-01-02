@@ -242,7 +242,6 @@ def test_a_client_that_elicits_and_accepts_still_needs_the_terminal(make: Make) 
     assert server.box.writes() == []
 
 
-@pytest.mark.usefixtures("rename_enableable")
 def test_with_writes_enabled_the_read_tools_stay_on_the_read_allowlist(
     w: SimpleNamespace, fake: FakeImapServer, tls_material: TlsMaterial, tmp_path: Path
 ) -> None:
@@ -314,8 +313,5 @@ def test_no_write_operation_is_a_stub(w: SimpleNamespace) -> None:
     found = [m.name for m in pkgutil.iter_modules(w.tools.__path__)]
     assert set(found) == set(ALL)
     for name in found:
-        # Its operation task fills the stubs; until then either may still be one.
-        if name == "rename_folder":
-            continue
         for package in ("mailferret.write", "mailferret.server.write_tools"):
             assert importlib.import_module(f"{package}.{name}").STUB is False, (package, name)

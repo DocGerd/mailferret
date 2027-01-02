@@ -311,7 +311,6 @@ def test_a_reload_that_enables_a_write_warns_and_loads_nothing(
     assert not [n for n in sys.modules if n.startswith("mailferret.server.write")]
 
 
-@pytest.mark.usefixtures("rename_enableable")
 def test_a_broken_account_keeps_its_tools_listed(
     w: Any, box: Box, tls_material: TlsMaterial, tmp_path: Path
 ) -> None:
