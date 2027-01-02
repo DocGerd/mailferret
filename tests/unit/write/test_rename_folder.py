@@ -265,6 +265,35 @@ def test_the_prefix_folder_must_be_listed(make: Make, mailbox: Box) -> None:
     _not_proposed(make(), "namespace's folder", "u/x/y", to_top_level=True)
 
 
+@pytest.mark.parametrize("new_name", ["INBOX", "inbox"])
+@pytest.mark.parametrize(
+    ("folder", "kw"),
+    [
+        ("INBOX.a", {}),
+        ("INBOX.a.b", {"new_parent": "INBOX"}),
+        ("INBOX.a", {"to_top_level": True}),
+    ],
+    ids=["in-place", "new-parent", "to-top-level"],
+)
+def test_no_top_level_name_looks_like_the_prefix_folder(
+    make: Make, make_box: Any, folder: str, kw: dict[str, Any], new_name: str
+) -> None:
+    _not_proposed(make(_prefixed(make_box)), "namespace prefix", folder, new_name, **kw)
+
+
+def test_a_hash_is_refused_below_the_personal_prefix(make: Make, make_box: Any) -> None:
+    harness = make(_prefixed(make_box))
+    _not_proposed(harness, "not allowed", "INBOX.a", "#x", code="invalid_input")
+
+
+def test_a_prefix_that_spells_inbox_differently(make: Make, make_box: Any) -> None:
+    box: Box = make_box(delimiter=".")
+    box.namespaces = ([("Inbox.", ".")], None, None)
+    box.add("Inbox.a")
+    box.folders["INBOX"].attributes = ("\\Noinferiors",)
+    _not_proposed(make(box), "allows no folders", "Inbox.a", "z")
+
+
 # -- the parent ------------------------------------------------------------------------------
 
 
@@ -482,6 +511,7 @@ def test_a_source_without_a_delimiter(harness: Harness, mailbox: Box) -> None:
 def test_a_source_that_ends_in_a_delimiter(harness: Harness, mailbox: Box) -> None:
     mailbox.add("Work2/")
     _not_proposed(harness, "ends with a hierarchy delimiter", "Work2/", "Job")
+    _not_proposed(harness, "ends with a hierarchy delimiter", "Work2/", new_parent="P")
 
 
 @pytest.mark.parametrize("listed", [True, False])
@@ -505,6 +535,11 @@ def test_no_namespace_prefix_folder_is_moved_or_taken(
     if listed and folder == "Work" and bare == "Work/a/sh":
         mailbox.add(bare)
     _not_proposed(make(), "namespace prefix", folder, new_name)
+
+
+def test_a_prefix_folder_below_by_its_own_delimiter(make: Make, mailbox: Box) -> None:
+    mailbox.namespaces = ([("", "/"), ("Work.sh.", ".")], None, None)
+    _not_proposed(make(), "namespace prefix", "Work", "Job")
 
 
 def test_the_personal_prefix_folder_at_proposal_and_recheck(make: Make, mailbox: Box) -> None:
@@ -740,6 +775,16 @@ _TABLE: dict[str, tuple[Callable[[Box], Any], str, str, str | None]] = {
 }
 
 
+def test_an_unexpected_name_below_by_another_namespaces_delimiter(
+    harness: Harness, mailbox: Box
+) -> None:
+    mailbox.namespaces = ([("", "/")], [("#other.", ".")], None)
+    proposal = _approved(harness, "Work", "Job")
+    _after_renaming(lambda b: b.add("Work.late"))(mailbox)
+    result = _commit(harness, proposal)
+    assert (result.outcome, result.notes) == ("unknown", (EXTRA, "subscriptions_unchanged"))
+
+
 @pytest.mark.parametrize("says_no", [False, True], ids=["ok", "no"])
 @pytest.mark.parametrize("case", _TABLE)
 def test_the_outcome_comes_from_list(
@@ -773,6 +818,43 @@ def test_both_names_listed_is_unknown(harness: Harness, mailbox: Box) -> None:
     _after_renaming(lambda b: b.add("P"))(mailbox)
     result = _commit(harness, proposal)
     assert (result.outcome, _states(result)) == ("unknown", ["unknown"])
+
+
+@pytest.mark.parametrize("says_no", [False, True], ids=["ok", "no"])
+def test_a_source_kept_unselectable_is_unknown(
+    harness: Harness, mailbox: Box, says_no: bool
+) -> None:
+    proposal = _approved(harness, "P", "Job")
+    mailbox.rename_leaves = {"P"}
+    mailbox.rename_says_no = says_no
+    _after_renaming(lambda b: setattr(b.folders["P"], "attributes", ("\\Noselect",)))(mailbox)
+    result = _commit(harness, proposal)
+    assert (result.outcome, _states(result)) == ("unknown", ["unknown"])
+
+
+def test_a_rename_the_guard_refuses_is_not_read_back(
+    w: SimpleNamespace, harness: Harness, mailbox: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposal = _approved(harness, "Work", "Job")
+    refused: list[str] = []
+
+    def send(self: Any, step: Any) -> Any:
+        refused.append(step.verb.value)
+        raise w.grammar.WriteRefused("out_of_scope")
+
+    monkeypatch.setattr(w.session.WriteSession, "send", send)
+    result = harness.engine.commit(proposal).outcome
+    assert refused == ["RENAME"]
+    assert (result.outcome, _states(result)) == ("not_done", ["not_renamed"] * 3)
+    assert result.notes == ("subscriptions_unchanged", "command_not_sent")
+    assert mailbox.writes() == []
+
+
+def test_a_dropped_rename_is_not_read_back(harness: Harness, mailbox: Box) -> None:
+    proposal = _approved(harness, "Work", "Job")
+    mailbox.fail("RENAME", "drop_during")
+    result = _commit(harness, proposal)
+    assert (result.outcome, result.notes) == ("unknown", ("subscriptions_unchanged",))
 
 
 def test_a_parent_the_server_creates_again(harness: Harness, mailbox: Box) -> None:
@@ -916,6 +998,9 @@ _KINDS = ["no", "bad", "drop_before", "drop_during", "drop_after", "stall", "dea
 
 # The last command of the recheck: a connection that drops behind it shows at the RENAME.
 _LAST_RECHECKED = ("NAMESPACE", 0)
+# The RENAME, its read-back and the subscription changes.
+_FROM_THE_RENAME = [*_STEPS[_STEPS.index(("RENAME", 0)) : -1], ("LIST", 2), ("LIST", 3)]
+_FROM_THE_RENAME.append(("NAMESPACE", 1))
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -940,15 +1025,17 @@ def test_an_error_code_means_nothing_was_written(
     except Exception:
         assert mailbox.writes() == []
         assert harness.audit_lines()[-1]["outcome"] == "not_done"
-        assert command != "RENAME" or kind in ("stall", "deadline")
+        assert command != "RENAME"
     else:
         if not mailbox.writes():
             assert ((command, after), kind) == (_LAST_RECHECKED, "drop_after")
             assert result.outcome == "unknown"
         else:
             assert mailbox.writes()[0] == 'RENAME "Work" "Job"'
-        if command == "RENAME" and kind != "deadline":
+        if command == "RENAME":
             assert result.outcome != "done"
+        if kind == "deadline" and (command, after) in _FROM_THE_RENAME:
+            assert result.outcome == "unknown"
         # A refusal of a recheck command is an error, never a result.
         if kind in ("no", "bad") and command in ("STATUS", "LSUB"):
             raise AssertionError(result)

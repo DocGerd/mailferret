@@ -173,9 +173,9 @@ def _check_rules(
     leaf = _leaf(request, source, delimiter)
     _check_leaf(view, leaf)
     above = _above(target, delimiter)
-    if leaf.startswith("#") and _is_top(view, above, delimiter):
-        raise _bad_name()
-    if request.to_top_level:
+    if _is_top(view, above, delimiter):
+        if leaf.startswith("#"):
+            raise _bad_name()
         full_names(view, (leaf,))
     _check_parent(view, target, delimiter)
     if (
