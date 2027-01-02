@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "click>=8.5,<9",
-    "imapclient==4.3.0",
+    "imapclient==5.0.0",
     "keyring>=25.7,<26",
     "lxml>=6.1,<6.3",
     "mcp>=2.3,<3",

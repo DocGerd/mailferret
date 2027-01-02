@@ -36,7 +36,7 @@ idna==3.22
     # via
     #   anyio
     #   httpx2
-imapclient==4.3.0
+imapclient==5.0.0
     # via mailferret
 jaraco-classes==3.4.0
     # via keyring
