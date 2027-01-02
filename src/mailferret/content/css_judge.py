@@ -119,6 +119,20 @@ _AT_RULE: Final = re.compile(r"@-?[A-Za-z_]")
 _CLOSED: Final = (_VARIABLE_PROPERTIES | _ALIASES.keys() | {"all"}) - {"font", "color-scheme"}
 # A declaration with no string, function, block, escape or ``/`` in it.
 _PLAIN_DECLARATION: Final = re.compile("[ \t\nA-Za-z0-9!#$%&*+,.:;=>?@^_`|~-]*+")
+# Attributes a browser hides nothing by, unless a selector reads them.
+_SELECTED_ONLY: Final = re.compile(
+    "(?:data|aria)-[a-z0-9_.-]*+|(?:xml:)?lang|dir|role|align|valign|summary|scope|tabindex|xmlns"
+)
+_LINK_ONLY: Final = frozenset({"name", "rel", "target"})  # of ``<a>``
+_SIZED: Final = frozenset(
+    {"table", "thead", "tbody", "tfoot", "tr", "td", "th", "col", "colgroup", "img", "hr", "div"}
+)
+_NUMBERS: Final = frozenset(
+    {"width", "height", "border", "cellpadding", "cellspacing", "hspace", "vspace"}
+)
+# What HTML reads as the same number whatever follows it.
+_NUMBER: Final = re.compile(r"[ \t\n\f\r]*+[0-9]++(?:\.[0-9]*+)?+(?:%|px)?+")
+_ATTRIBUTE_SELECTOR: Final = re.compile(r"\[[^\]]*+|:(?:lang|dir)\(")
 
 # ``browser_sheet`` reads only these; a mark stands for a comment.
 _PLAIN_WORD: Final = re.compile("[A-Za-z0-9_\\-\x80-\U0010ffff]++")
@@ -374,6 +388,33 @@ def _ignored(piece: str) -> bool:
     if written.translate(dict.fromkeys(map(ord, cleaned))) != written:
         return not written.startswith("--")  # no property's name holds one
     return name.translate(_LOWER) in _CLOSED
+
+
+def attribute_selectors(sheets: Iterable[str]) -> str:
+    """What the attribute selectors, ``:lang()`` and ``:dir()`` of ``sheets`` name, as a browser
+    reads them."""
+    return " ".join(
+        match.group()
+        for sheet in sheets
+        for match in _ATTRIBUTE_SELECTOR.finditer(normalize(_strip_comments(sheet, " ")[0]))
+    )
+
+
+def reads_alike(tag: str, name: str, cleaned: str, raw: str, selected: str) -> bool:
+    """Whether a browser hides no differently by ``raw``, the value as written, than by
+    ``cleaned``: nothing in ``selected`` reads it, and it is one only selectors read, or a number
+    with nothing but cleaned characters after it."""
+    if name.rpartition(":")[2] in selected:
+        return False
+    if _SELECTED_ONLY.fullmatch(name) or (tag == "a" and name in _LINK_ONLY):
+        return True
+    return (
+        tag in _SIZED
+        and name in _NUMBERS
+        and raw.startswith(cleaned)
+        and _NUMBER.fullmatch(cleaned) is not None
+        and all(map(_is_cleaned, raw[len(cleaned) :]))
+    )
 
 
 def browser_style(raw: str, expired: Callable[[], bool] | None = None) -> str:

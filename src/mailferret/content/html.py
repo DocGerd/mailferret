@@ -126,9 +126,11 @@ from mailferret.content.css_judge import (
     Key,
     Target,
     Verdicts,
+    attribute_selectors,
     browser_sheet,
     browser_style,
     judge_element,
+    reads_alike,
     selector_keys,
 )
 from mailferret.content.hoisting import BENIGN_CLOSE as _BENIGN_CLOSE
@@ -2328,9 +2330,13 @@ def _browsers_attributes(
     }, kept
 
 
-def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> _Judged:
+def _judge(
+    pairs: list[tuple[Any, Any]], sheets: list[str], expired: Callable[[], bool] | None
+) -> _Judged:
+    """``sheets``: the style sheets a browser reads."""
     judged = _Judged()
     keys: set[Key] | None = None
+    selected: str | None = None
     for turn, (el, twin) in enumerate(pairs):
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
             raise Expired
@@ -2348,6 +2354,14 @@ def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> 
         if style != world.get("style", "") and (kept := browser_style(style, expired)) != style:
             other["style"], world["style"] = kept, _read_as_main(kept)
         changed = world != attrs
+        # Noah's Ark counts formatting elements of equal attributes, ``a`` and ``nobr`` aside
+        if tag not in FORMATTING or tag in ("a", "nobr"):
+            for name, value in other.items():
+                if (seen := world.get(name, value)) != value:
+                    if selected is None:
+                        selected = attribute_selectors(sheets)
+                    if reads_alike(tag, name, seen, value, selected):
+                        other[name] = seen
         if text != other_text:
             sheet = browser_sheet(other_text, expired)
             if sheet is None:
@@ -2383,9 +2397,10 @@ def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) ->
         _adopt_attributes(witness, source, expired)
     except ValueError:  # lxml sets no control character
         return _Judged(part=True)
+    sheets = [style.text or "" for style in witness.iter("style")]
     _drop_after_body(witness)
     pairs = _pair(root, witness, expired)
-    return _Judged(part=True) if pairs is None else _judge(pairs, expired)
+    return _Judged(part=True) if pairs is None else _judge(pairs, sheets, expired)
 
 
 def _browser_tree(
