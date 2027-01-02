@@ -60,6 +60,11 @@ SHOW = "{visibility:visible}"
 
 # Each hides TEXT in a browser, which main's reading of the cleaned source shows.
 HIDDEN_IN_A_BROWSER = {
+    "selected data attribute": f'<style>p:not([data-x="a"]){{display:none}}</style>'
+    f'<p data-x="a{Z}">TEXT',
+    "selected language": f'<style>p:not(:lang(en)){{display:none}}</style><p lang="en{Z}">TEXT',
+    "selected width": '<style>td:not([width="6"]){display:none}</style><table><tr>'
+    f'<td width="6{Z}">TEXT',
     "dropped colour": f'<div style="color:#fff"><p style="color:#000{Z}">TEXT',
     "dropped colour of a rule": f'<style>.x{{color:#000{Z}}}</style><div style="color:#fff">'
     "<p class=x>TEXT",
@@ -150,6 +155,10 @@ ORDINARY = {
     f"@media screen{{td{{width:100%{Z}}}}}</style><p>TEXT",
     "a value of a formatting tag": f'<div><b style="color:#fff" dir="l{Z}"></b></div>TEXT'
     f'<i style="color:#333{Z}">',
+    "values of attributes only selectors read": f'<html lang="en{Z}"><body data-x="{Z}" '
+    f'aria-label="a{Z}"><table role="presentation{Z}" align="center{Z}"><tr><td>TEXT',
+    "numbers with a character after them": f'<table width="600{Z}" cellpadding="0{Z}">'
+    f'<tr><td height="50%{BOM}">TEXT',
     "zero width in font-family": f'<p style="font-family:Ar{Z}ial">TEXT',
     "zero width in a sheet font-family": f"<style>p{{font-family:Ar{Z}ial}}</style><p>TEXT",
     "zero width in href": f'<p><a href="https://example.com/{Z}a">TEXT</a>',
@@ -183,6 +192,11 @@ DROPS_CONTROLS = only_modelled(
 )
 def test_ordinary_mail_with_cleaned_characters_stays_visible(source: str) -> None:
     assert "TEXT" in text_of(source).replace(" ", "")
+
+
+@pytest.mark.parametrize("tag", ["b", "font"])
+def test_an_attribute_of_a_formatting_element_still_withholds_it(tag: str) -> None:
+    assert text_of(f'<{tag} data-x="a{Z}">TEXT') == ""
 
 
 def test_a_head_whose_attributes_the_witness_lost_stays_hidden() -> None:

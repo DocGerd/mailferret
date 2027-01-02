@@ -28,11 +28,13 @@ from mailferret.content.css_judge import (
     Target,
     Verdicts,
     Withheld,
+    attribute_selectors,
     browser_sheet,
     browser_style,
     judge_element,
     judge_names,
     judge_sheet,
+    reads_alike,
     selector_keys,
     unshared_names,
 )
@@ -1135,6 +1137,45 @@ def test_browser_style_keeps(raw: str) -> None:
 )
 def test_browser_sheet_without_declarations(raw: str, read: str) -> None:
     assert browser_sheet(raw) == read
+
+
+@pytest.mark.parametrize(
+    ("tag", "name", "cleaned", "raw"),
+    [
+        ("body", "data-x", "v", f"v{Z}"),
+        ("p", "aria-label", "x", f"{Z}x"),
+        ("html", "xml:lang", "en", f"e{Z}n"),
+        ("a", "rel", "noopener", f"noopener{Z}"),
+        ("table", "width", "600", f"600{BOM}"),
+        ("td", "height", "50%", f"50%{Z}"),
+        ("td", "cellpadding", " 0px", f" 0px{Z}"),
+    ],
+)
+def test_reads_alike(tag: str, name: str, cleaned: str, raw: str) -> None:
+    assert reads_alike(tag, name, cleaned, raw, "")
+
+
+@pytest.mark.parametrize(
+    ("tag", "name", "cleaned", "raw", "sheet"),
+    [
+        ("p", "data-x", "v", f"v{Z}", "[data-x=v]{x:y}"),
+        ("p", "data-x", "v", f"v{Z}", "p[ /**/ D\\41 TA-X ]{x:y}"),
+        ("p", "lang", "en", f"en{Z}", "p:not(:lang(en)){x:y}"),
+        ("p", "xml:lang", "en", f"en{Z}", ":LANG(en){x:y}"),
+        ("p", "dir", "rtl", f"rtl{Z}", ":dir(rtl){x:y}"),
+        ("td", "width", "600", f"600{Z}", 'td[width="600"]{x:y}'),
+        ("td", "width", "600", f"6{Z}00", ""),
+        ("td", "width", "600", f"{Z}600", ""),
+        ("td", "width", "auto", f"auto{Z}", ""),
+        ("rect", "width", "600", f"600{Z}", ""),
+        ("td", "bgcolor", "#ffffff", f"#ffffff{Z}", ""),
+        ("p", "rel", "x", f"x{Z}", ""),
+        ("input", "type", "hidden", f"hidden{Z}", ""),
+        ("p", "hidden", "", f"{Z}", ""),
+    ],
+)
+def test_reads_otherwise(tag: str, name: str, cleaned: str, raw: str, sheet: str) -> None:
+    assert not reads_alike(tag, name, cleaned, raw, attribute_selectors([sheet]))
 
 
 @pytest.mark.parametrize("raw", [f"{BOM})", f"{BOM}({{)", f"{BOM}x:y"])
