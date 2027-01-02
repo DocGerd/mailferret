@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; modules, CLI, plugin, evals, docs and the release workflow are merged. 0.5.0 is prepared on main (version, changelog); the tag follows once main CI is green.
+Phase: 0.5.0 is released on PyPI (tag `v0.5.0`) and pinned by the plugin; modules, CLI, plugin, evals, docs and the release workflow are merged.
 
 ## Done
 
@@ -10,7 +10,7 @@ Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; module
 - Phase 2b–2d: every PLAN module task through E5, F1, F2, P1, P2 and P3 (merged via its PR; `docs/PLAN.md` §2 has the task list).
 - Release and docs: G2 (`release.yml`, A§9.4) and G1 (README and user docs).
 - Install-smoke CI and a `workflow_dispatch` dry run of the release workflow (publish, smoke, attest and bump skipped).
-- Releases 0.1.0 to 0.4.0 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
+- Releases 0.1.0 to 0.5.0 on PyPI (`CHANGELOG.md`), marketplace entry, install docs on PyPI.
 - Hardening since: the architecture series (including the layering test, #95), security follow-ups, verification tests, the idle timeout (L-44), test, CI and repository hygiene, brand assets.
 - Changes are recorded as `changelog.d/` fragments (#319); ADR 0001 (write approval policy, `docs/adr/`) accepted (#322); alias trust model note (#321).
 - Hardening: aliases refuse Cs/Co/Cn in IDN labels (#313); one absolute end per call and a build slot per account (#315); escaped echoed names and a skipped lookup after a keyring error (#316); credentials test stabilisation, `read_only` allowlist and `SYSTEMROOT` handling (#318); unused `close_folder` removed (#320); layering allowlist for `content/` and `aliases/` (#323); envelope class table cap L-89 (#324).
@@ -26,8 +26,8 @@ Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; module
 
 ## Next
 
-1. Tag and publish 0.5.0 (release flow in `CLAUDE.md`), then the plugin-pin PR.
-2. Issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source. In progress in PR #446.
+1. Issue #374, rest: the older libxml2 in the Windows wheels (gaps that stay open there, and ordinary mail it hides as a whole). The main part is merged (#446) and unreleased.
+2. Dependabot PRs: #433 as a fresh PR that also raises GreenMail in the integration tests and the research note; #435 and #436 (major versions) after vetting.
 3. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 5. Manual checks only a user can run (see Open and ARCHITECTURE §10).
@@ -40,8 +40,7 @@ Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; module
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures) and issue #305 (macOS: `test_the_worker_gets_no_path` fails on `__CF_USER_TEXT_ENCODING`).
 - Issue #448: the first call after deleting a folder that was read can fail once on a server that closes the connection.
-- Dependabot PRs #433, #435 and #436 wait until after the 0.5.0 release.
-- Hidden-content follow-up: issue #374 (cleaning before the CSS parse; includes the Windows libxml2 attribute cut), in progress in PR #446.
+- Issue #452: a deadline test that can time out on a slow Windows runner.
 - Manual check only: issue #308 (does Claude Desktop set `CLAUDECODE`, T-20).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.

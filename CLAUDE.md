@@ -33,6 +33,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Integration tests start their own GreenMail container (Docker); under xdist they need `--dist loadgroup`.
 - Plugin validate: `claude plugin validate --strict plugin` and `claude plugin validate --strict .` (repo root).
 - Release: a PR sets `pyproject.toml` + `uv.lock` to X.Y.Z and folds the fragments with `python3 -I scripts/changelog.py --release X.Y.Z` (a fragment merged before it lands means rebuilding that PR); before tagging, dispatch `ci.yml` on main (PR and push runs skip the macOS legs); once main CI is green, push the annotated tag `vX.Y.Z` (`scripts/release_check.py --tag vX.Y.Z` first); the user approves the `pypi` environment; the `bump` job's plugin-pin PR is opened with GITHUB_TOKEN, so close and reopen it to get CI. The Claude CLI pin (`CLAUDE_PKG` + sha512 in `ci.yml` and `plugin-evals.yml`) is bumped by hand.
+- The `ci.yml` dispatch before a tag fails on macOS as long as #279 and #305 are open: compare the failed tests with those two issues; only others block.
 - A release job cancelled as "not acquired by Runner" is a macOS runner shortage: `gh run rerun <id> --failed`, then approve `pypi`.
 - PII scan: `python3 scripts/pii_check.py` (tracked files) or `--staged`
 - Test helpers: fake IMAP server `tests/support/imap_fake` (fixtures `fake_imap`, `fake_imap_tls`); MIME/charset/PDF corpus `tests/fixtures`; Hypothesis strategies `tests/strategies`. TLS tests need the `openssl` CLI (skipped locally, fail in CI).
@@ -54,6 +55,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - `pii-check` runs `tests/tooling` under plain unittest: no top-level `pytest` import there or in helpers it reaches.
 - The lxml wheels bundle different libxml2 versions per platform: the hoisting replay models one (`LIBXML2_MODELLED`) and fails closed elsewhere; content tests that depend on it use the `replay` skipif. Patching `LIBXML2_MODELLED` only distrusts the replay, it does not reproduce another libxml2's tree: model one with a stubbed `_parse`.
 - Tests never touch a real mailbox. Integration tests use GreenMail; `/smoke-test` (manual, the user's own account) never runs in CI.
+- GreenMail answers OK to some `RENAME`s it carries out wrongly: prove a folder change with `LIST`, never with the tagged OK.
 
 ## Security rules (R§9, SECURITY.md)
 - Read-only by default: `EXAMINE` + `BODY.PEEK` only, never `\Seen`; write paths unreachable unless enabled in config; sending does not exist.
@@ -73,7 +75,7 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Run at most 8 shepherds at once: each one's hooks and tests compete for the cores.
 - New L-nn numbers are assigned by the main session (next free on origin/main and open PRs), never picked by parallel tasks; put the assigned numbers in the shepherd brief and repeat them in every relay, since shepherds otherwise pick their own.
 - Shepherd briefs grant push permission explicitly and tell the shepherd to pass it to its children; without it implementers refuse to push.
-- Shepherds read messages only when their turn ends: send an urgent instruction to the working child too.
+- Shepherds read messages only when their turn ends: send an urgent instruction to the working child too. A "done" can predate your last message: compare it with what you asked for, and resend anything missing as one complete order.
 - Post every user decision as a PR comment before relaying it: shepherds can miss or read messages late, and their children never see them.
 - Write shared brief files with the Write tool before spawning; a heredoc that mentions merge or commit is blocked.
 - Never run worktree cleanup (`git worktree remove/prune`) while agents are being spawned into worktrees.
@@ -94,7 +96,8 @@ A generic, read-only-by-default IMAP MCP server (`mailferret serve`, stdio) and 
 - Stopping a shepherd also ends its running reviewers: let them post their reviews first.
 - Only one in-flight PR edits `docs/STATUS.md`; name the owner in each brief.
 - The Claude commit hook runs from `${CLAUDE_PROJECT_DIR}` (the main checkout), so worktree commits are scanned by main's `scripts/pii_check.py`, not the branch's.
-- Commit hooks run the affected `tests/unit` paths on up to 4 processes: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
+- Commit hooks run the affected `tests/unit` paths, the Claude hook on up to 8 processes and the git hook on up to 4: agents run ad-hoc pytest with at most `-n 4`, and a hook failing on an unrelated flaky test is retried, not chased.
+- A command the Claude commit hook cannot parse runs the whole suite in every worktree, one after another, until it times out. Use literal paths (no variables or loops with git), keep `git commit`, `git rebase` and `git pull --ff-only` each alone in a command, and keep those words out of search patterns. Remove a merged worktree by its path soon after the merge.
 - A commit that touches `pyproject.toml` or `uv.lock` runs the whole suite in the Claude hook and again in the git hook, which can outlast the Bash tool's maximum timeout: run it in the background, with no other test run on the machine.
 - A commit blocked by "the test suite timed out" is reported, not retried in a loop; first stop the pytest the hook left running in that worktree.
 - Hooks match command text: give `gh` comment/PR/review bodies via `--body-file`, since body text that mentions merge or commit trips the guards.
