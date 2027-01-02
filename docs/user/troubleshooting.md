@@ -26,7 +26,7 @@ Inside Claude Code, the plugin's `doctor` skill does the same from the session.
 ## Writes
 
 - No write tools: check `enabled` and `operations` with `mailferret doctor`, then restart the client.
-- All mail tools are gone after you edited `[accounts.<id>.write]`: a mailferret that reads this config is older than writes and rejects it. Update it, or remove the section; see [enable writes](writes.md#enable-writes). `doctor` from a newer install does not show this.
+- All mail tools are gone after you edited `[accounts.<id>.write]`: a mailferret that reads this config is older than writes and rejects it. Update it, or remove the section; see [enable writes](writes.md#enable-writes). The same happens with a release older than folder renaming if `operations` lists `rename_folder` or the section sets `max_rename_folders`: remove those two, or use a newer release. `doctor` from a newer install does not show this.
 - `no such proposal in <directory>`: run `approve` where the server runs, see [where approve looks](writes.md#where-approve-looks).
 - `refused inside Claude Code` or `stdin is not a terminal`: run `approve` in your own terminal.
 
