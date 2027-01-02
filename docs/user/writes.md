@@ -101,8 +101,7 @@ A proposal may carry notes:
 - `protected_folder_missing`: see [check folder names](#check-folder-names-carefully).
 - `message_unreadable`: a message's details, such as subject and sender, could not be read. Look at it in your mail program before you approve.
 - `mail_delivered_during_delete_is_lost`: a reminder on every folder deletion, see [delete an empty folder](#delete-an-empty-folder).
-- `names_elsewhere_not_updated`: on every rename. Server-side filters and other mail programs may still name the old folder; mailferret cannot see or change them.
-- `trash_folder_missing`: on a rename, your `trash_folder` matches no listed folder, see [check folder names](#check-folder-names-carefully).
+- `names_elsewhere_not_updated`, `trash_folder_missing`: on a rename, see [rename notes](#rename-notes).
 
 `approve` refuses:
 
@@ -204,7 +203,7 @@ It moves like `move`, into the Trash folder.
 - A parent removed by someone else just before the commit may be recreated by the server.
 
 Folder states after the commit: `created`, `not_created`, `unknown`.
-Notes: `subscribe_failed` (created, but not subscribed), `read_back_failed` (the check afterwards failed), `not_listed` (the server does not show a created folder), `special_use_not_listed` (created, but the server does not show the special use; the outcome is `unknown`).
+Notes: `subscribe_failed` (created, but not subscribed: subscribe it in your mail program), `read_back_failed` (the check afterwards failed), `not_listed` (the server does not show a created folder), `special_use_not_listed` (created, but the server does not show the special use; the outcome is `unknown`).
 
 ### Special use
 
@@ -241,7 +240,7 @@ Folder states after the commit:
 | `unknown` | The check afterwards was not possible |
 
 A server that confirms the deletion but still lists the folder, also only as nonexistent, gives `present` with outcome `unknown` and the note `folder_still_listed`.
-The note `unsubscribe_failed` means the folder was deleted but removing the subscription was refused or unanswered; `steps` shows which.
+The note `unsubscribe_failed` means the folder was deleted but removing the subscription was refused or unanswered; `steps` shows which. Remove the subscription in your mail program.
 
 ## Rename or move a folder
 
@@ -253,22 +252,24 @@ The note `unsubscribe_failed` means the folder was deleted but removing the subs
 - All folders below go along, and the approval lists every one.
 - More than `max_rename_folders` folders, the folder itself included, answer `limit_exceeded`, as does a list too large to show.
 - A change before the commit answers `state_changed`, or `refused` if a folder rule or the server now forbids it. Nothing is written.
-- The new last level, also a kept one, follows the name rules of [create a folder](#create-a-folder).
+- The new last level, also a kept one, follows the name rules of [create a folder](#create-a-folder); the `#` rule applies at the top level only.
+- A folder that ends up at the top level, also by a rename in place, cannot take a name that looks like the folder holding all personal folders, where your server has one. If that folder is not `INBOX` and the server does not list it, the rename is refused.
 
 Refused, for the folder and every folder below it:
 
 - `INBOX`, the Trash folder, Sent, Drafts, Junk, Archive (as marked by the server), virtual views;
 - protected, shared or other users' folders, and folders that cannot be opened;
+- a folder that a server namespace is named after, your own included;
 - a name from `protected_folders` or `trash_folder` anywhere in the renamed tree, even if the server does not list it;
 - folders the server does not list completely, as far as mailferret can tell.
 
 Refused, for the new name and place:
 
 - a parent that does not exist: an unknown `new_parent` answers `not_found`; a parent is never created;
-- a parent, also the present one, that is Trash, protected, shared, unopenable or allows no folders below it;
+- a parent, also the present one, that is Trash, a virtual view, protected, shared, unopenable or allows no folders below it;
 - an existing folder or a look-alike, including a change of upper/lower case only;
 - a protected name, the `trash_folder` name, or any place within or below Trash;
-- the folder of a server namespace.
+- the name of a folder that a server namespace is named after.
 
 The same name, or a place below the folder itself, answers `invalid_input`.
 
@@ -280,9 +281,9 @@ After a rename, old message references no longer work: search again.
 
 ### Subscriptions
 
-Subscribed folders are subscribed under the new names and unsubscribed under the old ones, only when every folder is confirmed renamed.
-Without that confirmation none is changed and the note `subscriptions_unchanged` appears: set them in your mail program if needed.
-A refused step gives `subscribe_failed` or `unsubscribe_failed` and the outcome stays `done`; an unanswered one makes it `unknown`.
+Subscribed folders are subscribed under the new names and unsubscribed under the old ones, only when the rename is confirmed `done`.
+A refused step does not stop the others, and the outcome stays `done`.
+An unanswered step makes it `unknown` and the later ones are not sent: check your subscriptions in your mail program.
 
 ### Rename results
 
@@ -296,7 +297,17 @@ A refused step gives `subscribe_failed` or `unsubscribe_failed` and the outcome 
 - `unknown`: a state is `unknown`, the server's answer contradicts the folder list, a command was unanswered, or the list could not be read.
 - For both, look with `list_folders` or your mail program, then propose again only for what is still wrong.
 
-Notes: `unexpected_folder_listed` (a folder nobody approved appeared at or below the old or new name; the outcome is `unknown` even if every state is `renamed`), `read_back_failed` (the check afterwards failed).
+### Rename notes
+
+| Note | Meaning | What to do |
+|---|---|---|
+| `names_elsewhere_not_updated` | On every rename: server-side filters and other mail programs may still name the old folder; mailferret cannot see or change them | Point them at the new name |
+| `trash_folder_missing` | On the proposal: your `trash_folder` matches no listed folder, so your real Trash folder may not be treated as Trash | Decline, [write the name exactly](#check-folder-names-carefully), restart the client and propose again |
+| `subscriptions_unchanged` | The outcome is not `done`, so no subscription was changed; it appears also when no folder was subscribed | Once the folders are as you want them, set subscriptions in your mail program |
+| `unexpected_folder_listed` | A folder nobody approved appeared at or below the old or new name, for example created by another client; the outcome is `unknown` even if every state is `renamed` | Look with `list_folders` or your mail program what it is and where it belongs |
+| `subscribe_failed` | The server refused to subscribe a new name | Subscribe it in your mail program |
+| `unsubscribe_failed` | The server refused to unsubscribe an old name, which would show as subscribed if created again | Remove it in your mail program, if it lets you |
+| `read_back_failed` | The folder list could not be read afterwards | Look with `list_folders` or your mail program |
 
 ## Results
 
