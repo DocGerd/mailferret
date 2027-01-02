@@ -1,6 +1,6 @@
 # Status
 
-Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; modules, CLI, plugin, evals, docs and the release workflow are merged.
+Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; modules, CLI, plugin, evals, docs and the release workflow are merged. 0.5.0 is prepared on main (version, changelog); the tag follows once main CI is green.
 
 ## Done
 
@@ -21,24 +21,27 @@ Phase: 0.4.0 is released on PyPI (tag `v0.4.0`) and pinned by the plugin; module
 - 0.3.0 carries mailbox writes, PLAN phase 2h (W1 to W14), opt-in per account and off by default (#207, #208, #214, #216, #217).
 - 0.4.0 carries an optional special use when creating a folder (#214).
 - 0.4.0 carries the hidden-content fix for custom properties read inside CSS math (#369).
-- Hardening since 0.1.4: see `CHANGELOG.md` sections `[0.2.0]`, `[0.2.1]`, `[0.2.2]`, `[0.3.0]` and `[0.4.0]`.
+- 0.5.0 carries folder rename (#215) and minor dependency updates (#440).
+- Hardening since 0.1.4: see `CHANGELOG.md` sections `[0.2.0]`, `[0.2.1]`, `[0.2.2]`, `[0.3.0]`, `[0.4.0]` and `[0.5.0]`.
 
 ## Next
 
-1. Issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source.
-2. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
-3. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
-4. Manual checks only a user can run (see Open and ARCHITECTURE §10).
+1. Tag and publish 0.5.0 (release flow in `CLAUDE.md`), then the plugin-pin PR.
+2. Issue #374: judge cleaned characters and character references in CSS after the HTML parse, not in the raw source. In progress in PR #446.
+3. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
+4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
+5. Manual checks only a user can run (see Open and ARCHITECTURE §10).
 
 ## Open
 
 - Issue #50 (OpenSSF): the user submits the project at bestpractices.dev (ID 17229).
 - Issue #218 (usage skills): blocked on the eval secret above.
-- Writes (ADR 0001 as amended, A§2.5), not offered: drafts (#206), tidy (#209), calendar invitations (#210) and rename (#215) are deferred; flags and permanent deletion are not planned in an issue. The approval form in clients that support elicitation is #422, blocked on checking a client by hand (ADR 0001, OQ7).
+- Writes (ADR 0001 as amended, A§2.5), not offered: drafts (#206), tidy (#209) and calendar invitations (#210) are deferred; flags and permanent deletion are not planned in an issue. The approval form in clients that support elicitation is #422, blocked on checking a client by hand (ADR 0001, OQ7).
 - Issue #213 (native setup window): issues only, no code.
 - Deferred: issue #279 (macOS doctor-registration test failures) and issue #305 (macOS: `test_the_worker_gets_no_path` fails on `__CF_USER_TEXT_ENCODING`).
-- Issue #429: flaky test `test_a_slow_reload_and_the_work_after_it_share_one_budget` in `tests/unit/server/test_reload.py`.
-- Hidden-content follow-up: issue #374 (cleaning before the CSS parse; includes the Windows libxml2 attribute cut).
+- Issue #448: the first call after deleting a folder that was read can fail once on a server that closes the connection.
+- Dependabot PRs #433, #435 and #436 wait until after the 0.5.0 release.
+- Hidden-content follow-up: issue #374 (cleaning before the CSS parse; includes the Windows libxml2 attribute cut), in progress in PR #446.
 - Manual check only: issue #308 (does Claude Desktop set `CLAUDECODE`, T-20).
 - The branching and dev-version model after 0.1.0 is a deferred user decision.
 - CI: macOS test jobs do not gate merges (user decision; the ruleset requires `scan` and `ci gate`, and its admin bypass is pull-request only); they run on the schedule and `workflow_dispatch`.

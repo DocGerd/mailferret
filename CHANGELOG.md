@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+### Added
+
+- The `rename_folder` write operation renames a folder or moves it under another parent, off by default and approved with `mailferret approve`. Update every mailferret that reads your config, the Claude Code plugin included, before you edit it: an older release rejects the whole config if `operations` lists `rename_folder` or `max_rename_folders` is set, so its mail reading stops too. A change of parent needs `trash_folder` in the config or a folder of your own that the server lists as `\Trash` (#215).
+
+### Changed
+
+- The packaged dependency pins move to annotated-types 0.9.0, httpcore2 and httpx2 2.18.4 and rpds-py 2026.12.2 (#440).
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
@@ -194,7 +204,8 @@ At the time of this release the Claude Code plugin still pins mailferret 0.2.2, 
 - Supported platforms exclude macOS x86_64 (Intel) and Windows arm64: `cryptography` has no wheel for them.
 - The test suite runs in parallel with `pytest-xdist`.
 
-[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/DocGerd/mailferret/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/DocGerd/mailferret/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/DocGerd/mailferret/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/DocGerd/mailferret/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/DocGerd/mailferret/compare/v0.2.1...v0.2.2
