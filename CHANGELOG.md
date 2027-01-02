@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- The `rename_folder` write operation renames a folder or moves it under another parent, off by default and approved with `mailferret approve`. Update every mailferret that reads your config, the Claude Code plugin included, before you edit it: an older release rejects the whole config if `operations` lists `rename_folder` or `max_rename_folders` is set, so its mail reading stops too. A change of parent needs `trash_folder` in the config or a folder of your own that the server lists as `\Trash` (#215).
+- The `rename_folder` write operation renames a folder or moves it under another parent, off by default and approved with `mailferret approve`. Update every mailferret that reads your config, the Claude Code plugin included, before you edit it: an older release rejects the whole config if `operations` lists `rename_folder` or `max_rename_folders` is set, so its mail reading stops too. At the time of this release the Claude Code plugin still pins mailferret 0.4.0, until its own update. A change of parent needs `trash_folder` in the config or a folder of your own that the server lists as `\Trash` (#215).
 
 ### Changed
 
