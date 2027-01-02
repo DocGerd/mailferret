@@ -27,7 +27,7 @@ Phase: 0.5.0 is released on PyPI (tag `v0.5.0`) and pinned by the plugin; module
 ## Next
 
 1. Issue #374, rest: the older libxml2 in the Windows wheels (gaps that stay open there, and ordinary mail it hides as a whole). The main part is merged (#446) and unreleased.
-2. Dependabot PRs: #433 as a fresh PR that also raises GreenMail in the integration tests and the research note; #435 and #436 (major versions) after vetting.
+2. Dependabot PRs: #433 as a fresh PR that also adapts two integration tests to the new GreenMail and updates `docs/research/v2-greenmail.md` and `library-survey.md`; #435 and #436 (major versions) after vetting.
 3. One-time contributor setup: `git config core.hooksPath .githooks` (PII scan and tests on every commit).
 4. Add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, then run `plugin-evals` once by `workflow_dispatch`; without a secret the workflow skips. This unblocks issue #218 (usage skills).
 5. Manual checks only a user can run (see Open and ARCHITECTURE §10).
