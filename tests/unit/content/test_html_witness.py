@@ -59,8 +59,30 @@ GLUED_NAME = only_modelled("an older libxml2 cannot keep a glued name, so the pa
 HIDE = "{visibility:hidden}"
 SHOW = "{visibility:visible}"
 
+
 # Each hides TEXT in a browser, which main's reading of the cleaned source shows.
+def _five(tag: str, attributes: Callable[[int], str]) -> str:
+    """Formatting elements, each as faint as half, unclosed: a browser opens again all it tells
+    apart."""
+    tags = (f"<p><{tag} {attributes(i)}>a</p>" for i in range(1, 6))
+    return "<!DOCTYPE html>" + "".join(tags) + "<p>TEXT"
+
+
+# What tells one of five formatting elements from the next is only what is cleaned.
+TOLD_APART = {
+    "dropped declaration": _five("b", lambda i: f'style="opacity:.5;color:#000{Z * i}"'),
+    "dropped property": _five("b", lambda i: f'style="opacity:.5;x{Z * i}:y"'),
+    "lone attribute": _five("b", lambda i: f'style="opacity:.5" {Z * i}'),
+    "attribute name": _five("b", lambda i: f'style="opacity:.5" d{Z * i}=y'),
+    "class": _five("b", lambda i: f'style="opacity:.5" class="c{Z * i}"'),
+    "id": _five("i", lambda i: f'style="opacity:.5" id="c{Z * i}"'),
+    "title": _five("font", lambda i: f'style="opacity:.5" title="c{Z * i}"'),
+    "font family": _five("b", lambda i: f'style="opacity:.5;font-family:a{Z * i}"'),
+}
+
+
 HIDDEN_IN_A_BROWSER = {
+    **TOLD_APART,
     "a later body tag's style": f"<style>p{{visibility:inherit}}body{HIDE}</style><p>x</p>"
     f'<body {Z}style="visibility:visible"><p>TEXT',
     "a universal selector after the mark": f"<style>p{HIDE}{BOM}*,p{SHOW}</style><p>TEXT",
@@ -100,12 +122,24 @@ HIDDEN_IN_A_BROWSER = {
 
 
 IN_A_TAG_NAME = {"style tag name", "end tag name", "start tag name"}
+LOSES_NAMES = only_modelled(
+    "an older libxml2 loses a lone attribute named by cleaned characters, so the elements parse "
+    "as written alike"
+)
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        pytest.param(v, id=k, marks=[CUTS_TAG_NAMES] if k in IN_A_TAG_NAME else [])
+        pytest.param(
+            v,
+            id=k,
+            marks=[CUTS_TAG_NAMES]
+            if k in IN_A_TAG_NAME
+            else [LOSES_NAMES]
+            if k == "lone attribute"
+            else [],
+        )
         for k, v in HIDDEN_IN_A_BROWSER.items()
     ],
 )
@@ -179,6 +213,8 @@ ORDINARY = {
     "bom before an html tag with attributes": "<!DOCTYPE html>"
     + BOM
     + "<html lang=en xmlns=urn:x><head></head><body lang=en><p>TEXT",
+    "formatting elements written alike": _five("b", lambda i: f'style="opacity:.5" title="c{Z}"'),
+    "a formatting element's title": f'<p><b title="a{Z}">x</p><p>TEXT',
 }
 
 
@@ -712,3 +748,49 @@ def test_attributes_are_those_lxml_has() -> None:
 def test_many_attributes_are_read_in_one_pass() -> None:
     el = next(_tree(f"<p {' '.join(f'a{i}=v' for i in range(20_000))}>").iter("p"))
     assert_costs_at_most(lambda: html_module._read_attributes(el), lambda: el.keys(), 20)
+
+
+def _differing(elements: str, sheet: str) -> object:
+    """``_judge`` of elements as parsed cleaned and as written."""
+    trees = (_tree(clean_text(elements)[0]), _tree(elements))
+    pairs = list(zip(trees[0].iter("p"), trees[1].iter("p"), strict=True))
+    return html_module._judge(pairs, [sheet], None)
+
+
+# The sheet and what is looked up in it grow together.
+def test_selectors_are_looked_up_in_linear_time_across_elements() -> None:
+    assert_scales_linearly(
+        lambda n: _differing(f'<p data-aaaaab="{Z}">' * n, f"[{'a' * 200 * n}]{{x:y}}"),
+        500,
+        4_000,
+    )
+
+
+def test_selectors_are_looked_up_in_linear_time_within_an_element() -> None:
+    assert_scales_linearly(
+        lambda n: _differing(
+            f"<p {' '.join(f'aaa{i}={chr(34)}{Z}{chr(34)}' for i in range(n))}>",
+            f"[{'a' * 200 * n}]{{x:y}}",
+        ),
+        500,
+        4_000,
+    )
+
+
+def test_the_judge_asks_for_the_deadline_between_attributes() -> None:
+    source = f'<p a="{Z}" b="{Z}">x'
+    asked = iter([False, True])
+    trees = (_tree(clean_text(source)[0]), _tree(source))
+    pairs = [(next(trees[0].iter("p")), next(trees[1].iter("p")))]
+    with pytest.raises(Expired):
+        html_module._judge(pairs, [], lambda: next(asked))
+
+
+@CUTS_NAMES
+def test_many_cleaned_attribute_names_are_read_in_linear_time() -> None:
+    def work(n: int) -> None:
+        written = {f"a{i}{Z}": "" for i in range(n)}
+        attrs = {f"a{i}": "" for i in range(n)}
+        assert html_module._browsers_attributes(attrs, written) == ({}, {})
+
+    assert_scales_linearly(work, 4_000, 64_000)

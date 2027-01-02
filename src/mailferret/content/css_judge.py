@@ -128,6 +128,9 @@ _NUMBERS: Final = frozenset(
 # What HTML reads as the same number whatever follows it.
 _NUMBER: Final = re.compile(r"[ \t\n\f\r]*+[0-9]++(?:\.[0-9]*+)?+(?:%|px)?+")
 _ATTRIBUTE_SELECTOR: Final = re.compile(r"\[[^\]]*+|:(?:lang|dir)\(")
+# Holds every name ``reads_alike`` allows. An attribute selector has no ``]`` before its name, so
+# the name is a word of a match, whatever else a match takes in.
+_SELECTOR_WORD: Final = re.compile("[a-z0-9_.-]++")
 
 # ``browser_sheet`` reads only these; a mark stands for a comment.
 _PLAIN_WORD: Final = re.compile("[A-Za-z0-9_\\-\x80-\U0010ffff]++")
@@ -390,17 +393,18 @@ def _ignored(piece: str) -> bool:
     return name.translate(_LOWER) in _CLOSED
 
 
-def attribute_selectors(sheets: Iterable[str]) -> str:
-    """What the attribute selectors, ``:lang()`` and ``:dir()`` of ``sheets`` name, as a browser
-    reads them."""
-    return " ".join(
-        match.group()
+def attribute_selectors(sheets: Iterable[str]) -> frozenset[str]:
+    """The attribute names the attribute selectors, ``:lang()`` and ``:dir()`` of ``sheets`` may
+    read."""
+    return frozenset(
+        word
         for sheet in sheets
         for match in _ATTRIBUTE_SELECTOR.finditer(normalize(_strip_comments(sheet, " ")[0]))
+        for word in _SELECTOR_WORD.findall(match.group())
     )
 
 
-def reads_alike(tag: str, name: str, cleaned: str, raw: str, selected: str) -> bool:
+def reads_alike(tag: str, name: str, cleaned: str, raw: str, selected: Set[str]) -> bool:
     """Whether a browser hides no differently by ``raw``, the value as written, than by
     ``cleaned``: nothing in ``selected`` reads it, and it is one only selectors read, or a number
     with nothing but cleaned characters after it."""

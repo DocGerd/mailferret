@@ -687,6 +687,7 @@ class _Walk:
     muted: set[Any] = field(default_factory=set)  # elements that show nothing, nor what they hold
     muted_after: set[Any] = field(default_factory=set)  # parents whose later children show nothing
     withheld: Set[Any] = frozenset()  # elements the witness withholds, read as refused
+    written: Mapping[Any, tuple[tuple[str, str], ...]] = field(default_factory=dict)  # _Judged
     # where the tree is walked twice: each element's place in it, what the walk of the browser's
     # reading records as shown, and what the other walk may show
     index: Mapping[Any, int] = field(default_factory=dict)
@@ -1348,7 +1349,10 @@ def _register(walk: _Walk, run: tuple[Any, ...]) -> None:
     run = tuple(kept)
     if not run:
         return
-    key = tuple((e.tag, tuple(sorted(e.attrib.items())), e in walk.withheld) for e in run)
+    key = tuple(
+        (e.tag, tuple(sorted(e.attrib.items())), walk.written.get(e), e in walk.withheld)
+        for e in run
+    )
     reopened = walk.reopened
     if any(key == other for other, _ in reopened.runs):
         return
@@ -1663,6 +1667,7 @@ def _walk(
     record: dict[tuple[int, str], str] | None = None,
     browser: Mapping[tuple[int, str], str] | None = None,
     replayed: _Replay | None = None,
+    written: Mapping[Any, tuple[tuple[str, str], ...]] | None = None,
 ) -> tuple[str, _Flags, bool]:
     """``replayed``: the source replay of this tree, read before the tree was changed."""
     body = next(root.iter("body"), None)
@@ -1688,6 +1693,7 @@ def _walk(
         index=index or {},
         record=record,
         browser=browser,
+        written=written or {},
     )
     if replayed is not None:
         walk.early, walk.reopen_map, walk.closed = replayed
@@ -2262,6 +2268,8 @@ class _Judged:
     keys: set[Key] = field(default_factory=set)  # selectors, matched against the tree walked
     # elements a browser reads otherwise than the tree: their attributes, and a sheet's text
     changes: list[tuple[Any, dict[str, str], str | None]] = field(default_factory=list)
+    # formatting elements the source writes otherwise than the tree has them: as written
+    written: dict[Any, tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
     def add(self, el: Any, verdicts: Verdicts) -> None:
         for verdict in verdicts:
@@ -2327,7 +2335,7 @@ def _browsers_attributes(
 ) -> tuple[dict[str, str], dict[str, str]] | None:
     """The attributes a browser reads, as the tree's reading takes them and as written, without
     those whose names hold a cleaned character; ``None`` where that does not explain the names."""
-    dirty = [name for name in written if clean_text(name)[1]]
+    dirty = {name for name in written if clean_text(name)[1]}
     if not dirty:
         return attrs, written
     if _unmodelled():  # it may cut such a name, or lose it
@@ -2348,7 +2356,8 @@ def _judge(
     """``sheets``: the style sheets a browser reads."""
     judged = _Judged()
     keys: set[Key] | None = None
-    selected: str | None = None
+    selected: frozenset[str] | None = None
+    looked = 0
     for turn, (el, twin) in enumerate(pairs):
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
             raise Expired
@@ -2357,6 +2366,9 @@ def _judge(
         text, other_text = (el.text or "", twin.text or "") if tag == "style" else ("", "")
         if attrs == other and text == other_text:
             continue
+        # whatever is dropped or cleaned below, a browser tells them apart by what is written
+        if tag in FORMATTING and attrs != other:
+            judged.written[el] = tuple(sorted(other.items()))
         browsers = _browsers_attributes(attrs, other)
         if browsers is None:
             return _Judged(part=True)
@@ -2368,6 +2380,9 @@ def _judge(
         # Noah's Ark counts formatting elements of equal attributes, ``a`` and ``nobr`` aside
         if tag not in FORMATTING or tag in ("a", "nobr"):
             for name, value in other.items():
+                if expired is not None and looked % CHECK_INTERVAL == 0 and expired():
+                    raise Expired
+                looked += 1
                 if (seen := world.get(name, value)) != value:
                     if selected is None:
                         selected = attribute_selectors(sheets)
@@ -2451,6 +2466,7 @@ def _browser_tree(
         if text is not None:
             node.text = text
     judged.elements = {twins[el] for el in judged.elements}
+    judged.written = {twins[el]: written for el, written in judged.written.items()}
     return world, replayed
 
 
@@ -2563,7 +2579,7 @@ def _extract(
     if judged.part:
         return "", _Flags(hidden=True, nesting=limited), False
     browsers = replayed = None
-    if judged.changes:
+    if judged.changes or judged.written:
         browsers, replayed = _browser_tree(root, source, judged, expired, original)
     withheld = judged.reached(root if browsers is None else browsers, expired)
     if judged.part:
@@ -2590,6 +2606,7 @@ def _extract(
             other,
             record,
             replayed=replayed,
+            written=judged.written,
         )
         text, flags, full = _walk(
             root, mine, mine_blocked, budget, expired, source, original, index=index, browser=record

@@ -1139,7 +1139,7 @@ def test_browser_sheet_without_declarations(raw: str, read: str) -> None:
     ],
 )
 def test_reads_alike(tag: str, name: str, cleaned: str, raw: str) -> None:
-    assert reads_alike(tag, name, cleaned, raw, "")
+    assert reads_alike(tag, name, cleaned, raw, frozenset())
 
 
 @pytest.mark.parametrize(
@@ -1164,6 +1164,31 @@ def test_reads_alike(tag: str, name: str, cleaned: str, raw: str) -> None:
 )
 def test_reads_otherwise(tag: str, name: str, cleaned: str, raw: str, sheet: str) -> None:
     assert not reads_alike(tag, name, cleaned, raw, attribute_selectors([sheet]))
+
+
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        "[data-x]{x:y}",
+        "p[ data-x |= v ]{x:y}",
+        "[*|data-x]{x:y}",
+        "[|data-x]{x:y}",
+        "[data-x",
+        'a{content:"[y="}[data-x]{x:y}',
+        'a{content:"["}[title="]"][data-x]{x:y}',
+    ],
+)
+def test_attribute_selector_names(sheet: str) -> None:
+    assert "data-x" in attribute_selectors([sheet])
+
+
+def test_attribute_selector_names_with_a_namespace_or_a_dot() -> None:
+    sheet = "[xml\\:lang]{x:y}[data-a\\.b]{x:y}:dir(rtl){x:y}"
+    assert attribute_selectors([sheet]) >= {"xml", "lang", "data-a.b", "dir"}
+
+
+def test_attribute_selector_names_are_whole() -> None:
+    assert reads_alike("p", "lang", "en", f"en{Z}", attribute_selectors(["[hreflang]{x:y}"]))
 
 
 @pytest.mark.parametrize(
