@@ -274,8 +274,8 @@ Refused, for the new name and place:
 The same name, or a place below the folder itself, answers `invalid_input`.
 
 A change of parent, also out of Trash, needs `trash_folder` in the config or a folder of your own that the server lists as `\Trash`.
+A rename in place needs neither.
 One listed only among shared or other users' folders does not count.
-A rename in place does not.
 
 After a rename, old message references no longer work: search again.
 
