@@ -501,7 +501,8 @@ def test_a_glued_address_is_left_out() -> None:
     assert text_of(source) == "TEXT"
 
 
-# Each hides TEXT in a browser, which main's reading of the cleaned source shows.
+# Main's reading of the cleaned source shows TEXT in each. A browser hides it in all but the
+# "a formatting element's" entries, an accepted over-hiding.
 SHOWN_BY_MAIN_ONLY = {
     "a formatting element's title": f'<p><b title="a{Z}">x</p><p>TEXT',
     "a formatting element's face": f'<font face="Arial{Z}">TEXT',
@@ -667,8 +668,9 @@ _NARROWED = st.sampled_from(
 @settings(max_examples=300)
 @given(st.lists(_NARROWED, max_size=24).map("".join))
 def test_nothing_is_shown_that_the_tree_alone_does_not_show(source: str) -> None:
-    alone = iter(main_reading(source).split())
-    assert all(word in alone for word in text_of(source).split())
+    # Characters, not words: withholding an element inside a word leaves a shorter one.
+    alone = iter("".join(main_reading(source).split()))
+    assert all(char in alone for char in "".join(text_of(source).split()))
 
 
 @pytest.mark.parametrize(
