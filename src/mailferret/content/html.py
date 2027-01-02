@@ -23,8 +23,9 @@ control can read otherwise than in a browser. Where cleaning changed the source,
 is parsed too, as a witness: its elements are paired with the tree's, and what the two readings may
 hide differently is withheld (``css_judge``). The witness never shows anything.
 
-A browser ignores an attribute whose name holds a cleaned character, and a style statement a U+FEFF
-begins. Where that is the only difference, the tree is walked a second time as a browser reads it,
+A browser ignores an attribute whose name holds a cleaned character, a style declaration that holds
+one where the property takes only words of its own, and a style statement a U+FEFF begins. Where
+that is the only difference, the tree is walked a second time as a browser reads it,
 and text, an image's ``alt`` and a link's address are shown only where both walks show them.
 
 Text is judged on the light canvas and, where a ``color-scheme`` admits dark, on the dark one
@@ -54,7 +55,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from html import unescape
 from html.entities import html5
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from lxml import etree
 
@@ -126,6 +127,7 @@ from mailferret.content.css_judge import (
     Target,
     Verdicts,
     browser_sheet,
+    browser_style,
     judge_element,
     selector_keys,
 )
@@ -1228,6 +1230,34 @@ def _read_early(walk: _Walk) -> None:
     walk.early_read = True
 
 
+def _closed_in(
+    source: str, root: Any, expired: Callable[[], bool] | None, original: str | None
+) -> frozenset[Any]:
+    try:
+        return closed_elements(source, root, expired, original)
+    except Expired:
+        raise
+    except Exception:
+        return frozenset()
+
+
+class _Replay(NamedTuple):
+    """What ``_Walk`` reads of the source's tags, read ahead."""
+
+    early: dict[Any, list[Any]] | None
+    reopen_map: dict[Any, list[Any]] | None
+    closed: frozenset[Any]
+
+
+def _replay(
+    source: str, root: Any, expired: Callable[[], bool] | None, original: str | None
+) -> _Replay:
+    reopened: dict[Any, list[Any]] = {}
+    early = early_closes(source, root, expired, original, reopened)
+    closed = _closed_in(source, root, expired, original)
+    return _Replay(early, None if early is None else reopened, closed)
+
+
 def _dangling(el: Any, walk: _Walk) -> tuple[Any, ...]:
     """The formatting elements below ``el`` that the tree shows open at its end, outermost first:
     those on its last-child chain with nothing after them, down to a table cell or the like: the
@@ -1281,12 +1311,7 @@ def _unclosed(walk: _Walk, candidates: Iterable[Any]) -> tuple[Any, ...]:
     """Of formatting elements a browser may open again, those the source does not show closed;
     all of them where it cannot be read."""
     if walk.closed is None:
-        try:
-            walk.closed = closed_elements(walk.source, walk.root, walk.expired, walk.original)
-        except Expired:
-            raise
-        except Exception:
-            walk.closed = frozenset()
+        walk.closed = _closed_in(walk.source, walk.root, walk.expired, walk.original)
     return tuple(e for e in candidates if e not in walk.closed)
 
 
@@ -1635,7 +1660,9 @@ def _walk(
     index: Mapping[Any, int] | None = None,
     record: dict[tuple[int, str], str] | None = None,
     browser: Mapping[tuple[int, str], str] | None = None,
+    replayed: _Replay | None = None,
 ) -> tuple[str, _Flags, bool]:
+    """``replayed``: the source replay of this tree, read before the tree was changed."""
     body = next(root.iter("body"), None)
     links = (
         tuple(
@@ -1660,6 +1687,9 @@ def _walk(
         record=record,
         browser=browser,
     )
+    if replayed is not None:
+        walk.early, walk.reopen_map, walk.closed = replayed
+        walk.early_read = True
     schemes = [_meta_scheme(meta) for meta in root.iter("meta")]
     meta_dark_only = any(admits_only_dark(scheme) for scheme in schemes)
     meta_dark = any(admits_dark(scheme) for scheme in schemes)
@@ -2313,7 +2343,10 @@ def _judge(pairs: list[tuple[Any, Any]], expired: Callable[[], bool] | None) -> 
         browsers = _browsers_attributes(attrs, other)
         if browsers is None:
             return _Judged(part=True)
-        world, other = browsers
+        world, other = dict(browsers[0]), dict(browsers[1])
+        style = other.get("style", "")
+        if style != world.get("style", "") and (kept := browser_style(style, expired)) != style:
+            other["style"], world["style"] = kept, _read_as_main(kept)
         changed = world != attrs
         if text != other_text:
             sheet = browser_sheet(other_text, expired)
@@ -2356,12 +2389,18 @@ def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) ->
 
 
 def _browser_tree(
-    root: Any, source: str, judged: _Judged, expired: Callable[[], bool] | None
-) -> Any:
-    """The tree as a browser reads it: parsed again from ``source``, and changed."""
+    root: Any,
+    source: str,
+    judged: _Judged,
+    expired: Callable[[], bool] | None,
+    original: str | None,
+) -> tuple[Any, _Replay]:
+    """The tree as a browser reads it: parsed again from ``source``, and changed. The source
+    replay compares the tree's attributes with the tags, so it is read before the change."""
     world, _ = _parse(source)
     _adopt_attributes(world, source, expired)
     _drop_after_body(world)
+    replayed = _replay(source, world, expired, original)
     twins = dict(zip(root.iter(), world.iter(), strict=True))
     for el, attrs, text in judged.changes:
         node = twins[el]
@@ -2377,7 +2416,7 @@ def _browser_tree(
         if text is not None:
             node.text = text
     judged.elements = {twins[el] for el in judged.elements}
-    return world
+    return world, replayed
 
 
 def _tidy(text: str) -> str:
@@ -2488,7 +2527,9 @@ def _extract(
     judged = _Judged() if witness is None else _read_witness(root, witness, expired)
     if judged.part:
         return "", _Flags(hidden=True, nesting=limited), False
-    browsers = _browser_tree(root, source, judged, expired) if judged.changes else None
+    browsers = replayed = None
+    if judged.changes:
+        browsers, replayed = _browser_tree(root, source, judged, expired, original)
     withheld = judged.reached(root if browsers is None else browsers, expired)
     if judged.part:
         return "", _Flags(hidden=True, nesting=limited), False
@@ -2503,7 +2544,17 @@ def _extract(
         record: dict[tuple[int, str], str] = {}
         (sheet, blocked), (mine, mine_blocked) = sheets
         _, seen, cut = _walk(
-            browsers, sheet, blocked, budget, expired, source, original, withheld, other, record
+            browsers,
+            sheet,
+            blocked,
+            budget,
+            expired,
+            source,
+            original,
+            withheld,
+            other,
+            record,
+            replayed=replayed,
         )
         text, flags, full = _walk(
             root, mine, mine_blocked, budget, expired, source, original, index=index, browser=record

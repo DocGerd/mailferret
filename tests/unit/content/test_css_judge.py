@@ -29,6 +29,7 @@ from mailferret.content.css_judge import (
     Verdicts,
     Withheld,
     browser_sheet,
+    browser_style,
     judge_element,
     judge_names,
     judge_sheet,
@@ -1072,6 +1073,67 @@ def test_a_form_feed_is_a_blank_except_beside_a_string() -> None:
     ],
 )
 def test_browser_sheet(raw: str, read: str) -> None:
+    assert browser_sheet(raw) == read
+
+
+@pytest.mark.parametrize(
+    ("raw", "read"),
+    [
+        (f"color:#333{Z};x:y", ";x:y"),
+        (f"x:y;{BOM}display : none{Z} !important", "x:y;"),
+        (f"col{Z}or:red", ""),
+        (f"{Z}padding:4px;x:y", ";x:y"),
+        (f"x{Z}:y", ""),
+        (f"x:y;-{Z}-a:b", "x:y;"),
+        (f"color:red/**/{Z};width:1px", ";width:1px"),
+        ("color:red\x01", ""),
+    ],
+)
+def test_browser_style_drops(raw: str, read: str) -> None:
+    assert browser_style(raw) == read
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "color:red",
+        f"color:red;{Z}",
+        f"color:red/*{Z}*/",
+        f"--a:b{Z}",
+        f"--{Z}a:b",
+        f"padding:4px{Z}",
+        f"color{Z}:red" + '"',
+        f"color:var(--a{Z})",
+        f"width:calc(1px{Z})",
+        f"background:url(a{Z})",
+        f'color:"{Z}"',
+        f"color:red{Z}\\",
+        f"color:red{Z}/1",
+        f"font:1px a{Z}",
+        f"font-family:a{Z}",
+        f"color-scheme:dark{Z}",
+        f"color{Z}",
+        f"a:);color:red{Z}",
+    ],
+)
+def test_browser_style_keeps(raw: str) -> None:
+    assert browser_style(raw) == raw
+
+
+@pytest.mark.parametrize(
+    ("raw", "read"),
+    [
+        (f"a{{color:red{Z};x:y}}", "a{;x:y}"),
+        (f"a{{color:red{Z}}}b{{top:0{Z}", "a{}b{"),
+        (f"@media screen{{a{{color:red{Z}}}}}", "@media screen{a{}}"),
+        (f"color:red{Z};a{{}}", f"color:red{Z};a{{}}"),
+        (f"@media screen{{color:red{Z};a{{}}}}", f"@media screen{{color:red{Z};a{{}}}}"),
+        (f"@font-face{{top:0{Z}}}", f"@font-face{{top:0{Z}}}"),
+        (f"a{{top:0{Z}{{}}}}", f"a{{top:0{Z}{{}}}}"),
+        (f"a{{x:)}}b{{top:0{Z}}}", f"a{{x:)}}b{{top:0{Z}}}"),
+    ],
+)
+def test_browser_sheet_without_declarations(raw: str, read: str) -> None:
     assert browser_sheet(raw) == read
 
 

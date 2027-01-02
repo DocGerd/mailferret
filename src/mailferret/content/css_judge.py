@@ -42,6 +42,7 @@ from mailferret.content.css import (
     normalize_declaration,
     preprocess,
 )
+from mailferret.content.invisible import clean_text
 from mailferret.limits import CHECK_INTERVAL, MAX_JUDGED_PIECES
 
 Key = tuple[str, str]  # a selector, as ``Sheet`` keys it
@@ -114,6 +115,10 @@ _NAME_RUN: Final = re.compile(
 _NEWLINE_ESCAPE: Final = re.compile(r"\\[0-9a-fA-F]{1,6}\n")
 _BEFORE_URL: Final = " \t\n:,;()[]{}"  # after one of these, ``url(`` starts a token of its own
 _AT_RULE: Final = re.compile(r"@-?[A-Za-z_]")
+# Properties that take no name of the author's, unlike ``font`` and ``color-scheme``.
+_CLOSED: Final = (_VARIABLE_PROPERTIES | _ALIASES.keys() | {"all"}) - {"font", "color-scheme"}
+# A declaration with no string, function, block, escape or ``/`` in it.
+_PLAIN_DECLARATION: Final = re.compile("[ \t\nA-Za-z0-9!#$%&*+,.:;=>?@^_`|~-]*+")
 
 # ``browser_sheet`` reads only these; a mark stands for a comment.
 _PLAIN_WORD: Final = re.compile("[A-Za-z0-9_\\-\x80-\U0010ffff]++")
@@ -343,17 +348,91 @@ def _apart(
     return apart
 
 
-# --- a U+FEFF that begins a statement ---------------------------------------------------------
+# --- what a browser ignores -------------------------------------------------------------------
+
+
+def _is_cleaned(char: str) -> bool:
+    """Whether cleaning removes ``char``, or stands a blank for what is none in CSS; U+FFFD is
+    the NUL a browser reads."""
+    return char == "\ufffd" or clean_text(char)[0] in ("", " ")
+
+
+def _ignored(piece: str) -> bool:
+    """Whether a browser certainly drops this declaration: a cleaned character is in the name of
+    what is no custom property, or in a value that takes none but its own words."""
+    text = piece.replace(_COMMENT_MARK, " ")
+    cleaned = [char for char in set(text) if char not in _CSS_BLANKS and _is_cleaned(char)]
+    if not cleaned:
+        return False
+    rest = text.translate(dict.fromkeys(map(ord, cleaned)))
+    if _PLAIN_DECLARATION.fullmatch(rest) is None:
+        return False
+    if ":" not in rest:
+        return False
+    written = text.partition(":")[0].strip(_CSS_BLANKS)
+    name = rest.partition(":")[0].strip()
+    if written.translate(dict.fromkeys(map(ord, cleaned))) != written:
+        return not written.startswith("--")  # no property's name holds one
+    return name.translate(_LOWER) in _CLOSED
+
+
+def browser_style(raw: str, expired: Callable[[], bool] | None = None) -> str:
+    """A ``style`` attribute as given without the declarations a browser certainly drops, up to
+    the first piece it may cut otherwise than ``css`` does."""
+    try:
+        pieces, written = _attribute_pieces(raw, _Clock(expired))
+    except _Oversized:
+        return raw  # the judge withholds it
+    dropped = False
+    for index, piece in enumerate(pieces):
+        if _unsure(piece):
+            break
+        if _ignored(piece):
+            written[index] = ""
+            dropped = True
+    return ";".join(written) if dropped else raw
+
+
+def _without_ignored(css: str, clock: _Clock) -> str:
+    """``css`` without the declarations of style rules that a browser certainly drops, up to the
+    first piece it may cut otherwise than ``css`` does."""
+    pieces, delimiters, _, written = _split(css, clock)
+    sure = len(pieces)
+    for index, piece in enumerate(pieces):
+        clock.tick()
+        if _unsure(piece):
+            sure = index
+            break
+    dropped = False
+    for block in _blocks(delimiters, clock)[0][1:]:
+        clock.tick()
+        # in an at-rule, what ends at ``;`` before a rule may belong to that rule's selector
+        if "@" in pieces[block.prelude]:
+            continue
+        for index in block.pieces:
+            clock.tick()
+            if index < sure and _ignored(pieces[index]):
+                written[index] = ""
+                dropped = True
+    return "".join(map("".join, zip(written, delimiters, strict=True))) if dropped else css
 
 
 def browser_sheet(raw: str, expired: Callable[[], bool] | None = None) -> str | None:
-    """A sheet as given without what a browser ignores in it for a U+FEFF, which it does not
-    clean and which joins the next name: where one begins a top-level statement, the statement
-    through its first block, or the first selector of its list.
+    """A sheet as given without what a browser certainly ignores in it for a cleaned character:
+    declarations, and, for a U+FEFF, which joins the next name, where one begins a top-level
+    statement, that statement through its first block or the first selector of its list.
 
-    ``raw`` itself where no U+FEFF can begin a statement. ``None`` where the sheet is not plain up
-    to the last U+FEFF, a statement of one has no block, or L-105 is passed.
+    ``None`` where L-105 is passed, the sheet is not plain up to the last U+FEFF that can begin a
+    statement, or a statement of one has no block.
     """
+    try:
+        text = _without_ignored(raw, _Clock(expired))
+    except _Oversized:
+        return None
+    return _without_marked(text, expired)
+
+
+def _without_marked(raw: str, expired: Callable[[], bool] | None) -> str | None:
     if _BYTE_ORDER_MARK not in raw:
         return raw
     marked, unclosed = _strip_comments(raw, _COMMENT_MARK)

@@ -60,6 +60,10 @@ SHOW = "{visibility:visible}"
 
 # Each hides TEXT in a browser, which main's reading of the cleaned source shows.
 HIDDEN_IN_A_BROWSER = {
+    "dropped colour": f'<div style="color:#fff"><p style="color:#000{Z}">TEXT',
+    "dropped colour of a rule": f'<style>.x{{color:#000{Z}}}</style><div style="color:#fff">'
+    "<p class=x>TEXT",
+    "name in a function": f'<p style="--v:visible;visibility:var(--v{Z},hidden)">TEXT',
     "media prelude": f"<style>{DARK}{{.x{HIDE}}}@media (prefers-color-scheme:{Z}dark){{.x{SHOW}}}"
     "</style><p class=x>TEXT",
     "style media": f"<style>{DARK}{{.x{HIDE}}}</style>"
@@ -140,6 +144,12 @@ ORDINARY = {
     + "<style>p{color:#333}</style></head>"
     + Z
     + "<body class=x bgcolor=white><p>TEXT",
+    "zero width in values": "<table width=600><tr><td "
+    f'style="color:#333{Z};font-size:14px{Z};{Z}line-height:1.5">TEXT',
+    "zero width in values of rules": f"<style>p{{color:#333{Z};margin:0{Z}!important}}"
+    f"@media screen{{td{{width:100%{Z}}}}}</style><p>TEXT",
+    "a value of a formatting tag": f'<div><b style="color:#fff" dir="l{Z}"></b></div>TEXT'
+    f'<i style="color:#333{Z}">',
     "zero width in font-family": f'<p style="font-family:Ar{Z}ial">TEXT',
     "zero width in a sheet font-family": f"<style>p{{font-family:Ar{Z}ial}}</style><p>TEXT",
     "zero width in href": f'<p><a href="https://example.com/{Z}a">TEXT</a>',
@@ -262,7 +272,7 @@ def test_a_withheld_formatting_element_withholds_where_a_browser_keeps_it_open(
 def test_a_differing_element_is_not_taken_for_its_equal_twin_when_reopened() -> None:
     source = (
         '<p><b style="x:y;color:#000">a</p><p>b</p></div>'
-        f'<div><p><b style="x:y;color:#0{Z}00">c</p><p>TEXT</p></div>'
+        f'<div><p><b style="x:y;color:rgb(0,0,{Z}0)">c</p><p>TEXT</p></div>'
     )
     assert "TEXT" not in text_of(source)
 
@@ -592,7 +602,7 @@ def test_a_long_name_does_not_backtrack() -> None:
 def test_what_is_judged_is_withheld_in_the_second_walk() -> None:
     source = (
         f"<style>{BOM}i{{}}</style><p>before</p><div style='visibility:hidden'>"
-        f"<span style='visibility:visible;visibility:visi{Z}ble'>TEXT</span></div>"
+        f"<span style='visibility:visible;visibility:var(--v,visi{Z}ble)'>TEXT</span></div>"
     )
     assert "TEXT" in main_reading(source)
     assert text_of(source) == "before"
