@@ -2167,6 +2167,15 @@ def _needs_witness(written: str, cleaned: str) -> bool:
     return written != cleaned
 
 
+_ATTRIBUTES: Final = etree.XPath("@*")
+
+
+def _read_attributes(el: Any) -> dict[str, str]:
+    """``el``'s attributes, each read once: ``attrib.items()`` looks every value up by name,
+    which is quadratic, and fails on a name with a brace in ``dict(el.attrib)``."""
+    return {value.attrname: str(value) for value in _ATTRIBUTES(el)}
+
+
 def _bare(text: str) -> str:
     """``text`` without what cleaning may change in it: blanks, cleaned characters and the U+FFFD
     that stands for a NUL or a marked control."""
@@ -2280,7 +2289,10 @@ class _Judged:
                 raise Expired
             if isinstance(el.tag, str) and (
                 (self.keys and not self.keys.isdisjoint(_keys_of(el)))
-                or (self.readers and any("var(" in normalize(v) for v in el.attrib.values()))
+                or (
+                    self.readers
+                    and any("var(" in normalize(v) for v in _read_attributes(el).values())
+                )
             ):
                 found.add(el)
         return found
@@ -2341,8 +2353,7 @@ def _judge(
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
             raise Expired
         tag: str = el.tag
-        # ``dict(el.attrib)`` looks each name up again, which fails on one with a brace
-        attrs, other = dict(el.attrib.items()), dict(twin.attrib.items())
+        attrs, other = _read_attributes(el), _read_attributes(twin)
         text, other_text = (el.text or "", twin.text or "") if tag == "style" else ("", "")
         if attrs == other and text == other_text:
             continue
@@ -2391,6 +2402,8 @@ def _judge(
 def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) -> _Judged:
     """Parse the uncleaned source as the tree was, and judge it against the tree."""
     witness, _ = _parse(source)
+    if expired is not None and expired():
+        raise Expired
     if witness is None:
         return _Judged(part=True)
     try:
@@ -2412,16 +2425,23 @@ def _browser_tree(
 ) -> tuple[Any, _Replay]:
     """The tree as a browser reads it: parsed again from ``source``, and changed. The source
     replay compares the tree's attributes with the tags, so it is read before the change."""
+    if expired is not None and expired():
+        raise Expired
     world, _ = _parse(source)
     _adopt_attributes(world, source, expired)
     _drop_after_body(world)
     replayed = _replay(source, world, expired, original)
     twins = dict(zip(root.iter(), world.iter(), strict=True))
+    turn = 0
     for el, attrs, text in judged.changes:
         node = twins[el]
-        current = dict(node.attrib.items())
-        # lxml takes a leading brace for a namespace; no name the walk reads has one
-        for name in current.keys() | attrs.keys():
+        current = _read_attributes(node)
+        # lxml takes a leading brace for a namespace; no name the walk reads has one. In the
+        # tree's order, so that a name to remove is found at the start
+        for name in dict.fromkeys((*current, *attrs)):
+            if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+                raise Expired
+            turn += 1
             if name.startswith("{") or current.get(name) == attrs.get(name):
                 continue
             if name in attrs:

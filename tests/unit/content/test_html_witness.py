@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from hypothesis import given, settings
@@ -12,10 +12,11 @@ from hypothesis import strategies as st
 
 from mailferret.content import hoisting
 from mailferret.content import html as html_module
+from mailferret.content.css import Expired
 from mailferret.content.html import NOTE_LIMIT_DEADLINE, HtmlText, html_to_text
 from mailferret.content.invisible import clean_text
 from mailferret.limits import CHECK_INTERVAL
-from tests.unit.content.timing import assert_scales_linearly
+from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
 
 Z = "\u200b"
 BOM = "\ufeff"
@@ -60,6 +61,8 @@ SHOW = "{visibility:visible}"
 
 # Each hides TEXT in a browser, which main's reading of the cleaned source shows.
 HIDDEN_IN_A_BROWSER = {
+    "a later body tag's style": f"<style>p{{visibility:inherit}}body{HIDE}</style><p>x</p>"
+    f'<body {Z}style="visibility:visible"><p>TEXT',
     "a universal selector after the mark": f"<style>p{HIDE}{BOM}*,p{SHOW}</style><p>TEXT",
     "a list with an unknown selector": f"<style>p{HIDE}{BOM}a:link,x:y,p{SHOW}</style><p>TEXT",
     "selected data attribute": f'<style>p:not([data-x="a"]){{display:none}}</style>'
@@ -467,6 +470,7 @@ def test_what_a_browser_ignores_does_not_show_what_it_hides(source: str) -> None
 
 # Not read by the narrowing, so the whole part stays hidden.
 UNRECOGNISED = {
+    "a hash before url": f"<style>p{HIDE}{BOM}i #url({{){{}}p{SHOW}</style>",
     "backslash": f"<style>.a\\{{{{}}{BOM}p{{}}</style>",
     "comment opener after the mark": f"<style>{BOM}<!-- body{{color:#333}} --></style>",
     "unclosed string": f'<style>a{{x:"}}{BOM}body{{color:#333}}</style>',
@@ -641,3 +645,70 @@ def test_a_cleaned_character_in_a_value_a_math_function_reads_withholds_it(char:
         f'<div style="line-height:0"><div style="--s:20p{char}x;line-height:calc(var(--s))">TEXT'
     )
     assert "TEXT" not in text_of(source)
+
+
+def test_past_l105_the_keys_of_a_differing_class_withhold_the_part() -> None:
+    sheet = "a{}" * 30000 + f"p{HIDE}.y{SHOW}"
+    assert text_of(f'<style>{sheet}</style><p class="y{Z}">TEXT') == ""
+
+
+def test_a_browser_reading_cut_at_the_budget_marks_the_result_truncated() -> None:
+    source = f"<style>{BOM}i{{display:none}}</style><i>{'word ' * 200_000}</i><p>TEXT"
+    result = html_to_text(source)
+    assert result.truncated
+    assert "limit_exceeded:L-03" in result.notes
+
+
+def _tree(source: str) -> Any:
+    root, _ = html_module._parse(source)
+    return root
+
+
+PAIRED: list[Callable[[], object]] = [
+    lambda: html_module._outline(_tree("<p>x"), lambda: True),
+    lambda: html_module._Judged(keys={("t", "p")}).reached(_tree("<p>x"), lambda: True),
+    lambda: html_module._judge([(_tree("<p>x"), _tree("<p>x"))], [], lambda: True),
+]
+
+
+@pytest.mark.parametrize("step", PAIRED, ids=["outline", "reached", "judge"])
+def test_each_step_over_the_elements_asks_for_the_deadline(step: Callable[[], object]) -> None:
+    with pytest.raises(Expired):
+        step()
+
+
+def _not_reached(*args: object, **kwargs: object) -> NoReturn:
+    raise AssertionError("past the deadline")
+
+
+def test_the_deadline_is_asked_after_the_witness_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _tree("<p>x")
+    monkeypatch.setattr(html_module, "_adopt_attributes", _not_reached)
+    with pytest.raises(Expired):
+        html_module._read_witness(root, "<p>x", lambda: True)
+
+
+def test_the_deadline_is_asked_before_the_browser_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _tree("<p>x")
+    monkeypatch.setattr(html_module, "_parse", _not_reached)
+    with pytest.raises(Expired):
+        html_module._browser_tree(root, "<p>x", html_module._Judged(), lambda: True, None)
+
+
+def test_the_browser_tree_asks_for_the_deadline_while_it_changes() -> None:
+    root = _tree('<p a="1">x')
+    judged = html_module._Judged(changes=[(next(root.iter("p")), {}, None)])
+    asked = iter([False, True])
+    with pytest.raises(Expired):
+        html_module._browser_tree(root, '<p a="1">x', judged, lambda: next(asked), None)
+
+
+def test_attributes_are_those_lxml_has() -> None:
+    source = '<p {b}c=1 {}=2 a{=3 xml:lang=4 xmlns:o=5 o:p=6 \u00fc=7 &#x200b;=8 q="a&amp;b" r>'
+    el = next(_tree(source).iter("p"))
+    assert list(html_module._read_attributes(el).items()) == el.attrib.items()
+
+
+def test_many_attributes_are_read_in_one_pass() -> None:
+    el = next(_tree(f"<p {' '.join(f'a{i}=v' for i in range(20_000))}>").iter("p"))
+    assert_costs_at_most(lambda: html_module._read_attributes(el), lambda: el.keys(), 20)

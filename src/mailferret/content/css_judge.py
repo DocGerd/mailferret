@@ -69,8 +69,6 @@ class Reason(enum.Enum):
     STATEMENT = enum.auto()  # a statement that differs may run into a rule
     BYTE_ORDER_MARK = enum.auto()  # the only difference is one at the start of a sheet
     MARKUP = enum.auto()  # another tag or attribute name
-    UNPAIRED = enum.auto()
-    UNPARSED = enum.auto()
     OVERSIZED = enum.auto()  # more blocks and pieces than L-105
 
 
@@ -84,9 +82,6 @@ class Withheld:
 
 Verdicts = frozenset[Withheld]
 
-# For a caller that cannot pair the elements of the two readings, or has no second one.
-UNPAIRED: Final[Verdicts] = frozenset({Withheld(Target.PART, Reason.UNPAIRED)})
-UNPARSED: Final[Verdicts] = frozenset({Withheld(Target.PART, Reason.UNPARSED)})
 _OVERSIZED: Final[Verdicts] = frozenset({Withheld(Target.PART, Reason.OVERSIZED)})
 
 
@@ -234,17 +229,6 @@ def judge_names(
     if cleaned_tag == raw_tag and list(cleaned_names) == list(raw_names):
         return frozenset()
     return frozenset({Withheld(Target.PART, Reason.MARKUP)})
-
-
-def unshared_names(
-    cleaned_names: Sequence[str], raw_names: Sequence[str]
-) -> tuple[list[str], list[str]]:
-    """The attribute names only ``raw`` has, and those only ``cleaned`` has, each in order."""
-    cleaned, raw = set(cleaned_names), set(raw_names)
-    return (
-        [name for name in raw_names if name not in cleaned],
-        [name for name in cleaned_names if name not in raw],
-    )
 
 
 def judge_sheet(cleaned: str, raw: str, expired: Callable[[], bool] | None = None) -> SheetReport:
