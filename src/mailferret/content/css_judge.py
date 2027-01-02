@@ -125,12 +125,11 @@ _SIZED: Final = frozenset(
 _NUMBERS: Final = frozenset(
     {"width", "height", "border", "cellpadding", "cellspacing", "hspace", "vspace"}
 )
+# What may read an attribute: an attribute selector, ``attr()``, ``:lang()``, ``:dir()``, or one
+# of them spelled with escapes. Without the colon, which a comment may part from its name.
+_READ_MARKS: Final = ("[", "\\", "attr(", "lang(", "dir(")
 # What HTML reads as the same number whatever follows it.
 _NUMBER: Final = re.compile(r"[ \t\n\f\r]*+[0-9]++(?:\.[0-9]*+)?+(?:%|px)?+")
-_ATTRIBUTE_SELECTOR: Final = re.compile(r"\[[^\]]*+|:(?:lang|dir)\(")
-# Holds every name ``reads_alike`` allows. An attribute selector has no ``]`` before its name, so
-# the name is a word of a match, whatever else a match takes in.
-_SELECTOR_WORD: Final = re.compile("[a-z0-9_.-]++")
 
 # ``browser_sheet`` reads only these; a mark stands for a comment.
 _PLAIN_WORD: Final = re.compile("[A-Za-z0-9_\\-\x80-\U0010ffff]++")
@@ -393,23 +392,17 @@ def _ignored(piece: str) -> bool:
     return name.translate(_LOWER) in _CLOSED
 
 
-def attribute_selectors(sheets: Iterable[str]) -> frozenset[str]:
-    """The attribute names the attribute selectors, ``:lang()`` and ``:dir()`` of ``sheets`` may
-    read."""
-    return frozenset(
-        word
-        for sheet in sheets
-        for match in _ATTRIBUTE_SELECTOR.finditer(normalize(_strip_comments(sheet, " ")[0]))
-        for word in _SELECTOR_WORD.findall(match.group())
+def may_read_attributes(css: str) -> bool:
+    """Whether a sheet or ``style`` value, as written or as cleaned, may read an attribute."""
+    return any(
+        mark in text for text in (css.lower(), clean_text(css)[0].lower()) for mark in _READ_MARKS
     )
 
 
-def reads_alike(tag: str, name: str, cleaned: str, raw: str, selected: Set[str]) -> bool:
+def reads_alike(tag: str, name: str, cleaned: str, raw: str) -> bool:
     """Whether a browser hides no differently by ``raw``, the value as written, than by
-    ``cleaned``: nothing in ``selected`` reads it, and it is one only selectors read, or a number
-    with nothing but cleaned characters after it."""
-    if name.rpartition(":")[2] in selected:
-        return False
+    ``cleaned``, where nothing in the part may read an attribute: it is one only selectors read,
+    or a number with nothing but cleaned characters after it."""
     if _SELECTED_ONLY.fullmatch(name) or (tag == "a" and name in _LINK_ONLY):
         return True
     return (

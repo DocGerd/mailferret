@@ -126,10 +126,10 @@ from mailferret.content.css_judge import (
     Key,
     Target,
     Verdicts,
-    attribute_selectors,
     browser_sheet,
     browser_style,
     judge_element,
+    may_read_attributes,
     reads_alike,
     selector_keys,
 )
@@ -1638,10 +1638,10 @@ def _exit(el: Any, walk: _Walk) -> None:
         if url is None or (garbled and writer.inked == inked):
             return  # a link whose text cannot be read keeps its address for what else it shows
         label = "".join(writer.parts[index:]) if writer.length - start <= HTML_URL_CHARS else ""
-        if label.strip() in (url, url.split(":", 1)[1].lstrip("/")):
-            return
-        if walk.unshown(el, "url", url):
+        if walk.unshown(el, "url", url):  # recorded and compared whatever the label says
             walk.flags.hidden = True
+            return
+        if label.strip() in (url, url.split(":", 1)[1].lstrip("/")):
             return
         writer.text(f" ({url})" if label.strip() else f" {url}")
 
@@ -2194,14 +2194,10 @@ def _unmodelled() -> bool:
 
 
 def _outline(
-    root: Any, expired: Callable[[], bool] | None
+    root: Any, expired: Callable[[], bool] | None, spare: Set[Any] = frozenset()
 ) -> tuple[list[tuple[str, str]], list[Any], list[list[Any]]]:
     """The nesting and text of a tree, its elements and comments in document order, and its root
-    elements by name.
-
-    An older libxml2 puts a ``p`` of its own round text outside one, a cleaned character alone
-    included, so there a ``p`` without attributes is left out."""
-    bare_p = _unmodelled()
+    elements by name; the elements of ``spare`` are left out."""
     shape: list[tuple[str, str]] = []
     nodes: list[Any] = []
     roots: list[list[Any]] = [[] for _ in _ROOTS]
@@ -2217,7 +2213,7 @@ def _outline(
     for turn, (event, el) in enumerate(events):
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
             raise Expired
-        dropped = bare_p and el.tag == "p" and not el.attrib
+        dropped = el in spare
         if event == "start":
             if el.tag in _ROOTS:
                 roots[_ROOTS.index(el.tag)].append(el)
@@ -2239,12 +2235,36 @@ def _outline(
     return shape, nodes, roots
 
 
+def _blank_p(el: Any) -> bool:
+    return el.tag == "p" and not el.attrib and not len(el) and not _bare(el.text or "")
+
+
+def _implied(nodes: list[Any], others: list[Any]) -> set[Any]:
+    """The witness's blank ``p`` elements that the tree has no counterpart of."""
+    spare: set[Any] = set()
+    mine = iter(nodes)
+    node = next(mine, None)
+    for twin in others:
+        blank = _blank_p(twin)
+        if node is not None and node.tag == twin.tag and (not blank or _blank_p(node)):
+            node = next(mine, None)
+        elif blank:
+            spare.add(twin)
+        else:
+            break
+    return spare
+
+
 def _pair(
     root: Any, witness: Any, expired: Callable[[], bool] | None
 ) -> list[tuple[Any, Any]] | None:
     """Each element of the tree with the witness's, or ``None`` where nesting or text differ."""
     shape, nodes, roots = _outline(root, expired)
     other_shape, other_nodes, other_roots = _outline(witness, expired)
+    if shape != other_shape and etree.LIBXML_VERSION[:2] < LIBXML2_MODELLED:
+        # an older libxml2 puts a ``p`` of its own round a stray cleaned character
+        spare = _implied(nodes, other_nodes)
+        other_shape, other_nodes, other_roots = _outline(witness, expired, spare)
     if shape != other_shape:
         return None
     pairs = list(zip(nodes, other_nodes, strict=True))
@@ -2350,13 +2370,27 @@ def _browsers_attributes(
     }, kept
 
 
+def _reads_attributes(root: Any, expired: Callable[[], bool] | None) -> bool:
+    """Whether a style sheet or ``style`` attribute of ``root`` may read an attribute."""
+    for turn, el in enumerate(root.iter()):
+        if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
+            raise Expired
+        if not isinstance(el.tag, str):
+            continue
+        if el.tag == "style" and may_read_attributes(el.text or ""):
+            return True
+        for name, value in _read_attributes(el).items():
+            if clean_text(name)[0] == "style" and may_read_attributes(value):
+                return True
+    return False
+
+
 def _judge(
-    pairs: list[tuple[Any, Any]], sheets: list[str], expired: Callable[[], bool] | None
+    pairs: list[tuple[Any, Any]], readable: bool, expired: Callable[[], bool] | None
 ) -> _Judged:
-    """``sheets``: the style sheets a browser reads."""
+    """``readable``: whether a style of the part may read an attribute."""
     judged = _Judged()
     keys: set[Key] | None = None
-    selected: frozenset[str] | None = None
     looked = 0
     for turn, (el, twin) in enumerate(pairs):
         if expired is not None and turn % CHECK_INTERVAL == 0 and expired():
@@ -2366,33 +2400,33 @@ def _judge(
         text, other_text = (el.text or "", twin.text or "") if tag == "style" else ("", "")
         if attrs == other and text == other_text:
             continue
-        # whatever is dropped or cleaned below, a browser tells them apart by what is written
+        # a browser counts formatting elements by their attributes as written, ``a`` and
+        # ``nobr`` aside, and the walk reads equal ones once: one written otherwise is withheld
         if tag in FORMATTING and attrs != other:
             judged.written[el] = tuple(sorted(other.items()))
+            if tag not in ("a", "nobr"):
+                judged.elements.add(el)
         browsers = _browsers_attributes(attrs, other)
         if browsers is None:
             return _Judged(part=True)
         world, other = dict(browsers[0]), dict(browsers[1])
-        # a browser counts formatting elements of equal attributes, ``a`` and ``nobr`` aside, and
-        # the walk reads equal ones once: one written otherwise is withheld, not read as cleaned
-        counted = tag in FORMATTING and tag not in ("a", "nobr")
         style = other.get("style", "")
-        unread = not counted and style != world.get("style", "")
-        if unread and (kept := browser_style(style, expired)) != style:
+        if style != world.get("style", "") and (kept := browser_style(style, expired)) != style:
             other["style"], world["style"] = kept, _read_as_main(kept)
         changed = world != attrs
-        if not counted:
-            for name, value in other.items():
-                if expired is not None and looked % CHECK_INTERVAL == 0 and expired():
-                    raise Expired
-                looked += 1
-                if (seen := world.get(name, value)) != value:
-                    if selected is None:
-                        selected = attribute_selectors(sheets)
-                    if reads_alike(tag, name, seen, value, selected):
-                        other[name] = seen
+        for name, value in other.items():
+            if expired is not None and looked % CHECK_INTERVAL == 0 and expired():
+                raise Expired
+            looked += 1
+            seen = world.get(name, value)
+            if seen != value and not readable and reads_alike(tag, name, seen, value):
+                other[name] = seen
         if text != other_text:
-            sheet = browser_sheet(other_text, expired)
+            # an older libxml2 drops controls from a sheet: what is left is not what main reads,
+            # and a narrowed sheet would be judged against itself
+            sheet: str | None = other_text
+            if _read_as_main(other_text) == text:
+                sheet = browser_sheet(other_text, expired)
             if sheet is None:
                 return _Judged(part=True)
             if sheet != other_text:
@@ -2428,10 +2462,10 @@ def _read_witness(root: Any, source: str, expired: Callable[[], bool] | None) ->
         _adopt_attributes(witness, source, expired)
     except ValueError:  # lxml sets no control character
         return _Judged(part=True)
-    sheets = [style.text or "" for style in witness.iter("style")]
+    readable = _reads_attributes(witness, expired)
     _drop_after_body(witness)
     pairs = _pair(root, witness, expired)
-    return _Judged(part=True) if pairs is None else _judge(pairs, sheets, expired)
+    return _Judged(part=True) if pairs is None else _judge(pairs, readable, expired)
 
 
 def _browser_tree(

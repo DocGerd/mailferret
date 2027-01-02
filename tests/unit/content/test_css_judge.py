@@ -26,12 +26,12 @@ from mailferret.content.css_judge import (
     Target,
     Verdicts,
     Withheld,
-    attribute_selectors,
     browser_sheet,
     browser_style,
     judge_element,
     judge_names,
     judge_sheet,
+    may_read_attributes,
     reads_alike,
     selector_keys,
 )
@@ -1139,56 +1139,52 @@ def test_browser_sheet_without_declarations(raw: str, read: str) -> None:
     ],
 )
 def test_reads_alike(tag: str, name: str, cleaned: str, raw: str) -> None:
-    assert reads_alike(tag, name, cleaned, raw, frozenset())
+    assert reads_alike(tag, name, cleaned, raw)
 
 
 @pytest.mark.parametrize(
-    ("tag", "name", "cleaned", "raw", "sheet"),
+    ("tag", "name", "cleaned", "raw"),
     [
-        ("p", "data-x", "v", f"v{Z}", "[data-x=v]{x:y}"),
-        ("p", "data-x", "v", f"v{Z}", "p[ /**/ D\\41 TA-X ]{x:y}"),
-        ("p", "lang", "en", f"en{Z}", "p:not(:lang(en)){x:y}"),
-        ("p", "xml:lang", "en", f"en{Z}", ":LANG(en){x:y}"),
-        ("p", "dir", "rtl", f"rtl{Z}", ":dir(rtl){x:y}"),
-        ("td", "width", "600", f"600{Z}", 'td[width="600"]{x:y}'),
-        ("td", "width", "600", f"6{Z}00", ""),
-        ("td", "width", "600", f"{Z}600", ""),
-        ("td", "width", "6", f"6{Z}0", ""),
-        ("td", "width", "auto", f"auto{Z}", ""),
-        ("rect", "width", "600", f"600{Z}", ""),
-        ("td", "bgcolor", "#ffffff", f"#ffffff{Z}", ""),
-        ("p", "rel", "x", f"x{Z}", ""),
-        ("input", "type", "hidden", f"hidden{Z}", ""),
-        ("p", "hidden", "", f"{Z}", ""),
+        ("td", "width", "600", f"6{Z}00"),
+        ("td", "width", "600", f"{Z}600"),
+        ("td", "width", "6", f"6{Z}0"),
+        ("td", "width", "auto", f"auto{Z}"),
+        ("rect", "width", "600", f"600{Z}"),
+        ("td", "bgcolor", "#ffffff", f"#ffffff{Z}"),
+        ("p", "rel", "x", f"x{Z}"),
+        ("input", "type", "hidden", f"hidden{Z}"),
+        ("p", "hidden", "", f"{Z}"),
     ],
 )
-def test_reads_otherwise(tag: str, name: str, cleaned: str, raw: str, sheet: str) -> None:
-    assert not reads_alike(tag, name, cleaned, raw, attribute_selectors([sheet]))
+def test_reads_otherwise(tag: str, name: str, cleaned: str, raw: str) -> None:
+    assert not reads_alike(tag, name, cleaned, raw)
 
 
 @pytest.mark.parametrize(
-    "sheet",
+    "css",
     [
-        "[data-x]{x:y}",
-        "p[ data-x |= v ]{x:y}",
-        "[*|data-x]{x:y}",
-        "[|data-x]{x:y}",
-        "[data-x",
-        'a{content:"[y="}[data-x]{x:y}',
-        'a{content:"["}[title="]"][data-x]{x:y}',
+        "[data-x=v]{x:y}",
+        "p[ /**/ D\\41 TA-X ]{x:y}",
+        "[dat\\61-x]{x:y}",
+        "[a\\]|data-x]{x:y}",
+        "p{x:y} /* [",
+        "p{width:attr(data-w px)}",
+        "width:ATTR(data-w px)",
+        "--w:attr(data-w)",
+        "p:not(:lang(en)){x:y}",
+        "p:not(:/**/LANG(en)){x:y}",
+        ":dir(rtl){x:y}",
+        "p:not(:la\\6e g(en)){x:y}",
+        "width:a\\74tr(data-w px)",
+        f"width:at{Z}tr(data-w px)",
     ],
 )
-def test_attribute_selector_names(sheet: str) -> None:
-    assert "data-x" in attribute_selectors([sheet])
+def test_may_read_attributes(css: str) -> None:
+    assert may_read_attributes(css)
 
 
-def test_attribute_selector_names_with_a_namespace_or_a_dot() -> None:
-    sheet = "[xml\\:lang]{x:y}[data-a\\.b]{x:y}:dir(rtl){x:y}"
-    assert attribute_selectors([sheet]) >= {"xml", "lang", "data-a.b", "dir"}
-
-
-def test_attribute_selector_names_are_whole() -> None:
-    assert reads_alike("p", "lang", "en", f"en{Z}", attribute_selectors(["[hreflang]{x:y}"]))
+def test_ordinary_styles_read_no_attribute() -> None:
+    assert not may_read_attributes(f"p.a > b{{color:#333{Z};font-family:'a b',serif}}")
 
 
 @pytest.mark.parametrize(

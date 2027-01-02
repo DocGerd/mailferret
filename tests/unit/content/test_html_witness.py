@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 from mailferret.content import hoisting
 from mailferret.content import html as html_module
 from mailferret.content.css import Expired
-from mailferret.content.html import NOTE_LIMIT_DEADLINE, HtmlText, html_to_text
+from mailferret.content.html import NOTE_HIDDEN, NOTE_LIMIT_DEADLINE, HtmlText, html_to_text
 from mailferret.content.invisible import clean_text
 from mailferret.limits import CHECK_INTERVAL
 from tests.unit.content.timing import assert_costs_at_most, assert_scales_linearly
@@ -81,11 +81,25 @@ TOLD_APART = {
 }
 
 
+def _repeated(attributes: Callable[[str], str]) -> str:
+    """As ``_five``, three of them written alike."""
+    tags = (f"<p><b {attributes(Z * i)}>a</p>" for i in (1, 1, 1, 2, 3))
+    return "<!DOCTYPE html>" + "".join(tags) + "<p>TEXT"
+
+
+WRITTEN_ALIKE = {
+    "repeated declaration": _repeated(lambda z: f'style="opacity:.5;color:#000{z}"'),
+    "repeated title": _repeated(lambda z: f'style="opacity:.5" title="c{z}"'),
+    "repeated font family": _repeated(lambda z: f'style="opacity:.5;font-family:a{z}"'),
+    "repeated class": _repeated(lambda z: f'style="opacity:.5" class="c{z}"'),
+    "repeated id": _repeated(lambda z: f'style="opacity:.5" id="c{z}"'),
+}
+
+
 HIDDEN_IN_A_BROWSER = {
     **TOLD_APART,
-    "dropped declaration, some written alike": "<!DOCTYPE html>"
-    + "".join(f'<p><b style="opacity:.5;color:#000{Z * i}">a</p>' for i in (1, 1, 1, 2, 3))
-    + "<p>TEXT",
+    **WRITTEN_ALIKE,
+    "end tag of an unknown name": f"<style>p{{x:y;visibility:hidden}}</style><p>A</p{Z}>TEXT",
     "a later body tag's style": f"<style>p{{visibility:inherit}}body{HIDE}</style><p>x</p>"
     f'<body {Z}style="visibility:visible"><p>TEXT',
     "a universal selector after the mark": f"<style>p{HIDE}{BOM}*,p{SHOW}</style><p>TEXT",
@@ -124,7 +138,12 @@ HIDDEN_IN_A_BROWSER = {
 }
 
 
-IN_A_TAG_NAME = {"style tag name", "end tag name", "start tag name"}
+IN_A_TAG_NAME = {
+    "style tag name",
+    "end tag name",
+    "start tag name",
+    "end tag of an unknown name",
+}
 LOSES_NAMES = only_modelled(
     "an older libxml2 loses a lone attribute named by cleaned characters, so the elements parse "
     "as written alike"
@@ -216,8 +235,6 @@ ORDINARY = {
     "bom before an html tag with attributes": "<!DOCTYPE html>"
     + BOM
     + "<html lang=en xmlns=urn:x><head></head><body lang=en><p>TEXT",
-    "formatting elements written alike": _five("b", lambda i: f'style="opacity:.5" title="c{Z}"'),
-    "a formatting element's title": f'<p><b title="a{Z}">x</p><p>TEXT',
 }
 
 
@@ -227,12 +244,20 @@ DROPS_CONTROLS = only_modelled(
 )
 
 
+WRAPS_THE_SHEET = only_modelled(
+    "an older libxml2 puts a p of its own round the character and the sheet, which is not left "
+    "out, so the part is hidden"
+)
+_ON_MODELLED_ONLY = {
+    "form feed in a sheet": [DROPS_CONTROLS],
+    "zero width in head": [WRAPS_THE_SHEET],
+    "zero width before a leading style": [WRAPS_THE_SHEET],
+}
+
+
 @pytest.mark.parametrize(
     "source",
-    [
-        pytest.param(v, id=k, marks=[DROPS_CONTROLS] if k == "form feed in a sheet" else [])
-        for k, v in ORDINARY.items()
-    ],
+    [pytest.param(v, id=k, marks=_ON_MODELLED_ONLY.get(k, [])) for k, v in ORDINARY.items()],
 )
 def test_ordinary_mail_with_cleaned_characters_stays_visible(source: str) -> None:
     assert "TEXT" in text_of(source).replace(" ", "")
@@ -266,7 +291,7 @@ def test_the_paragraph_an_older_libxml2_adds_hides_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     added: list[str] = []
-    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (0, 0))
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", (99, 0))
     monkeypatch.setattr(html_module, "_parse", _with_a_paragraph(html_module._parse, added))
     assert "TEXT" in text_of(f"<body>{Z}<div>TEXT")
     assert added == ["p"]  # in the witness's parse alone
@@ -478,6 +503,8 @@ def test_a_glued_address_is_left_out() -> None:
 
 # Each hides TEXT in a browser, which main's reading of the cleaned source shows.
 SHOWN_BY_MAIN_ONLY = {
+    "a formatting element's title": f'<p><b title="a{Z}">x</p><p>TEXT',
+    "a formatting element's face": f'<font face="Arial{Z}">TEXT',
     "background of a dropped rule": f"<style>{BOM}p{{background:#000}}</style>"
     '<p style="color:#fff">TEXT',
     "rule after a charset": f'<style>{BOM}@charset "u";p{{background:#000}}</style>'
@@ -706,7 +733,7 @@ def _tree(source: str) -> Any:
 PAIRED: list[Callable[[], object]] = [
     lambda: html_module._outline(_tree("<p>x"), lambda: True),
     lambda: html_module._Judged(keys={("t", "p")}).reached(_tree("<p>x"), lambda: True),
-    lambda: html_module._judge([(_tree("<p>x"), _tree("<p>x"))], [], lambda: True),
+    lambda: html_module._judge([(_tree("<p>x"), _tree("<p>x"))], False, lambda: True),
 ]
 
 
@@ -753,40 +780,27 @@ def test_many_attributes_are_read_in_one_pass() -> None:
     assert_costs_at_most(lambda: html_module._read_attributes(el), lambda: el.keys(), 20)
 
 
-def _differing(elements: str, sheet: str) -> object:
-    """``_judge`` of elements as parsed cleaned and as written."""
-    trees = (_tree(clean_text(elements)[0]), _tree(elements))
-    pairs = list(zip(trees[0].iter("p"), trees[1].iter("p"), strict=True))
-    return html_module._judge(pairs, [sheet], None)
-
-
-# The sheet and what is looked up in it grow together.
-def test_selectors_are_looked_up_in_linear_time_across_elements() -> None:
+# The sheet and the elements grow together: it is read once, not for each of them.
+def test_the_styles_are_read_once_however_many_attributes_differ() -> None:
     assert_scales_linearly(
-        lambda n: _differing(f'<p data-aaaaab="{Z}">' * n, f"[{'a' * 200 * n}]{{x:y}}"),
-        500,
-        4_000,
-    )
-
-
-def test_selectors_are_looked_up_in_linear_time_within_an_element() -> None:
-    assert_scales_linearly(
-        lambda n: _differing(
-            f"<p {' '.join(f'aaa{i}={chr(34)}{Z}{chr(34)}' for i in range(n))}>",
-            f"[{'a' * 200 * n}]{{x:y}}",
+        lambda n: html_to_text(
+            f"<style>x{{y:{'a' * 200 * n}}}</style>" + f'<p data-x="{Z}">x</p>' * n
         ),
         500,
         4_000,
     )
 
 
-def test_the_judge_asks_for_the_deadline_between_attributes() -> None:
+def test_the_judge_asks_for_the_deadline_between_attributes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(html_module, "judge_element", _not_reached)
     source = f'<p a="{Z}" b="{Z}">x'
     asked = iter([False, True])
     trees = (_tree(clean_text(source)[0]), _tree(source))
     pairs = [(next(trees[0].iter("p")), next(trees[1].iter("p")))]
     with pytest.raises(Expired):
-        html_module._judge(pairs, [], lambda: next(asked))
+        html_module._judge(pairs, False, lambda: next(asked))
 
 
 @CUTS_NAMES
@@ -797,3 +811,135 @@ def test_many_cleaned_attribute_names_are_read_in_linear_time() -> None:
         assert html_module._browsers_attributes(attrs, written) == ({}, {})
 
     assert_scales_linearly(work, 4_000, 64_000)
+
+
+OLDER, NEWER = (99, 0), (0, 0)  # modelled versions that make the running libxml2 one or the other
+
+
+def _paired(tree: str, witness: str) -> bool:
+    return html_module._pair(_tree(tree), _tree(witness), None) is not None
+
+
+@pytest.mark.parametrize(("modelled", "paired"), [(OLDER, True), (NEWER, False)])
+def test_only_an_older_libxml2_has_a_blank_paragraph_left_out(
+    modelled: tuple[int, int], paired: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", modelled)
+    assert _paired("<div>y</div>", "<p>\u200b</p><div>y</div>") is paired
+
+
+@pytest.mark.parametrize(
+    ("tree", "witness"),
+    [
+        ("<p>A</p>TEXT", "<p>ATEXT"),
+        ("<p></p><div>y</div>", "<div>y</div>"),
+        ("<body>TEXT<div>y</div>", "<body><p>TEXT</p><div>y</div>"),
+        ("<body><b>x</b><div>y</div>", "<body><p><b>x</b></p><div>y</div>"),
+    ],
+    ids=["text pairs elsewhere", "one the tree alone has", "holds text", "holds an element"],
+)
+def test_no_other_paragraph_is_left_out(
+    tree: str, witness: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", OLDER)
+    assert not _paired(tree, witness)
+
+
+def _rewriting(
+    parse: Callable[[str], tuple[Any, bool]], old: str, new: str, seen: list[str]
+) -> Callable[[str], tuple[Any, bool]]:
+    """A parser that reads ``old`` as ``new``."""
+
+    def stub(source: str) -> tuple[Any, bool]:
+        if old in source:
+            seen.append(source)
+        return parse(source.replace(old, new))
+
+    return stub
+
+
+# An older libxml2 drops a form feed from a sheet, which joins what it parts.
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        f"p{HIDE}{BOM}p{SHOW}p{{visibility:visi\x0cble}}",
+        f"div\x0cp{HIDE}{BOM}p{{visibility:visible!important}}",
+    ],
+    ids=["value", "selector"],
+)
+def test_a_sheet_a_control_was_dropped_from_is_not_narrowed(
+    sheet: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = f"<style>{sheet}</style><div><p>TEXT"
+    seen: list[str] = []
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", OLDER)
+    monkeypatch.setattr(html_module, "_parse", _rewriting(html_module._parse, "\x0c", "", seen))
+    assert "TEXT" in main_reading(source)
+    assert "TEXT" not in text_of(source)
+    assert seen
+
+
+# An older libxml2 cuts a name at the character, so the witness cannot tell it was there.
+@pytest.mark.parametrize(
+    "sheet", ["", f"<style>p{{x:y}}{BOM}p{{visibility:visible}}</style>"], ids=["bare", "narrowed"]
+)
+def test_a_witness_that_cuts_a_name_shows_nothing_main_hides(
+    sheet: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = f'{sheet}<div style="display:none">SECRET</div{Z}>TEXT'
+    seen: list[str] = []
+    monkeypatch.setattr(html_module, "LIBXML2_MODELLED", OLDER)
+    monkeypatch.setattr(
+        html_module, "_parse", _rewriting(html_module._parse, f"div{Z}", "div", seen)
+    )
+    result = text_of(source)
+    assert "SECRET" not in result
+    assert result in main_reading(source)
+    assert seen
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "<style>[dat\\61-x]{x:y}</style>",
+        "<style>p:not(:la\\6e g(en)){x:y}</style>",
+        "<style>p:not(:/**/lang(en)){x:y}</style>",
+        "<style>p{x:y} /* [</style>",
+        "<style>[a\\]|data-x]{x:y}</style>",
+        "<style>p{width:attr(data-x)}</style>",
+        "<style>p{--w:attr(data-x)}</style>",
+        '<p style="width:attr(data-x)">a</p>',
+        '<p style="--w:attr(data-x)">a</p>',
+        f'<p sty{Z}le="x:[">a</p>',
+        "<body></body><style>[data-y]{x:y}</style>",
+    ],
+)
+def test_a_part_that_may_read_attributes_withholds_them(style: str) -> None:
+    source = f'{style}<p data-x="v{Z}">TEXT'
+    assert "TEXT" not in text_of(source)
+    assert "TEXT" in text_of(twin(source))
+
+
+def test_a_part_that_reads_attributes_withholds_a_number_too() -> None:
+    source = f'<style>[lang]{{x:y}}</style><table><tr><td width="600{Z}">TEXT'
+    assert "TEXT" not in text_of(source)
+    assert "TEXT" in text_of(twin(source))
+
+
+ADDRESS = "https://a.example.com/"
+
+
+@CUTS_NAMES
+@pytest.mark.parametrize(
+    "source",
+    [
+        f'<a href{Z}="{ADDRESS}" href="https://b.example.com/">{ADDRESS}</a>',
+        f'<a href{Z}="{ADDRESS}">{ADDRESS}</a>',
+    ],
+    ids=["a browser has another", "a browser has none"],
+)
+def test_a_label_that_reads_as_an_address_a_browser_does_not_use_is_noted(source: str) -> None:
+    result = html_to_text(source)
+    assert result.text == ADDRESS
+    assert NOTE_HIDDEN in result.notes
+    assert NOTE_HIDDEN not in html_to_text(twin(source)).notes
