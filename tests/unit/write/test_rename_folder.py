@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from mailferret.limits import MAX_FOLDER_NAME_BYTES, Limits
-from tests.support.write_boxes import Box, Harness, Message
+from tests.support.write_boxes import CAPABILITIES, Box, Harness, Message
 
 OP = "rename_folder"
 TREE = ("Work", "Work/a", "Work/a/b")
@@ -109,7 +109,7 @@ def _last_connection(box: Box) -> list[str]:
 def _prefixed(make_box: Any) -> Box:
     box: Box = make_box(delimiter=".")
     box.namespaces = ([("INBOX.", ".")], None, None)
-    box.add("Trash", special=["\\Trash"]).delimiter = "."
+    box.add("INBOX.Trash", special=["\\Trash"])
     for name in ("INBOX.a", "INBOX.a.b", "INBOX.p"):
         box.add(name)
     return box
@@ -365,6 +365,49 @@ def test_a_change_of_parent_needs_a_named_trash(make: Make, mailbox: Box) -> Non
     _not_proposed(harness, "trash_folder", new_parent="P")
     _not_proposed(harness, "trash_folder", "Work/a", to_top_level=True)
     assert _propose(harness, "Work", "Job").method == "in_place"
+
+
+_OTHERS = pytest.mark.parametrize("slot", [1, 2], ids=["other-users", "shared"])
+
+
+def _trash_elsewhere(box: Box, slot: int) -> None:
+    spaces: list[list[tuple[str, str]] | None] = [[("", "/")], None, None]
+    spaces[slot] = [("Shared/", "/")]
+    box.namespaces = tuple(spaces)
+    box.add("Shared/Trash", special=["\\Trash"])
+
+
+@_OTHERS
+def test_a_trash_outside_the_personal_namespace_does_not_count(
+    make: Make, mailbox: Box, slot: int
+) -> None:
+    del mailbox.folders["Trash"]
+    _trash_elsewhere(mailbox, slot)
+    harness = make()
+    _not_proposed(harness, "trash_folder", new_parent="P")
+    _not_proposed(harness, "trash_folder", "Work/a", to_top_level=True)
+    assert _propose(harness, "Work", "Job").method == "in_place"
+
+
+@_OTHERS
+def test_a_personal_trash_counts_beside_one_elsewhere(make: Make, mailbox: Box, slot: int) -> None:
+    _trash_elsewhere(mailbox, slot)
+    assert _propose(make(), new_parent="P").method == "new_parent"
+
+
+def test_the_personal_trash_is_gone_at_the_recheck(make: Make, mailbox: Box) -> None:
+    _trash_elsewhere(mailbox, 2)
+    harness = make()
+    proposal = _approved(harness, new_parent="P")
+    mailbox.folders["Trash"].special = ()
+    _not_committed(harness, proposal, "refused", "trash_folder")
+
+
+def test_without_namespace_any_listed_trash_counts(make: Make, make_box: Any) -> None:
+    box: Box = make_box(tuple(c for c in CAPABILITIES if c != "NAMESPACE"))
+    for name in ("Shared/Trash", "Work", "P"):
+        box.add(name, special=["\\Trash"] if name == "Shared/Trash" else [])
+    assert _propose(make(box), new_parent="P").method == "new_parent"
 
 
 def test_a_configured_trash_that_matches_nothing_is_named_and_noted(
