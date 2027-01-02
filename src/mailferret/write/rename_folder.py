@@ -181,7 +181,10 @@ def _check_rules(
     if (
         _above(source, delimiter) != above
         and policy.trash_folder is None
-        and not any(_TRASH in entry.attributes for entry in view.entries.values())
+        and not any(
+            _TRASH in entry.attributes and view.personal(name)
+            for name, entry in view.entries.items()
+        )
     ):
         raise _refused(
             "no Trash folder is named, so a folder cannot change its parent; set trash_folder"
