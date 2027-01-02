@@ -152,6 +152,22 @@ _FIRST_SELECTOR: Final = re.compile(
     f"\ufeff(?:[A-Za-z0-9_\\-]*+(?:[.#]{_NAME})*+|\x00*+[ \t\n][\x00 \t\n]*+{_COMPOUND})"
     f"(?:[ \t\n]++{_COMPOUND})*+[ \t\n]*+"
 )
+# With a pseudo-class, a list is read only where every browser accepts all of it.
+_PSEUDO: Final = (
+    "(?::(?ai:link|visited|hover|active|focus|root|first-child|last-child)"
+    "(?![A-Za-z0-9_\\-\x80-\U0010ffff]))"
+)
+_SIMPLE: Final = f"(?:\\*|[.#]?{_NAME}|(?={_PSEUDO}))(?:[.#]{_NAME}|{_PSEUDO})*+"
+_COMBINED: Final = f"(?:(?:[\x00 \t\n]*+[>+~][\x00 \t\n]*+|\x00*+[ \t\n][\x00 \t\n]*+){_SIMPLE})*+"
+_FIRST_PSEUDO: Final = re.compile(
+    f"\ufeff[A-Za-z0-9_\\-]*+(?:[.#]{_NAME})*+{_PSEUDO}++{_COMBINED}[\x00 \t\n]*+"
+)
+_SELECTOR: Final = f"[\x00 \t\n]*+{_SIMPLE}{_COMBINED}[\x00 \t\n]*+"
+_SELECTOR_LIST: Final = re.compile(f"{_SELECTOR}(?:,{_SELECTOR})*+")
+# A sheet's last statement, which has no block and so is no rule to a browser.
+_BARE_CHARSET: Final = re.compile(
+    "\ufeff@charset[\x00 \t\n]++(?:\"[^\"\\\\\n]*+\"|'[^'\\\\\n]*+')[\x00 \t\n]*+;?+[\x00 \t\n]*+"
+)
 
 
 class Rule(NamedTuple):
@@ -498,13 +514,25 @@ def _without_marked(raw: str, expired: Callable[[], bool] | None) -> str | None:
         brace, end = found
         if marked.startswith(_BYTE_ORDER_MARK, start):
             if brace is None:
-                return None
+                if _BARE_CHARSET.fullmatch(marked, start) is None:
+                    return None
+                kept.append(marked[done:index])
+                done = len(marked)
+                break
             prelude = marked[start:brace]
             kept.append(marked[done:index])
-            # an at-rule name after the mark: a ``,`` may be inside it, and all of it goes
-            if "," in prelude and not prelude[1:].lstrip(" \t\n\x00").startswith("@"):
+            # an at-rule name after the mark: a ``,`` may be inside it, and all of it goes; with
+            # a ``*`` right after the mark the list is none to a browser, so all of it goes too
+            if (
+                "," in prelude
+                and not prelude[1:].lstrip(" \t\n\x00").startswith("@")
+                and not prelude.startswith("*", 1)
+            ):
                 first, _, others = prelude.partition(",")
-                if _FIRST_SELECTOR.fullmatch(first) is None:
+                if _FIRST_SELECTOR.fullmatch(first) is None and (
+                    _FIRST_PSEUDO.fullmatch(first) is None
+                    or _SELECTOR_LIST.fullmatch(others) is None
+                ):
                     return None
                 kept += (others, marked[brace:end])
             done = end

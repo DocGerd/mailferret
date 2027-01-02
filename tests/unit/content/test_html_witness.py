@@ -60,6 +60,8 @@ SHOW = "{visibility:visible}"
 
 # Each hides TEXT in a browser, which main's reading of the cleaned source shows.
 HIDDEN_IN_A_BROWSER = {
+    "a universal selector after the mark": f"<style>p{HIDE}{BOM}*,p{SHOW}</style><p>TEXT",
+    "a list with an unknown selector": f"<style>p{HIDE}{BOM}a:link,x:y,p{SHOW}</style><p>TEXT",
     "selected data attribute": f'<style>p:not([data-x="a"]){{display:none}}</style>'
     f'<p data-x="a{Z}">TEXT',
     "selected language": f'<style>p:not(:lang(en)){{display:none}}</style><p lang="en{Z}">TEXT',
@@ -378,6 +380,11 @@ MAIL = (
     "<table width=600><tr><td>TEXT<td>two</table>"
 )
 IGNORED_BY_A_BROWSER = {
+    "mark before link styles": f"<style>{BOM}a:link, a:visited{{color:#00c}}"
+    f"body{{color:#333}}</style>{MAIL}",
+    "mark before a universal list": f"<style>{BOM}*, body{{margin:0}}body{{color:#333}}</style>"
+    f"{MAIL}",
+    "a sheet of a charset alone": f'<style>{BOM}@charset "utf-8";</style>{MAIL}',
     "mark before body": f"<style>{BOM}body{{color:#333}}</style>{MAIL}",
     "mark before a list": f"<style>{BOM}body,td{{color:#333;font-size:14px}}</style>{MAIL}",
     "mark, comment, newline": f"<style>{BOM}/* x */\nbody, td{{color:#333}}</style>{MAIL}",
@@ -465,7 +472,7 @@ UNRECOGNISED = {
     "unclosed string": f'<style>a{{x:"}}{BOM}body{{color:#333}}</style>',
     "unclosed bracket": f"<style>{BOM}body{{x:(}}</style>",
     "unclosed comment": f"<style>{BOM}body{{color:#333}}/*</style>",
-    "pseudo-class first": f"<style>{BOM}a:link,a:visited{{color:#00c}}</style>",
+    "unknown pseudo-class first": f"<style>{BOM}a:x,a:visited{{color:#00c}}</style>",
     "attribute selector first": f"<style>{BOM}a[x],td{{color:#333}}</style>",
     "comment glued to the mark": f"<style>{BOM}/* x */body, td{{color:#333}}</style>",
     "statement without a block": f"<style>{BOM})</style>",
