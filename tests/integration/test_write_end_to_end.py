@@ -1,7 +1,7 @@
-"""The writes on GreenMail through ``mailferret serve`` and ``mailferret approve`` (T-25, T-30).
+"""The writes on GreenMail through ``serve`` and ``approve`` (T-25, T-30, T-35).
 
-Both are real processes; ``approve`` runs on a pseudo-terminal. They share the config and the
-data directory through the environment alone.
+Both are real ``mailferret`` processes; ``approve`` runs on a pseudo-terminal. They share the
+config and the data directory through the environment alone.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from mcp import Client, StdioServerParameters
+from mcp.types import CallToolResult
 
 from tests.integration.conftest import ACCOUNTS, HOST, Greenmail
 from tests.integration.test_write_move import USER, _folder
@@ -58,7 +59,7 @@ def _config(greenmail: Greenmail, path: Path, trash: str) -> None:
         "[accounts.alice.credential_command]\n"
         f"get = {_toml_list(get)}\nset = {_toml_list(keep)}\n"
         "[accounts.alice.write]\nenabled = true\n"
-        'operations = ["move", "trash", "create_folder", "delete_folder"]\n'
+        'operations = ["move", "trash", "create_folder", "delete_folder", "rename_folder"]\n'
         f'trash_folder = "{trash}"\n',
         encoding="utf-8",
     )
@@ -122,9 +123,23 @@ def _bodies(greenmail: Greenmail, folder: str) -> list[bytes]:
     return sorted(body for _flags, _date, body in _folder(greenmail, folder).values())
 
 
+def _make(greenmail: Greenmail, folder: str, *, messages: int = 0) -> None:
+    conn = greenmail.connect(USER)
+    try:
+        assert conn.create(folder)[0] == "OK"
+        for number in range(messages):
+            raw = f"Subject: in {folder}\r\n\r\nbody {number}\r\n".encode()
+            assert conn.append(folder, "", None, raw)[0] == "OK"  # type: ignore[arg-type]
+    finally:
+        conn.logout()
+
+
 @pytest.fixture
 def seeded(greenmail: Greenmail) -> Iterator[tuple[str, str, str]]:
-    """A source with two messages, a Trash folder and a name that is still free."""
+    """A source with two messages, a Trash folder and a name that is still free.
+
+    Every folder a test makes starts with one of the three, so the cleanup finds it.
+    """
     tag = uuid.uuid4().hex[:8]
     source, trash, made = f"E2eFrom{tag}", f"E2eTrash{tag}", f"E2eMade{tag}"
     conn = greenmail.connect(USER)
@@ -136,12 +151,14 @@ def seeded(greenmail: Greenmail) -> Iterator[tuple[str, str, str]]:
             assert conn.append(source, "", None, raw)[0] == "OK"  # type: ignore[arg-type]
         yield source, trash, made
     finally:
-        for name in (source, trash, made):
-            conn.delete(name)
+        # Whatever a rename called them; folders below go first.
+        for name in sorted(_names(greenmail), key=len, reverse=True):
+            if tag in name:
+                conn.delete(name)
         conn.logout()
 
 
-def test_all_four_writes_through_serve_and_approve(
+def test_the_writes_through_serve_and_approve(
     greenmail: Greenmail, seeded: tuple[str, str, str], tmp_path: Path
 ) -> None:
     source, trash, made = seeded
@@ -202,6 +219,51 @@ def test_all_four_writes_through_serve_and_approve(
             await write("propose_trash_messages", {"message_refs": await refs(made)})
             assert _bodies(greenmail, trash) == sent
             assert _folder(greenmail, made) == {}
+
+            async def rename(args: dict[str, Any]) -> CallToolResult:
+                proposal = (await call("propose_rename_folder", args))["proposal_id"]
+                await asyncio.to_thread(_approve, env, proposal)
+                return await client.call_tool("commit_write", {"proposal_id": proposal})
+
+            def states(result: CallToolResult) -> list[str]:
+                assert result.structured_content is not None
+                return [folder["state"] for folder in result.structured_content["folders"]]
+
+            # In place, with a folder below.
+            old, new = f"{made}Old", f"{made}New"
+            _make(greenmail, old, messages=1)
+            _make(greenmail, f"{old}.sub", messages=1)
+            held = _bodies(greenmail, old), _bodies(greenmail, f"{old}.sub")
+            done = await rename({"folder": old, "new_name": new})
+            assert not done.is_error, done.content
+            assert states(done) == ["renamed", "renamed"]
+            assert (_bodies(greenmail, new), _bodies(greenmail, f"{new}.sub")) == held
+            assert not {old, f"{old}.sub"} & _names(greenmail)
+
+            # A top-level folder below an existing one.
+            moved, parent = f"{made}Moved", f"{made}Parent"
+            _make(greenmail, moved, messages=1)
+            _make(greenmail, parent)
+            held_moved = _bodies(greenmail, moved)
+            done = await rename({"folder": moved, "new_parent": parent})
+            assert not done.is_error, done.content
+            assert states(done) == ["renamed"]
+            assert _bodies(greenmail, f"{parent}.{moved}") == held_moved
+            assert moved not in _names(greenmail)
+
+            # A nested folder to the top level: GreenMail answers OK and does something else.
+            nested, top = f"{parent}.child", f"{made}Top"
+            _make(greenmail, nested)
+            wrong = await rename({"folder": nested, "new_name": top, "to_top_level": True})
+            assert wrong.is_error, wrong.content
+            assert wrong.structured_content is not None
+            assert wrong.structured_content["outcome"] == "unknown"
+            assert [(s["command"], s["status"]) for s in wrong.structured_content["steps"]] == [
+                ("RENAME", "ok")
+            ]
+            assert states(wrong) == ["unknown"]
+            assert "subscriptions_unchanged" in wrong.structured_content["write_notes"]
+            assert top not in _names(greenmail)
 
             await write("propose_delete_folder", {"folder": made})
             assert made not in _names(greenmail)

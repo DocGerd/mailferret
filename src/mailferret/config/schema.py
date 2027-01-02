@@ -200,8 +200,6 @@ class Disabled(_Strict):
         return enabled
 
 
-# Until the rename is complete (PLAN W21).
-RENAME_ENABLEABLE: Final = False
 WriteOperation = Literal["move", "trash", "create_folder", "delete_folder", "rename_folder"]
 
 
@@ -231,8 +229,6 @@ class WriteConfig(_Strict):
     def _no_repeat(cls, operations: list[WriteOperation]) -> list[WriteOperation]:
         if len(set(operations)) != len(operations):
             raise ValueError("an operation is listed twice")
-        if "rename_folder" in operations and not RENAME_ENABLEABLE:
-            raise ValueError("rename_folder cannot be enabled in this version of mailferret")
         return operations
 
     @field_validator("trash_folder")

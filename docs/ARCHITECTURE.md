@@ -124,7 +124,7 @@ A folder name is the round-trip key, so it has a display form: the name without 
 
 This section, the write session in §6 and the write parts of §1 to §4 and §9 describe the writes of PLAN phase 2h.
 
-Policy: ADR 0001. Five operations, each off by default: `move`, `trash`, `create_folder`, `delete_folder` (an empty folder only), `rename_folder` (rejected by the config until PLAN W21). A write needs three steps: a `propose_*` tool builds a preview and changes nothing; the user approves it in a terminal with `mailferret approve <id>`; `commit_write` carries out exactly that proposal, once. Flags, drafts, permanent message deletion and non-empty folder deletion have no code. `smtp/` stays interface-only (§2.5.8).
+Policy: ADR 0001. Five operations, each off by default: `move`, `trash`, `create_folder`, `delete_folder` (an empty folder only), `rename_folder`. A write needs three steps: a `propose_*` tool builds a preview and changes nothing; the user approves it in a terminal with `mailferret approve <id>`; `commit_write` carries out exactly that proposal, once. Flags, drafts, permanent message deletion and non-empty folder deletion have no code. `smtp/` stays interface-only (§2.5.8).
 
 #### 2.5.1 Modules and layer rules
 
