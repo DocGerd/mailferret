@@ -20,8 +20,6 @@ from mailferret.content.css import (
     parse_stylesheet,
 )
 from mailferret.content.css_judge import (
-    UNPAIRED,
-    UNPARSED,
     Element,
     Key,
     Reason,
@@ -36,7 +34,6 @@ from mailferret.content.css_judge import (
     judge_sheet,
     reads_alike,
     selector_keys,
-    unshared_names,
 )
 from mailferret.content.invisible import clean_text
 from mailferret.limits import MAX_JUDGED_PIECES
@@ -537,16 +534,6 @@ def test_other_names(raw_tag: str, raw_names: list[str]) -> None:
     cleaned = Element("p", dict.fromkeys(["class", "id"], "a"))
     written = Element(raw_tag, dict.fromkeys(raw_names, "a"))
     assert judge_element(cleaned, written, frozenset()) == {part(Reason.MARKUP)}
-
-
-def test_unpaired_and_unparsed() -> None:
-    assert {part(Reason.UNPAIRED)} == UNPAIRED
-    assert {part(Reason.UNPARSED)} == UNPARSED
-
-
-def test_unshared_names() -> None:
-    assert unshared_names(["a", "b", "c"], [f"b{Z}", "a", Z]) == ([f"b{Z}", Z], ["b", "c"])
-    assert unshared_names(["a", "b"], ["b", "a"]) == ([], [])
 
 
 # --- rule by rule ------------------------------------------------------------------------------
@@ -1166,6 +1153,7 @@ def test_reads_alike(tag: str, name: str, cleaned: str, raw: str) -> None:
         ("td", "width", "600", f"600{Z}", 'td[width="600"]{x:y}'),
         ("td", "width", "600", f"6{Z}00", ""),
         ("td", "width", "600", f"{Z}600", ""),
+        ("td", "width", "6", f"6{Z}0", ""),
         ("td", "width", "auto", f"auto{Z}", ""),
         ("rect", "width", "600", f"600{Z}", ""),
         ("td", "bgcolor", "#ffffff", f"#ffffff{Z}", ""),
